@@ -108,17 +108,33 @@ function prAction(
     (current?.length ?? 0) > (latest?.headSha?.length ?? 0)
       ? current
       : (latest?.headSha ?? current);
+  const sameHead = snapshots.filter((snapshot) =>
+    head === undefined
+      ? snapshot.headSha === undefined
+      : matchesHexShaPrefix(snapshot.headSha, head),
+  );
   const activity = mergePrActivitySnapshots(
-    snapshots
+    sameHead
       .filter(
         (snapshot) =>
-          (head === undefined
-            ? snapshot.headSha === undefined
-            : matchesHexShaPrefix(snapshot.headSha, head)) &&
           Date.parse(snapshot.observedAt) === Date.parse(latest.observedAt),
       )
       .map((snapshot) => ({ ...snapshot, headSha: head })),
   );
+  if (activity && head) {
+    const observedAt = Date.parse(activity.observedAt);
+    let freshest = -Infinity;
+    for (const snapshot of sameHead) {
+      const at = Date.parse(snapshot.commentsObservedAt ?? '');
+      if (!Number.isFinite(at) || at < observedAt || at <= freshest) continue;
+      freshest = at;
+      activity.commentsObservedAt = snapshot.commentsObservedAt;
+      activity.latestComment = snapshot.latestComment;
+      activity.unresolvedReviewThreads = snapshot.unresolvedReviewThreads;
+      activity.unresolvedReviewThreadsTruncated =
+        snapshot.unresolvedReviewThreadsTruncated;
+    }
+  }
   const watch =
     entry &&
     context.watchIndex &&

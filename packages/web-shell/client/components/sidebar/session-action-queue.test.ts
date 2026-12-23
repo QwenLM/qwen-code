@@ -156,6 +156,71 @@ describe('buildSessionActionQueue', () => {
       ]),
     ).toMatchObject([{ reasons: ['conflict', 'verify'] }]);
   });
+  it('takes only comments and threads from the freshest same-head poll', () => {
+    const current = session(pr({ commentsObservedAt: old }));
+    const poll = session(
+      pr({
+        observedAt: old,
+        commentsObservedAt: '2026-12-24T02:00:00Z',
+        latestComment,
+        unresolvedReviewThreads: 2,
+        checks: 'failing',
+        mergeable: 'conflicting',
+        verification,
+        reviewDecision: 'changes_requested',
+      }),
+    );
+    const foreign = session(
+      pr({
+        headSha: other,
+        observedAt: old,
+        commentsObservedAt: '2026-12-24T03:00:00Z',
+      }),
+    );
+    for (const rows of [
+      [current, poll, foreign],
+      [foreign, poll, current],
+    ]) {
+      expect(build(rows, { newCommentIds })).toMatchObject([
+        {
+          reasons: ['threads', 'comment'],
+          pr: {
+            activity: {
+              observedAt: now,
+              unresolvedReviewThreads: 2,
+              latestComment,
+            },
+          },
+        },
+      ]);
+    }
+  });
+  it('clears absent comment fields on a newer poll without clearing current CI', () => {
+    const current = session(
+      pr({
+        checks: 'failing',
+        latestComment,
+        unresolvedReviewThreads: 3,
+        unresolvedReviewThreadsTruncated: true,
+      }),
+    );
+    const cleared = session(
+      pr({ observedAt: old, commentsObservedAt: '2026-12-24T02:00:00Z' }),
+    );
+    const invalid = session(
+      pr({ observedAt: old, commentsObservedAt: 'invalid', latestComment }),
+    );
+    const earlier = session(
+      pr({ observedAt: old, commentsObservedAt: now, latestComment }),
+    );
+    const [item] = build([current, cleared, earlier, invalid], {
+      newCommentIds,
+    });
+    expect(item?.reasons).toEqual(['ci']);
+    expect(
+      item?.pr?.activity?.unresolvedReviewThreadsTruncated,
+    ).toBeUndefined();
+  });
   it('rejects a stale head even with a later comment poll, and respects explicit head selection', () => {
     const rows = [
       session(
