@@ -630,6 +630,30 @@ describe('V2ToV3Migration', () => {
       expect(warnings[0]).toContain('general.disableAutoUpdate');
     });
 
+    it('should remove invalid disable* values from a versionless file and emit warnings', () => {
+      const handWritten = {
+        general: { disableAutoUpdate: 'yes' },
+        model: { generationConfig: { disableCacheControl: 'yes' } },
+      };
+
+      expect(migration.shouldMigrate(handWritten)).toBe(true);
+      const { settings: result, warnings } = migration.migrate(
+        handWritten,
+        'user',
+      );
+
+      expect(result).toEqual({
+        $version: 3,
+        general: {},
+        model: { generationConfig: {} },
+      });
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain('general.disableAutoUpdate');
+      expect(warnings[1]).toContain(
+        'model.generationConfig.disableCacheControl',
+      );
+    });
+
     it('should keep an enable* key already set in a versionless file', () => {
       const handWritten = {
         general: { disableUpdateNag: false, enableAutoUpdate: false },

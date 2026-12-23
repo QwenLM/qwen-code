@@ -61,6 +61,24 @@ describe('Migration Framework Integration', () => {
       expect(settings['general']).toEqual({ enableAutoUpdate: false });
     });
 
+    it('derives enableAutoUpdate from disable* in a versionless file first migrated from V1', () => {
+      // The top-level `theme` makes V1 -> V2 stamp `$version: 2`, so V2 -> V3
+      // applies the V2 rule instead of keeping the existing enable* value.
+      const handWritten = {
+        theme: 'dark',
+        general: { disableUpdateNag: false, enableAutoUpdate: false },
+      };
+
+      const settings = runMigrations(handWritten, 'user').settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(settings['$version']).toBe(SETTINGS_VERSION);
+      expect(settings['ui']).toEqual({ theme: 'dark' });
+      expect(settings['general']).toEqual({ enableAutoUpdate: true });
+    });
+
     it('still unwraps V5 modelProviders in a versionless file that also has a disable* key', () => {
       const handWritten = {
         general: { disableAutoUpdate: true },
