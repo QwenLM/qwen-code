@@ -16,7 +16,11 @@ import { FatalAuthenticationError } from '../../utils/errors.js';
 
 import type { Model } from '../model/model.js';
 import type { ModelConfig } from '../model/model.js';
-import type { ModelListOptions } from '../model/modelResolver.js';
+import type {
+  ModelListOptions,
+  MultimodalModelResolver,
+  MultimodalRole,
+} from '../model/modelResolver.js';
 import type { ModelProvider } from '../modelProvider.js';
 import type {
   ModelSelection,
@@ -42,6 +46,7 @@ import type {
 import { MainModelAnchor } from './mainModelAnchor.js';
 import { CustomModelProvider } from './customModelProvider.js';
 import { CustomClientImpl } from '../../client/customClientImpl.js';
+import type { ProxyInstance } from '../../client/proxy/proxyInstance.js';
 import type { ModelTransportManager } from '../transport/modelTransportManager.js';
 import { resolveModelName } from '../model/resolveModelName.js';
 import {
@@ -71,6 +76,8 @@ export interface CreateModelProviderManagerOptions {
     next: ModelConfig | undefined,
     previous: ModelConfig | undefined,
   ) => void;
+  /** 宿主共享的代理实例，供构造或刷新会话的 Custom Provider 时复用。 */
+  proxyInstance?: ProxyInstance;
 }
 
 /**
@@ -117,6 +124,7 @@ export class ModelProviderManager implements ModelProvider {
     this.localProviders = loadProjectCustomProviderConfigs(
       options.settingsService,
       options.projectPath,
+      options.proxyInstance,
     ).map(
       (config) =>
         new CustomModelProvider({
@@ -145,14 +153,19 @@ export class ModelProviderManager implements ModelProvider {
     projectSettings: unknown,
   ): Promise<void> {
     return this.runLifecycle('refresh', async () => {
-      const { modelTransportManager, settingsService, projectPath } =
-        this.options;
+      const {
+        modelTransportManager,
+        settingsService,
+        projectPath,
+        proxyInstance,
+      } = this.options;
       const nextUser = createCustomModelProviders(
         userSettings,
         modelTransportManager,
         settingsService,
         'user',
         undefined,
+        proxyInstance,
       );
       const nextLocal = createCustomModelProviders(
         projectSettings,
@@ -160,6 +173,7 @@ export class ModelProviderManager implements ModelProvider {
         settingsService,
         'project',
         projectPath ?? process.cwd(),
+        proxyInstance,
       );
       const previousUser = this.userProviders.filter(
         (provider) => provider instanceof CustomModelProvider,
@@ -350,10 +364,20 @@ export class ModelProviderManager implements ModelProvider {
    * 将会话主模型传给 owner，在自己的候选池内结合偏好按 purpose 选出基础结果 →
    * 叠加调用方 config → 按所选模型能力裁剪。产出的 config 即最终值。
    */
-  select(
+  async select(
     input: ModelSelectContext | CompactModelSelectContext,
   ): Promise<ModelSelectResult> {
-    return this.selector.select(input);
+    const selected = await this.selector.select(input);
+    if (input.adjustment?.kind === 'output-limit') {
+      // 提额由服务端判断是否支持，普通请求仍按目录上限裁剪。
+      return {
+        ...selected,
+        config: mergeModelConfig(selected.config, {
+          context: { maxOutputTokens: input.adjustment.maxOutputTokens },
+        }),
+      };
+    }
+    return selected;
   }
 
   setSelectionPreparation(
@@ -611,6 +635,27 @@ export class ModelProviderManager implements ModelProvider {
       );
     }
     return provider;
+  }
+
+  /** 按来源模型的归属查角色目录，拒绝跨 Provider 返回。 */
+  async getMultimodalModel(
+    model: Model,
+    role: MultimodalRole,
+  ): Promise<Model | undefined> {
+    const provider: ModelProvider & Partial<MultimodalModelResolver> =
+      this.getProvider(model.source);
+    const selected = await provider.getMultimodalModel?.(role);
+    return selected?.source === model.source ? selected : undefined;
+  }
+
+  async isVisionSupportedWithFallback(
+    model: Model | undefined,
+  ): Promise<boolean> {
+    if (!model) return false;
+    if (model.capabilities.vision) return true;
+
+    const fallback = await this.getMultimodalModel(model, 'image_understanding');
+    return fallback?.capabilities.vision === true;
   }
 }
 

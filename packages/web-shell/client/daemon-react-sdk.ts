@@ -124,6 +124,10 @@ export type { DaemonStatusReportOptions as StatusReportOptions } from './daemon/
 export { useDaemonUsageDashboard as useUsageDashboard } from './daemon/index.js';
 /** Options for `useUsageDashboard` (heatmap window + resource load flags). */
 export type { DaemonUsageDashboardOptions as UsageDashboardOptions } from './daemon/index.js';
+export type {
+  DaemonUsageDashboardProgress as UsageDashboardProgress,
+  DaemonUsageDashboardProgressStage as UsageDashboardProgressStage,
+} from './daemon/index.js';
 
 /** Registered tools and their configuration. */
 export { useDaemonTools as useTools } from './daemon/index.js';
