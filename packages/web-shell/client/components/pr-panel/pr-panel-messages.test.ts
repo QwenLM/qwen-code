@@ -35,6 +35,7 @@ describe('pr-panel-messages i18n pack', () => {
       ['ZH_TW', realMessages.PR_PANEL_MESSAGES_ZH_TW],
       ['RU', realMessages.PR_PANEL_MESSAGES_RU],
       ['AR', realMessages.PR_PANEL_MESSAGES_AR],
+      ['JA', realMessages.PR_PANEL_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(pack).sort()).toEqual(enKeys);
       for (const k of enKeys) {

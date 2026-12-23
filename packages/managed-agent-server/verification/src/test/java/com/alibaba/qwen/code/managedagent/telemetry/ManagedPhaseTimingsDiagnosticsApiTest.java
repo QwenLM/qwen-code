@@ -22,6 +22,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ActivityPage;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentTraceService;
+import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionActivityService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionTurnTimingsService;
@@ -242,7 +243,8 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
                 mock(ManagedSessionResourcesService.class),
                 mock(ManagedAgentTraceService.class),
                 mock(ManagedSessionActivityService.class),
-                turnTimings);
+                turnTimings,
+                mock(ManagedModelHealthService.class));
 
         TenantContext tenant = new TenantContext(TENANT, ACTOR);
         ResponseEntity<JsonNode> publicResp = controller.turnTimings(tenant, SESSION, "turn-1", null, 20);

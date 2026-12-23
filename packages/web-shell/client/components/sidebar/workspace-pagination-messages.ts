@@ -9,6 +9,12 @@ export const WORKSPACE_PAGINATION_MESSAGES_EN = {
   'sidebar.loadingMoreSessions': 'Loading more…',
   'sidebar.loadMoreFailed': 'Failed to load more sessions. Click to retry.',
 } as const;
+export const WORKSPACE_PAGINATION_MESSAGES_JA = {
+  'sidebar.loadMoreSessions': 'さらに読み込む',
+  'sidebar.loadingMoreSessions': 'さらに読み込み中…',
+  'sidebar.loadMoreFailed':
+    'セッションの追加読み込みに失敗しました。クリックして再試行してください。',
+};
 
 export const WORKSPACE_PAGINATION_MESSAGES_ZH = {
   'sidebar.loadMoreSessions': '加载更多',
