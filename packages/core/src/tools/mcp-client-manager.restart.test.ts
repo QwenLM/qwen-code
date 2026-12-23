@@ -91,6 +91,12 @@ describe('McpClientManager pooled restart', () => {
     expect(acquire).toHaveBeenCalledTimes(2);
   });
 
+  it('repairs a missing server without connecting the others', async () => {
+    const { manager, acquire, config } = setup();
+    await manager.discoverMcpToolsForServer('srv', config, true);
+    expect(acquire.mock.calls.map(([name]) => name)).toEqual(['srv']);
+  });
+
   it.each(['disconnect', 'stop'])(
     'releases a late restore after %s',
     async (action) => {

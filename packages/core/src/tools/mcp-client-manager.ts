@@ -1491,12 +1491,16 @@ export class McpClientManager {
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
       const previous = this.pooledConnections.get(serverName);
-      await this.discoverAllMcpToolsViaPool(cliConfig);
+      if (reconnect && !previous) {
+        await this.restorePooledConnection(serverName);
+        return;
+      }
       if (
-        reconnect &&
-        previous &&
-        this.pooledConnections.get(serverName) === previous
+        !reconnect ||
+        previous?.transportId !== connectionIdOf(serverName, serverConfig)
       ) {
+        await this.discoverAllMcpToolsViaPool(cliConfig);
+      } else {
         const [result] = await this.pool.restartByName(serverName, {
           entryIndex: previous.entryIndex,
         });

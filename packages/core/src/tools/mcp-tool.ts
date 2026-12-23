@@ -162,6 +162,19 @@ function isMcpDeadSessionHttpError(error: unknown): boolean {
 }
 
 /**
+ * The server answered the request with an error, so its connection works.
+ * Structural check for the SDK's `ProtocolError`, as in
+ * `isMcpSdkRequestTimeout`.
+ */
+function isMcpServerReply(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'ProtocolError' &&
+    !MCP_DEAD_SESSION_ERROR_PATTERN.test(error.message)
+  );
+}
+
+/**
  * A `-32001` rejection only tells us the request never got a response. That is
  * a genuine execution timeout while the transport is believed healthy, but
  * when the server is known to be DISCONNECTED the same code just means the
@@ -428,6 +441,17 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return this.isServerTrusted();
   }
 
+  /**
+   * Whether other sessions may share this tool's connection. Bundled Generated
+   * UI connects on its own when it is called.
+   */
+  private get pooled(): boolean {
+    return (
+      this.cliConfig?.getMcpTransportPool?.() !== undefined &&
+      !this.cliConfig.isBundledGeneratedUiServer?.(this.serverName)
+    );
+  }
+
   private isServerTrusted(): boolean {
     return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
@@ -467,9 +491,22 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         `Attempting to reconnect MCP server '${this.serverName}'...`,
       );
       const toolRegistry = this.cliConfig.getToolRegistry();
+      if (this.pooled) {
+        // Another call may have reconnected already, and a subagent keeps the
+        // tools it copied. Other sessions use the new connection by now.
+        const registered = await toolRegistry.ensureTool(
+          this.registeredToolName,
+        );
+        if (
+          registered instanceof DiscoveredMCPTool &&
+          registered['mcpTool'] !== this.mcpTool
+        ) {
+          return registered;
+        }
+      }
       await toolRegistry.discoverToolsForServer(
         this.serverName,
-        this.onAppResult !== undefined,
+        this.pooled || this.onAppResult !== undefined,
       );
 
       const newTool = await toolRegistry.ensureTool(this.registeredToolName);
@@ -600,6 +637,11 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     // decision for an internal reconnect would turn one authorization into
     // multiple execution attempts. App calls only repair and never replay.
     if (!this.onAppResult && this.cliConfig?.getToolInvocationGuard?.()) {
+      return false;
+    }
+
+    // Reconnecting would end the calls that other sessions have in progress.
+    if (this.pooled && isMcpServerReply(error)) {
       return false;
     }
 

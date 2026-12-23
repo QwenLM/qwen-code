@@ -201,6 +201,8 @@ sequenceDiagram
 
 The preflight budget check at the daemon HTTP layer returns `{restarted:false, skipped:true, reason:'budget_would_exceed'}` (Wave 4 mutation control) when the target's slot is not already reserved and a restart would push live count over `enforce` budget.
 
+A tool call that fails because its connection was lost repairs that connection. Registered tools carry the Config of their own session, so the repair runs there: it restarts the entry the session holds, or acquires the server again when the session holds none. Two cases restart nothing, because the entry may be shared and a restart ends the calls that other sessions have in progress: the session already has a newer connection than the failed call used, or the server itself answered with the error.
+
 ### `drainAll`
 
 ```mermaid

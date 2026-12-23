@@ -500,10 +500,11 @@ export class ToolRegistry {
       );
       return;
     }
-    // Pool discovery uses a bootstrap Config; admission belongs to this owner.
+    // Pool discovery uses a bootstrap Config. Admission, trust and the repair of
+    // a lost connection belong to this owner.
     if (
       tool instanceof DiscoveredMCPTool &&
-      this.config.isBundledGeneratedUiServer?.(tool.serverName)
+      this.config.getMcpTransportPool?.()
     ) {
       tool = tool.withSessionConfig(tool.trust, tool.alwaysLoad, this.config);
     }
