@@ -4961,6 +4961,7 @@ jobs:
           proxy_port_file="${PROXY_STATE_DIR}/port"
           proxy_pid=''
           decoy_dir=''
+          agent_log_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-logs.XXXXXX")"
           QWEN_HOME="${RUNNER_TEMP:?}/qwen-resolve-home"
           cleanup() {
             if [ -n "${proxy_pid}" ]; then
@@ -4973,6 +4974,13 @@ jobs:
               sudo -n rm -rf -- "${decoy_dir}" 2>/dev/null || true
             fi
             sudo -n chown -R "${runner_uid}:${runner_gid}" "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
+            sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
+            if [ -d "${agent_log_dir}" ] && [ -d "${WORKDIR}" ]; then
+              rm -rf -- "${WORKDIR}/agent.stream-json.log" "${WORKDIR}/agent.stderr.log" 2>/dev/null || true
+              cp -f "${agent_log_dir}/agent.stream-json.log" "${WORKDIR}/agent.stream-json.log" 2>/dev/null || true
+              cp -f "${agent_log_dir}/agent.stderr.log" "${WORKDIR}/agent.stderr.log" 2>/dev/null || true
+            fi
+            rm -rf -- "${agent_log_dir}" 2>/dev/null || true
             sudo -n rm -rf -- "$QWEN_HOME" 2>/dev/null || true
           }
           trap cleanup EXIT INT TERM
@@ -5050,6 +5058,10 @@ jobs:
             [ -d "$ancestor" ] && sudo -n chmod o+x "$ancestor"
           done
           sudo -n chown -R resolve-agent:resolve-agent "$GITHUB_WORKSPACE" "${WORKDIR}" "$QWEN_HOME" "$decoy_dir"
+          if ! sudo -n /usr/sbin/runuser -u resolve-agent -- env -i HOME=/home/resolve-agent PATH="$PATH" git rev-parse --is-inside-work-tree > /dev/null; then
+            echo '::error::resolve-agent cannot traverse or access the checkout worktree.'
+            exit 1
+          fi
           stop_token="qwen-resolve-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -5058,6 +5070,9 @@ jobs:
           # process tree before the resume below and the command-file
           # truncation can run. 4440s sits just under the 75-minute step
           # timeout, which stays the outer backstop.
+          # Redirect stdout/stderr into the runner-owned agent_log_dir (not the
+          # resolve-agent-owned WORKDIR, which the outer runner shell cannot
+          # write to after chown); cleanup copies both logs back into WORKDIR.
           sudo -n /usr/sbin/runuser -u resolve-agent -- env -i \
             HOME=/home/resolve-agent \
             USER=resolve-agent \
@@ -5080,7 +5095,7 @@ jobs:
               "${MODEL_ARGS[@]}" \
               --prompt "$PROMPT" \
               --output-format stream-json \
-              > "${WORKDIR}/agent.stream-json.log" 2> "${WORKDIR}/agent.stderr.log"
+              > "${agent_log_dir}/agent.stream-json.log" 2> "${agent_log_dir}/agent.stderr.log"
           status=$?
           # The decoys only mask THIS invocation's environment: the real
           # runner command files stay discoverable by the agent, and anything
@@ -5095,7 +5110,7 @@ jobs:
           # Diagnostics stay inside the parsing-off window: agent output is
           # untrusted text. The full logs travel with the run artifact.
           echo "qwen exited with ${status}; last stderr lines:"
-          tail -n 40 "${WORKDIR}/agent.stderr.log" || true
+          tail -n 40 "${agent_log_dir}/agent.stderr.log" || true
           printf '\n::%s::\n' "$stop_token"
           set -e
           sudo -n rm -rf "$decoy_dir"

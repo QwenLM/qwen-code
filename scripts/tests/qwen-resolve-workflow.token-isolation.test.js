@@ -172,6 +172,16 @@ describe('qwen-code-pr-review.yml resolve-pr credential isolation', () => {
     expect(agentStep.run).toContain(
       'OPENAI_BASE_URL="http://127.0.0.1:${proxy_port}"',
     );
+    expect(agentStep.run).toContain(
+      '> "${agent_log_dir}/agent.stream-json.log" 2> "${agent_log_dir}/agent.stderr.log"',
+    );
+    expect(agentStep.run).not.toContain('> "${WORKDIR}/agent.stream-json.log"');
+    expect(agentStep.run).toContain(
+      'cp -f "${agent_log_dir}/agent.stream-json.log" "${WORKDIR}/agent.stream-json.log"',
+    );
+    expect(agentStep.run).toContain(
+      'sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" "${WORKDIR}"',
+    );
 
     const discardStep = steps[discardIdx];
     expect(discardStep.if).toBe('always()');
