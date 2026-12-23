@@ -16,7 +16,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GenerateContentResponse } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import {
+  FinishReason,
+  type ProviderCompletion,
+} from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   executeRestrictedReadOnlyTool,
@@ -123,6 +126,7 @@ function modelResponse(
   >,
   usageMetadata?: GenerateContentResponse['usageMetadata'],
   finishReason: FinishReason | null = FinishReason.STOP,
+  providerCompletion?: ProviderCompletion,
 ): GenerateContentResponse {
   return {
     candidates: [
@@ -132,6 +136,7 @@ function modelResponse(
       },
     ],
     ...(usageMetadata ? { usageMetadata } : {}),
+    ...(providerCompletion ? { providerCompletion } : {}),
   } as unknown as GenerateContentResponse;
 }
 
@@ -657,16 +662,28 @@ describe('restricted read-only workspace tools', () => {
   });
 
   it.each([
-    [FinishReason.MAX_TOKENS, 'The cause of the failure is', 'MAX_TOKENS'],
+    [
+      FinishReason.MAX_TOKENS,
+      'The cause of the failure is',
+      'MAX_TOKENS',
+      undefined,
+    ],
     [
       FinishReason.FINISH_REASON_UNSPECIFIED,
       'Throttling: TPM(1/1)',
       'FINISH_REASON_UNSPECIFIED',
+      undefined,
     ],
-    [null, 'missing finish reason', 'missing'],
+    [null, 'missing finish reason', 'missing', undefined],
+    [
+      FinishReason.STOP,
+      'coerced missing finish reason',
+      'missing',
+      { explicitFinishReason: false, toolCallOutput: false },
+    ],
   ] as const)(
     'fails closed when the model response stops abnormally (%s) without committing history',
-    async (finishReason, partialText, expectedReason) => {
+    async (finishReason, partialText, expectedReason, providerCompletion) => {
       const { ws } = createWorkspaceFixture();
       const { config, history, generateContent, recording } =
         createMockConfig(ws);
@@ -693,7 +710,12 @@ describe('restricted read-only workspace tools', () => {
           ),
         )
         .mockResolvedValueOnce(
-          modelResponse([{ text: partialText }], undefined, finishReason),
+          modelResponse(
+            [{ text: partialText }],
+            undefined,
+            finishReason,
+            providerCompletion,
+          ),
         );
 
       await expect(
@@ -719,6 +741,42 @@ describe('restricted read-only workspace tools', () => {
       expect(generateContent).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('fails closed when the provider reports legacy or secondary tool calls without converted parts', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-legacy-tool',
+      ceiling: 'read-only-workspace',
+    };
+    generateContent.mockResolvedValueOnce(
+      modelResponse(
+        [{ text: 'ignored tool call' }],
+        undefined,
+        FinishReason.STOP,
+        { explicitFinishReason: true, toolCallOutput: true },
+      ),
+    );
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Investigate',
+        'turn-legacy-tool',
+        new AbortController().signal,
+        async () => {},
+        capture,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      message: expect.stringContaining('tool call'),
+    });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+  });
 
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
     'fails closed immediately when model requests forbidden tool %s without committing history',

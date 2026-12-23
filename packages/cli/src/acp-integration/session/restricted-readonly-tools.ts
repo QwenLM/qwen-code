@@ -28,7 +28,10 @@ import type {
 import { Minimatch } from 'minimatch';
 import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import {
+  FinishReason,
+  type ProviderCompletion,
+} from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { RestrictedTurnCapture } from './tool-ceiling.js';
 
@@ -965,7 +968,14 @@ interface ExtractedStepCalls {
   textParts: Part[];
 }
 
-function assertCompletionFinishReason(response: GenerateContentResponse): void {
+function assertCompletionFinishReason(
+  response: GenerateContentResponse & {
+    providerCompletion?: ProviderCompletion;
+  },
+): void {
+  if (response.providerCompletion?.explicitFinishReason === false) {
+    throw policyError('Restricted read-only turn ended abnormally (missing)');
+  }
   const finishReason = response.candidates?.[0]?.finishReason;
   if (finishReason === FinishReason.STOP) {
     return;
@@ -1044,13 +1054,17 @@ export async function runReadOnlyWorkspacePrompt(
       signal,
       model,
       promptId,
-      { preserveMissingFinishReason: true },
     );
     if (signal.aborted) return { stopReason: 'cancelled' };
     mergedTokens = mergeUsageMetadata(mergedTokens, response.usageMetadata);
     assertCompletionFinishReason(response);
 
     const { calls, textParts } = extractStepCalls(response);
+    if (response.providerCompletion?.toolCallOutput && calls.length === 0) {
+      throw policyError(
+        'Restricted read-only turn returned an unsupported tool call',
+      );
+    }
     if (calls.length === 0) {
       const answer = textParts
         .map((part) => ('text' in part && part.text ? part.text : ''))

@@ -26,11 +26,11 @@ import {
 } from './daemon-managed.js';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import { readTailText, tailLines } from './daemon.js';
-import { MANAGED_CHILD_STOP_GRACE_MS } from '../serve/managed-local-serve.js';
+import { MANAGED_CHILD_STOP_GRACE_MS } from '@qwen-code/serve/managed-local-serve.js';
 import type {
   DaemonDiscoveryEntry,
   DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 
 function makeManagedRecord(
   overrides: Partial<DaemonDiscoveryRecord> = {},

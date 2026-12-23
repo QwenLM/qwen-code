@@ -19,22 +19,22 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 
 ## 纯用户级继承模型与凭据解析
 
-`packages/cli/src/serve/inbox/restricted-runtime.ts` 中的 `resolveInboxRestrictedModel(settings, env)` 仅读取 `createRestrictedModelSettingsReader` 产出的设置快照（`readSettingsSnapshot`，`workspaceTrusted: false`，并以冻结 daemon 环境 `deps.modelSelectionBaseEnv ?? daemonEnvAtBoot` 同时作为路径查找与 `${VAR}` 展开来源）与同一份冻结环境，绝不读取项目 `.env`、工作区 `.qwen/settings.json` 或实时 `process.env`；`model.name`/`model.baseUrl` 非法或解析异常时一律 fail closed。
+`packages/serve/src/inbox/restricted-runtime.ts` 中的 `resolveInboxRestrictedModel(settings, env)` 仅读取 `createRestrictedModelSettingsReader` 产出的设置快照（`readSettingsSnapshot`，`workspaceTrusted: false`，并以冻结 daemon 环境 `deps.modelSelectionBaseEnv ?? daemonEnvAtBoot` 同时作为路径查找与 `${VAR}` 展开来源）与同一份冻结环境，绝不读取项目 `.env`、工作区 `.qwen/settings.json` 或实时 `process.env`；`model.name`/`model.baseUrl` 非法或解析异常时一律 fail closed。
 
 任一条件不满足即 fail closed 返回 `undefined`：
 
 - 有效协议（以及设置了 `security.auth.enforcedType` 时的强制协议）必须为 `AuthType.USE_OPENAI`（仅 OpenAI Chat Completions；拒绝 `openai-responses`、`wireApi: 'responses'`、`anthropic`、`gemini`、`vertex-ai`、`qwen-oauth`、`qwen-subscription`）。
 - 模型 ID 非空、无控制字符，且非媒体/非对话/仅视觉/仅语音/仅生图/仅实时模型。存在同名多 provider 且缺少精确 `model.baseUrl` 消歧，或 `model.baseUrl` 与实际 provider 不匹配时直接拒绝，绝不静默回退到其他端点。
 - `baseUrl` 不含空白、控制字符、userinfo、query 或 hash，且仅允许 `https://` 或 `http://127.0.0.1`（与 `restricted-worker.ts` 的 `assertBaseUrl` 一致）。
-- `apiKey` 去首尾空白后非空、无控制字符且不是未展开的环境变量占位符（`$VAR`/`${VAR}`）。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
+- `apiKey` 去首尾空白后非空、无控制字符且不含未展开的环境变量占位符（整串或嵌入形态 `$VAR`/`${VAR}`）。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
 - `contextWindowSize` 必须为显式正安全整数（provider 模型取 `modelProvider.generationConfig.contextWindowSize`，非 provider 模型取 `settings.model.generationConfig.contextWindowSize`）；禁止 `knownTokenLimit` 猜测与任何 `/props` 或网络探测。
 
 ## Daemon 级私有受限线程运行时治理
 
-`packages/cli/src/serve/inbox/restricted-runtime.ts` 直接复用 `restricted-thread.ts` 导出的 `assertRestrictedThreadPaths` 与 `connectRestrictedThread`，不复制也不削弱路径、桥与 worker 校验：
+`packages/serve/src/inbox/restricted-runtime.ts` 直接复用 `restricted-thread.ts` 导出的 `assertRestrictedThreadPaths` 与 `connectRestrictedThread`，不复制也不削弱路径、桥与 worker 校验：
 
 - **默认生产接线：** 当调用方未注入 `deps.adapters` 时，`daemon-agent.ts` 创建 `createInboxRestrictedRuntime` 并接通 `createInboxRestrictedAdmission({ registry, stateDir, supportsCreate, createThread })`（保留测试 `adapters` 显式注入），同时继续保留 V2-B `createInboxRestrictedTurns(...).completedTurn` 到 `createInboxPrEvidence` 的接线。
-- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与冻结环境的 `userSettings` 快照读取器的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+29` 行（相对 PR 6 `1b4d1bbc2a17` 净增为 `0`），位于 `+30` 棘轮硬门禁以内。
+- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与冻结环境的 `userSettings` 快照读取器的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+29` 行（相对 PR 6 `c219bfe06944` 净增为 `0`），位于 `+30` 棘轮硬门禁以内。
 - **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；容量检查在设置 `attempted` 之前完成，最后一个名额被明确拒绝时通过 `notDelivered` 释放预留意图而非留下 `receipt_unknown`；只有自身槽位已占用的握手才豁免自身容量并继续复查授权、代际、预算与证据；桥预留阶段在 fork 前的明确拒绝（全局会话上限、过载、工作区 drain 或本地容量）以 `RestrictedNotDeliveredError` 返回，撤销未提交 claim 并通过 `notDelivered` 释放意图，而启动后结果不明与重启发现的悬空 claim 仍保守隔离；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
 - **暂停、撤权、移除与停止：** 当暂停（`mode: 'off'`）、移出工作区授权、开启 `useWorktree`、设置 `executionModelServiceId`、工作区取消信任/移除/代际关闭、继承模型或凭据变更/失效（以不含明文密钥的 SHA-256 指纹追踪）、或 daemon 停止时，通过 `AbortSignal` 即时中止创建中握手并优雅关闭受影响的私有 worker；配置双引擎（`executionEngines`）的桥不暴露可选 `reservePrivateSession` 能力，使 `supports()` 与规划器在写入意图前即排除 `create_session`。
 - **内部 V2-E 边界保留：** `restoreThread` 与 `runToolFreeTurn` 作为内部方法保留并受同一并发、空闲、授权与关闭治理，绝不通过 `supports()` 暴露给生产 `resume_session` 或 `dispatch_playbook`。
