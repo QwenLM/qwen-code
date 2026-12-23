@@ -56,7 +56,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-xBtblfRkt8BKE43HUjexc02lokU5QEFkp/qcwctAsCA=
+pnpmfileChecksum: sha256-vQFudEtNLT87tuc/4wiuhAAiiykUgUegOnafaJWuM94=
 
 importers:
 
@@ -2724,6 +2724,25 @@ importers:
       vite:
         specifier: ^5.0.0
         version: 5.4.21(@types/node@20.19.1)(lightningcss@1.32.0)
+
+  packages/worker-gateway:
+    dependencies:
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: 20.19.1
+        version: 20.19.1
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
 packages:
 
