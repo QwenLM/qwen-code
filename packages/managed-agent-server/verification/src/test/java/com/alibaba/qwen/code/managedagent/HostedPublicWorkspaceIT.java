@@ -920,7 +920,6 @@ class HostedPublicWorkspaceIT {
             for (var instance : List.of(spring, pullReplica)) {
                 var connector = instance.getBean(HarnessConnector.class);
                 assertThat(connector.awaitsContract()).isFalse();
-                assertThat(connector.supportsEventIngest()).isTrue();
             }
         });
     }
@@ -2491,7 +2490,6 @@ class HostedPublicWorkspaceIT {
     private void assertNoPreparationAdmission(String session, HarnessConnector observed) {
         verify(observed, never()).createOrLoad(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).recoverManagedRuntime(eq(tenant), eq(session), anyBoolean());
-        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString());
         verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString(),
                 any(BooleanSupplier.class));
         assertThat(modelRequests).isEmpty();

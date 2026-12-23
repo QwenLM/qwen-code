@@ -20,6 +20,7 @@ import {
   readImport,
   type ImportDeps,
 } from './import-session.js';
+import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import {
   check,
@@ -99,6 +100,17 @@ function portableContext(
   return { runtime, assertCurrent, policy: deps.policy };
 }
 
+// Reading a pending receipt can also roll back an interrupted restore.
+function runImportOperation<T>(
+  runtime: WorkspaceRuntime,
+  run: () => Promise<T>,
+) {
+  const coordinator = getWorkspaceRuntimeCoordinatorIfSupported(runtime);
+  return runWithWorkspaceRuntimeStorage(runtime, () =>
+    coordinator ? coordinator.runManagementOperation(run) : run(),
+  );
+}
+
 export function registerPortableSessionRoutes(
   app: Application,
   deps: PortabilityDeps,
@@ -111,7 +123,8 @@ export function registerPortableSessionRoutes(
       const sessionId = sessionIdSchema.parse(req.params['id']);
       const { workspaceGeneration, includeArtifacts = 'false' } = req.query;
       check(
-        typeof workspaceGeneration === 'string' && includeArtifacts === 'false',
+        typeof workspaceGeneration === 'string' &&
+          (includeArtifacts === 'false' || includeArtifacts === 'true'),
       );
       const ctx = portableContext(
         deps,
@@ -120,22 +133,36 @@ export function registerPortableSessionRoutes(
       );
       const { runtime } = ctx;
 
-      const stream = await deps.archiveCoordinator.runSharedMany(
-        [sessionId],
-        () =>
-          runWithWorkspaceRuntimeStorage(runtime, () =>
-            exportHistory(ctx, sessionId),
-          ),
-      );
-      ctx.assertCurrent();
-      res
-        .type('application/zip')
-        .set(
-          'Content-Disposition',
-          'attachment; filename="' + sessionId + '.zip"',
-        )
-        .set('X-Content-Type-Options', 'nosniff');
-      await pipeline(stream, res);
+      const send = async (stage?: string) => {
+        const stream = await deps.archiveCoordinator.runSharedMany(
+          [sessionId],
+          () =>
+            runWithWorkspaceRuntimeStorage(runtime, () =>
+              exportHistory(ctx, sessionId, stage),
+            ),
+        );
+        try {
+          ctx.assertCurrent();
+        } catch (error) {
+          stream.destroy();
+          throw error;
+        }
+        if (res.destroyed) {
+          stream.destroy();
+          return;
+        }
+        res
+          .type('application/zip')
+          .set(
+            'Content-Disposition',
+            'attachment; filename="' + sessionId + '.zip"',
+          )
+          .set('X-Content-Type-Options', 'nosniff');
+        await pipeline(stream, res);
+      };
+      if (includeArtifacts === 'true')
+        await withStaging(operationsDir(runtime), send);
+      else await send();
     }),
   );
   app.post(
@@ -159,7 +186,7 @@ export function registerPortableSessionRoutes(
           'Workspace has changed.',
           409,
         );
-        const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
+        const result = await runImportOperation(runtime, () =>
           importSession(deps, ctx, {
             ...incoming,
             operationId,
@@ -177,7 +204,7 @@ export function registerPortableSessionRoutes(
     portableRoute(async (req, res) => {
       const ctx = portableContext(deps, req.params['workspace']!);
       const key = operationPath(ctx.runtime, req.params['operationId']!);
-      const receipt = await runWithWorkspaceRuntimeStorage(ctx.runtime, () =>
+      const receipt = await runImportOperation(ctx.runtime, () =>
         readImport(ctx, key),
       );
       check(receipt, 'operation_not_found', 'Unknown import operation.', 404);

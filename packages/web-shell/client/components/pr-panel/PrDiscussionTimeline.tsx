@@ -50,6 +50,7 @@ export interface PrDiscussionTimelineProps {
   fallbackAuthor?: string;
   fallbackComments?: readonly DaemonGitHubPrRecentComment[];
   initialFragment?: string;
+  navigationSeq?: number;
   onAddToChat?: (payload: PrDiscussionAddToChatPayload) => void;
   canComment?: boolean;
   onSubmitComment?: (body: string) => Promise<void>;
@@ -150,6 +151,7 @@ export function PrDiscussionTimeline({
   fallbackAuthor,
   fallbackComments,
   initialFragment,
+  navigationSeq,
   onAddToChat,
   canComment = false,
   onSubmitComment,
@@ -257,13 +259,15 @@ export function PrDiscussionTimeline({
   }, [reviewThreads, normalizedFragment]);
 
   useEffect(() => {
-    setFilter('all');
+    if (normalizedFragment) {
+      setFilter('all');
+    }
     lastScrolledTargetRef.current = null;
-  }, [normalizedFragment]);
+  }, [normalizedFragment, navigationSeq]);
 
   useEffect(() => {
-    if (hidden || !matchedFragmentKey) return;
-    const scrollSignature = `${prNumber}:${normalizedFragment}:${matchedFragmentKey}`;
+    if (hidden || !matchedFragmentKey || filter !== 'all') return;
+    const scrollSignature = `${prNumber}:${navigationSeq ?? ''}:${normalizedFragment}:${matchedFragmentKey}`;
     if (lastScrolledTargetRef.current === scrollSignature) return;
     const el = highlightedElRef.current;
     if (!el) return;
@@ -271,7 +275,14 @@ export function PrDiscussionTimeline({
     if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [hidden, prNumber, normalizedFragment, matchedFragmentKey]);
+  }, [
+    hidden,
+    prNumber,
+    navigationSeq,
+    normalizedFragment,
+    matchedFragmentKey,
+    filter,
+  ]);
 
   const setHighlightedEl = useCallback((node: HTMLElement | null) => {
     highlightedElRef.current = node;

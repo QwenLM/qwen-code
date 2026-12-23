@@ -4,8 +4,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { Text } from 'ink';
 
+import { Text } from 'ink';
 import { ENV_PROFILE_DIR, ENV_PROFILING } from '@qwen-code/core';
 
 import {
@@ -859,6 +859,85 @@ describe('qwen.tsx main function', () => {
 
     expect(recordAbnormalExitErrorHint).not.toHaveBeenCalled();
     expect(exitAfterConfirmedCliCrashMock).not.toHaveBeenCalled();
+  });
+
+  it('routes stdio disconnect EIO rejections to TTY loss shutdown without recording unhandled_rejection', async () => {
+    const { handleTtyLossShutdown } = await import('./utils/cleanup.js');
+    vi.mocked(handleTtyLossShutdown).mockClear();
+    vi.mocked(recordAbnormalExitErrorHint).mockClear();
+    const setExitContextSpy = vi.spyOn(sessionLogger, 'setExitContext');
+    setExitContextSpy.mockClear();
+
+    const eioError = Object.assign(new Error('EIO: i/o error, write'), {
+      code: 'EIO',
+      syscall: 'write',
+      fd: 1,
+    });
+
+    setupUnhandledRejectionHandler();
+    process.emit('unhandledRejection', eioError, Promise.resolve());
+    await new Promise(process.nextTick);
+
+    expect(handleTtyLossShutdown).toHaveBeenCalledTimes(1);
+    expect(recordAbnormalExitErrorHint).not.toHaveBeenCalled();
+    expect(setExitContextSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not shut down a healthy session on an unrelated non-stdio EPIPE rejection', async () => {
+    const { handleTtyLossShutdown } = await import('./utils/cleanup.js');
+    vi.mocked(handleTtyLossShutdown).mockClear();
+
+    const childPipeEpipe = Object.assign(new Error('write EPIPE'), {
+      code: 'EPIPE',
+      syscall: 'write',
+    });
+
+    setupUnhandledRejectionHandler();
+    process.emit('unhandledRejection', childPipeEpipe, Promise.resolve());
+    await new Promise(process.nextTick);
+
+    expect(handleTtyLossShutdown).not.toHaveBeenCalled();
+  });
+
+  it('attaches disconnect listeners across stdin, stdout, and stderr and triggers shutdown once', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { attachStdioDisconnectHandlers } = await import('./qwen.js');
+
+    const makeStream = () => {
+      const ee = new EventEmitter() as InstanceType<typeof EventEmitter> & {
+        destroyed: boolean;
+        destroy: ReturnType<typeof vi.fn<() => void>>;
+      };
+      ee.destroyed = false;
+      ee.destroy = vi.fn<() => void>(() => {
+        ee.destroyed = true;
+      });
+      return ee;
+    };
+
+    const stdin = makeStream();
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const onDisconnect = vi.fn();
+
+    const detach = attachStdioDisconnectHandlers(
+      { stdin, stdout, stderr },
+      onDisconnect,
+    );
+
+    stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    stdin.emit('error', Object.assign(new Error('read EIO'), { code: 'EIO' }));
+    stderr.emit('error', Object.assign(new Error('write ENXIO'), { code: 'ENXIO' }));
+
+    expect(stdout.destroy).toHaveBeenCalledTimes(1);
+    expect(stdin.destroy).toHaveBeenCalledTimes(1);
+    expect(stderr.destroy).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+    detach();
+    expect(stdin.listenerCount('error')).toBe(0);
+    expect(stdout.listenerCount('error')).toBe(0);
+    expect(stderr.listenerCount('error')).toBe(0);
   });
 });
 
@@ -2687,6 +2766,7 @@ describe('startInteractiveUI', () => {
     registerSyncCleanup: vi.fn(),
     registerExitConfig: vi.fn(),
     setupSignalHandlers: vi.fn(),
+    handleTtyLossShutdown: vi.fn(async () => {}),
     setupTtyCheck: vi.fn(() => vi.fn()),
     flushStaleStdinOnStartup: vi.fn().mockResolvedValue(undefined),
   }));

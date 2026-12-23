@@ -62,6 +62,7 @@ import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
@@ -905,6 +906,7 @@ export const ZH: Messages = {
   'toolName.record_artifact': '记录制品',
   'toolName.record_source': '记录来源',
   'toolName.report_findings': '上报评审发现',
+  'toolName.video_gen': '生成视频',
   'toolName.image_gen': '生成图片',
   'toolName.omni_downsample_image': '降采样图像',
   'toolName.omni_downscale_video': '降采样视频',
@@ -1373,6 +1375,15 @@ export const ZH: Messages = {
   'assistant.copyPlainText': '复制纯文本',
   'assistant.copyMarkdown': '复制 Markdown',
   'assistant.copyMarkdownSource': '复制 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '针对选中内容向 Qwen 提问…',
+  'artifact.selectionPromptLabel': '对选中文本的指令',
+  'artifact.selectionAddToChat': '添加到对话',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除这段内容：',
+  'artifact.selectionActionGoDeeper': '展开说明',
+  'artifact.selectionActionGoDeeperPrefix': '进一步展开说明：',
+  'artifact.selectionActionRephrase': '换种说法',
+  'artifact.selectionActionRephrasePrefix': '重新表述这段内容：',
   'assistant.dissatisfied': '不满意',
   'assistant.satisfied': '满意',
   'agentMessage.status.failed': '失败',
@@ -1419,6 +1430,10 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': '打开方式',
+        'artifact.openFolder': '打开所在文件夹',
+        'artifact.saveAs': '另存为…',
+        'artifact.videoDecodeFailed': '浏览器无法播放此视频。',
         'composerMobile.expand': '展开编辑',
         'composerMobile.advancedMode': '切换至高级模式',
         'composerMobile.tapOrHold': '发消息或按住说话…',
@@ -1541,6 +1556,8 @@ export const ZH: Messages = {
   'restartRecovery.inFlight': '进程中断',
   'restartRecovery.daemonShutdown': 'Daemon 重启',
   'restartRecovery.interrupted': '已中断',
+  'restartRecovery.circuitBroken':
+    '连续异常崩溃已触发熔断，自动续跑已暂停；请人工确认后再继续或忽略。',
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
@@ -3143,6 +3160,20 @@ export const ZH: Messages = {
     : {
         'sidebar.deleteConfirmWorktreeHint':
           '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
+        'sidebar.deleteConfirmIncludeChildren': (v) =>
+          `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话`,
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+          `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个未选中的子会话`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '同时删除子会话（发现未完成）',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+          `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话仍在运行或等待输入；删除此会话后它们会继续运行，但结果将无法回传。`,
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+          `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个活跃或受保护的子会话将被跳过，不会被删除。`,
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          '包含当前正在查看的子会话，删除后将关闭该会话。',
+        'sidebar.deleteChildrenSkippedNotice': (v) =>
+          `已删除父会话，跳过 ${v?.count ?? 0} 个活跃或受保护的子会话。`,
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
@@ -4192,6 +4223,7 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
@@ -4825,6 +4857,25 @@ export const ZH: Messages = {
     `等待回答超时，请求在 ${v?.duration ?? '0s'} 后已停止`,
   'message.renderError': '此消息无法显示。',
   'tasks.title': '后台任务',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tasks.video': '视频',
+        'tasks.lastFrame': '尾帧',
+        'tasks.submitting': '提交中',
+        'tasks.submission_unknown': '未启动后台跟踪，请在供应商侧核对任务状态',
+        'tasks.queued': '已排队',
+        'tasks.downloading': '下载中',
+        'tasks.partial': '部分完成',
+        'tasks.download_failed': '下载失败',
+        'tasks.publishing': '正在登记文件',
+        'tasks.unavailable': '不可用',
+        'tasks.pending': '等待中',
+        'tasks.saved': '已保存',
+        'tasks.registered': '已登记',
+        'tasks.retryDownloadFailed': '下载重试失败',
+        'tasks.retryDownload': '重试下载',
+      }),
   'tasks.empty': '当前没有运行中的任务',
   'tasks.refreshStale': '任务状态可能已过期，正在重连...',
   'tasks.cancelFailed': '取消任务失败',
@@ -5890,6 +5941,7 @@ export const ZH: Messages = {
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH,
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
