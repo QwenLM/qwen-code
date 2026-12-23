@@ -652,7 +652,6 @@ import {
 import {
   isItemVisible,
   isSettingVisible,
-  DICTATION_SETTINGS,
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from './settings';
@@ -17078,7 +17077,6 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
-        !DICTATION_SETTINGS.has(setting.key) &&
         (!stripPrimaryAuxModels ||
           (setting.key !== 'fastModel' && setting.key !== 'compactionModel')) &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
@@ -17107,12 +17105,7 @@ export function App({
       return settings;
     }
     if (voiceModelSettingsSupported && qualifiedVoiceSetting) {
-      settings.push(
-        qualifiedVoiceSetting,
-        ...(qualifiedWorkspaceSettings?.settings.filter((setting) =>
-          DICTATION_SETTINGS.has(setting.key),
-        ) ?? []),
-      );
+      settings.push(qualifiedVoiceSetting);
     }
     settings.push(
       ...qualifiedAuxOverrides,
@@ -28137,6 +28130,11 @@ export function App({
               ),
               {
                 client: workspace.client,
+                status:
+                  !secondarySettingsWorkspaceCwd &&
+                  mainVoiceTarget?.route === 'workspace-qualified'
+                    ? qualifiedWorkspaceSettings
+                    : panelSettingsState.status,
                 target: canEditDictation ? dictationTarget : undefined,
                 features: workspace.capabilities?.features ?? [],
                 bumpVoiceRevision,

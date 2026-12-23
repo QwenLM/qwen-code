@@ -6,7 +6,10 @@
 
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
+  loadSettings,
   readSettingsSnapshot,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
@@ -51,11 +54,12 @@ describe('dictation settings', () => {
     } as never);
     const { app } = makeApp();
     const { body } = await request(app).get(primary).expect(200);
-    expect(
-      body.settings.filter(({ key }: { key: string }) =>
-        key.startsWith('general.voice'),
-      ),
-    ).toMatchObject([
+    expect(body.settings).not.toContainEqual(
+      expect.objectContaining({
+        key: expect.stringMatching(/^general\.voice/),
+      }),
+    );
+    expect(body.dictationSettings).toMatchObject([
       {
         key: enabled,
         category: 'Model',
@@ -79,7 +83,12 @@ describe('dictation settings', () => {
     const scoped = await request(makeQualifiedApp().app)
       .get(secondary)
       .expect(200);
-    expect(scoped.body.settings).toContainEqual(
+    expect(scoped.body.settings).not.toContainEqual(
+      expect.objectContaining({
+        key: expect.stringMatching(/^general\.voice/),
+      }),
+    );
+    expect(scoped.body.dictationSettings).toContainEqual(
       expect.objectContaining({ key: enabled, writableScopes: ['workspace'] }),
     );
     const untrusted = await request(
@@ -87,10 +96,87 @@ describe('dictation settings', () => {
     )
       .get(primary)
       .expect(200);
-    expect(untrusted.body.settings).not.toContainEqual(
-      expect.objectContaining({ key: enabled }),
+    expect(untrusted.body.dictationSettings).toBeUndefined();
+  });
+
+  it('offers only user writes when the workspace shares the user settings file', async () => {
+    const home = {
+      workspaceSettingsActive: false,
+      merged: {},
+      user: { settings: {} },
+      workspace: { settings: {} },
+      forScope: () => ({ settings: {} }),
+    } as never;
+    vi.mocked(readSettingsSnapshot).mockReturnValue(home);
+    vi.mocked(loadSettings).mockReturnValue(home);
+    const afterPersist = vi.fn();
+    const { app, broadcastSettingsChanged } = makeApp({ afterPersist });
+    const qualified = makeQualifiedApp();
+    qualified.persistSettings.mockImplementation(async (_, writes) =>
+      writes(home),
+    );
+    for (const [server, path] of [
+      [app, primary],
+      [qualified.app, secondary],
+    ] as const) {
+      const target = { scope: 'workspace', key: mode };
+      await request(server)
+        .post(path)
+        .send({ ...target, value: 'tap' })
+        .expect(403);
+      await request(server).delete(path).send(target).expect(403);
+    }
+    expect(afterPersist).not.toHaveBeenCalled();
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    expect(qualified.publishWorkspaceEvent).not.toHaveBeenCalled();
+    const { body } = await request(app).get(primary).expect(200);
+    expect(body.dictationSettings).toEqual(
+      [enabled, mode, language].map((key) =>
+        expect.objectContaining({ key, writableScopes: ['user'] }),
+      ),
+    );
+    const scoped = await request(qualified.app).get(secondary).expect(200);
+    expect(scoped.body.dictationSettings).toBeUndefined();
+    await request(app)
+      .post(primary)
+      .send({ scope: 'user', key: mode, value: 'tap' })
+      .expect(200);
+    expect(afterPersist).toHaveBeenCalledExactlyOnceWith(
+      '/workspace',
+      SettingScope.User,
+      mode,
+      'tap',
     );
   });
+
+  it.each([primary, secondary])(
+    'returns the sign-in error after logout on %s',
+    async (path) => {
+      const signedIn = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'isSignedIn')
+        .mockReturnValue(false);
+      try {
+        const merged = { voiceModel: 'qwen-subscription:server-asr' };
+        const h = makeApp({ workspaceSettings: merged });
+        const qualified = makeQualifiedApp();
+        qualified.persistSettings.mockImplementation(async (_, writes) =>
+          writes({ merged }),
+        );
+        const response = await request(path === primary ? h.app : qualified.app)
+          .post(path)
+          .send({ scope: 'workspace', key: enabled, value: true })
+          .expect(401);
+        expect(response.body).toEqual({
+          code: 'session_changed',
+          error: SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE,
+        });
+        expect(h.broadcastSettingsChanged).not.toHaveBeenCalled();
+        expect(qualified.publishWorkspaceEvent).not.toHaveBeenCalled();
+      } finally {
+        signedIn.mockRestore();
+      }
+    },
+  );
 
   it('does not authorize user activation with a workspace-only model', async () => {
     const afterPersist = vi.fn();

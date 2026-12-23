@@ -39,7 +39,11 @@ async function openSettings() {
 describe('dictation settings and composer revisions without an event echo', () => {
   it('refreshes the active qualified composer after save and reset, but not on failure', async () => {
     armVoiceWorkspacePicker();
-    qualifiedWorkspaceSettings.mockResolvedValue({ v: 1, settings });
+    qualifiedWorkspaceSettings.mockResolvedValue({
+      v: 1,
+      settings: [settings[0]],
+      dictationSettings: [settings[1]],
+    });
     await openSettings();
     const state = testState.latestSettingsState!;
     expect(state.settings).toContainEqual(expect.objectContaining({ key }));
@@ -94,6 +98,25 @@ describe('dictation settings and composer revisions without an event echo', () =
     await expect(state.setValue('workspace', key, true)).rejects.toThrow();
     expect(settingsSetValue).not.toHaveBeenCalled();
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+  });
+
+  it('keeps user-only controls when the primary workspace is home', async () => {
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      features: ['voice_transcribe', 'workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    testState.settings = [
+      settings[0],
+      { ...settings[1], writableScopes: ['user'] },
+    ];
+    await openSettings();
+    const state = testState.latestSettingsState!;
+    await expect(state.setValue('workspace', key, true)).rejects.toThrow();
+    await expect(state.unsetValue!('workspace', key)).rejects.toThrow();
+    await act(async () => {
+      await state.setValue('user', key, true);
+    });
+    expect(settingsSetValue).toHaveBeenCalledExactlyOnceWith('user', key, true);
   });
 
   it('separates user and workspace revisions and leaves the primary alone when editing another workspace', async () => {

@@ -19,12 +19,18 @@ export function withDictationSettings(
   state: SettingsMessageSettingsState,
   {
     client,
+    status,
     target,
     features,
     bumpVoiceRevision,
     unavailable,
   }: {
     client: DaemonClient;
+    status:
+      | (SettingsMessageSettingsState['status'] & {
+          dictationSettings?: SettingsMessageSettingsState['settings'];
+        })
+      | undefined;
     target: VoiceWorkspaceTarget | undefined;
     features: readonly string[];
     bumpVoiceRevision: (
@@ -39,10 +45,23 @@ export function withDictationSettings(
     supportsVoiceCapture(target, features) &&
     supportsVoiceModelSettings(target, features);
   const settings = state.settings.filter(
-    ({ key, writableScopes }) =>
-      !DICTATION_SETTINGS.has(key) ||
-      (supported && writableScopes?.includes('workspace')),
+    ({ key }) => !DICTATION_SETTINGS.has(key),
   );
+  const modelIndex = settings.findIndex(({ key }) => key === 'voiceModel');
+  if (supported && modelIndex !== -1) {
+    const rows = status?.dictationSettings ?? status?.settings ?? [];
+    settings.splice(
+      modelIndex + 1,
+      0,
+      ...rows.filter(
+        ({ key, writableScopes }) =>
+          DICTATION_SETTINGS.has(key) &&
+          (writableScopes?.includes('workspace') ||
+            (target?.route === 'legacy-primary' &&
+              writableScopes?.includes('user'))),
+      ),
+    );
+  }
   const { setValue, unsetValue } = state;
 
   function writeTarget(scope: 'workspace' | 'user', key: string) {

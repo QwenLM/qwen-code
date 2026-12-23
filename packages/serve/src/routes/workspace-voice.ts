@@ -141,7 +141,7 @@ export interface WorkspaceQualifiedVoiceRouteDeps {
   getCacheVersion?: () => number;
 }
 
-function sendVoiceError(res: Response, err: unknown): boolean {
+export function sendVoiceError(res: Response, err: unknown): boolean {
   if (err instanceof SubscriptionOAuthError) {
     if (err.retryAfterMs !== undefined) {
       res.set('Retry-After', String(Math.ceil(err.retryAfterMs / 1000)));

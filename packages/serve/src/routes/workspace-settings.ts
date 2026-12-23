@@ -93,6 +93,7 @@ import {
   isAutofixPrRestrictedKey,
   validateAutofixPrSettingValue,
 } from '../server/autofix-round-precompress.js';
+import { sendVoiceError } from './workspace-voice.js';
 import {
   readEffectiveUiLanguage,
   syncUserLanguage,
@@ -229,6 +230,7 @@ interface SettingsResponse {
     recovered: boolean;
   }>;
   settings: SettingDescriptor[];
+  dictationSettings?: SettingDescriptor[];
   fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
@@ -461,15 +463,16 @@ function buildSettingsResponse(
     unknown
   >;
   const settings: SettingDescriptor[] = [];
+  // Older clients render unknown rows but route their edits to the primary.
+  const dictationSettings: SettingDescriptor[] = [];
   for (const key of keys) {
+    const dictation = DICTATION_SETTINGS.has(key);
+    if (dictation && qualified && loaded.workspaceSettingsActive === false)
+      continue;
     const def = getSettingDefinition(key);
     if (!def) continue;
     if (isSessionPolicyKey(key) && !policyEnvAvailable) continue;
-    if (
-      DICTATION_SETTINGS.has(key) &&
-      (!workspaceTrusted || !policyEnvAvailable)
-    )
-      continue;
+    if (dictation && (!workspaceTrusted || !policyEnvAvailable)) continue;
     if (isSessionModelPolicy(key)) {
       const options = policyOptions(loaded, key, environment);
       const validValues = new Set(options.map((option) => option.value));
@@ -617,20 +620,20 @@ function buildSettingsResponse(
           ? 'tighten-only'
           : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
-      key === 'general.outputLanguage' ||
-      (qualified && DICTATION_SETTINGS.has(key))
+      key === 'general.outputLanguage' || (qualified && dictation)
         ? ['workspace']
         : LIVE_MANAGED_SETTINGS.has(key) || SECURITY_SENSITIVE_SETTINGS.has(key)
           ? []
-          : WORKSPACE_RESTRICTED_KEYS.has(key)
+          : WORKSPACE_RESTRICTED_KEYS.has(key) ||
+              (dictation && loaded.workspaceSettingsActive === false)
             ? ['user']
             : ['workspace', 'user'];
 
-    settings.push({
+    (dictation ? dictationSettings : settings).push({
       key,
       type: def.type,
       label: def.label,
-      category: DICTATION_SETTINGS.has(key) ? 'Model' : def.category,
+      category: dictation ? 'Model' : def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: key !== 'general.outputLanguage' && def.requiresRestart,
       ...(scopePolicy ? { scopePolicy } : {}),
@@ -658,6 +661,7 @@ function buildSettingsResponse(
   return {
     v: 1,
     settings,
+    ...(dictationSettings.length ? { dictationSettings } : {}),
     ...(fastModelDiagnostic ? { fastModelDiagnostic } : {}),
   };
 }
@@ -864,6 +868,16 @@ async function persistSettingWithCompanions(params: {
     await persistSettings(
       workspace,
       (fresh) => {
+        if (
+          scope === SettingScope.Workspace &&
+          (fresh.workspaceSettingsActive === false || fresh.isTrusted === false)
+        ) {
+          throw new WorkspaceVoiceError(
+            403,
+            'workspace_settings_unavailable',
+            'Workspace settings cannot be edited',
+          );
+        }
         if (key === 'general.voice.enabled' && value === true) {
           // A workspace-only provider must not authorize global dictation.
           const settings =
@@ -1409,10 +1423,7 @@ export function registerWorkspaceSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
-          if (cause instanceof WorkspaceVoiceError) {
-            res
-              .status(cause.status)
-              .json({ error: cause.message, code: cause.code });
+          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
             return 'unchanged_failure';
           }
           writeStderrLine(
@@ -1878,10 +1889,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
-          if (cause instanceof WorkspaceVoiceError) {
-            res
-              .status(cause.status)
-              .json({ error: cause.message, code: cause.code });
+          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
             return 'unchanged_failure';
           }
           writeStderrLine(
