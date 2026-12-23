@@ -6271,7 +6271,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'browserNotifications.requesting': '等待你的授權…',
   'browserNotifications.error': '無法啟用或顯示通知，請檢查瀏覽器及系統設定。',
   'browserNotifications.temporary': '設定僅在當前頁面有效。',
-  'mcpApp.generatedUi.reset': '重新開啟並重置',
+  'mcpApp.generatedUi.reset': '重置檢視',
   'mcpApp.generatedUi.reopen': '重新開啟互動檢視',
   'mcpApp.generatedUi.openElsewhere': '已在另一處開啟。',
   'mcpApp.generatedUi.reopenNotice':
