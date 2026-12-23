@@ -689,6 +689,35 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         managedOnly: true,
       });
     });
+
+    it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
+      const root = await makeTempDir('qwen-managed-status-age-');
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      mockedProcessLiveness.alivePids.add(process.pid);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 })),
+      );
+      writeDaemonDiscovery(
+        makeManagedRecord({
+          pid: process.pid,
+          port: 4172,
+          startedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+          serviceStartedAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      );
+
+      const table = await runDaemonCli(['status']);
+      const tableRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4172'));
+      expect(tableRow).toMatch(/\d+s\s/);
+      expect(tableRow).not.toContain('30m');
+
+      const jsonRes = await runDaemonCli(['status', '--json']);
+      const row = JSON.parse(jsonRes.stdout.trim()) as Record<string, unknown>;
+      expect(row['ageMs']).toBeLessThan(60_000);
+    });
   });
 
   describe('daemon restart sequencing for managedLocal', () => {

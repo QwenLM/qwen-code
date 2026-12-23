@@ -6,7 +6,14 @@
 
 import { spawn } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,12 +55,33 @@ const mocks = vi.hoisted(() => ({
   releaseLease: vi.fn(),
 }));
 
+const updateRestartCapture = vi.hoisted(() => ({
+  options: [] as Array<{ processStartedAt?: string }>,
+  restarters: [] as Array<((launcher: string) => Promise<void>) | undefined>,
+}));
+
 vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@qwen-code/settings/config/settings.js')
   >()),
   loadSettings: mocks.settings,
 }));
+
+vi.mock('../../daemon-update-restart.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../daemon-update-restart.js')>();
+  return {
+    ...actual,
+    createDaemonUpdateRestarter: vi.fn(
+      (options: Parameters<typeof actual.createDaemonUpdateRestarter>[0]) => {
+        updateRestartCapture.options.push(options);
+        const restarter = actual.createDaemonUpdateRestarter(options);
+        updateRestartCapture.restarters.push(restarter);
+        return restarter;
+      },
+    ),
+  };
+});
 
 const TOKEN = 'managed-update-env-token-2026';
 const SIGNING_KEY = '0123456789abcdef0123456789abcdef';
@@ -571,6 +599,76 @@ describe.skipIf(process.platform === 'win32')(
         await replacement.close();
       }
       expect(readDaemonToken(port, process.pid, discoveryDir)).toBeUndefined();
+    });
+
+    it('forwards the inherited process start time from dual-track runQwenServe to the internal restarter execve env', async () => {
+      const originalStartIso = new Date(Date.now() - 30 * 60_000).toISOString();
+      const executableLauncher = path.join(rootDir, 'fake-launcher.mjs');
+      await writeFile(
+        executableLauncher,
+        '#!/usr/bin/env sh\nif [ "$1" = "--version" ]; then echo 1.0.0; exit 0; fi\n',
+      );
+      await chmod(executableLauncher, 0o755);
+      const originalExecveDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'execve',
+      );
+      const execve = vi.fn();
+      Object.defineProperty(process, 'execve', {
+        value: execve,
+        configurable: true,
+        writable: true,
+      });
+      let handle: Awaited<ReturnType<typeof runQwenServe>> | undefined;
+      try {
+        handle = await runQwenServe(
+          {
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            port: 0,
+            workspace: rootDir,
+            token: TOKEN,
+            requireAuth: true,
+          },
+          {
+            installSignalHandlers: false,
+            preheatBridge: false,
+            processStartedAt: originalStartIso,
+            updateRestartArgv: ['serve', '--port', '0'],
+            managedLocalWeb: {
+              javaUrl: 'http://127.0.0.1:1',
+              signingKey: SIGNING_KEY,
+              tenantId: 'tenant-1',
+              actorId: 'actor-1',
+              productScope: 'local:test',
+              agentId: 'qwen-code',
+              dataDirectory: dataDir,
+            },
+          },
+        );
+        expect(updateRestartCapture.options.at(-1)?.processStartedAt).toBe(
+          originalStartIso,
+        );
+        const restarter = updateRestartCapture.restarters.at(-1);
+        expect(restarter).toBeTypeOf('function');
+        execve.mockReturnValue(undefined as never);
+        await restarter!(executableLauncher);
+        const [, , execEnv] = execve.mock.calls[0] as [
+          string,
+          string[],
+          NodeJS.ProcessEnv,
+        ];
+        expect(execEnv[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV]).toBe(
+          `${process.pid}:${originalStartIso}`,
+        );
+      } finally {
+        await handle?.close().catch(() => undefined);
+        if (originalExecveDescriptor) {
+          Object.defineProperty(process, 'execve', originalExecveDescriptor);
+        } else {
+          Reflect.deleteProperty(process, 'execve');
+        }
+      }
     });
   },
 );
