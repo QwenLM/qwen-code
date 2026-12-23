@@ -270,9 +270,9 @@ export const WorkerPairingDialog = React.forwardRef<
       <DialogContent
         ref={ref}
         data-testid="worker-pairing-dialog"
-        className="sm:max-w-lg"
+        className="sm:max-w-xl"
       >
-        <DialogHeader>
+        <DialogHeader className="min-w-0">
           <DialogTitle>{copy.pairingTitle}</DialogTitle>
           <DialogDescription>{copy.pairingDescription}</DialogDescription>
         </DialogHeader>
@@ -282,7 +282,7 @@ export const WorkerPairingDialog = React.forwardRef<
           onValueChange={(value) =>
             setActiveTab(value as 'device-code' | 'enrollment')
           }
-          className="w-full"
+          className="min-w-0 w-full"
         >
           <TabsList className="w-full">
             <TabsTrigger value="device-code" className="flex-1">
@@ -293,7 +293,7 @@ export const WorkerPairingDialog = React.forwardRef<
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="device-code" className="mt-3 space-y-4">
+          <TabsContent value="device-code" className="mt-3 min-w-0 space-y-4">
             <section className="space-y-2.5 rounded-lg border border-border p-3">
               <h4 className="text-xs font-semibold text-foreground">
                 {copy.pairingApproveSectionTitle}
@@ -508,7 +508,7 @@ export const WorkerPairingDialog = React.forwardRef<
             </section>
           </TabsContent>
 
-          <TabsContent value="enrollment" className="mt-3 space-y-3">
+          <TabsContent value="enrollment" className="mt-3 min-w-0 space-y-3">
             <form
               onSubmit={(event) => void handleGenerateEnrollment(event)}
               className="space-y-3 rounded-lg border border-border p-3"
@@ -599,7 +599,7 @@ export const WorkerPairingDialog = React.forwardRef<
                   </div>
                   <pre
                     data-testid="enrollment-command-value"
-                    className="max-w-full overflow-x-auto rounded bg-background p-2 font-mono text-xs text-foreground ring-1 ring-border"
+                    className="min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono text-xs text-foreground ring-1 ring-border"
                   >
                     <code>{enrollCommand}</code>
                   </pre>
