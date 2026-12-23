@@ -236,14 +236,16 @@ export class LoggingContentGenerator implements ContentGenerator {
 
   private logApiRequest(
     executionId: string,
-    contents: Content[],
+    contents: ContentListUnion,
     model: string,
     promptId: string,
     sessionId: string,
   ): void {
-    const requestText = this.config.getTelemetryLogPromptsEnabled()
-      ? JSON.stringify(contents)
-      : undefined;
+    // Without the SDK the event is dropped, so skip serializing the history.
+    const requestText =
+      isTelemetrySdkInitialized() && this.config.getTelemetryLogPromptsEnabled()
+        ? JSON.stringify(this.toContents(contents))
+        : undefined;
     logApiRequest(
       this.config,
       new ApiRequestEvent(
@@ -648,7 +650,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
@@ -859,7 +861,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
