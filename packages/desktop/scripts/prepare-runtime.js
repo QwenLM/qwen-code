@@ -336,6 +336,7 @@ async function installNodeRuntime(destination, desktopTarget) {
       archivePath,
       archiveName,
       checksums,
+      { keepOnMismatch: offlineMode },
     );
     if (cacheState === 'ok') {
       console.log(`Using cached Node.js runtime ${archiveName}`);
@@ -350,13 +351,10 @@ async function installNodeRuntime(destination, desktopTarget) {
       if (archiveWasCached) {
         throw new Error(
           `QWEN_DESKTOP_OFFLINE=1 and the cached ${archiveName} in ` +
-            `${cacheDir} failed checksum validation` +
-            (cacheState === 'invalid-removed'
-              ? ' (it was removed). '
-              : ' (it could not be removed because the cache is not ' +
-                'writable; delete it manually). ') +
-            'Re-populate the cache with a networked run (or point ' +
-            'QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache) before ' +
+            `${cacheDir} failed checksum validation (it was kept: offline ` +
+            'builds delete nothing, because the checksum list may be the ' +
+            'faulty side). Re-populate the cache with a networked run (or ' +
+            'point QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache) before ' +
             'building offline.',
         );
       }
@@ -411,15 +409,18 @@ function persistIntoCache(cacheDir, source, destination) {
 }
 
 // Copies the cached archive into the staging directory and validates it
-// there. Only an archive that failed validation is removed. A copy failure
-// (full disk, I/O error) leaves the cached archive alone and surfaces its
-// own cause; a read-only cache keeps the bad file and says so instead of
-// masking the real problem behind a raw EPERM.
+// there. A networked run removes an archive that failed validation, since it
+// is about to download a fresh one; offline nothing is deleted, because the
+// checksum list may be the faulty side and the archive could not be
+// replaced. A copy failure (full disk, I/O error) leaves the cached archive
+// alone and surfaces its own cause; a read-only cache keeps the bad file and
+// says so instead of masking the real problem behind a raw EPERM.
 function copyValidCachedArchive(
   cachedArchivePath,
   archivePath,
   archiveName,
   checksums,
+  { keepOnMismatch = false } = {},
 ) {
   if (!fs.existsSync(cachedArchivePath)) return 'missing';
   try {
@@ -435,6 +436,7 @@ function copyValidCachedArchive(
     return 'ok';
   } catch {
     fs.rmSync(archivePath, { force: true });
+    if (keepOnMismatch) return 'invalid-kept';
     try {
       fs.rmSync(cachedArchivePath, { force: true });
       return 'invalid-removed';
@@ -542,7 +544,7 @@ function stageNodePty(desktopTarget) {
       );
     }
     for (const [i, tarball] of offlineTarballs.entries()) {
-      if (!path.isAbsolute(tarball) || tarball.startsWith('-')) {
+      if (!path.isAbsolute(tarball)) {
         throw new Error(
           `QWEN_DESKTOP_PTY_TARBALLS[${i}] must be the absolute path of a ` +
             `staged tarball, got ${tarball}.`,

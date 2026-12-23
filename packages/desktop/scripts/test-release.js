@@ -2017,7 +2017,7 @@ globalThis.fetch = async (url) => {
 `,
   );
 
-  const env = {
+  const buildEnv = () => ({
     ...process.env,
     QWEN_CODE_COMMIT: 'test-commit',
     QWEN_CODE_ROOT: sourceRoot,
@@ -2035,12 +2035,40 @@ globalThis.fetch = async (url) => {
       .filter(Boolean)
       .join(' '),
     npm_execpath: npmStub,
+  });
+  // A sandboxed build exports the documented offline setting, so the
+  // environment is built with it exported: the gate is opt-in and must not
+  // switch the networked arms offline. Environment names are case-insensitive
+  // on Windows, hence the lower-case twin and the regular expression. The
+  // offline arms set both variables explicitly.
+  const offlineSetting = /^qwen_desktop_(offline|pty_tarballs)$/i;
+  const ambientOffline = {
+    QWEN_DESKTOP_OFFLINE: '1',
+    qwen_desktop_offline: '1',
+    QWEN_DESKTOP_PTY_TARBALLS: 'one.tgz,two.tgz',
   };
-  // The gate is opt-in: an exported QWEN_DESKTOP_OFFLINE=1 (the documented
-  // way to build in a sandbox) must not switch the networked arms offline.
-  // The offline arms set both variables explicitly.
-  delete env.QWEN_DESKTOP_OFFLINE;
-  delete env.QWEN_DESKTOP_PTY_TARBALLS;
+  const exportedBefore = Object.keys(ambientOffline).map((name) => [
+    name,
+    process.env[name],
+  ]);
+  Object.assign(process.env, ambientOffline);
+  let env;
+  try {
+    env = buildEnv();
+  } finally {
+    for (const [name, value] of exportedBefore) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  for (const name of Object.keys(env)) {
+    if (offlineSetting.test(name)) delete env[name];
+  }
+  assert.equal(
+    Object.keys(env).some((name) => offlineSetting.test(name)),
+    false,
+    'the networked arms must not inherit an exported offline setting',
+  );
   const first = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env,
@@ -2340,6 +2368,7 @@ globalThis.fetch = async (url) => {
   // Fully populated stores: the whole runtime staging resolves offline, the
   // npm call runs with --offline, and the fetch log stays empty.
   fs.rmSync(fetchLog, { force: true });
+  const npmLogBeforeHit = fs.readFileSync(npmLog, 'utf8');
   const offlineHit = spawnSync(process.execPath, [testScript], offlineArgs());
   assert.equal(offlineHit.status, 0, offlineHit.stderr);
   assert.match(offlineHit.stdout, /Using cached Node\.js runtime/);
@@ -2353,21 +2382,23 @@ globalThis.fetch = async (url) => {
     /Could not refresh the runtime cache/,
     'an offline cache hit has no fresh list to persist and must skip the refresh',
   );
-  const offlineNpmCalls = fs
+  // Only what this run appended: the log is append-only, and an earlier arm
+  // already wrote a line that would satisfy a whole-log search.
+  const offlineHitCalls = fs
     .readFileSync(npmLog, 'utf8')
+    .slice(npmLogBeforeHit.length)
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
+  assert.equal(offlineHitCalls.length, 1, 'the offline hit must call npm once');
+  const [offlineHitArgs] = offlineHitCalls;
   assert.ok(
-    offlineNpmCalls.some(
-      (npmArgs) =>
-        npmArgs.includes('--offline') &&
-        npmArgs.filter((arg) => arg.endsWith('.tgz')).length === 2 &&
-        npmArgs
-          .filter((arg) => arg.endsWith('.tgz'))
-          .every((arg) => stagedTarballs.includes(arg)) &&
-        npmArgs.filter((arg) => arg.startsWith('@lydell/')).length === 0,
-    ),
+    offlineHitArgs.includes('--offline') &&
+      offlineHitArgs.filter((arg) => arg.endsWith('.tgz')).length === 2 &&
+      offlineHitArgs
+        .filter((arg) => arg.endsWith('.tgz'))
+        .every((arg) => stagedTarballs.includes(arg)) &&
+      offlineHitArgs.filter((arg) => arg.startsWith('@lydell/')).length === 0,
     'the offline PTY install must use --offline with the staged tarballs only',
   );
 
@@ -2403,7 +2434,8 @@ globalThis.fetch = async (url) => {
     'the missing-archive arm must not fetch anything',
   );
 
-  // Corrupt archive: reported as removed, not as missing.
+  // Corrupt archive: reported as kept, not as missing and not removed — the
+  // checksum list may be the faulty side, and offline nothing is replaced.
   fs.writeFileSync(cachedArchivePath, 'corrupt bytes');
   const offlineCorrupt = spawnSync(
     process.execPath,
@@ -2411,8 +2443,11 @@ globalThis.fetch = async (url) => {
     offlineArgs(),
   );
   assert.equal(offlineCorrupt.status, 1, offlineCorrupt.stderr);
-  assert.match(offlineCorrupt.stderr, /failed checksum validation/);
-  assert.equal(fs.existsSync(cachedArchivePath), false);
+  assert.match(
+    offlineCorrupt.stderr,
+    /failed checksum validation \(it was kept/,
+  );
+  assert.equal(fs.existsSync(cachedArchivePath), true);
   assert.equal(
     fs.existsSync(fetchLog),
     false,
@@ -2525,14 +2560,21 @@ globalThis.fetch = async (url) => {
       .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
       .sort();
   const ptyInstallDirsBefore = ptyInstallDirs();
+  // Not path.relative(process.cwd(), …): on Windows it returns the absolute
+  // path unchanged as soon as cwd and the temp directory sit on different
+  // drives, and the arm would feed an absolute operand.
+  const relativeTarball = path.join(
+    'relative-tarballs',
+    path.basename(stagedTarballs[0]),
+  );
+  assert.equal(path.isAbsolute(relativeTarball), false);
   const tarballRelative = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env: {
       ...offlineBase,
-      QWEN_DESKTOP_PTY_TARBALLS: [
-        path.relative(process.cwd(), stagedTarballs[0]),
-        stagedTarballs[1],
-      ].join(path.delimiter),
+      QWEN_DESKTOP_PTY_TARBALLS: [relativeTarball, stagedTarballs[1]].join(
+        path.delimiter,
+      ),
     },
   });
   assert.equal(tarballRelative.status, 1, tarballRelative.stderr);
@@ -2586,6 +2628,25 @@ globalThis.fetch = async (url) => {
     'a rejected tarball list must not leave a throwaway install directory',
   );
 
+  // A temp directory that cannot hold the install directory must surface its
+  // own error: the cleanup must not mask it behind a TypeError about a
+  // directory that was never created. (Windows ignores TMPDIR.)
+  if (process.platform !== 'win32') {
+    const tmpdirBlocker = path.join(directory, 'not-a-directory');
+    fs.writeFileSync(tmpdirBlocker, '');
+    try {
+      const tmpdirBlocked = spawnSync(process.execPath, [testScript], {
+        encoding: 'utf8',
+        env: { ...offlineArgs().env, TMPDIR: tmpdirBlocker },
+      });
+      assert.equal(tmpdirBlocked.status, 1, tmpdirBlocked.stderr);
+      assert.match(tmpdirBlocked.stderr, /ENOTDIR|ENOENT/);
+      assert.doesNotMatch(tmpdirBlocked.stderr, /ERR_INVALID_ARG_TYPE/);
+    } finally {
+      fs.rmSync(tmpdirBlocker, { force: true });
+    }
+  }
+
   // The order of the tarball list does not matter.
   fs.rmSync(fetchLog, { force: true });
   const offlineReversed = spawnSync(process.execPath, [testScript], {
@@ -2600,6 +2661,62 @@ globalThis.fetch = async (url) => {
   assert.equal(offlineReversed.status, 0, offlineReversed.stderr);
   assert.match(offlineReversed.stdout, /Using cached Node\.js runtime/);
   assert.equal(fs.existsSync(fetchLog), false);
+
+  // The gate is opt-in, and so are its requirements. Networked without
+  // QWEN_DESKTOP_NODE_CACHE_DIR the default cache under the temp directory
+  // serves (TMPDIR keeps it inside the fixture) …
+  const defaultCacheTmp = fs.mkdtempSync(
+    path.join(directory, 'default-cache-'),
+  );
+  const networkedDefaultCacheEnv = { ...env, TMPDIR: defaultCacheTmp };
+  delete networkedDefaultCacheEnv.QWEN_DESKTOP_NODE_CACHE_DIR;
+  const networkedDefaultCache = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: networkedDefaultCacheEnv,
+  });
+  assert.equal(networkedDefaultCache.status, 0, networkedDefaultCache.stderr);
+  assert.ok(
+    fs.existsSync(
+      path.join(
+        defaultCacheTmp,
+        'qwen-desktop-node-cache',
+        `v${nodeVersion}`,
+        archiveName,
+      ),
+    ),
+    'a networked run must fill the default cache',
+  );
+
+  // … and networked with a tarball list present the list is ignored: the
+  // registry pins are installed, without --offline.
+  fs.rmSync(fetchLog, { force: true });
+  const npmLogBeforeList = fs.readFileSync(npmLog, 'utf8');
+  const networkedWithList = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...env,
+      QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs.join(path.delimiter),
+    },
+  });
+  assert.equal(networkedWithList.status, 0, networkedWithList.stderr);
+  const networkedWithListCalls = fs
+    .readFileSync(npmLog, 'utf8')
+    .slice(npmLogBeforeList.length)
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(networkedWithListCalls.length, 1);
+  const [networkedWithListArgs] = networkedWithListCalls;
+  assert.deepEqual(
+    networkedWithListArgs.filter((arg) => arg.startsWith('@lydell/')),
+    ['@lydell/node-pty@0.0.0-test', '@lydell/node-pty-darwin-x64@0.0.0-test'],
+  );
+  assert.equal(networkedWithListArgs.includes('--offline'), false);
+  assert.equal(
+    networkedWithListArgs.some((arg) => arg.endsWith('.tgz')),
+    false,
+    'a networked install must not use the staged tarballs',
+  );
 
   // A read-only prepared cache stays usable: a networked run warns instead
   // of failing when it cannot refresh the cache, and a corrupt cached
@@ -2639,14 +2756,39 @@ globalThis.fetch = async (url) => {
       fs.chmodSync(cacheDir, 0o755);
       fs.writeFileSync(cachedArchivePath, 'corrupt bytes');
       fs.chmodSync(cacheDir, 0o555);
+      // Networked over a read-only cache with a corrupt archive: the bad
+      // file stays, the run says so in a warning of its own and downloads a
+      // fresh copy.
+      const readOnlyCorruptNetworked = spawnSync(
+        process.execPath,
+        [testScript],
+        { encoding: 'utf8', env },
+      );
+      assert.equal(
+        readOnlyCorruptNetworked.status,
+        0,
+        readOnlyCorruptNetworked.stderr,
+      );
+      assert.match(
+        readOnlyCorruptNetworked.stderr,
+        /failed checksum validation and could not be removed/,
+      );
+      assert.ok(
+        fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+        'the networked run must download a fresh copy of the corrupt archive',
+      );
+      assert.equal(fs.existsSync(cachedArchivePath), true);
+      // Offline the same cache is refused, and the archive is kept as well.
       const readOnlyCorrupt = spawnSync(
         process.execPath,
         [testScript],
         offlineArgs(),
       );
       assert.equal(readOnlyCorrupt.status, 1, readOnlyCorrupt.stderr);
-      assert.match(readOnlyCorrupt.stderr, /failed checksum validation/);
-      assert.match(readOnlyCorrupt.stderr, /could not be removed/);
+      assert.match(
+        readOnlyCorrupt.stderr,
+        /failed checksum validation \(it was kept/,
+      );
       assert.equal(fs.existsSync(cachedArchivePath), true);
     } finally {
       fs.chmodSync(cacheDir, 0o755);
