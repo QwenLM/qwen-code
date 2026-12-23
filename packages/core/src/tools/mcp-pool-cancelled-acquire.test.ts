@@ -210,6 +210,23 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       expect(openConnections()).toBe(1);
     });
 
+    it('keeps runtime config when a pending add is disabled and re-enabled', async () => {
+      const session = openSession();
+      const server = target('target');
+      const finish = holdNextConnect();
+      const add = session.add(server);
+      add.catch(() => undefined);
+
+      await session.registry.disableMcpServer('srv');
+      session.config.setExcludedMcpServers([]);
+      const enabled = session.registry.discoverToolsForServer('srv');
+      finish();
+      await Promise.all([expect(add).rejects.toThrow(/cancelled/), enabled]);
+
+      expect(session.server()).toEqual(server);
+      expect(session.hasTool()).toBe(true);
+    });
+
     it('cancels a queued enable when a later disconnect wins', async () => {
       const session = openSession('a', {
         srv: target('target'),
@@ -291,6 +308,49 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     expect(openConnections()).toBe(1);
     expect(budget.getReservedSlots()).toEqual(['srv']);
     expect(isConnected()).toBe(true);
+  });
+
+  it('keeps runtime config while re-enable is waiting for discovery', async () => {
+    const session = openSession('a', { sibling: http('sibling') });
+    const server = http('target');
+    const finishAdd = holdNextConnect();
+    const add = session.add(server);
+    add.catch(() => undefined);
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+    await session.registry.disableMcpServer('srv');
+    const finishDiscovery = holdNextConnect();
+    const discovery = session.registry.discoverMcpTools();
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+
+    session.config.setExcludedMcpServers([]);
+    const enabled = session.registry.discoverToolsForServer('srv');
+    finishAdd();
+    await expect(add).rejects.toThrow(/cancelled/);
+    finishDiscovery();
+    await Promise.all([discovery, enabled]);
+
+    expect(session.server()).toEqual(server);
+    expect(session.hasTool()).toBe(true);
+  });
+
+  it('keeps the re-enabled runtime config after a second disconnect', async () => {
+    const session = openSession();
+    const server = http('target');
+    const finish = holdNextConnect();
+    const add = session.add(server);
+    add.catch(() => undefined);
+
+    await session.registry.disableMcpServer('srv');
+    session.config.setExcludedMcpServers([]);
+    await session.registry.discoverToolsForServer('srv');
+    expect(session.hasTool()).toBe(true);
+    await session.registry.disconnectServer('srv');
+    finish();
+    await expect(add).rejects.toThrow(/cancelled/);
+
+    expect(session.server()).toEqual(server);
+    expect(session.hasTool()).toBe(false);
   });
 
   it('clears status when the only HTTP add is cancelled', async () => {

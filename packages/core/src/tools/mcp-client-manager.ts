@@ -613,6 +613,10 @@ export class McpClientManager {
    * session, where a newer server may already use the same name.
    */
   private readonly poolAttempts = new Map<string, AbortController>();
+  private readonly runtimeAddRollbackConfigs = new Map<
+    string,
+    MCPServerConfig
+  >();
   /** Set by `stop()`; the next discovery pass clears it. */
   private poolStopped = false;
   private bundledLazyRegistered = false;
@@ -2070,6 +2074,8 @@ export class McpClientManager {
     if (this.poolStopped) return AbortSignal.abort();
     let attempts = this.poolAttempts.get(name);
     if (!attempts) {
+      // A newer attempt can reuse the cancelled add's runtime config.
+      this.runtimeAddRollbackConfigs.delete(name);
       attempts = new AbortController();
       this.poolAttempts.set(name, attempts);
     }
@@ -3689,6 +3695,7 @@ export class McpClientManager {
     const runtimeConfig = pool
       ? this.cliConfig.getRuntimeMcpServers?.()[name]
       : undefined;
+    if (runtimeConfig) this.runtimeAddRollbackConfigs.set(name, runtimeConfig);
 
     // Acquire the transport
     let toolCount = 0;
@@ -3729,6 +3736,7 @@ export class McpClientManager {
       if (pool && signal.aborted) {
         if (
           runtimeConfig &&
+          this.runtimeAddRollbackConfigs.get(name) === runtimeConfig &&
           this.cliConfig.getRuntimeMcpServers?.()[name] === runtimeConfig
         ) {
           this.cliConfig.removeRuntimeMcpServer(name);
@@ -3785,6 +3793,13 @@ export class McpClientManager {
         stderr: message,
         timeout: isTimeout,
       });
+    } finally {
+      if (
+        runtimeConfig &&
+        this.runtimeAddRollbackConfigs.get(name) === runtimeConfig
+      ) {
+        this.runtimeAddRollbackConfigs.delete(name);
+      }
     }
 
     return { ...result, replaced, toolCount };
