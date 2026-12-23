@@ -47,12 +47,20 @@ export function summarizeUnifiedDiff(
     if (line.startsWith(DIFF_GIT_PREFIX)) {
       finishFile();
       inHunk = false;
-      current = {
-        path: parseDiffGitPath(line),
-        additions: 0,
-        deletions: 0,
-      };
+      const gitPath = parseDiffGitPath(line);
+      if (gitPath) {
+        current = { path: gitPath, additions: 0, deletions: 0 };
+      }
       continue;
+    }
+
+    // The header is ambiguous for paths that contain " b/", these are not.
+    if (!inHunk) {
+      const renamedPath = parseRenameTarget(line);
+      if (renamedPath) {
+        ensureFile(renamedPath);
+        continue;
+      }
     }
 
     if (line.startsWith('@@ ')) {
@@ -131,11 +139,23 @@ function normalizeDiffPath(path: string): string {
   return unquoteCStylePath(trimmed).replace(/^[ab]\//, '');
 }
 
-function parseDiffGitPath(line: string): string {
+function parseDiffGitPath(line: string): string | undefined {
   // Git quotes each path separately, so check how the new path is written.
   const separator = line.endsWith('"') ? ' "b/' : ' b/';
   const separatorIndex = line.lastIndexOf(separator);
-  const pathStart =
-    separatorIndex < 0 ? DIFF_GIT_PREFIX.length : separatorIndex + 1;
-  return normalizeDiffPath(line.slice(pathStart));
+  if (separatorIndex < 0) {
+    // No a/ and b/ prefixes (diff.noprefix). Let the ---/+++ lines name the file.
+    return undefined;
+  }
+  // No trim here: the path runs to the end of the line and may end in a space.
+  return unquoteCStylePath(line.slice(separatorIndex + 1)).replace(/^b\//, '');
+}
+
+function parseRenameTarget(line: string): string | undefined {
+  for (const prefix of ['rename to ', 'copy to ']) {
+    if (line.startsWith(prefix)) {
+      return unquoteCStylePath(line.slice(prefix.length));
+    }
+  }
+  return undefined;
 }

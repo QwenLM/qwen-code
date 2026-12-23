@@ -102,6 +102,50 @@ rename to plain.txt`);
     ]);
   });
 
+  it('uses the rename target when the new path contains " b/"', () => {
+    const summary = summarizeUnifiedDiff(`diff --git a/foo.txt b/a b/c.txt
+similarity index 100%
+rename from foo.txt
+rename to a b/c.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'a b/c.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('keeps a trailing space in a renamed path', () => {
+    const summary = summarizeUnifiedDiff(
+      [
+        'diff --git a/old.txt b/new ',
+        'old mode 100644',
+        'new mode 100755',
+      ].join('\n'),
+    );
+
+    expect(summary.files).toEqual([
+      { path: 'new ', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('reads paths from the file headers when the diff has no prefixes', () => {
+    const summary = summarizeUnifiedDiff(`diff --git gone.txt gone.txt
+deleted file mode 100644
+index 111..000
+--- gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+diff --git old.txt new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'gone.txt', additions: 0, deletions: 1 },
+      { path: 'new.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
   it('counts changed lines that look like file headers', () => {
     const summary = summarizeUnifiedDiff(`diff --git a/query.sql b/query.sql
 index 111..222 100644
