@@ -189,6 +189,64 @@ describe('registerInboxAgentLearningExperienceRoutes', () => {
     await http.delete(`${base}/${created.id}`).set(headers).expect(404);
   });
 
+  it('rejects dot-segment and ill-formed Unicode ids before storing anything', async () => {
+    const { http } = setup();
+    const valid = (
+      await http
+        .post(base)
+        .set(headers)
+        .send({
+          workspaceId: 'ws-a',
+          eventKinds: ['turn_errored'],
+          title: 'Valid entry',
+          guidance: 'Remains listed.',
+          evidenceEpisodeIds: ['ep-1'],
+        })
+        .expect(200)
+    ).body;
+
+    for (const id of ['.', '..', '\uD800', 'bad\uDC00id']) {
+      await http
+        .post(base)
+        .set(headers)
+        .send({
+          id,
+          workspaceId: 'ws-a',
+          eventKinds: ['turn_errored'],
+          title: 'Invalid id',
+          guidance: 'Must be rejected.',
+          evidenceEpisodeIds: ['ep-1'],
+        })
+        .expect(400)
+        .expect('Cache-Control', 'no-store');
+    }
+
+    expect((await http.get(base).set(headers).expect(200)).body.items).toEqual([
+      valid,
+    ]);
+
+    const emojiId = 'exp-\u{1F600}';
+    const created = (
+      await http
+        .post(base)
+        .set(headers)
+        .send({
+          id: emojiId,
+          workspaceId: 'ws-a',
+          eventKinds: ['turn_errored'],
+          title: 'Well-formed id',
+          guidance: 'Allowed and deletable.',
+          evidenceEpisodeIds: ['ep-1'],
+        })
+        .expect(200)
+    ).body;
+    expect(created.id).toBe(emojiId);
+    await http
+      .delete(`${base}/${encodeURIComponent(emojiId)}`)
+      .set(headers)
+      .expect(200, { deleted: true });
+  });
+
   it('rechecks live workspace authorization on every request and returns 503 when unavailable', async () => {
     const { http, authorized, state } = setup();
 

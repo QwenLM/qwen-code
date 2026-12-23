@@ -37,7 +37,7 @@ Under [Phase 1](inbox-agent-phase1.md), `packages/serve/src/inbox/knowledge.ts` 
 
 - **Single-writer atomic `0600` persistence**: On load and before every write, verifies the target path (when present) via `lstatSync` is a regular single-link file (`nlink === 1`), owned by the current UID, with no group/world permission bits (`mode & 0o077 === 0`). Writes go to a sibling `.tmp` file opened with `{ mode: 0o600, flag: 'wx', flush: true }` and atomically swapped via `renameSync`; write failures unlink the temporary file and leave in-memory state unchanged.
 - **Strict validation & sanitization**:
-  - Rejects unknown fields (`z.strictObject`), empty or whitespace-padded/control-character identifiers, empty `eventKinds`, empty `evidenceEpisodeIds`, empty `prSignals`, and `prSignals` when `eventKinds` does not include `'pr_attention'`.
+  - Rejects unknown fields (`z.strictObject`), empty, whitespace-padded, control-character, dot-segment (`.`/`..`), or ill-formed-Unicode experience `id`s, empty `eventKinds`, empty `evidenceEpisodeIds`, empty `prSignals`, and `prSignals` when `eventKinds` does not include `'pr_attention'`.
   - Deduplicates `eventKinds`, `prSignals`, and `evidenceEpisodeIds` in first-seen order (preventing duplicate episode IDs or duplicate signals from inflating retrieval ranks).
   - Sanitizes `title` and `guidance` by replacing Unicode control characters (`\p{Cc}`) with spaces, collapsing whitespace, and trimming; rejects empty results or payloads exceeding UTF-8 byte limits (`MAX_EXPERIENCE_TITLE_BYTES = 256`, `MAX_EXPERIENCE_GUIDANCE_BYTES = 4096`).
   - Caps total stored entries at `MAX_EXPERIENCE_ENTRIES = 1000` and evidence links per entry at `MAX_EXPERIENCE_EVIDENCE_IDS = 200`.

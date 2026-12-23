@@ -63,6 +63,10 @@ const identifierSchema = z
   .max(MAX_IDENTIFIER_LENGTH)
   .refine((value) => value === value.trim() && !CONTROL_CHAR_RE.test(value));
 
+const experienceIdSchema = identifierSchema.refine(
+  (value) => value !== '.' && value !== '..' && !/\p{Cs}/u.test(value),
+);
+
 const timestampSchema = z.int().nonnegative();
 
 export const inboxExperienceEventKindSchema = z.enum(
@@ -98,7 +102,7 @@ function storedText(maxBytes: number) {
 
 export const inboxExperienceUpsertSchema = z
   .strictObject({
-    id: identifierSchema.optional(),
+    id: experienceIdSchema.optional(),
     workspaceId: identifierSchema,
     eventKinds: z
       .array(inboxExperienceEventKindSchema)
@@ -125,7 +129,7 @@ export const inboxExperienceUpsertSchema = z
 
 const storedExperienceEntrySchema = z
   .strictObject({
-    id: identifierSchema,
+    id: experienceIdSchema,
     workspaceId: identifierSchema,
     eventKinds: z
       .array(inboxExperienceEventKindSchema)
@@ -247,7 +251,7 @@ export function createInboxExperienceStore(deps: InboxExperienceStoreDeps) {
   }
 
   function requireVisibleEntry(rawId: string): InboxExperienceEntry {
-    const parsedId = identifierSchema.safeParse(rawId);
+    const parsedId = experienceIdSchema.safeParse(rawId);
     if (!parsedId.success) {
       throw new ExperienceStoreError(400, 'Invalid experience id');
     }

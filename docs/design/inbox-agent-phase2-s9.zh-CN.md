@@ -37,7 +37,7 @@
 
 - **单写者 `0600` 原子持久化**：启动加载与每次写入前均通过 `lstatSync` 校验目标路径（若存在）必须是单链接常规文件（`nlink === 1`）、属主为当前 UID 且无组/其他用户权限位（`mode & 0o077 === 0`）。写入时先以 `{ mode: 0o600, flag: 'wx', flush: true }` 创建同目录临时文件再 `renameSync` 原子替换；失败时清理临时文件且保持内存状态不变。
 - **严格校验与清洗**：
-  - 拒绝未知字段（`z.strictObject`）、空字符串或含首尾空白/控制字符的标识符、空 `eventKinds`、空 `evidenceEpisodeIds`、空 `prSignals`，以及 `eventKinds` 不包含 `'pr_attention'` 时声明 `prSignals`。
+  - 拒绝未知字段（`z.strictObject`）、空字符串/含首尾空白/控制字符/点段（`.`/`..`）/孤立代理项的经验 `id`、空 `eventKinds`、空 `evidenceEpisodeIds`、空 `prSignals`，以及 `eventKinds` 不包含 `'pr_attention'` 时声明 `prSignals`。
   - 对 `eventKinds`、`prSignals` 与 `evidenceEpisodeIds` 按首次出现顺序去重，防止重复证据 ID 或重复信号人为刷高检索排序权重。
   - 对 `title` 与 `guidance` 清洗 Unicode 控制字符（`\p{Cc}` 替换为空格）、折叠空白并 `trim`；拒绝清洗后为空或超出 UTF-8 字节上限的输入（`MAX_EXPERIENCE_TITLE_BYTES = 256`、`MAX_EXPERIENCE_GUIDANCE_BYTES = 4096`）。
   - 单存储条目总数上限 `MAX_EXPERIENCE_ENTRIES = 1000`，单条证据引用上限 `MAX_EXPERIENCE_EVIDENCE_IDS = 200`。

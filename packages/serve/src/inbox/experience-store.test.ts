@@ -157,6 +157,10 @@ describe('createInboxExperienceStore', () => {
       },
       { ...base, title: `a${' '.repeat(16_384)}` },
       { ...base, guidance: `a${' '.repeat(16_384)}` },
+      { ...base, id: '.' },
+      { ...base, id: '..' },
+      { ...base, id: '\uD800' },
+      { ...base, id: 'bad\uDC00id' },
       { ...base, status: 'archived' },
     ];
 
@@ -165,6 +169,16 @@ describe('createInboxExperienceStore', () => {
       try {
         store.upsert(candidate);
       } catch (error) {
+        expect((error as ExperienceStoreError).status).toBe(400);
+      }
+    }
+
+    for (const invalidId of ['.', '..', '\uD800', 'bad\uDC00id']) {
+      try {
+        store.get(invalidId);
+        expect.unreachable('Expected ExperienceStoreError(400)');
+      } catch (error) {
+        expect(error).toBeInstanceOf(ExperienceStoreError);
         expect((error as ExperienceStoreError).status).toBe(400);
       }
     }
@@ -406,6 +420,17 @@ describe('createInboxExperienceStore', () => {
         isWorkspaceAuthorized: () => true,
       }),
     ).toThrow(/Duplicate inbox experience entry id/);
+
+    const dotId = join(dir, 'dot-id.json');
+    writeFileSync(dotId, JSON.stringify([{ ...validRow, id: '..' }]), {
+      mode: 0o600,
+    });
+    expect(() =>
+      createInboxExperienceStore({
+        file: dotId,
+        isWorkspaceAuthorized: () => true,
+      }),
+    ).toThrow();
 
     const controlTampered = join(dir, 'control.json');
     writeFileSync(
