@@ -45,7 +45,7 @@ function terminal(promptId = 'own-prompt'): DaemonEvent {
     v: 1,
     type: 'turn_complete',
     promptId,
-    data: { promptId, stopReason: 'end_turn' },
+    data: { promptId, stopReason: 'max_tokens' },
   };
 }
 
@@ -56,6 +56,7 @@ function start(
     endAfterTerminal?: boolean;
     endBeforeTerminal?: boolean;
     turnError?: boolean;
+    closeBeforeAcceptance?: boolean;
     holdConnection?: boolean;
     maxPendingPromptsPerSession?: number;
   } = {},
@@ -90,14 +91,8 @@ function start(
   };
   vi.spyOn(client, 'subscribeEvents').mockImplementation(
     async function* (_sessionId, opts) {
-      if (opts?.lastEventId !== undefined) {
-        // DaemonClient.prompt's temporary subscription can outrun the persistent one.
-        await middle.promise;
-        yield terminal();
-        return;
-      }
       if (options.holdConnection) await connection.promise;
-      if (opts?.signal?.aborted) return;
+      if (options.closeBeforeAcceptance || opts?.signal?.aborted) return;
       opts?.onSseStreamAccepted?.('stream');
       while (!state.eventStreams.get('session')?.activeCollector) {
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -136,6 +131,7 @@ function start(
       });
     },
   );
+  const reserve = vi.spyOn(client, 'reservePromptSlot');
   startEventStream(state, 'session');
   let settled = false;
   const result = agentTools(state)
@@ -147,6 +143,7 @@ function start(
     });
   return {
     state,
+    reserve,
     middle,
     tail,
     connection,
@@ -169,7 +166,7 @@ it.each([false, true])(
       expect(result.isError).not.toBe(true);
       expect(JSON.parse(result.content[0]!.text)).toMatchObject({
         response: 'round onefinal answer',
-        stop_reason: 'end_turn',
+        stop_reason: 'max_tokens',
       });
     } finally {
       run.tail.resolve();
@@ -188,7 +185,7 @@ it('keeps a matching terminal received before the 202 response', async () => {
     expect(result.isError).not.toBe(true);
     expect(JSON.parse(result.content[0]!.text)).toMatchObject({
       response: 'round onefinal answer',
-      stop_reason: 'end_turn',
+      stop_reason: 'max_tokens',
     });
   } finally {
     run.tail.resolve();
@@ -214,7 +211,7 @@ it.each([false, true])(
         expect(result.isError).not.toBe(true);
         expect(payload).toMatchObject({
           response: 'round onefinal answer',
-          stop_reason: 'end_turn',
+          stop_reason: 'max_tokens',
         });
       } else {
         expect(result.isError).toBe(true);
@@ -263,31 +260,37 @@ it('waits for the persistent subscription to be accepted before admitting a prom
   }
 });
 
-it('rejects a prompt stopped before its held stream connection is accepted', async () => {
-  const run = start({ holdConnection: true });
-  const stream = run.state.eventStreams.get('session')!;
-  try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(run.fetch).not.toHaveBeenCalled();
-    stopEventStream(run.state, 'session');
-    run.connection.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(run.fetch).not.toHaveBeenCalled();
-    expect(run.settled()).toBe(true);
-    const result = await run.result;
-    expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain(
-      'SSE stream closed before the prompt could start.',
-    );
-  } finally {
-    run.connection.resolve();
-    run.tail.resolve();
-    if (stream.activeCollector)
-      interruptPromptCollector(stream.activeCollector);
-    await run.result;
-    stopEventStream(run.state, 'session');
-  }
-});
+it.each(['abort', 'close'])(
+  'rejects a prompt when the stream ends before acceptance (%s)',
+  async (mode) => {
+    const run = start({
+      holdConnection: true,
+      closeBeforeAcceptance: mode === 'close',
+    });
+    const stream = run.state.eventStreams.get('session')!;
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(run.fetch).not.toHaveBeenCalled();
+      if (mode === 'abort') stopEventStream(run.state, 'session');
+      run.connection.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(run.fetch).not.toHaveBeenCalled();
+      expect(run.settled()).toBe(true);
+      const result = await run.result;
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toContain(
+        'SSE stream closed before the prompt could start.',
+      );
+    } finally {
+      run.connection.resolve();
+      run.tail.resolve();
+      if (stream.activeCollector)
+        interruptPromptCollector(stream.activeCollector);
+      await run.result;
+      stopEventStream(run.state, 'session');
+    }
+  },
+);
 
 it.each([false, true])(
   'releases the prompt slot before another turn on the same session (failed: %s)',
@@ -297,6 +300,7 @@ it.each([false, true])(
       await run.middle.promise;
       run.tail.resolve();
       const first = await run.result;
+      expect(run.reserve).toHaveBeenCalledTimes(1);
       expect(first.isError === true).toBe(turnError);
       const nextPrompt = vi
         .spyOn(run.state.client, 'promptNonBlocking')
@@ -304,6 +308,7 @@ it.each([false, true])(
       const second = await agentTools(run.state)
         .find((entry) => entry.name === 'prompt')!
         .handler({ prompt: 'second turn' }, undefined);
+      expect(run.reserve).toHaveBeenCalledTimes(2);
       expect(nextPrompt).toHaveBeenCalledOnce();
       expect(second.isError).toBe(true);
       expect(second.content[0]!.text).toContain(
