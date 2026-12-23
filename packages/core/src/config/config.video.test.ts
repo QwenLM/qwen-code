@@ -89,6 +89,9 @@ describe('Video tool availability', () => {
       await vi.waitFor(
         () => {
           expect(registeredToolNames()).toContain(ToolNames.VIDEO_GEN);
+          expect(
+            config.getToolRegistry().getTool(ToolNames.VIDEO_GEN),
+          ).toBeDefined();
           expect(refresh).toHaveBeenCalledTimes(2);
         },
         { timeout: 5_000 },
@@ -97,6 +100,9 @@ describe('Video tool availability', () => {
       expect(config.getVideoGenerationConfig()?.model).toBe('studio-alias');
       detach();
       expect(config.isVideoGenerationEnabled()).toBe(false);
+      expect(
+        config.getToolRegistry().getTool(ToolNames.VIDEO_GEN),
+      ).toBeUndefined();
       await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
       await config.setVideoModel(undefined);
       expect(config.isVideoGenerationEnabled()).toBe(false);
