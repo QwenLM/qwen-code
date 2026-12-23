@@ -240,7 +240,11 @@ export function classifyMergeError(error: unknown): ClassifiedMergeError {
       return { reason, signal: 'head_mismatch' };
     case 'github_action_failed':
       return { reason, signal: 'prose' };
+    // Core maps the canonical REST conflict rejection
+    // `Pull Request is not mergeable (HTTP 405)` to unprocessable, so this
+    // code still needs the prose check; non-collision text stays excluded.
     case 'pr_action_unprocessable':
+      return { reason, signal: 'prose' };
     case 'pr_not_found':
     case 'pr_action_forbidden':
     case 'invalid_pr_action':

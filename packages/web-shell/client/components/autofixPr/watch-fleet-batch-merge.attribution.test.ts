@@ -132,8 +132,15 @@ describe('watch-fleet-batch-merge structured attribution', () => {
     [
       'pr_action_unprocessable',
       422,
-      'PR has merge conflicts',
-      'PR has merge conflicts',
+      'gh: Pull Request is not mergeable (HTTP 405)',
+      'gh: Pull Request is not mergeable (HTTP 405)',
+      prKey(1000),
+    ],
+    [
+      'pr_action_unprocessable',
+      422,
+      'gh: Pull request is a draft (HTTP 422)',
+      'gh: Pull request is a draft (HTTP 422)',
       undefined,
     ],
     [
@@ -266,6 +273,35 @@ describe('watch-fleet-batch-merge structured attribution', () => {
       shapedNoCode,
     );
     expect(noCodeSummary.results[1]?.affectedByMergedPrKey).toBeUndefined();
+  });
+
+  it('fails closed for an unknown structured error even when its message mentions a conflict', async () => {
+    const client = makeClient({
+      merge: vi.fn(async (target, opts) => {
+        if (target.prNumber === 1041) {
+          throw new DaemonHttpError(
+            409,
+            { error: 'merge conflict' },
+            'POST /github/prs/1041/merge: merge conflict (HTTP 409)',
+          );
+        }
+        return {
+          merged: true,
+          method: opts.method,
+          sha: 'merged-1040',
+          message: 'Merged',
+        };
+      }),
+    });
+    const summary = await runWatchFleetBatchMerge(
+      [
+        withCollisionTarget(1040, [1040, 1041]),
+        withCollisionTarget(1041, [1040, 1041]),
+      ],
+      client,
+    );
+    expect(summary.results[1]?.status).toBe('failed');
+    expect(summary.results[1]?.affectedByMergedPrKey).toBeUndefined();
   });
 
   it('marks closed PR failures with a structured failureKind', async () => {
