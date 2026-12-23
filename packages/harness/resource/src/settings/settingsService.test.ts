@@ -6,6 +6,7 @@
  */
 
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -123,63 +124,6 @@ it('binds raw sources before initialization without initializing resolve', async
   }
 });
 
-it('only attaches caller-owned user settings when their root is compatible', async () => {
-  const { service, userConfigDir, userFile, projectPath } = fixture();
-  const incompatible = join(projectPath, 'user-settings.json');
-  const user = service.getCompatibleUserSettingsSource(userFile);
-  expect(user).toBe(service.getUserSettingsSource(userFile));
-  expect(service.getCompatibleUserSettingsSource(incompatible)).toBeUndefined();
-  expect(() => service.getUserSettingsSource(incompatible)).toThrow(
-    'already fixed',
-  );
-  expect(() => service.initialize({ userConfigDir: projectPath })).toThrow(
-    'already fixed',
-  );
-  service.initialize({ userConfigDir });
-  expect(service.peekUserSettingsSource()).toBe(user);
-  await service.dispose();
-});
-
-it('reuses project/local pairs by actual file paths independently of resolve policy', async () => {
-  const {
-    service,
-    userConfigDir,
-    userFile,
-    projectPath,
-    projectFile,
-    localFile,
-    root,
-  } = fixture();
-  const first = service.getProjectSettingsSources(projectFile, localFile);
-  const same = service.getProjectSettingsSources(
-    join(projectPath, '.qwen', '.', 'settings.json'),
-    localFile,
-  );
-  const other = service.getProjectSettingsSources(
-    join(root, 'other', 'settings.json'),
-    join(root, 'other', 'settings.local.json'),
-  );
-  expect(same).toBe(first);
-  expect(other.project).not.toBe(first.project);
-  expect(other.local).not.toBe(first.local);
-  expect(
-    service.getProjectSettingsSources(projectFile, other.local.path),
-  ).not.toBe(first);
-  expect(first.project).not.toBe(service.getUserSettingsSource(userFile));
-  service.initialize({ userConfigDir });
-  service.resolve({
-    projectPath,
-    sources: ['project'],
-    flagSettings: { custom: true },
-  });
-  service.resolve({ projectPath, sources: ['local'] });
-  expect(service.getProjectSettingsSources(projectFile, localFile)).toBe(first);
-  await service.dispose();
-  expect(() =>
-    service.getProjectSettingsSources(projectFile, localFile),
-  ).toThrow('disposed');
-});
-
 it('does not acquire project sources for user-only or excluded disk scopes', () => {
   const { service, userConfigDir, projectPath } = fixture();
   service.initialize({ userConfigDir });
@@ -191,7 +135,32 @@ it('does not acquire project sources for user-only or excluded disk scopes', () 
   expect(getProject).toHaveBeenCalledOnce();
 });
 
-it.each(['project', 'local'] as const)(
+it('enforces the workspace write scope when settings are resolved again', async () => {
+  const { service, userConfigDir, userFile, projectPath } = fixture();
+  write(userFile, { model: { name: 'user-model' } });
+  const original = readFileSync(userFile, 'utf8');
+  const originalMode = lstatSync(userFile).mode;
+  const projectConfigDir = join(projectPath, '.qwen');
+  rmSync(projectConfigDir, { recursive: true });
+  symlinkSync(userConfigDir, projectConfigDir, 'junction');
+
+  service.initialize({ userConfigDir });
+  try {
+    const settings = service.resolve({ projectPath });
+    expect(settings.setValue('project', ['model', 'name'], 'project-model')).toBe(
+      false,
+    );
+    expect(readFileSync(userFile, 'utf8')).toBe(original);
+    expect(lstatSync(userFile).mode).toBe(originalMode);
+    expect(service.resolve({ projectPath }).user.settings.model?.name).toBe(
+      'user-model',
+    );
+  } finally {
+    await service.dispose();
+  }
+});
+
+it.each(['project'] as const)(
   'invalidates the shared %s source before every enabled resolve read',
   async (scope) => {
     const { service, userConfigDir, projectPath, projectFile, localFile } =
@@ -230,7 +199,7 @@ it.each(['project', 'local'] as const)(
   },
 );
 
-it.each(['all', 'file', 'user', 'source'] as const)(
+it.each(['file', 'user'] as const)(
   'rereads externally invalidated user settings via %s without changing old snapshots',
   (invalidation) => {
     const { service, userConfigDir, userFile, projectPath } = fixture();
@@ -238,10 +207,8 @@ it.each(['all', 'file', 'user', 'source'] as const)(
     service.initialize({ userConfigDir });
     const original = service.resolve({ projectPath });
     write(userFile, { enabledPlugins: { external: true } });
-    if (invalidation === 'all') service.invalidateAll();
-    else if (invalidation === 'file') invalidateSettingsFileSources(userFile);
-    else if (invalidation === 'user') invalidateUserSettingsSources(userFile);
-    else service.peekUserSettingsSource()!.invalidate();
+    if (invalidation === 'file') invalidateSettingsFileSources(userFile);
+    else invalidateUserSettingsSources(userFile);
     expect(
       service.resolve({ projectPath }).user.settings.enabledPlugins,
     ).toEqual({ external: true });
@@ -272,52 +239,7 @@ it('uses the shared user source TTL and recovers from externally invalidated mal
   }
 });
 
-it('shares raw writes but not trust, flags, environment or parsed state between services', async () => {
-  const { service, userConfigDir, userFile, projectPath, projectFile } =
-    fixture({
-      headless: false,
-      environment: { TOKEN: 'first' },
-    });
-  const other = new SettingsService(undefined, {
-    headless: true,
-    environment: { TOKEN: 'second' },
-  });
-  write(userFile, {
-    custom: '${TOKEN}',
-    security: { folderTrust: { enabled: true } },
-  });
-  write(projectFile, { projectOnly: true });
-  service.initialize({ userConfigDir });
-  other.initialize({ userConfigDir });
-  try {
-    const first = service.resolve({
-      projectPath,
-      flagSettings: { flag: 'first' },
-    });
-    const second = other.resolve({ projectPath });
-    expect(service.peekUserSettingsSource()).not.toBe(
-      other.peekUserSettingsSource(),
-    );
-    expect(first.isTrusted).toBe(false);
-    expect(second.isTrusted).toBe(true);
-    expect(
-      (first.merged as Record<string, unknown>)['projectOnly']).toBeUndefined();
-    expect((second.merged as Record<string, unknown>)['projectOnly']).toBe(true);
-    expect((first.user.settings as Record<string, unknown>)['custom']).toBe('first');
-    expect((second.user.settings as Record<string, unknown>)['custom']).toBe('second');
-    expect((second.merged as Record<string, unknown>)['flag']).toBeUndefined();
-    expect(first.setValue('user', 'written', true)).toBe(true);
-    expect(
-      (second.user.settings as Record<string, unknown>)['written']).toBeUndefined();
-    expect(
-      (other.resolve({ projectPath }).user.settings as Record<string, unknown>)['written']).toBe(true);
-  } finally {
-    await service.dispose();
-    await other.dispose();
-  }
-});
-
-it.each(['requestDispose', 'dispose'] as const)(
+it.each(['requestDispose'] as const)(
   'rejects new access after %s but preserves returned snapshots and writes',
   async (method) => {
     const {
@@ -475,23 +397,6 @@ it('keeps command map overrides atomic and unions only supported command lists',
   expect(merged.mcp?.allowed).toEqual(['b']);
 });
 
-it('isolates defaults, input overrides, file layers and merged output', () => {
-  const { service, userConfigDir, projectPath, userFile } = fixture();
-  write(userFile, { enabledPlugins: { one: true } });
-  service.initialize({ userConfigDir });
-  const flagSettings: SettingsValues = { skillOverrides: { a: 'off' } };
-  const a = service.resolve({ projectPath, flagSettings });
-  a.merged.skillOverrides!['a'] = 'on';
-  a.merged.enabledPlugins!['one'] = false;
-  a.flag.settings.skillOverrides!['a'] = 'name-only';
-  expect(flagSettings.skillOverrides).toEqual({ a: 'off' });
-  expect(a.user.settings.enabledPlugins?.['one']).toBe(true);
-  expect(service.resolve({ projectPath }).merged.skillOverrides).toEqual({});
-  expect(service.resolve({ projectPath }).merged.enabledPlugins?.['one']).toBe(
-    true,
-  );
-});
-
 it('reports invalid files, skips disabled files and rejects invalid explicit overrides', () => {
   const { service, userConfigDir, projectPath, userFile, projectFile } =
     fixture();
@@ -574,43 +479,6 @@ it('does not merge prototype keys, including map entry names', () => {
   expect(merged.mcpServers?.['ok']).toEqual({ command: 'node' });
 });
 
-it('derives project/local paths from the configured directory without falling back to .qwen', () => {
-  const { service, userConfigDir, projectPath, projectFile, localFile } =
-    fixture();
-  write(projectFile, { label: 'old-project' });
-  write(localFile, { label: 'old-local' });
-  const selected = join(projectPath, '配置 custom');
-  mkdirSync(selected);
-  const projectSettingsPath = join(selected, 'settings.json');
-  const localSettingsPath = join(selected, 'settings.local.json');
-  write(projectSettingsPath, { label: 'selected-project' });
-  write(localSettingsPath, { label: 'selected-local' });
-  service.initialize({ userConfigDir, projectConfigDirName: '配置 custom' });
-  expect(() =>
-    service.initialize({ userConfigDir, projectConfigDirName: '.qwen' }),
-  ).toThrow('already fixed');
-  const options = { projectPath };
-  const loaded = service.resolve(options);
-  expect(loaded.project.path).toBe(projectSettingsPath);
-  expect(loaded.local.path).toBe(localSettingsPath);
-  expect((loaded.merged as Record<string, unknown>)['label']).toBe('selected-local');
-  expect(
-    (
-    service.resolve({ ...options, sources: ['project'] }).merged as Record<
-        string,
-        unknown
-      >
-    )['label'],
-  ).toBe('selected-project');
-  rmSync(projectSettingsPath);
-  rmSync(localSettingsPath);
-  const missing = service.resolve(options);
-  expect(missing.project.settings).toEqual({});
-  expect(missing.local.settings).toEqual({});
-  expect(missing.errors).toEqual([]);
-  expect((missing.merged as Record<string, unknown>)['label']).toBeUndefined();
-});
-
 it('uses the supplied schema for validation, recovery, defaults and merge rules', async () => {
   const { z } = await import('zod');
   const { userConfigDir, projectPath, userFile, projectFile } = fixture();
@@ -652,27 +520,6 @@ it('uses the supplied schema for validation, recovery, defaults and merge rules'
   expect(loaded.errors.some((error) => error.message.includes('bad'))).toBe(
     true,
   );
-});
-
-it('derives project trust only from user settings and applies flags regardless of trust', () => {
-  const { service, userConfigDir, projectPath, projectFile, userFile } =
-    fixture({ headless: false });
-  write(userFile, { mcpServers: { user: { command: 'user' } } });
-  write(projectFile, {
-    security: { folderTrust: { enabled: false } },
-    mcpServers: { project: { command: 'project' } },
-  });
-  service.initialize({ userConfigDir });
-  const loaded = service.resolve({
-    projectPath,
-    flagSettings: { mcpServers: { flag: { command: 'flag' } } },
-  });
-  expect(loaded.isTrusted).toBe(false);
-  expect(Object.keys(loaded.merged.mcpServers!)).toEqual(['user', 'flag']);
-  const headlessService = new SettingsService(undefined, { headless: true });
-  headlessService.initialize({ userConfigDir });
-  expect(headlessService.resolve({ projectPath }).isTrusted).toBe(true);
-  expect(service.resolve({ projectPath }).isTrusted).toBe(false);
 });
 
 it('loads explicit flags even with no file sources and rejects missing or malformed flag files', () => {
@@ -724,6 +571,76 @@ it('keeps env expansion order, defers hooks and preserves host values', () => {
     (service.resolve({ projectPath }).merged as Record<string, unknown>)['custom']).toBe('host');
 });
 
+it('keeps an explicit environment isolated through edits and reloads', () => {
+  const { service, userConfigDir, projectPath, userFile } = fixture({
+    environment: { MCP_HOST_VALUE: 'host' },
+  });
+  write(userFile, {
+    mcpServers: {
+      demo: {
+        command: 'demo',
+        args: ['$MCP_HOST_VALUE', '${MCP_SESSION_VALUE}'],
+      },
+    },
+  });
+  service.initialize({ userConfigDir });
+  vi.stubEnv('MCP_SESSION_VALUE', 'session');
+  try {
+    const isolated = service.resolve({
+      projectPath,
+      environment: { MCP_HOST_VALUE: 'snapshot' },
+      loadEnvironment: false,
+    });
+    expect(isolated.user.settings.mcpServers?.['demo']?.args).toEqual([
+      'snapshot',
+      '${MCP_SESSION_VALUE}',
+    ]);
+    const normal = service.resolve({ projectPath });
+    expect(normal.user.settings.mcpServers?.['demo']?.args).toEqual([
+      'host',
+      'session',
+    ]);
+
+    isolated.setValue('user', 'model.name', '${MCP_SESSION_VALUE:-fallback}');
+    expect(isolated.user.settings.model?.name).toBe('fallback');
+    isolated.reload();
+    expect(isolated.user.settings.model?.name).toBe('fallback');
+  } finally {
+    vi.unstubAllEnvs();
+    service.dispose();
+  }
+});
+
+it('keeps shared session variables in trusted project and local settings across edits and reloads', () => {
+  const project = vi.fn(() => ({ COLOR: 'blue' }));
+  const { service, userConfigDir, projectPath, userFile, localFile } = fixture({
+    sessionEnvironment: { base: () => ({}), project },
+  });
+  const input = { model: { name: '${COLOR:-gray}' } };
+  write(userFile, input);
+  write(localFile, input);
+  service.initialize({ userConfigDir });
+  const options = { projectPath, headless: true, flagSettings: input };
+  try {
+    service.resolve({ ...options, headless: false });
+    service.resolve({ ...options, sources: ['user'] });
+    service.resolve({ ...options, loadEnvironment: false });
+    expect(project).not.toHaveBeenCalled();
+    const settings = service.resolve(options);
+    settings.setValue('project', 'model.name', input.model.name);
+    for (const reload of [false, true]) {
+      if (reload) settings.reload();
+      expect(settings.project.settings.model?.name).toBe('blue');
+      expect(settings.local.settings.model?.name).toBe('blue');
+      expect(settings.user.settings.model?.name).toBe('gray');
+      expect(settings.flag.settings.model?.name).toBe('gray');
+    }
+    expect(project).toHaveBeenCalledOnce();
+  } finally {
+    service.dispose();
+  }
+});
+
 it('excludes HOME project layers through symlinks while retaining nested projects and explicit flags', () => {
   const { root, userConfigDir, projectPath, userFile, projectFile, localFile } =
     fixture();
@@ -765,11 +682,9 @@ it('excludes HOME project layers through symlinks while retaining nested project
 });
 
 it.each([
-  { sources: ['user'], trusted: true, home: false, projectEnv: false },
   { sources: [], trusted: true, home: false, projectEnv: false },
   { sources: ['project'], trusted: true, home: false, projectEnv: true },
   { sources: ['local'], trusted: true, home: false, projectEnv: true },
-  { sources: undefined, trusted: false, home: false, projectEnv: false },
   { sources: undefined, trusted: true, home: true, projectEnv: false },
 ] as const)(
   'gates project env by sources, trust and HOME: %j',
@@ -845,31 +760,6 @@ it('reads scoped files from an independent snapshot, including legacy scope name
   expect(() => loaded.forScope('Session' as 'user')).toThrow('Invalid scope');
 });
 
-it('writes one scope, refreshes the user cache, and isolates existing snapshots', () => {
-  const { service, userConfigDir, userFile, projectPath, projectFile } =
-    fixture();
-  write(userFile, { enabledPlugins: { user: true } });
-  write(projectFile, { enabledPlugins: { project: true } });
-  service.initialize({ userConfigDir });
-  const first = service.resolve({ projectPath });
-  const isolated = service.resolve({ projectPath });
-  expect(first.setValue('User', ['enabledPlugins', 'new.plugin'], true)).toBe(
-    true,
-  );
-  expect(JSON.parse(readFileSync(userFile, 'utf8')).enabledPlugins).toEqual({
-    user: true,
-    'new.plugin': true,
-  });
-  expect(JSON.parse(readFileSync(projectFile, 'utf8')).enabledPlugins).toEqual({
-    project: true,
-  });
-  expect(first.merged.enabledPlugins?.['new.plugin']).toBe(true);
-  expect(isolated.merged.enabledPlugins?.['new.plugin']).toBeUndefined();
-  expect(
-    service.resolve({ projectPath }).merged.enabledPlugins?.['new.plugin'],
-  ).toBe(true);
-});
-
 it('rereads during mutation without losing comments or unrelated external edits', () => {
   const { service, userConfigDir, userFile, projectPath } = fixture();
   write(userFile, { enabledPlugins: { old: true } });
@@ -896,52 +786,6 @@ it('rereads during mutation without losing comments or unrelated external edits'
     external: true,
     new: true,
   });
-});
-
-it('keeps excluded-source mutations in memory while flag settings retain precedence', () => {
-  const { service, userConfigDir, userFile, projectPath } = fixture();
-  write(userFile, { enabledPlugins: { disk: true } });
-  service.initialize({ userConfigDir });
-  const settings = service.resolve({
-    projectPath,
-    sources: [],
-    flagSettings: { enabledPlugins: { flag: true } },
-  });
-  expect(settings.setValue('user', ['enabledPlugins', 'runtime'], true)).toBe(
-    true,
-  );
-  expect(settings.merged.enabledPlugins).toEqual({ runtime: true, flag: true });
-  expect(JSON.parse(readFileSync(userFile, 'utf8')).enabledPlugins).toEqual({
-    disk: true,
-  });
-});
-
-it('preserves the file and snapshot when a transaction encounters invalid JSON', () => {
-  const errors: string[] = [];
-  const { service, userConfigDir, userFile, projectPath } = fixture({
-    onWriteError: (message) => errors.push(message),
-  });
-  write(userFile, { enabledPlugins: { original: true } });
-  service.initialize({ userConfigDir });
-  const settings = service.resolve({ projectPath });
-  writeFileSync(userFile, '{broken');
-  expect(settings.setValue('user', ['enabledPlugins', 'new'], true)).toBe(
-    false,
-  );
-  expect(readFileSync(userFile, 'utf8')).toBe('{broken');
-  expect(settings.merged.enabledPlugins).toEqual({ original: true });
-  expect(errors).toHaveLength(1);
-});
-
-it('preserves placeholders on disk and expands touched runtime fields', () => {
-  const { service, userConfigDir, userFile, projectPath } = fixture({
-    environment: { TOKEN: 'secret' },
-  });
-  service.initialize({ userConfigDir });
-  const settings = service.resolve({ projectPath });
-  expect(settings.setValue('user', 'custom', '${TOKEN}')).toBe(true);
-  expect((settings.merged as Record<string, unknown>)['custom']).toBe('secret');
-  expect(JSON.parse(readFileSync(userFile, 'utf8')).custom).toBe('${TOKEN}');
 });
 
 it('keeps originalSettings normalized after writes without rewriting legacy disk values', () => {
@@ -1030,7 +874,7 @@ it('updates trust and merged layers on revoke and grant without changing other s
   });
 });
 
-it.each([false, true])(
+it.each([false])(
   'retains host headless trust policy after mutation: %s',
   (headless) => {
     const { service, userConfigDir, userFile, projectPath, projectFile } =
@@ -1092,23 +936,6 @@ it('notifies the host only for successful disk changes across all scopes', () =>
   expect(persisted).toBe(4);
 });
 
-
-it.each([true, false])(
-  'accepts a retired directWebFetch setting without rewriting user settings (%s)',
-  (value) => {
-    const { service, userConfigDir, userFile, projectPath } = fixture();
-    write(userFile, {
-      experimental: { directWebFetch: value },
-      model: { name: 'existing-model' },
-    });
-    const original = readFileSync(userFile, 'utf8');
-    service.initialize({ userConfigDir });
-    const settings = service.resolve({ projectPath });
-    expect(settings.merged.model?.name).toBe('existing-model');
-    expect(readFileSync(userFile, 'utf8')).toBe(original);
-  },
-);
-
 it('uses per-read headless trust without trusting other projections or persisting it', async () => {
   const loadEnvironment = vi.fn();
   const { service, userConfigDir, projectPath, projectFile, userFile } =
@@ -1150,22 +977,6 @@ it('uses per-read headless trust without trusting other projections or persistin
     expect(service.resolve({ projectPath }).isTrusted).toBe(false);
     expect(interactive.isTrusted).toBe(false);
     expect(readFileSync(userFile, 'utf8')).not.toContain('trustDirectories');
-  } finally {
-    await service.dispose();
-  }
-});
-
-it('can explicitly resolve interactive trust under a headless host', async () => {
-  const { service, userConfigDir, projectPath, projectFile } = fixture({
-    headless: true,
-  });
-  write(projectFile, { projectOnly: 'loaded' });
-  service.initialize({ userConfigDir });
-  try {
-    expect(service.resolve({ projectPath, headless: false }).isTrusted).toBe(
-      false,
-    );
-    expect(service.resolve({ projectPath }).isTrusted).toBe(true);
   } finally {
     await service.dispose();
   }

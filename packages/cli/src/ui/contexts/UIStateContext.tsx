@@ -235,7 +235,8 @@ export interface UIState {
   // Rewind selector
   isRewindSelectorOpen: boolean;
   rewindEscPending: boolean;
-  // Diff dialog
+  // Artifact and diff dialogs
+  isArtifactsDialogOpen: boolean;
   isDiffDialogOpen: boolean;
 }
 

@@ -5,7 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { McpSelectionFlags } from '../config/mcpSelection.js';
 import type { ManagedMcpRefreshTarget } from '@qwen-code/core';
+import type { ContextUsageV2Detail, ContextUsageV2Response } from '../services/contextUsage/contextUsageV2Projection.js';
 
 
 import { createCliSettingsService } from '../config/createCliSettingsService.js';
@@ -20,11 +22,13 @@ import { createCliSettingsService } from '../config/createCliSettingsService.js'
 import {
   beginStartupStep,
   clearStartupMilestones,
+  deleteFileCheckpointSession,
   getErrorMessage,
   markStartupMilestone,
   runLogger,
   raceWithAbortSignal,
   ResumeReadError,
+  resolveFileCheckpointRoot,
   type ResumeTranscriptResult,
   type BuiltinPluginContributions,
   type FileSystemService,
@@ -42,6 +46,8 @@ import type {
 import type {
   ThreadInitializeResult,
   ThreadAddDirectoriesResult,
+  ThreadDirectoriesOptions,
+  ThreadRemoveDirectoriesResult,
   ThreadAppliedFlagSettings,
   ThreadReloadSkillsResult,
   ThreadSkillsDialog,
@@ -50,6 +56,8 @@ import type {
   ThreadMcpReloadOutcome,
   ThreadPlanModeResult,
   ThreadProxyResult,
+  ThreadLanguageOutcome,
+  ThreadLanguageResult,
   ThreadSessionTitleResult,
   ThreadSideQuestionResult,
   ThreadTaskResult,
@@ -64,6 +72,7 @@ import type { ThreadSession } from './thread-session/threadSession.js';
 import { SessionPhaseLog } from './thread-session/telemetry/sessionPhaseLog.js';
 import type { CliArgs } from '../config/config.js';
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import {
   ResourceService,
   type BackgroundWindDownPolicy,
@@ -95,9 +104,20 @@ import {
 /** close 回包前等 transcript 尾部落盘的上界；超时只告警，不改变 close 成功语义。 */
 const TRANSCRIPT_FLUSH_CLOSE_WAIT_MS = 5_000;
 
+function combineAbortSignals(
+  first?: AbortSignal,
+  second?: AbortSignal,
+): AbortSignal | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  return AbortSignal.any([first, second]);
+}
+
 export interface ThreadOpenRequest {
   readonly businessType?: string;
   readonly businessModelKey?: string;
+  /** 会话级模型目录分组（例如 `'quest'`）；缺省沿用进程级默认分组。 */
+  readonly modelScene?: string;
   /**
    * 宿主声明的会话 id。缺席时由 Manager 派生：
    * - fork：mint 新 id（绝不使用源 id）；
@@ -156,9 +176,12 @@ export interface ThreadOpenRequest {
    * 可选：Manager 也被非 SDK 入口使用，那些入口不创建它，会话自己兜底建一个。
    */
   readonly phaseLog?: SessionPhaseLog;
+  /** 请求级取消信号；中止尚未落表的在途 open 与历史读取。 */
+  readonly signal?: AbortSignal;
 }
 
 export interface ThreadManagerParams {
+  readonly mcpSelection?: McpSelectionFlags;
   readonly pluginManagerFactory?: import('@qwen-code/core').PluginManagerFactory;
   readonly getManagedResourcesProvider?: () => Promise<
     import('@qwen-code/core').ManagedResourcesProvider | undefined
@@ -249,6 +272,7 @@ export class ThreadManager {
 
   initializeRuntime(input: {
     builtinPlugins?: BuiltinPluginContributions;
+    singleSession?: boolean;
     signal: AbortSignal;
   }): Promise<void> {
     this.initialization ??= (async () => {
@@ -266,7 +290,7 @@ export class ThreadManager {
         if (this.shutdownPromise) throw new Error('ThreadManager is shut down');
         createCliSettingsService({
           service: this.settingsService,
-          environmentPolicy: 'session',
+          environmentPolicy: input.singleSession ? 'session' : 'shared',
         });
         this.builtinPlugins = input.builtinPlugins;
         this.ready = true;
@@ -286,8 +310,12 @@ export class ThreadManager {
   private readonly retiring = new Map<string, Set<RetiringEntry>>();
   /** 每个 sessionId 最近一次的 generation；每次 open 自增。 */
   private readonly lastGeneration = new Map<string, number>();
+  /** 装配中（尚未 open 成功）的代际；用于让旧代在新一代装配期间就交出清理权。 */
+  private readonly pendingGeneration = new Map<string, number>();
   /** 装配中的会话：同 id 的第二次 open 直接拒绝，不会装两遍。 */
   private readonly opening = new Map<string, Promise<ThreadSession>>();
+  /** 装配中会话对应的外部取消信号；已取消且正处于收尾窗口的条目允许后续重试等待其出清。 */
+  private readonly openingSignals = new Map<string, AbortSignal>();
   /** 收尾中的会话：并发 close 只跑一次收尾。 */
   private readonly closing = new Map<string, Promise<void>>();
   /**
@@ -313,6 +341,7 @@ export class ThreadManager {
       createCliSettingsService({ environmentPolicy: 'session' });
     this.mcpAdmin = new DaemonMcpService({
       getMcpManager: () => this.params.mcpManager,
+      mcpSelection: params.mcpSelection,
       getSettingsService: () => this.settingsService,
       getPluginManagerFactory: () => this.params.pluginManagerFactory,
       getManagedResourcesProvider: this.params.getManagedResourcesProvider,
@@ -342,12 +371,14 @@ export class ThreadManager {
    * open 会等 retiring 的 transcriptFlushed 后新建。
    */
   async open(request: ThreadOpenRequest): Promise<string> {
+    const effectiveSignal = combineAbortSignals(
+      request.signal,
+      request.resumeCandidate?.attempt.signal,
+    );
+    effectiveSignal?.throwIfAborted();
     if (!this.ready && this.initialization) {
-      await (request.resumeCandidate
-        ? raceWithAbortSignal(
-            this.initialization,
-            request.resumeCandidate.attempt.signal,
-          )
+      await (effectiveSignal
+        ? raceWithAbortSignal(this.initialization, effectiveSignal)
         : this.initialization);
     }
     if (this.shutdownPromise) {
@@ -362,10 +393,29 @@ export class ThreadManager {
       await phaseLog.phase(
         'ThreadManager 初始化',
         'daemon 级会话运行时初始化：共享资源、插件与宿主能力就绪',
-        () => initialization,
+        () =>
+          effectiveSignal
+            ? raceWithAbortSignal(initialization, effectiveSignal)
+            : initialization,
       );
     }
     if (!this.ready) throw new Error('ThreadManager is not initialized');
+    if (this.shutdownPromise) {
+      throw new Error('ThreadManager is shut down');
+    }
+    const existingOpening = this.opening.get(sessionId);
+    if (existingOpening && this.openingSignals.get(sessionId)?.aborted) {
+      const waitAbortedCleanup = existingOpening.then(
+        () => undefined,
+        () => undefined,
+      );
+      await (effectiveSignal
+        ? raceWithAbortSignal(waitAbortedCleanup, effectiveSignal)
+        : waitAbortedCleanup);
+      if (this.shutdownPromise) {
+        throw new Error('ThreadManager is shut down');
+      }
+    }
     if (this.opening.has(sessionId)) {
       runLogger.log('[thread-manager] session already opening', { sessionId });
       throw new ThreadSessionAlreadyOpenError(sessionId, 'opening');
@@ -382,9 +432,9 @@ export class ThreadManager {
     try {
       pending = candidate
         ? candidate.attempt.run(() =>
-            this.startWithBarrier(request, sessionId, phaseLog),
+            this.startWithBarrier(request, sessionId, phaseLog, effectiveSignal),
           )
-        : this.startWithBarrier(request, sessionId, phaseLog);
+        : this.startWithBarrier(request, sessionId, phaseLog, effectiveSignal);
     } catch (error) {
       await candidate?.attempt.finish();
       throw error;
@@ -394,6 +444,9 @@ export class ThreadManager {
       throw error;
     });
     this.opening.set(sessionId, pending);
+    if (effectiveSignal) {
+      this.openingSignals.set(sessionId, effectiveSignal);
+    }
     // 整条链路的入口。cwd 与 resume 意图必须在这里留痕：后续任何一步失败，
     // 都要能回答「当初是按什么参数开的」。resume 只记有无与路径，不记内容。
     runLogger.log('[thread-manager] opening session', {
@@ -414,7 +467,11 @@ export class ThreadManager {
     try {
       session = await pending;
     } finally {
-      this.opening.delete(sessionId);
+      if (this.opening.get(sessionId) === pending) {
+        this.opening.delete(sessionId);
+        this.openingSignals.delete(sessionId);
+      }
+      this.pendingGeneration.delete(sessionId);
     }
     // open 的外层 run() 已结束，归还恢复读取名额，供其他会话使用。
     session.releaseResumeLease();
@@ -437,8 +494,10 @@ export class ThreadManager {
     // sessionTerminated 抢在 sessionOpened 前面到观察者手上，而上游按这两个事件维护会话
     // 列表，顺序反了等于先删一个还没加进来的会话。推迟不丢事件——已 resolve 的 promise
     // 事后 attach 照样触发。
+    const sessionRef = new WeakRef(session);
     void session.termination.then((termination) => {
-      this.retire(sessionId, session, termination);
+      const current = sessionRef.deref();
+      if (current) this.retire(sessionId, current, termination);
     });
     return sessionId;
   }
@@ -462,6 +521,7 @@ export class ThreadManager {
     request: ThreadOpenRequest,
     sessionId: string,
     phaseLog: SessionPhaseLog,
+    signal?: AbortSignal,
   ): Promise<ThreadSession> {
     const retiringForId = this.retiring.get(sessionId);
     if (retiringForId && retiringForId.size > 0) {
@@ -472,15 +532,15 @@ export class ThreadManager {
         '等待旧会话收尾',
         '同 id 上一代会话的 transcript flush',
         () =>
-          request.resumeCandidate
+          signal
             ? raceWithAbortSignal(
                 latest.transcriptFlushed.catch(() => undefined),
-                request.resumeCandidate.attempt.signal,
+                signal,
               )
             : latest.transcriptFlushed.catch(() => undefined),
       );
     }
-    return this.start(request, sessionId, phaseLog);
+    return this.start(request, sessionId, phaseLog, signal);
   }
 
   /**
@@ -499,12 +559,14 @@ export class ThreadManager {
 
     // 先登记 Promise 再执行收尾，让 shutdown 也能等到已在途的 close。
     const closing = Promise.resolve().then(async () => {
-      const entry = this.sessions.get(sessionId);
+      // terminate() 可能在本轮微任务前摘掉 active；仍要用 close 开始时捕获的
+      // entry 完成 teardown，否则终止与 close 并发时会留下未释放会话。
+      const entry = this.sessions.get(sessionId) ?? activeEntry;
       if (!entry) {
         const opened = opening ? await opening.catch(() => undefined) : undefined;
         if (!opened) return;
       }
-      const current = this.sessions.get(sessionId);
+      const current = this.sessions.get(sessionId) ?? entry;
       if (!current) return;
       const { session, generation } = current;
       // 1. 关信道：不 dispose、不退订 turnReview。失败也不阻断退休流程。
@@ -614,7 +676,7 @@ export class ThreadManager {
         result.status === 'rejected' ? [result.reason] : [],
       );
       // 全部会话的释放尝试完成后，最后回收共享资源；任何失败都必须报告。
-      this.mcpAdmin.dispose();
+      await this.mcpAdmin.dispose().catch((error: unknown) => errors.push(error));
       // ResourceService 和 SettingsService 都只回收自建实例，注入实例由宿主回收。
       if (!this.params.resourceService) {
         try {
@@ -647,6 +709,31 @@ export class ThreadManager {
     for (const { session } of this.sessions.values()) {
       session.applyDaemonProxy(proxy);
     }
+  }
+
+  /**
+   * Applies the reply language to every live session and reports per session;
+   * one failure does not stop the rest. Each session switches from its next
+   * model request, see `applyLanguage`. In-memory only and not remembered: the
+   * host persists settings first, and sessions opened later read the language
+   * while they are assembled. Live sessions also follow a change to `language`
+   * in their settings files, which replaces a value set for one session.
+   */
+  setLanguageForAllSessions(
+    language: string | null | undefined,
+  ): ThreadLanguageOutcome[] {
+    return [...this.sessions].map(([sessionId, { session }]) => {
+      try {
+        session.applyLanguage(language);
+        return { sessionId, ok: true };
+      } catch (err) {
+        return {
+          sessionId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
   }
 
   get(sessionId: string): ThreadSession | undefined {
@@ -739,6 +826,14 @@ export class ThreadManager {
     // close 只关信道：旧 writer / 后台任务可能还在写记录，删盘前必须等退休收尾。
     await this.drainRetiring(sessionId);
     const deleted = await sessionManager.delete(projectDir, sessionId);
+    if (deleted) {
+      await deleteFileCheckpointSession(
+        resolveFileCheckpointRoot(),
+        sessionId,
+      ).catch((error) =>
+        runLogger.warn('Failed to remove deleted session checkpoints.', error),
+      );
+    }
     // deleted=false 是「记录本来就不在」，与「删失败」在调用方看是同一个 false，
     // 只有日志能分清；wasLive 说明这次删除顺带收掉了一个活会话。
     runLogger.log('[thread-manager] session deleted', {
@@ -795,6 +890,24 @@ export class ThreadManager {
     commandUuid: string,
   ): Promise<{ cancelled: boolean }> {
     return this.requireSession(sessionId).cancelQueuedMessage(commandUuid);
+  }
+
+  async updateQueuedMessage(
+    sessionId: string,
+    queueId: string,
+    nextContent: ThreadUserMessage['message']['content'],
+  ): Promise<{ updated: boolean }> {
+    return this.requireSession(sessionId).updateQueuedMessage(
+      queueId,
+      nextContent,
+    );
+  }
+
+  async cancelQueuedMessageByQueueId(
+    sessionId: string,
+    queueId: string,
+  ): Promise<{ cancelled: boolean }> {
+    return this.requireSession(sessionId).cancelQueuedMessageByQueueId(queueId);
   }
 
   async setModel(
@@ -893,8 +1006,26 @@ export class ThreadManager {
     ctx: ThreadCallContext,
     sessionId: string,
     directories: readonly string[],
+    options?: ThreadDirectoriesOptions,
   ): Promise<ThreadAddDirectoriesResult> {
-    return this.requireSession(sessionId).addDirectories(ctx, directories);
+    return this.requireSession(sessionId).addDirectories(
+      ctx,
+      directories,
+      options,
+    );
+  }
+
+  async removeDirectories(
+    ctx: ThreadCallContext,
+    sessionId: string,
+    directories: readonly string[],
+    options?: ThreadDirectoriesOptions,
+  ): Promise<ThreadRemoveDirectoriesResult> {
+    return this.requireSession(sessionId).removeDirectories(
+      ctx,
+      directories,
+      options,
+    );
   }
 
   async seedReadState(
@@ -919,6 +1050,14 @@ export class ThreadManager {
     request: { userMessageId: string; dryRun?: boolean },
   ): Promise<ThreadRewindResult> {
     return this.requireSession(sessionId).rewindFiles(ctx, request);
+  }
+
+  async getContextUsageV2(
+    ctx: ThreadCallContext,
+    sessionId: string,
+    detail: ContextUsageV2Detail = 'full',
+  ): Promise<ContextUsageV2Response> {
+    return this.requireSession(sessionId).getContextUsageV2(ctx, detail);
   }
 
   async getContextUsage(
@@ -971,6 +1110,14 @@ export class ThreadManager {
     proxy: string | undefined,
   ): Promise<ThreadProxyResult> {
     return this.requireSession(sessionId).setProxy(ctx, proxy);
+  }
+
+  async setLanguage(
+    ctx: ThreadCallContext,
+    sessionId: string,
+    language: string | null | undefined,
+  ): Promise<ThreadLanguageResult> {
+    return this.requireSession(sessionId).setLanguage(ctx, language);
   }
 
   async flushMemory(ctx: ThreadCallContext, sessionId: string): Promise<void> {
@@ -1063,6 +1210,24 @@ export class ThreadManager {
     return this.dispatchMcp(sessionId, 'mcp_reconnect', { serverName });
   }
 
+  /** Adds or replaces one dynamic server; other connections are untouched. */
+  async addDynamicMcpServer(
+    _ctx: ThreadCallContext,
+    sessionId: string,
+    name: string,
+    config: MCPServerConfig,
+  ): Promise<McpControlResult> {
+    return this.dispatchMcp(sessionId, 'mcp_add_server', { name, config });
+  }
+
+  async removeDynamicMcpServer(
+    _ctx: ThreadCallContext,
+    sessionId: string,
+    name: string,
+  ): Promise<McpControlResult> {
+    return this.dispatchMcp(sessionId, 'mcp_remove_server', { name });
+  }
+
   async reloadMcp(
     _ctx: ThreadCallContext,
     sessionId: string,
@@ -1080,25 +1245,56 @@ export class ThreadManager {
   async reloadMcpForAllSessions(
     options: {
       readonly serverNames?: readonly string[];
+      readonly projectTargets?: ReadonlyMap<string, readonly string[]>;
       readonly enterprise?: { targets?: readonly ManagedMcpRefreshTarget[]; assertCurrent: () => void };
     } = {},
   ): Promise<ThreadMcpReloadOutcome[]> {
-    const sessionIds = [...this.sessions.keys()];
+    const targets = [...this.sessions.keys()].flatMap((sessionId) => {
+      if (!options.projectTargets)
+        return [{ sessionId, serverNames: options.serverNames }];
+      const config = this.sessionMcpManager(
+        sessionId,
+      )?.getContext() as unknown as Config | undefined;
+      let projectNames: readonly string[] | undefined;
+      if (
+        config?.getMcpSettingsSourcesEnabled() &&
+        (config.isSettingSourceAllowed('project') ||
+          config.isSettingSourceAllowed('local'))
+      ) {
+        try {
+          projectNames = options.projectTargets.get(
+            realpathSync(config.getSessionArtifactProjectRoot()),
+          );
+        } catch {
+          // The session directory may have been removed while it was open.
+        }
+      }
+      const serverNames = [
+        ...new Set([...(options.serverNames ?? []), ...(projectNames ?? [])]),
+      ];
+      return serverNames.length || options.enterprise?.targets?.length
+        ? [{ sessionId, serverNames }]
+        : [];
+    });
     const settled = await Promise.allSettled(
-      sessionIds.map((sessionId) => {
+      targets.map(({ sessionId, serverNames }) => {
         if (options.enterprise) {
           const manager = this.sessionMcpManager(sessionId);
-          return manager ? reloadSessionMcpServers(manager.getContext() as unknown as Config, options, options.enterprise) : Promise.resolve(missingMcpResult('mcp_reload'));
+          return manager
+            ? reloadSessionMcpServers(
+                manager.getContext() as unknown as Config,
+                { serverNames },
+                options.enterprise,
+              )
+            : Promise.resolve(missingMcpResult('mcp_reload'));
         }
         return this.dispatchMcp(sessionId, 'mcp_reload', {
-          ...(options.serverNames !== undefined
-            ? { serverNames: options.serverNames }
-            : {}),
+          ...(serverNames !== undefined ? { serverNames } : {}),
         });
       }),
     );
     return settled.map((outcome, index) => {
-      const sessionId = sessionIds[index]!;
+      const { sessionId } = targets[index]!;
       if (outcome.status === 'rejected') {
         return { sessionId, ok: false, error: getErrorMessage(outcome.reason) };
       }
@@ -1288,7 +1484,13 @@ export class ThreadManager {
     return this.dispatchMcp(sessionId, 'mcp_clear_auth', asMcpRequest(payload));
   }
 
-  // ── daemon 级 MCP 管理面 ────────────────────────────────────────────────
+  // ── daemon 级项目 & MCP 管理面 ─────────────────────────────────────────
+
+  loadProject(
+    cwds: readonly string[],
+  ): ReturnType<DaemonMcpService['loadProject']> {
+    return this.mcpAdmin.loadProject(cwds);
+  }
 
   listMcpServers(
     options: Parameters<DaemonMcpService['list']>[0] = {},
@@ -1435,30 +1637,87 @@ export class ThreadManager {
   // 内部
   // ===========================================================================
 
+  /**
+   * 会话级 MCP 门面：共享池原样委托，只把“清理权”收紧到最新代际。
+   * 同 sessionId 允许 1 active + N retiring，池却按 sessionId 整组记账；
+   * 若旧代 dispose 直接调池.unregisterSession，会注销新代刚登记的 server。
+   * 这里让被取代的旧代把 unregister / 清 meta 变成 no-op（交接给新代），
+   * 池与 SessionMcpManager 的语义保持不变。
+   */
+  private createSessionMcpFacade(
+    pool: McpManager,
+    sessionId: string,
+    generation: number,
+  ): McpManager {
+    const isCurrent = (): boolean => {
+      const latest = Math.max(
+        this.sessions.get(sessionId)?.generation ?? 0,
+        this.pendingGeneration.get(sessionId) ?? 0,
+        this.lastGeneration.get(sessionId) ?? 0,
+      );
+      return generation >= latest;
+    };
+    const facade = new Proxy(pool, {
+      get(target, prop) {
+        if (prop === 'unregisterSession') {
+          return async (sid: string): Promise<void> => {
+            if (!isCurrent()) return;
+            return target.unregisterSession(sid);
+          };
+        }
+        if (prop === 'setSessionRequestMeta') {
+          return (
+            sid: string,
+            meta: Record<string, unknown> | undefined,
+          ): void => {
+            if (meta === undefined && !isCurrent()) return;
+            target.setSessionRequestMeta(sid, meta);
+          };
+        }
+        const value = (target as unknown as Record<string | symbol, unknown>)[
+          prop
+        ];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as McpManager;
+    return facade;
+  }
+
   private async start(
     request: ThreadOpenRequest,
     sessionId: string,
     phaseLog: SessionPhaseLog,
+    signal?: AbortSignal,
   ): Promise<ThreadSession> {
+    signal?.throwIfAborted();
+    // 代际在装配期就登记：旧代 retire 若与新一代装配重叠，必须立刻交出 MCP 清理权，
+    // 不能等 open 成功落表后才生效，否则旧代 dispose 会注销新代刚登记的 server。
+    const generation = (this.lastGeneration.get(sessionId) ?? 0) + 1;
+    this.pendingGeneration.set(sessionId, generation);
     const { ThreadSession } = await phaseLog.phase(
       '加载会话模块',
       '动态 import ThreadSession 实现',
       () => import('./thread-session/threadSession.js'),
     );
+    signal?.throwIfAborted();
     // fork 的会话创建动作在 Manager 内部完成：入口只告诉 Manager「源在哪」。
     // 这样打开前的重复 id 门禁已经生效，且 fork 成功后如果装配失败，产物由这里回滚。
     const prepared = await phaseLog.phase(
       '准备恢复数据',
       'resume 路径解析；fork 源 transcript 复制与 checkpoint 建立',
-      () => this.prepareResume(request, sessionId),
+      () => this.prepareResume(request, sessionId, signal),
     );
     try {
+      signal?.throwIfAborted();
       // `ThreadSession.create` 内部已 await 过 `start()`，返回即已启动完毕——Manager 拿到
       // 句柄就可能开始往它身上转调用，一个没启动完的会话会把这些调用丢进未装配的状态里。
       // 装配失败直接抛，open 按失败处理、不留表项。
       const session = await ThreadSession.create({
         businessType: request.businessType,
         businessModelKey: request.businessModelKey,
+        ...(request.modelScene === undefined
+          ? {}
+          : { modelScene: request.modelScene }),
         sessionId,
         cwd: request.cwd,
         host: this.createHost!(sessionId),
@@ -1484,8 +1743,15 @@ export class ThreadManager {
 
         modelTransportManager: this.params.modelTransportManager,
         customProviderManager: this.params.customProviderManager,
-        mcpManager: this.params.mcpManager,
+        mcpManager: this.params.mcpManager
+          ? this.createSessionMcpFacade(
+              this.params.mcpManager,
+              sessionId,
+              generation,
+            )
+          : undefined,
         queryEventRuntime: this.params.queryEventRuntime,
+        ...(signal === undefined ? {} : { openSignal: signal }),
         phaseLog,
         ...(prepared.resumeTranscriptPath === undefined
           ? {}
@@ -1504,6 +1770,10 @@ export class ThreadManager {
           : { fileSystemServiceFactory: request.fileSystemServiceFactory }),
         forked: prepared.forked,
       });
+      if (signal?.aborted) {
+        await session.close().catch(() => {});
+        signal.throwIfAborted();
+      }
       runLogger.log('[thread-manager] session assembled', { sessionId });
       return session;
     } catch (error) {
@@ -1533,6 +1803,7 @@ export class ThreadManager {
   private async prepareResume(
     request: ThreadOpenRequest,
     sessionId: string,
+    signal?: AbortSignal,
   ): Promise<{
     readonly resumeTranscriptPath?: string;
     readonly resumeData?: ThreadResumeData;
@@ -1540,6 +1811,7 @@ export class ThreadManager {
     readonly fork?: CreatedForkTranscript;
     readonly forked: boolean;
   }> {
+    signal?.throwIfAborted();
     this.validateResumeCandidate(request, sessionId);
     if (request.resumeCandidate) {
       return {
@@ -1596,6 +1868,7 @@ export class ThreadManager {
         cwd: request.cwd,
         resumeSessionAt: request.fork.resumeSessionAt,
         resumeDropsTurn: request.fork.resumeDropsTurn,
+        ...(signal === undefined ? {} : { signal }),
       });
       return {
         resumeTranscriptPath: fork.sessionPath,
@@ -1656,14 +1929,88 @@ export class ThreadManager {
     session: ThreadSession,
     termination: ThreadTerminationReason,
   ): void {
-    if (this.sessions.get(sessionId)?.session !== session) return;
+    const active = this.sessions.get(sessionId);
+    if (active?.session !== session) {
+      // close() 已经接管时仍要把终止事实报给上游；会话真正释放由 close 的
+      // retiring teardown 负责，避免两条路径重复 closeChannel / retire。
+      if (this.closing.has(sessionId)) {
+        this.notifyObservers({
+          type: 'sessionTerminated',
+          sessionId,
+          termination,
+        });
+      }
+      return;
+    }
     this.sessions.delete(sessionId);
     clearStartupMilestones(sessionId);
+    if (this.closing.has(sessionId)) {
+      this.notifyObservers({
+        type: 'sessionTerminated',
+        sessionId,
+        termination,
+      });
+      return;
+    }
+
+    // 自行终止必须和 close() 一样进入 retiring 并完成 teardown；否则
+    // sessionBroadcast / runner / Config 的进程级订阅会一直持有整个会话。
+    const generation = active.generation;
+    const retiringForId =
+      this.retiring.get(sessionId) ?? new Set<RetiringEntry>();
+    this.retiring.set(sessionId, retiringForId);
+    let resolveTranscriptFlushed!: () => void;
+    const transcriptFlushed = new Promise<void>((resolve) => {
+      resolveTranscriptFlushed = resolve;
+    });
+    const retiringEntry: RetiringEntry = {
+      session,
+      generation,
+      transcriptFlushed,
+      teardown: Promise.resolve(),
+    };
+    retiringForId.add(retiringEntry);
     runLogger.warn('[thread-manager] session terminated', {
       sessionId,
       kind: termination.kind,
+      generation,
     });
     this.notifyObservers({ type: 'sessionTerminated', sessionId, termination });
+
+    retiringEntry.teardown = Promise.resolve()
+      .then(async () => {
+        let flushed: Promise<void> = Promise.resolve();
+        try {
+          ({ transcriptFlushed: flushed } = await session.closeChannel());
+        } catch (error) {
+          runLogger.warn(
+            '[thread-manager] terminated session closeChannel failed',
+            {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        }
+        flushed.then(resolveTranscriptFlushed, resolveTranscriptFlushed);
+        await flushed.catch(() => undefined);
+        await session.retire();
+      })
+      .catch((error: unknown) => {
+        runLogger.warn('[thread-manager] terminated teardown failed', {
+          sessionId,
+          generation,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        retiringForId.delete(retiringEntry);
+        if (retiringForId.size === 0) this.retiring.delete(sessionId);
+        this.notifyObservers({
+          type: 'sessionClosed',
+          sessionId,
+          generation,
+        });
+      });
   }
 
   private notifyObservers(event: ThreadManagerEvent): void {
