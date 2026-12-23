@@ -9,6 +9,7 @@ import type {
   BridgeSessionSummary,
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
@@ -33,7 +34,7 @@ const labels = {
   pr_ready_to_merge: 'Pull request ready to merge',
   pr_merged_cleanup: 'Pull request merged',
   daemon_issue: 'Daemon health issue',
-};
+} satisfies Record<(typeof INBOX_AGENT_EVENT_KINDS)[number], string>;
 
 type Kind = keyof typeof labels;
 const identifier = z.string().regex(/^[\w.-]{1,160}$/);
@@ -69,17 +70,32 @@ function hash(value: unknown): string {
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  readonly restored: boolean;
   revision = 0;
 
   constructor(saved?: unknown) {
+    this.restored = false;
     if (!Array.isArray(saved) || saved.length > limit) return;
     const parsed = snapshot.safeParse(saved);
-    if (parsed.success)
+    if (parsed.success) {
       for (const row of parsed.data) this.rows.set(row.id, row);
+      this.restored = true;
+    }
   }
 
   serialize(): string {
     return JSON.stringify([...this.rows.values()]);
+  }
+
+  fingerprintOf(id: string): string | undefined {
+    return this.rows.get(id)?.fingerprint;
+  }
+
+  refs(): Array<Pick<InboxEvent, 'id' | 'version'>> {
+    return [...this.rows.values()].map(({ id, version }) => ({
+      id,
+      version,
+    }));
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
