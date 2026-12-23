@@ -53,7 +53,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 }).on('close', () => process.exit(0));
 `;
 
-describe('a host other than the CLI', () => {
+// Windows taskkill bypasses the fixture's SIGTERM handler and makes
+// ProcessRegistry report an unclean exit during daemon shutdown.
+describe.skipIf(process.platform === 'win32')('non-CLI serve host', () => {
   // Awaiting the heaviest dynamic import first, as in
   // run-qwen-serve.standby-lifecycle.test.ts.
   beforeAll(async () => {
