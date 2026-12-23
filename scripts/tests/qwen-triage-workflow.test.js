@@ -333,6 +333,8 @@ function runProxyWatchdogTest(proxy) {
     );
     const driver = [
       'set -u',
+      // Egress proxy env makes the shared proxy exit before its port file.
+      'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
       'node "$1/stream.js" "$1/stream.port" 20 200 & STREAM=$!',
       'node "$1/stall.js" "$1/stall.port" & STALL=$!',
       'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/stream.port" ] && [ -s "$1/stall.port" ] && break; sleep 0.3; done',
@@ -15046,6 +15048,8 @@ describe('qwen-triage verify maintainer-review round', () => {
       );
       const driver = [
         'set -u',
+        // Egress proxy env makes the shared proxy exit before its port file.
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
         'node "$1/upstream.js" "$1/up.port" & UP=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/up.port" ] && break; sleep 0.3; done',
         'UPPORT="$(cat "$1/up.port")"',

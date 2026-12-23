@@ -50,6 +50,9 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       );
       const driver = [
         'set -u',
+        // Egress proxy env makes the shared proxy exit before its port file;
+        // the workflow clears these same variables before starting it.
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
         'node "$1/upstreams.js" healthy "$1/p0.port" "$1/hits.log" & U0=$!',
         'node "$1/upstreams.js" throttled "$1/p1.port" "$1/hits.log" & U1=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p0.port" ] && [ -s "$1/p1.port" ] && break; sleep 0.2; done',
