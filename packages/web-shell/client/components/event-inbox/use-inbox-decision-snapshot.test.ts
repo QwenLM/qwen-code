@@ -714,6 +714,189 @@ describe('useInboxDecisionSnapshot', () => {
     expect(listInboxCases).toHaveBeenCalledTimes(3);
   });
 
+  it('records a same-revision deferred detail after list removal without refreshing', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = setup();
+    const waiting = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...waiting, state: 'deferred' as const };
+    listInboxCases
+      .mockResolvedValueOnce({ items: [waiting, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockResolvedValueOnce({ items: [waiting, sibling] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
+  it('blocks a late stale awaiting detail after pruning detail removals into list removals', async () => {
+    const { client, listInboxCases } = setup();
+    const waiting = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...waiting, state: 'deferred' as const, revision: 2 };
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [waiting, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      syncInboxDecisionCase(client, waiting);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      confirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves inherited detail syncs across a transient failed refresh', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const detail = item('a', 2);
+    const first = Promise.withResolvers<DaemonInboxCasePage>();
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('unavailable'), { status: 503 }),
+      )
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [detail, sibling],
+      reason: 'failed',
+    });
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current.cases).toEqual([sibling, detail]);
+    expect(listInboxCases).toHaveBeenCalledTimes(5);
+    await act(async () => {
+      confirmation.resolve({ items: [detail, sibling] });
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(5);
+    first.resolve({ items: [] });
+  });
+
+  it('preserves a detail sync that arrives after a failed refresh through the retry', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const detail = item('a', 2);
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('unavailable'), { status: 503 }),
+      )
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [initial, sibling],
+      reason: 'failed',
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current.cases).toEqual([sibling, detail]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      confirmation.resolve({ items: [detail, sibling] });
+    });
+    expect(result.current.cases).toEqual([detail, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+  });
+
+  it('reconfirms again after a completed confirmation cycle', async () => {
+    const { client, listInboxCases } = setup();
+    const stale = item('a', 1);
+    const sibling = item('b', 1);
+    const firstConfirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    const secondConfirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [stale, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(firstConfirmation.promise)
+      .mockReturnValueOnce(secondConfirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh());
+    await act(async () => {
+      syncInboxDecisionCase(client, stale);
+    });
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      firstConfirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    await act(async () => {
+      syncInboxDecisionCase(client, stale);
+    });
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      secondConfirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+  });
+
   it('adds an awaiting detail case that arrives after the list omitted it', async () => {
     const { client, listInboxCases } = setup();
     const stale = item('a', 1);
