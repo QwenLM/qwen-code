@@ -868,6 +868,19 @@ async function readValidatedManagedLocalStateFile(
   return validateManagedLocalState(JSON.parse(await readFile(file, 'utf8')));
 }
 
+export async function readManagedLocalStateFile(
+  canonicalDirectory: string,
+): Promise<ManagedLocalState | undefined> {
+  try {
+    return await readValidatedManagedLocalStateFile(canonicalDirectory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export interface ResetManagedLocalStorageResult
   extends ArchiveAndResetManagedLocalDatabaseResult {
   directory: string;

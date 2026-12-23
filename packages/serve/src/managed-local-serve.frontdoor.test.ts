@@ -34,6 +34,7 @@ import type { ManagedLocalState } from './managed-local-state.js';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
+  resetStorage: vi.fn(),
   resolveRuntime: vi.fn(),
   startWeb: vi.fn(),
   stdout: vi.fn(),
@@ -47,7 +48,7 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
-  resetManagedLocalStorageBeforeStartup: vi.fn(),
+  resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
@@ -446,6 +447,29 @@ describe('runManagedLocalServe front-door parity', () => {
     ).rejects.toThrow(/directory does not exist/u);
 
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid opt-in worker-gateway config before resetting local storage or opening state', async () => {
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY', 'true');
+    vi.stubEnv(
+      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY',
+      '/definitely/missing/worker-gateway-cli.js',
+    );
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        dataDirectory: '/tmp/managed-local-invalid-gateway',
+        resetLocalStorage: true,
+      }),
+    ).rejects.toThrow(/entry file does not exist/);
+    expect(mocks.resetStorage).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
@@ -1026,6 +1050,10 @@ describe('runManagedLocalServe front-door parity', () => {
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'management-token-123456',
     });
     const release = vi.fn(async () => {});
     const close = vi.fn(async () => {});
@@ -1073,6 +1101,16 @@ describe('runManagedLocalServe front-door parity', () => {
       ).toMatchObject({
         'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
       });
+      for (const call of mocks.spawn.mock.calls) {
+        const childEnv = (call[2] as { env?: NodeJS.ProcessEnv } | undefined)
+          ?.env;
+        expect(
+          childEnv?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN'],
+        ).toBeUndefined();
+        expect(
+          childEnv?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN'],
+        ).toBeUndefined();
+      }
 
       const managedLocalWeb = mocks.startWeb.mock.calls[0]?.[1] as {
         managedLocalWeb?: {

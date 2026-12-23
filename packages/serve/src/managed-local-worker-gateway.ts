@@ -244,12 +244,18 @@ function normalizeHost(
 }
 
 function formatOrigin(host: string, port: number, label: string): string {
+  const originHost = isWildcardBindHost(host)
+    ? DEFAULT_WORKER_GATEWAY_HOST
+    : host;
   const formattedHost =
-    host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    originHost.includes(':') && !originHost.startsWith('[')
+      ? `[${originHost}]`
+      : originHost;
   const candidate = `http://${formattedHost}:${port}`;
   const validated = validateManagedLocalWorkerGatewayUrl(candidate, label);
   const parsed = new URL(validated);
-  if (parsed.port !== String(port)) {
+  const effectivePort = parsed.port || '80';
+  if (effectivePort !== String(port)) {
     throw new Error(`Invalid ${label}: "${candidate}".`);
   }
   return validated;
@@ -402,11 +408,12 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const explicitUrl = readTrimmed(input.url);
   const resolvedUrl = explicitUrl ?? envUrl;
 
-  const envEnabled = parseBooleanFlag(
-    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled],
-    MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
-  );
-  const enabled = input.enabled ?? envEnabled;
+  const enabled =
+    input.enabled ??
+    parseBooleanFlag(
+      env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled],
+      MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
+    );
 
   if (enabled === false) {
     return { mode: 'disabled', enabled: false };
@@ -466,6 +473,12 @@ export function resolveManagedLocalWorkerGatewayConfig(
 
   if (enabled !== true) {
     return { mode: 'disabled', enabled: false };
+  }
+
+  if (healthPath !== DEFAULT_WORKER_GATEWAY_HEALTH_PATH) {
+    throw new Error(
+      `Worker gateway spawn mode only supports healthPath "${DEFAULT_WORKER_GATEWAY_HEALTH_PATH}"; custom healthPath is only supported for external gateways.`,
+    );
   }
 
   const publicHost = normalizeHost(
@@ -562,7 +575,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.dbPath]) ??
     (input.dataDirectory
       ? path.join(input.dataDirectory, 'worker-gateway', 'worker-gateway.db')
-      : path.resolve('worker-gateway.db'));
+      : path.resolve(cwd, 'worker-gateway.db'));
 
   const providerToken = validateProviderToken(
     readTrimmed(input.providerToken) ??
@@ -871,7 +884,7 @@ function isWorkerGatewayListeningLine(
 async function waitForStartupPhase<T>(
   promise: Promise<T>,
   deadline: number,
-  timeoutMessage: string,
+  timeoutMessage: string | (() => string),
 ): Promise<T> {
   const remaining = Math.max(1, deadline - Date.now());
   let timer: NodeJS.Timeout | undefined;
@@ -879,7 +892,17 @@ async function waitForStartupPhase<T>(
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), remaining);
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                typeof timeoutMessage === 'function'
+                  ? timeoutMessage()
+                  : timeoutMessage,
+              ),
+            ),
+          remaining,
+        );
         timer.unref();
       }),
     ]);
@@ -942,10 +965,10 @@ export async function startManagedLocalWorkerGateway(
     if (waitForReady) {
       await waitForHealthReady({
         label: `External worker gateway (${config.publicUrl})`,
-        probe: () =>
+        probe: (remainingMs) =>
           probeWorkerGatewayHealth(config.publicUrl, {
             healthPath: config.healthPath,
-            timeoutMs: healthTimeoutMs,
+            timeoutMs: Math.min(healthTimeoutMs, remainingMs),
             fetchImpl,
             signal: options.signal,
           }),
@@ -1030,6 +1053,11 @@ export async function startManagedLocalWorkerGateway(
     }
   };
 
+  const describeTimeoutError = (message: string): string => {
+    const tail = stderrTail.trim();
+    return tail ? `${message} ${tail}` : message;
+  };
+
   const exitDiagnostic = (): Error => {
     if (spawnError) {
       return new Error(`Worker gateway failed to spawn: ${spawnError.message}`);
@@ -1104,8 +1132,19 @@ export async function startManagedLocalWorkerGateway(
       exitCode = code;
       exitSignal = signal;
       healthy = false;
-      if (!stopping) {
-        options.onUnexpectedExit?.(code, signal);
+      resolve();
+    });
+    // 'exit' can fire before the final stderr chunks are delivered; wait for
+    // stdio to close so diagnostics include the child's trailing error output.
+    child.once('close', (code, signal) => {
+      if (!exited) {
+        exited = true;
+        exitCode = code;
+        exitSignal = signal;
+        healthy = false;
+      }
+      if (!spawnError && !stopping) {
+        options.onUnexpectedExit?.(exitCode, exitSignal);
       }
       failStartupIfActive();
       resolve();
@@ -1180,7 +1219,10 @@ export async function startManagedLocalWorkerGateway(
         await waitForStartupPhase(
           Promise.race([listeningPromise, startupFailure]),
           deadline,
-          `Worker gateway (${config.publicUrl}) did not confirm listening on its configured ports within ${readyTimeoutMs}ms.`,
+          () =>
+            describeTimeoutError(
+              `Worker gateway (${config.publicUrl}) did not confirm listening on its configured ports within ${readyTimeoutMs}ms.`,
+            ),
         );
       }
       if (spawnError || exited) {
@@ -1204,7 +1246,9 @@ export async function startManagedLocalWorkerGateway(
         const remainingBeforeProbe = deadline - Date.now();
         if (remainingBeforeProbe <= 0) {
           throw new Error(
-            `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            describeTimeoutError(
+              `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            ),
           );
         }
         const result = await waitForStartupPhase(
@@ -1218,7 +1262,10 @@ export async function startManagedLocalWorkerGateway(
             startupFailure,
           ]),
           deadline,
-          `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+          () =>
+            describeTimeoutError(
+              `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            ),
         );
         if (result.ok) {
           // Give a pending child exit event one turn to be delivered before
@@ -1238,7 +1285,9 @@ export async function startManagedLocalWorkerGateway(
         lastError = result.error ?? `HTTP ${result.status ?? 'unknown'}`;
         if (Date.now() >= deadline) {
           throw new Error(
-            `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            describeTimeoutError(
+              `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            ),
           );
         }
         const remaining = Math.max(0, deadline - Date.now());
@@ -1248,7 +1297,10 @@ export async function startManagedLocalWorkerGateway(
             startupFailure,
           ]),
           deadline,
-          `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+          () =>
+            describeTimeoutError(
+              `Worker gateway (${config.publicUrl}) did not become healthy within ${readyTimeoutMs}ms: ${lastError}`,
+            ),
         );
       }
     } catch (error) {
@@ -1286,33 +1338,30 @@ export async function startManagedLocalWorkerGateway(
 
 async function waitForHealthReady(params: {
   readonly label: string;
-  readonly probe: () => Promise<WorkerGatewayHealthResult>;
+  readonly probe: (remainingMs: number) => Promise<WorkerGatewayHealthResult>;
   readonly readyTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly signal?: AbortSignal;
-  readonly checkAbortEarly?: () => string | undefined;
 }): Promise<void> {
   const deadline = Date.now() + params.readyTimeoutMs;
   let lastError = 'not ready';
 
   while (true) {
-    const earlyFailure = params.checkAbortEarly?.();
-    if (earlyFailure) {
-      throw new Error(earlyFailure);
-    }
     if (params.signal?.aborted) {
       throw new Error(`${params.label} startup aborted.`);
     }
-    const result = await params.probe();
+    const remainingBeforeProbe = deadline - Date.now();
+    if (remainingBeforeProbe <= 0) {
+      throw new Error(
+        `${params.label} did not become healthy within ${params.readyTimeoutMs}ms: ${lastError}`,
+      );
+    }
+    const result = await params.probe(remainingBeforeProbe);
     if (result.ok) {
       return;
     }
     lastError = result.error ?? `HTTP ${result.status ?? 'unknown'}`;
 
-    const postProbeFailure = params.checkAbortEarly?.();
-    if (postProbeFailure) {
-      throw new Error(postProbeFailure);
-    }
     if (Date.now() >= deadline) {
       throw new Error(
         `${params.label} did not become healthy within ${params.readyTimeoutMs}ms: ${lastError}`,

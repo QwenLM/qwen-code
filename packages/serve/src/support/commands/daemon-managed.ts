@@ -34,6 +34,7 @@ import {
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
+import { readManagedLocalStateFile } from '../../managed-local-state.js';
 import {
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
@@ -1057,6 +1058,45 @@ export async function validateManagedLocalRestartDatabase(
     }
     storageState = await inspectManagedLocalStorageState(dataDirectory);
   }
+  const childCwd =
+    managedLocal.managedOnly === true
+      ? process.cwd()
+      : (plan.workspaces?.[0] ?? process.cwd());
+  if (storageState && plan.env) {
+    const persistedState = await readManagedLocalStateFile(
+      storageState.canonicalDataDirectory,
+    );
+    if (persistedState) {
+      const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+        {},
+        plan.env,
+        childCwd,
+      );
+      if (workerGatewayConfig.mode === 'spawn') {
+        const reservedPorts = new Map<number, string>([
+          [record.port, 'daemon port'],
+          [persistedState.javaPort, 'Java control plane port'],
+          ...(persistedState.internalPort !== undefined
+            ? ([
+                [persistedState.internalPort, 'managed channel internal port'],
+              ] as Array<[number, string]>)
+            : []),
+        ]);
+        for (const [label, port] of [
+          ['publicPort', workerGatewayConfig.publicPort],
+          ['providerPort', workerGatewayConfig.providerPort],
+          ['proxyPort', workerGatewayConfig.proxyPort],
+        ] as const) {
+          const conflict = reservedPorts.get(port);
+          if (conflict) {
+            throw new Error(
+              `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
+            );
+          }
+        }
+      }
+    }
+  }
   const diskExpected = storageState?.binding;
   if (liveExpected && diskExpected) {
     if (liveExpected.engine !== diskExpected.engine) {
@@ -1088,10 +1128,6 @@ export async function validateManagedLocalRestartDatabase(
     return;
   }
 
-  const childCwd =
-    managedLocal.managedOnly === true
-      ? process.cwd()
-      : (plan.workspaces?.[0] ?? process.cwd());
   const resolved = await resolveManagedLocalDatabaseConfig(cli, {
     ...deps,
     env,

@@ -339,6 +339,89 @@ describe('daemon-managed worker-gateway wiring', () => {
       );
       expect('error' in relativePlan).toBe(false);
     });
+
+    it('rejects worker-gateway ports colliding with persisted managed-local service ports before stop', async () => {
+      const dataDirectory = await makeTempDir('restart-state-ports-');
+      await writeFile(
+        path.join(dataDirectory, 'state.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          installationId: '12345678-1234-4123-8123-123456789abc',
+          publicToken: 'a'.repeat(64),
+          signingKey: 'a'.repeat(64),
+          harnessToken: 'a'.repeat(64),
+          brokerToken: 'a'.repeat(64),
+          writerBindingKey: 'a'.repeat(64),
+          runtimeCredentialKey: `${'A'.repeat(43)}=`,
+          capabilityDigest: `sha256:${'b'.repeat(64)}`,
+          javaPort: 18880,
+          harnessPort: 18881,
+          internalPort: 18882,
+        }),
+        { mode: 0o600 },
+      );
+      const record = makeManagedRecord({
+        managedLocal: {
+          enabled: true,
+          dataDirectory,
+          approvalMode: 'default',
+        },
+      });
+      const baseEnv = {
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
+      };
+      const cases: Array<[NodeJS.ProcessEnv, RegExp]> = [
+        [
+          {
+            ...baseEnv,
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18890',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18891',
+          },
+          /publicPort \(18880\) conflicts with Java control plane port 18880/,
+        ],
+        [
+          {
+            ...baseEnv,
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18890',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18882',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18891',
+          },
+          /providerPort \(18882\) conflicts with managed channel internal port 18882/,
+        ],
+      ];
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        for (const [env, expectedError] of cases) {
+          const plan = buildManagedLocalRestartPlan(
+            record,
+            {},
+            process.execPath,
+            ['cli.js'],
+            env,
+          );
+          expect('error' in plan).toBe(false);
+          const run = vi.fn(() => ({ status: 0 }));
+          await expect(
+            runDaemonRestart(record, plan, {
+              run,
+              entries: () => [],
+              hostedBy: () => false,
+              validateWorkspaces: async () => undefined,
+              rejectsToken: async () => false,
+            }),
+          ).resolves.toBe(1);
+          expect(run).not.toHaveBeenCalled();
+          expect(stderrSpy).toHaveBeenCalledWith(
+            expect.stringMatching(expectedError),
+          );
+        }
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    });
   });
 
   describe('ops detail workerGateway schema and display', () => {

@@ -183,6 +183,18 @@ function withGitCeilingDirectories(
   return entries.length > 0 ? entries.join(path.delimiter) : undefined;
 }
 
+const WORKER_GATEWAY_CONFIG_ENV_PREFIX = 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY';
+const WORKER_GATEWAY_RUNTIME_ENV_PREFIX = 'QWEN_MANAGED_WORKER_GATEWAY';
+
+function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+  const normalized = name.replace(/\./g, '_').toUpperCase();
+  return (
+    normalized === WORKER_GATEWAY_CONFIG_ENV_PREFIX ||
+    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
+    normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
+  );
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -218,6 +230,7 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
         !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
+        !isManagedLocalWorkerGatewayEnvKey(name) &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
@@ -441,6 +454,13 @@ export async function runManagedLocalServe(
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  // Validate opt-in worker-gateway config before any destructive reset or
+  // state initialization. The final config is resolved again after opening
+  // state so its dbPath uses the canonical data directory.
+  resolveManagedLocalWorkerGatewayConfig(
+    { dataDirectory: validated.dataDirectory },
+    process.env,
+  );
   if (options.resetLocalStorage) {
     const resetResult = await resetManagedLocalStorageBeforeStartup(
       validated.dataDirectory,
@@ -669,7 +689,32 @@ export async function runManagedLocalServe(
   };
 
   try {
-    const launcherBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const launcherBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !isManagedLocalWorkerGatewayEnvKey(name),
+      ),
+    );
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+      { dataDirectory: directory },
+      process.env,
+    );
+    if (workerGatewayConfig.mode === 'spawn') {
+      const reservedPorts = new Set<number>([options.port, state.javaPort]);
+      if (channelInternalPort !== undefined) {
+        reservedPorts.add(channelInternalPort);
+      }
+      for (const [label, port] of [
+        ['publicPort', workerGatewayConfig.publicPort],
+        ['providerPort', workerGatewayConfig.providerPort],
+        ['proxyPort', workerGatewayConfig.proxyPort],
+      ] as const) {
+        if (reservedPorts.has(port)) {
+          throw new Error(
+            `Worker gateway ${label} (${port}) conflicts with a Managed local service port.`,
+          );
+        }
+      }
+    }
     const { models, defaultModelId } = loadManagedLocalModels();
     if (
       state.javaPort === options.port ||
@@ -854,27 +899,6 @@ export async function runManagedLocalServe(
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const startedAt = new Date().toISOString();
-    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
-      { dataDirectory: directory },
-      launcherBaseEnv,
-    );
-    if (workerGatewayConfig.mode === 'spawn') {
-      const reservedPorts = new Set<number>([options.port, state.javaPort]);
-      if (channelInternalPort !== undefined) {
-        reservedPorts.add(channelInternalPort);
-      }
-      for (const [label, port] of [
-        ['publicPort', workerGatewayConfig.publicPort],
-        ['providerPort', workerGatewayConfig.providerPort],
-        ['proxyPort', workerGatewayConfig.proxyPort],
-      ] as const) {
-        if (reservedPorts.has(port)) {
-          throw new Error(
-            `Worker gateway ${label} (${port}) conflicts with a Managed local service port.`,
-          );
-        }
-      }
-    }
     const workerGatewayLogPath = path.join(
       directory,
       'logs',
