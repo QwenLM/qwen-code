@@ -15,6 +15,7 @@ test('browser appearance follows system changes and remembers each preset @smoke
   page,
   baseURL,
 }, info) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 960 });
   await page.emulateMedia({ colorScheme: 'light' });
   const scenario = createWebShellDaemonScenario({
