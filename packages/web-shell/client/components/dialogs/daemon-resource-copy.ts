@@ -94,6 +94,14 @@ const MEM_META_EN: MemMetaFormat = {
   availableSuffix: ' free',
   isolateUsage: false,
 };
+const MEM_META_JA: MemMetaFormat = {
+  open: ' (',
+  close: ')',
+  itemSeparator: ', ',
+  availablePrefix: '',
+  availableSuffix: ' 空き',
+  isolateUsage: false,
+};
 
 const MEM_META_ZH_CN: MemMetaFormat = {
   open: '（',
@@ -137,6 +145,14 @@ const DISK_META_EN: DiskMetaFormat = {
   freePercentPrefix: '',
   inodePrefix: ' · inodes ',
   inodeSuffix: ' used',
+  isolate: identity,
+};
+const DISK_META_JA: DiskMetaFormat = {
+  open: ' (',
+  close: ')',
+  freePercentPrefix: '',
+  inodePrefix: ' · inode ',
+  inodeSuffix: ' 使用済み',
   isolate: identity,
 };
 
@@ -289,6 +305,29 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     diskTooltip: (r) =>
       `أقل هامش متاح للقرص: ${formatDiskMeta(r, DISK_META_AR)} — فتح حالة الخادم`,
     isolate: ltr,
+  },
+  ja: {
+    groupLabel: 'デーモンのリソース余裕',
+    loadShort: '負荷',
+    memoryShort: 'メモリ',
+    diskShort: 'ディスク',
+    memoryAlertHigh: (pct) => `メモリ高水準 (${pct}%)`,
+    memoryAlertCritical: (pct) => `メモリ危険水準 (${pct}%)`,
+    elevatedStripLabel: (summary) => `リソース逼迫 · ${summary}`,
+    loadTooltip: (r) =>
+      `負荷アドミッション: ${formatLoadMeta(r)} — メトリクスチャートを開く`,
+    memoryTooltip: (r) => {
+      const scopeLabel =
+        r.scope === 'cgroup'
+          ? 'コンテナメモリ'
+          : r.scope === 'host'
+            ? 'ホストメモリ'
+            : 'デーモンツリー RSS';
+      return `${scopeLabel}: ${formatMemMeta(r, MEM_META_JA)} — デーモンステータスを開く`;
+    },
+    diskTooltip: (r) =>
+      `監視対象ディスクの最小空き容量: ${formatDiskMeta(r, DISK_META_JA)} — デーモンステータスを開く`,
+    isolate: identity,
   },
 };
 

@@ -1,0 +1,36 @@
+.layout {
+  container-type: inline-size;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  overflow-wrap: anywhere;
+}
+
+.list,
+.detail {
+  min-width: 0;
+  overflow: auto;
+}
+
+.list:not(:only-child) {
+  display: none;
+}
+
+@container (min-width: 46rem) {
+  .panes:has(> .detail) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 1rem;
+  }
+
+  .list:not(:only-child) {
+    display: block;
+  }
+}

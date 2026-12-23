@@ -611,14 +611,16 @@ async function scanManagedModelEvents(
       }
       continue;
     }
-    const branch = await readManagedBranchCheckpoint(
-      event,
-      resources,
-      (id) => checkpoints.get(id),
-      throughSequence,
-    );
-    if (event.kind === 'checkpoint.committed')
+    let branch: ChatRecord | undefined;
+    if (event.kind === 'checkpoint.committed') {
+      branch = await readManagedBranchCheckpoint(
+        event,
+        resources,
+        (id) => checkpoints.get(id),
+        throughSequence,
+      );
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
+    }
     if (branch !== undefined) {
       await flush();
       onRecord(branch, false);
@@ -633,10 +635,10 @@ async function scanManagedModelEvents(
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
       const isCompaction = event.kind === 'context.compacted';
-      const ref = assertManagedSessionDurableRef(
-        event.payload[isCompaction ? 'summaryRef' : 'contentRef'],
-        `${event.kind} event ${event.eventId} body`,
-      );
+      // Parsing the event already validated the ref.
+      const ref = event.payload[
+        isCompaction ? 'summaryRef' : 'contentRef'
+      ] as unknown as ManagedSessionDurableRef;
       if (
         readInlineBodies &&
         ref.kind === MANAGED_MESSAGE_KIND &&

@@ -895,6 +895,46 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.findClaimCandidates(10)).hasSize(1);
     }
 
+    // #21906: otherwise the claim takes one of its poller's slots for the rest of its reservation.
+    @ParameterizedTest
+    @CsvSource({"fail,true", "cancel,true", "fail,false"})
+    void aClaimOfATurnThatEndedBeforeItsSubmissionIsNoLongerReserved(String end, boolean reservedFirst) {
+        var agents = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(),
+                Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+        String session = tx.execute(status -> agents.insertSessionCommand(TENANT, "CREATE_SESSION", "create", "digest",
+                "qwen-code", "1", null, List.of(), null)).sessionId();
+        String turn = tx.execute(status -> agents.insertTurnCommand(TENANT, "SUBMIT", "submit", "digest", session,
+                List.of(Map.of("type", "text", "text", "hi")), "payload")).turnId();
+        tx.execute(status -> agents.claimTurn(TENANT, session, turn, "owner", Duration.ofSeconds(30)).orElseThrow());
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        var candidate = placements.findClaimCandidates(10).getFirst().placement();
+        if (reservedFirst) {
+            tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b"));
+            assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).hasSize(1);
+        }
+
+        tx.executeWithoutResult(status -> {
+            if ("cancel".equals(end)) {
+                agents.cancelBeforeAdmission(TENANT, session, turn, "owner");
+            } else {
+                agents.failTurn(TENANT, session, turn, "owner", "code", "message");
+            }
+        });
+        if (!reservedFirst) {
+            // The poller read its candidates before the Turn ended.
+            tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b"));
+        }
+
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        // The Session's next work can still use the claim.
+        assertThat(placements.holder(TENANT, session).live()).isTrue();
+
+        // A lifecycle operation that uses the claim keeps it reserved.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).hasSize(1);
+    }
+
     @Test
     void demandBacklogCountsUnreservedDemandAndAgesItsOldestInDatabaseTime() {
         assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
