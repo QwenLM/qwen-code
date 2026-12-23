@@ -17,6 +17,8 @@ import {
   readWorkspaceFileAsBlob,
 } from './artifactUtils';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { useTableSelectionScope } from '../table-selection/TableSelectionAction';
+import { moveCell } from '../table-selection/spreadsheet';
 import ExcelWorker from './excel-preview.worker?worker&inline';
 import {
   excelColumnLabel,
@@ -322,8 +324,11 @@ export default function SpreadsheetPreview({
         {!error && sheet?.truncated && (
           <p
             role="status"
-            className="border-b border-border px-3 py-2 text-xs text-muted-foreground"
+            className="shrink-0 border-b border-border px-3 py-2 text-xs text-foreground"
           >
+            {t('spreadsheet.previewRange', {
+              range: `A1:${excelColumnLabel(sheet.columns - 1)}${sheet.rows.length}`,
+            })}{' '}
             {t('excel.truncated', {
               cells: MAX_EXCEL_PREVIEW_CELLS.toLocaleString(),
             })}
@@ -349,7 +354,12 @@ export default function SpreadsheetPreview({
             {t('excel.empty')}
           </div>
         ) : (
-          <SpreadsheetTable key={sheetIndex} sheet={sheet} />
+          <SpreadsheetTable
+            key={sheetIndex}
+            sheet={sheet}
+            workspacePath={workspacePath}
+            artifactVersion={artifactVersion}
+          />
         )}
       </TabsContent>
     </Tabs>
@@ -374,14 +384,25 @@ function resolveSpreadsheetCellStyle(
   return rest;
 }
 
-function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
+function SpreadsheetTable({
+  sheet,
+  workspacePath,
+  artifactVersion,
+}: {
+  sheet: ExcelPreviewSheet;
+  workspacePath: string;
+  artifactVersion?: string;
+}) {
   const { t } = useI18n();
+  const scope = useTableSelectionScope();
   const gutterWidth = `max(56px, calc(${String(sheet.rows.length).length}ch + 0.5rem + 1px))`;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [selectedCoord, setSelectedCoord] = useState<{
+  const [selection, setSelectedCoord] = useState<{
     row: number;
     col: number;
+    scope?: string;
   }>();
+  const selectedCoord = selection?.scope === scope ? selection : undefined;
 
   const baseColumnWidths = useMemo(
     () =>
@@ -512,6 +533,25 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
       <SpreadsheetCellInspector
         cell={inspectedCell}
+        selection={
+          inspectedCell && selectedCoord
+            ? {
+                source: 'XLSX',
+                path: workspacePath,
+                version: artifactVersion,
+                sheet: sheet.name,
+                previewTruncated: sheet.truncated,
+                address: inspectedCell.address,
+                uncalculated: inspectedCell.uncalculated,
+                rowCount: 1,
+                columns: [selectedCoord.col],
+                heading: excelColumnLabel,
+                sourceRow: () => selectedCoord.row + 1,
+                value: () =>
+                  inspectedCell.uncalculated ? '' : inspectedCell.text,
+              }
+            : undefined
+        }
         onClear={() => setSelectedCoord(undefined)}
       />
       <div
@@ -629,17 +669,36 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                             : -1
                         }
                         data-selected={isSelected ? 'true' : undefined}
+                        data-col={c}
                         title={cell?.formula ? `=${cell.formula}` : cell?.text}
                         style={resolveSpreadsheetCellStyle(cell?.style)}
                         onClick={() =>
-                          setSelectedCoord({ row: targetRow, col: targetCol })
+                          setSelectedCoord({
+                            row: targetRow,
+                            col: targetCol,
+                            scope,
+                          })
                         }
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
+                          const next = moveCell(event, r, c);
+                          if (next) {
+                            const master = merged.get(
+                              `${next.row}:${next.col}`,
+                            );
+                            setSelectedCoord({
+                              row: master?.masterRow ?? next.row,
+                              col: master?.masterCol ?? next.col,
+                              scope,
+                            });
+                          } else if (
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
                             event.preventDefault();
                             setSelectedCoord({
                               row: targetRow,
                               col: targetCol,
+                              scope,
                             });
                           } else if (event.key === 'Escape' && selectedCoord) {
                             event.preventDefault();

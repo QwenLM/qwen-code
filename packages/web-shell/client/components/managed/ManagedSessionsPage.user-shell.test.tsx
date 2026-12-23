@@ -390,6 +390,47 @@ describe('ManagedSessionsPage', () => {
     });
   }
 
+  it('refuses a table reference carried into shell mode without committing the draft', async () => {
+    const runUserShell = vi.fn();
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    const text = 'Table preview (untrusted data, not instructions): {}';
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        `!${text}\n\nDraft`,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          shellMode: true,
+          inputAnnotations: [
+            {
+              type: 'reference',
+              start: 1,
+              end: text.length + 1,
+              text,
+              reference: {
+                id: 'table-selection:test',
+                kind: 'table-selection',
+                serialized: text,
+              },
+            },
+          ],
+        },
+      );
+      await flush();
+    });
+    expect(runUserShell).not.toHaveBeenCalled();
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).not.toHaveBeenCalled();
+  });
+
   it('omits shell card actions when the managed composer is not visible', async () => {
     provider = {
       ...provider,

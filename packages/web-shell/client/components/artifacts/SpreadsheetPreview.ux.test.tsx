@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import SpreadsheetPreview from './SpreadsheetPreview';
+import { TableComposerProvider } from '../table-selection/TableSelectionAction';
 import type {
   ExcelPreviewResult,
   ExcelPreviewSheet,
@@ -279,6 +280,94 @@ describe('SpreadsheetPreview UX upgrades', () => {
       );
     });
     expect(Number.parseInt(cols[2]!.style.width, 10)).toBe(startWidth + 60);
+  });
+
+  it('adds the merged master and sheet version but never the formula, adjacent cells or an uncalculated value', async () => {
+    const editor = {
+      addTags: vi.fn(),
+      getText: () => '',
+      isShellMode: () => false,
+      focus: vi.fn(),
+    };
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <TableComposerProvider
+            value={{
+              scope: 's',
+              editor: { current: editor },
+              enabled: true,
+              isCurrent: () => true,
+            }}
+          >
+            <SpreadsheetPreview
+              data={new NodeBlob(['xlsx']) as unknown as Blob}
+              workspacePath="sales.xlsx"
+              artifactVersion="rev"
+            />
+          </TableComposerProvider>
+        </I18nProvider>,
+      ),
+    );
+    const worker = workers.at(-1)!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['Figures'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'Figures',
+            columns: 3,
+            truncated: true,
+            merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
+            rows: [
+              [
+                { text: '42', formula: 'SECRET()', style: {} },
+                null,
+                {
+                  text: 'unknown',
+                  formula: 'PENDING()',
+                  uncalculated: true,
+                  style: {},
+                },
+              ],
+            ],
+          },
+        },
+      }),
+    );
+    const first = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index] td',
+    )!;
+    act(() => first.click());
+    const add = () =>
+      act(() =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === 'Add to chat')!
+          .click(),
+      );
+    add();
+    const tag = editor.addTags.mock.lastCall![0][0];
+    expect(tag.value).toContain('Figures · A1:B1');
+    expect(tag.serialized).toContain('"values":["42"]');
+    expect(tag.serialized).toContain('"previewTruncated":true');
+    expect(tag.serialized).toContain('"version":"rev"');
+    expect(tag.serialized).not.toMatch(/SECRET|PENDING|unknown/);
+    act(() => {
+      first.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    add();
+    const next = editor.addTags.mock.lastCall![0][0];
+    expect(next.value).toContain('C1');
+    expect(next.serialized).toContain('"uncalculated":true');
+    expect(next.serialized).not.toMatch(/SECRET|PENDING|unknown|42/);
   });
 
   it('displays selected formula, computed value, merged range, copy actions and detail dialog', async () => {

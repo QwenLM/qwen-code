@@ -1,0 +1,293 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import {
+  TranscriptRenderModeProvider,
+  type TranscriptRenderMode,
+} from '../../transcriptRenderMode';
+import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from './TableSelectionAction';
+
+const markdown = (
+  <div data-message-row-key="msg:123">
+    <EnhancedMarkdownTable>
+      <thead>
+        <tr>
+          <th>City</th>
+          <th>Sales</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>East</td>
+          <td>8</td>
+          <td>Not selected</td>
+        </tr>
+        <tr>
+          <td>West</td>
+          <td>3</td>
+          <td>Omitted note</td>
+        </tr>
+      </tbody>
+    </EnhancedMarkdownTable>
+  </div>
+);
+const file = (
+  <DelimitedTablePreview
+    workspacePath="data/sales.tsv"
+    artifactVersion="v2"
+    previewContent={
+      'City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'
+    }
+  />
+);
+const editor = {
+  addTags: vi.fn(),
+  getText: vi.fn(),
+  isShellMode: vi.fn(),
+  focus: vi.fn(),
+};
+let target: TableComposer;
+let root: Root;
+let container: HTMLDivElement;
+let frame: FrameRequestCallback;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    frame = fn;
+    return 1;
+  });
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+  editor.getText.mockReturnValue('draft');
+  editor.isShellMode.mockReturnValue(false);
+  target = {
+    enabled: true,
+    scope: 'workspace/session',
+    editor: { current: editor },
+    isCurrent: () => true,
+  };
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+async function render(
+  content: ReactNode,
+  mode: TranscriptRenderMode = 'interactive',
+  available = true,
+  blocked = false,
+) {
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <TranscriptRenderModeProvider value={mode}>
+          <TableComposerProvider
+            value={available ? target : undefined}
+            blocked={blocked}
+          >
+            {content}
+          </TableComposerProvider>
+        </TranscriptRenderModeProvider>
+      </I18nProvider>,
+    ),
+  );
+}
+function button() {
+  return [...container.querySelectorAll('button')].find((b) =>
+    /Add .*to chat/.test(b.textContent ?? ''),
+  );
+}
+function key(el: Element, code: string, shiftKey = false) {
+  act(() => {
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: code, bubbles: true, shiftKey }),
+    );
+  });
+}
+function search(text: string) {
+  const input = container.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+function snapshot() {
+  const [[tag], opts] = editor.addTags.mock.lastCall!;
+  expect(opts).toEqual({ placement: 'top' });
+  expect(tag.kind).toBe('table-selection');
+  const text: string = tag.serialized;
+  return JSON.parse(text.slice(text.indexOf('{'))) as unknown;
+}
+
+describe('table draft references', () => {
+  it('selects a rectangle by keyboard, keeps only the selected columns and focuses the original editor', async () => {
+    await render(markdown);
+    expect(button()).toBeUndefined();
+    const scroller = container.querySelector('[aria-description]')!;
+    key(scroller, 'Enter');
+    key(scroller, 'ArrowDown', true);
+    key(scroller, 'ArrowRight', true);
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      source: 'Markdown',
+      messageRow: 'msg:123',
+      columns: [{ name: 'City' }, { name: 'Sales' }],
+      rows: [
+        { row: 1, values: ['East', '8'] },
+        { row: 2, values: ['West', '3'] },
+      ],
+    });
+    frame(0);
+    expect(editor.focus).toHaveBeenCalledOnce();
+    expect(editor.addTags).toHaveBeenCalledOnce();
+    target = { ...target, scope: 'workspace/other' };
+    await render(markdown);
+    expect(button()).toBeUndefined();
+  });
+
+  it('uses filtered results only when nonempty, and disables an old editor scope before insertion or focus', async () => {
+    let current = true;
+    target.isCurrent = () => current;
+    await render(markdown);
+    search('none');
+    expect(button()).toBeUndefined();
+    search('West');
+    expect(button()?.textContent).toContain('filtered');
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      scope: 'filtered',
+      rows: [{ row: 2, values: ['West', '3', 'Omitted note'] }],
+    });
+    current = false;
+    frame(0);
+    act(() => button()!.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
+    expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it('keeps filters across a temporary block and never inserts from a hidden tab', async () => {
+    await render(markdown);
+    search('West');
+    expect(button()).toBeDefined();
+    await render(markdown, 'interactive', true, true);
+    expect(button()).toBeUndefined();
+    await render(markdown);
+    expect(container.querySelector('input')?.value).toBe('West');
+    expect(button()).toBeDefined();
+    container.hidden = true;
+    act(() => button()!.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+  });
+
+  it('references sorted TSV records, not ranks; extends with Shift and drops a hidden selection', async () => {
+    await render(file);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
+        .click(),
+    );
+    search('ok');
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      source: 'TSV',
+      scope: 'filtered',
+      path: 'data/sales.tsv',
+      version: 'v2',
+      search: 'ok',
+      sort: 'B asc',
+      rows: [
+        { row: 4, values: ['West', '3', 'ok'] },
+        { row: 2, values: ['East', '8', 'ok'] },
+      ],
+    });
+    const cell =
+      container.querySelector<HTMLTableCellElement>('td[data-col="1"]')!;
+    act(() => cell.click());
+    key(cell, 'ArrowDown', true);
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      2,
+    );
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      scope: 'selection',
+      columns: [{ column: 'B', name: 'Sales' }],
+      rows: [
+        { row: 4, values: ['3'] },
+        { row: 2, values: ['8'] },
+      ],
+    });
+    search('North');
+    expect(container.querySelector('td[data-selected=true]')).toBeNull();
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      rows: [{ row: 3, values: ['North', '1', 'private'] }],
+    });
+    search('');
+    expect(button()).toBeUndefined();
+  });
+
+  it('never reuses a file selection after the owning session changes', async () => {
+    await render(file);
+    act(() =>
+      container
+        .querySelector<HTMLTableCellElement>('td[data-col="1"]')!
+        .click(),
+    );
+    expect(button()).toBeDefined();
+    target = { ...target, scope: 'another/session' };
+    await render(file);
+    expect(button()).toBeUndefined();
+    expect(container.querySelector('td[data-selected=true]')).toBeNull();
+  });
+
+  it.each(['document', 'readonly', 'missing', 'disabled'] as const)(
+    'does not offer an action for %s',
+    async (state) => {
+      target.enabled = state !== 'disabled';
+      await render(
+        file,
+        state === 'document' || state === 'readonly' ? state : 'interactive',
+        state !== 'missing',
+      );
+      const cell =
+        container.querySelector<HTMLTableCellElement>('td[data-col="1"]')!;
+      act(() => cell.click());
+      expect(cell.dataset.selected).toBe('true');
+      expect(button()).toBeUndefined();
+    },
+  );
+
+  it.each(['shell', ' !ls', ' /clear', 'no editor'])(
+    'does not write into %s',
+    async (draft) => {
+      await render(file);
+      search('West');
+      editor.isShellMode.mockReturnValue(draft === 'shell');
+      editor.getText.mockReturnValue(draft);
+      if (draft === 'no editor') target.editor.current = null;
+      act(() => button()!.click());
+      expect(editor.addTags).not.toHaveBeenCalled();
+      expect(editor.focus).not.toHaveBeenCalled();
+    },
+  );
+});

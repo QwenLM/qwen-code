@@ -3055,6 +3055,7 @@ export function useComposerCore(
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
           // textarea backend.
+          clearRestoredComposerTags();
           setMobileText(text);
         }
         return;
@@ -3062,6 +3063,7 @@ export function useComposerCore(
       restoreHistoryEntry(view, text);
     },
     [
+      clearRestoredComposerTags,
       isTouchComposer,
       restoreHistoryEntry,
       restoreDeferredDraftReferences,
