@@ -43,7 +43,7 @@ const VALID_TARGETS = new Set([
   'win-x64',
 ]);
 
-const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.]+)?$/;
+const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.-]+)?$/;
 
 // True for a concrete version this updater can route: no dist-tags, no build
 // metadata, no leading zeros. normalizeVersion throws on anything else, so
@@ -107,9 +107,9 @@ function escapePS(s: string): string {
   return s.replace(/'/g, "''");
 }
 
-function resolveUpdateBaseUrl(): string | undefined {
+function resolveUpdateBaseUrl(aot: boolean): string | undefined {
   const value = process.env['QWEN_UPDATE_BASE_URL']?.trim();
-  if (!value) return undefined;
+  if (!value) return aot ? GITHUB_BASE : undefined;
 
   const invalidUrl = () =>
     new Error(
@@ -169,7 +169,7 @@ async function downloadWithFallback(
     );
     if (result.response) return result.response;
     throw new Error(
-      `Failed to download ${filename} from QWEN_UPDATE_BASE_URL: ${result.error.message}`,
+      `Failed to download ${filename} from ${baseUrl === GITHUB_BASE ? 'GitHub' : 'QWEN_UPDATE_BASE_URL'}: ${result.error.message}`,
     );
   }
 
@@ -1395,9 +1395,9 @@ export async function prepareStandaloneUpdate(
   cleanup(): void;
 }> {
   const versionPath = normalizeVersion(newVersion);
-  const baseUrl = resolveUpdateBaseUrl();
   const { target, runtime, version, aot } =
     standaloneUpdateTarget(standaloneDir);
+  const baseUrl = resolveUpdateBaseUrl(aot);
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
   const tag = releaseTag(versionPath, aot);
@@ -1462,9 +1462,9 @@ async function applyStandaloneUpdate(
   },
 ): Promise<'done' | 'deferred'> {
   const versionPath = normalizeVersion(newVersion);
-  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
+  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl(aot);
   const filename = archiveFilename(target, runtime, aot);
   const tag = releaseTag(versionPath, aot);
   // AOT revisions identify release tags, not the manifest or binary version.
