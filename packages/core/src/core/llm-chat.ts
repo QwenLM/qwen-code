@@ -655,13 +655,14 @@ export interface LlmPreparedRequest {
   promptTokensForClamp: number;
   allowPersistentRetry?: boolean;
 }
-export type LlmPreparedRequestCallback = ((
+/**
+ * `prepared` borrows the live conversation. Read or serialize it before the
+ * callback settles; do not mutate or retain it.
+ */
+export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
-) => Promise<void>) & {
-  /** Over-budget requests are borrowed views and must not be retained. */
-  maxSnapshotBytes?: number;
-};
+) => Promise<void>;
 
 export class LlmRequestPreparationError extends Error {
   constructor(cause: unknown) {
@@ -6641,13 +6642,8 @@ export class LlmChat {
           promptTokensForClamp,
           allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
         };
-        const overBudget =
-          onPreparedRequest.maxSnapshotBytes !== undefined &&
-          (onPreparedRequest.maxSnapshotBytes <= 0 ||
-            Buffer.byteLength(JSON.stringify(prepared)) >
-              onPreparedRequest.maxSnapshotBytes);
         await onPreparedRequest(
-          overBudget ? prepared : structuredClone(prepared),
+          prepared,
           !!stalledError ||
             continuationInFlight ||
             transportContinuationPrefix !== undefined ||

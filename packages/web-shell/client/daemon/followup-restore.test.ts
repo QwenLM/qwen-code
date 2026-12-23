@@ -252,6 +252,28 @@ it('surfaces the first multi option as a desktop ghost and keeps touch list-only
   expect(result.followupState.isVisible).toBe(false);
 });
 
+it('removes only the dismissed option and replaces its pending ghost', () => {
+  vi.useFakeTimers();
+  live();
+  act(() => result.onDismissFollowupItem('One'));
+  expect(result.followupSuggestions).toEqual(['Two']);
+  expect(followupGroup(owner)?.suggestions).toEqual(['Two']);
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState.suggestion).toBe('Two');
+
+  connection.followupScope = followupOwner('host', 'credential', 'other', 's');
+  render();
+  connection.followupScope = owner;
+  render();
+  expect(result.followupSuggestions).toEqual(['Two']);
+  act(() => result.onDismissFollowupItem('Two'));
+  expect(result.followupSuggestions).toEqual([]);
+  expect(followupGroup(owner)).toBeUndefined();
+  expect(result.followupState.isVisible).toBe(false);
+});
+
 it('keeps store and sidechannel state when accepting a group ghost', () => {
   vi.useFakeTimers();
   live();

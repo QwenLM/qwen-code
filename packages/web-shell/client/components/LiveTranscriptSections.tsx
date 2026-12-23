@@ -11,7 +11,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type ReactNode,
 } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -29,10 +28,6 @@ import {
   resolveTodoProjection,
   type TodoProjectionCache,
 } from '../utils/todos';
-import {
-  buildWaitingActivity,
-  buildWaitingTokenUsage,
-} from '../utils/waitingActivity';
 import { TodoContextsProvider } from '../WebShellContexts';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import type { MessageListHandle } from './MessageList';
@@ -41,7 +36,6 @@ import {
   type TranscriptViewportProps,
 } from './TranscriptViewport';
 import { RewindDialog } from './dialogs/RewindDialog';
-import { WaitingMinigame } from './WaitingMinigame';
 
 export interface LocalAnchoredMessage {
   anchorAfterId?: string;
@@ -333,70 +327,6 @@ export const LiveMessageList = memo(
     );
   }),
 );
-
-export interface LiveWaitingMinigameProps {
-  open: boolean;
-  onClose: () => void;
-  onSelectActivity: (messageId: string) => void;
-  gamesEnabled: boolean;
-  t: ReturnType<typeof getTranslator>;
-  tokenUsageInput: Parameters<typeof buildWaitingTokenUsage>[1];
-  tokenCount: Parameters<typeof buildWaitingTokenUsage>[2];
-  contextWindow: Parameters<typeof buildWaitingTokenUsage>[3];
-}
-
-/** Stable fallback so the memo boundary survives a turn with no usage yet. */
-export const EMPTY_TOKEN_USAGE_INPUT: LiveWaitingMinigameProps['tokenUsageInput'] =
-  {};
-
-const MountedLiveWaitingMinigame = memo(function MountedLiveWaitingMinigame({
-  open,
-  onClose,
-  onSelectActivity,
-  gamesEnabled,
-  t,
-  tokenUsageInput,
-  tokenCount,
-  contextWindow,
-}: LiveWaitingMinigameProps) {
-  const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot({
-    structuralOnly: true,
-  });
-  const messages = useMessagesFromBlocks(t, blocks, blockChangeSummary);
-  const activity = useMemo(() => buildWaitingActivity(messages), [messages]);
-  const tokenUsage = useMemo(
-    () =>
-      buildWaitingTokenUsage(
-        messages,
-        tokenUsageInput,
-        tokenCount,
-        contextWindow,
-      ),
-    [contextWindow, messages, tokenCount, tokenUsageInput],
-  );
-  return (
-    <WaitingMinigame
-      open={open}
-      onClose={onClose}
-      activity={activity}
-      tokenUsage={tokenUsage}
-      onSelectActivity={onSelectActivity}
-      gamesEnabled={gamesEnabled}
-    />
-  );
-});
-
-export const LiveWaitingMinigame = memo(function LiveWaitingMinigame(
-  props: LiveWaitingMinigameProps,
-) {
-  // Defer mounting the second transcript pipeline until the user opens the card
-  // during this wait, then keep it mounted across close/reopen so
-  // WaitingMinigame preserves its paused boards until the turn finishes.
-  const [everOpened, setEverOpened] = useState(props.open);
-  if (props.open && !everOpened) setEverOpened(true);
-  if (!props.open && !everOpened) return null;
-  return <MountedLiveWaitingMinigame {...props} />;
-});
 
 export type LiveRewindDialogProps = Omit<
   Parameters<typeof RewindDialog>[0],

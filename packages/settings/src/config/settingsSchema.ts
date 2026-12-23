@@ -16,6 +16,7 @@ import {
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AGENT_SETTING } from './serve-inbox-agent-schema.js';
 import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
@@ -480,6 +481,7 @@ const SETTINGS_SCHEMA = {
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
+      inboxAgent: SERVE_INBOX_AGENT_SETTING,
     },
   },
 
@@ -768,8 +770,8 @@ const SETTINGS_SCHEMA = {
         default: 'auto',
         description:
           'The language for the user interface. Use "auto" to detect from system settings. ' +
-          'You can also use custom language codes (e.g., "es", "fr") by placing JS language files ' +
-          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js).',
+          'You can also use custom language codes (e.g., "it", "nl") by placing JS language files ' +
+          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js).',
         showInDialog: true,
         options: [] as readonly SettingEnumOption[],
       },
@@ -801,6 +803,8 @@ const SETTINGS_SCHEMA = {
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
           { value: 'ru', label: 'Russian' },
+          { value: 'ja', label: 'Japanese' },
+          { value: 'ko', label: 'Korean' },
         ],
       },
       terminalBell: {
@@ -1972,6 +1976,17 @@ const SETTINGS_SCHEMA = {
     default: '',
     description:
       'Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.',
+    showInDialog: false,
+  },
+
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
     showInDialog: false,
   },
 

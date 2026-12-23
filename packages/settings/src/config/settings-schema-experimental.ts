@@ -16,7 +16,7 @@ export const EXPERIMENTAL_FEATURE_SETTINGS = {
     requiresRestart: true,
     default: false,
     description:
-      'Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol ("versionNegotiation": "auto").',
+      'Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol ("versionNegotiation": "auto").',
     showInDialog: false,
   },
 };
