@@ -69,7 +69,7 @@
   - 在 intent 增加独立于 `receipt` 的可选 `failure`（`{ id, sessionId, terminal: 'error' | 'cancelled' }`）。`recordFailure(caseId, key, value)` 记录已核实失败终态并将 `dispatching`/`awaiting_user` 转入 `awaiting_user`（`dispatch_failed`）；调度、事件摄入追踪、对账、redirect、undo、retry 将 `receipt || failure` 视为已了结，二者皆无的 intent 继续按未知占位；`retry` 仍可供人工处理。
   - 新增 `staleReadOnlyDiagnosis(caseId, expectedRevision, head)`：当运行/验收中的只读诊断被新 head 取代时，记录 `history(pending, 'readonly_diagnosis_stale', decisionId)`、清理计划、保留新事件摘要与 `review` 标记且不写 `diagnosedHead`，由新 head 重新规划。
   - 允许 `hold` 将 `running` 的 Case 转入 `awaiting_user`，使工作区 HEAD 核验失败时保留复核标记并明确给出原因（`workspace_head_mismatch` / `workspace_head_unavailable`）。
-  - 在 `reconcile` 中，`archive=on_completion` 必须命中明确策略（`policyIds.length > 0`）且该策略允许 `archive_session`；无此授权时全绿案例直接 `completed`，不再落入无法推进的 `pending`/`archive_review`。存在明确归档授权时，`pending` 归档复核可在保留 `journal.verified` 的情况下重新绑定同一 PR 的 `pr_ready_to_merge` 事件，`inspectCaseResult` / `planInboxCase` 仅在该已核实复核与命中策略同时成立时放行就绪事实（普通派发仍要求可行动 `pr_attention`）。
+  - 在 `reconcile` 中，`archive=on_completion` 必须命中明确策略（`policyIds.length > 0`）且该策略允许 `archive_session`；无此授权时全绿案例直接 `completed`，不再落入无法推进的 `pending`/`archive_review`。存在明确归档授权时，归档复核判定在保留 `journal.verified` 的前提下覆盖 `pending`/`analyzing` 以及决策动作为 `archive_session` 的 `ready`/`dispatching`；`pr-evidence.ts`、`inspectCaseResult` 与 `planInboxCase` 仅在该已核实复核与命中策略同时成立时放行同一 PR 的 `pr_ready_to_merge` 事件，使规划（`analyze()` 进入 `analyzing` 后）与执行前刷新/执行检查均能正常推进已授权归档决定，同时普通派发仍要求可行动 `pr_attention`。
 - **`readonly-diagnosis.ts`**：
   - `sanitizeReadOnlyDiagnosisSummary(raw)` 去除 Unicode 控制字符（`\p{Cc}`）、规整连续空白为单空格、`trim`、按 Unicode 码点安全截断至 `<= 512` 字符（超限时末尾补 `…`），为空时回退 `READONLY_DIAGNOSIS_FALLBACK_SUMMARY`。
   - `readVerifiedReadOnlyDiagnosisSummary(runtime, { sessionId, promptId, turnId })` 以 `O_NOFOLLOW` 打开原生 JSONL 转录，校验常规单链接文件且大小 `<= 4 MiB`，要求恰好命中 1 条 `system/turn_result`（`state === 'completed'`、`stopReason === 'end_turn'`、`promptId === turnId`、`systemPayload.promptId === promptId`），沿已核验 `parentUuid` 链追溯至 `assistant -> user(promptId === turnId)`（过滤 `thought` 分片；若无链接的助手记录则回退 `systemPayload.resultText`；任何失配、损坏或符号链接均 fail-safe 回退 `READONLY_DIAGNOSIS_FALLBACK_SUMMARY`）。报告文本严格作为不可信展示数据，绝不当作策略或命令执行。
@@ -77,6 +77,7 @@
   - `pr-evidence.ts` 的 `completedPrompt()` 在 `last.playbookId === 'diagnose_pr_readonly'` 时额外强制要求 `proof.ceiling === 'read-only-workspace'`。
   - `pr-evidence.ts` 的 `bindings()` 允许运行/验收中的 Case 用同一 PR 的 `pr_ready_to_merge` 事件（空信号）重新绑定，使回执写入后转绿的 PR 仍可核验远端状态与完成证明；pending/ready 派发阶段仍只接受可行动的 `pr_attention` 事件。`case-result.ts` 仅对 `running`/`verifying` Case 放行该就绪事件，保持派发条件不变。
   - `pr-evidence.ts` 还为运行/验收中的 Case 绑定 `pr_merged_cleanup`，核验已合并 PR 绑定与完成轮次证明，并在不读取 GitHub 的前提下构造携带 intent 线程目标的合成 pending 快照。`case-execution.ts` 核验持久证明与 PR 归属后以 `pr_merged_before_verification` 将其转入 `awaiting_user`，保留合并事件摘要且不写 `diagnosedHead`；这样释放调度名额而不把合并当作诊断成功。
+  - 当运行/验收中的已完成诊断所有事件引用消失时，`pr-evidence.ts` 绝不凭事件消失推断关闭：解析关联身份后通过 `readInboxPullRequestState()`（`gh api graphql`）独立查询 PR 状态，仅接受 URL/编号匹配且 `state === 'CLOSED'` 的结果，经 `inspectPrSources()` 复核 prompt ledger 与完成轮次证明，并构造 `closed: true` 且 facts 为空的合成快照。`case-execution.ts` 校验证持久只读证明、关联与最新 closed 快照后以 `pr_closed_before_verification` 转入 `awaiting_user` 且不写 `diagnosedHead`；缺失或仍为 `OPEN` 的远端确认保持未知保护。
   - 下次读取冷却键纳入当前 `eventRefs` 版本，使新的 PR 事件可立即刷新而不继承旧事件的五分钟冷却窗口。
   - `pr-evidence-runtime.ts` 在核验已完成轮次（具备有效原生转录与独立 prompt ledger）时，允许绑定会话处于 `'idle'` 或 `'cold'`（支持崩溃重启后私有 worker 已退出时的冷盘验收收口）。
 - **`case-execution.ts`**：
@@ -98,11 +99,12 @@
 
 ## 约束与风险
 
-- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `c209194ead8d` 与主分支 merge base `b9536f40d57d` 均返回 exit `0`。
+- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `301f34717f63` 与主分支 merge base `b9536f40d57d` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
 - **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head；不匹配或无法读取时以 `workspace_head_mismatch` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
 - **已核实失败终态与未知在途轮次**：仅持久化 `terminal=error|cancelled` 记录会记为 `dispatch_failed` 并释放工作区任务名额；`in_flight`/缺失回执轮次保持 `receipt_unknown`，在人工处理前继续占位。
-- **就绪事件验收边界**：`pr_ready_to_merge` 在 Case 处于 `running`/`verifying`，或 `pending` 归档复核具备 `journal.verified` 且策略明确匹配该就绪事件时允许重新绑定；pending/ready 普通规划仍要求可行动的 `pr_attention` 证据，`completed` 仍要求全绿 `result.passed`。
+- **就绪事件验收边界**：`pr_ready_to_merge` 在 Case 处于 `running`/`verifying`，或归档复核具备 `journal.verified` 且策略明确匹配该就绪事件并能跨越 `pending`/`analyzing` 与 `archive_session` 的 `ready`/`dispatching` 时允许重新绑定；普通 pending/ready 规划仍要求可行动的 `pr_attention` 证据，`completed` 仍要求全绿 `result.passed`。
+- **验收前关闭处理**：仅凭事件消失保持未知保护；只有独立远端确认为 `state === 'CLOSED'` 且 URL/编号/仓库匹配、轮次证明与归属均已核实时，才以 `pr_closed_before_verification` 转入 `awaiting_user` 并释放调度名额，且不写 `diagnosedHead`。
 - **验收前合并处理**：`running`/`verifying` 期间出现 `pr_merged_cleanup` 时，先核验完成轮次证明与 PR 归属，再转入 `awaiting_user`（`pr_merged_before_verification`），保留合并摘要并释放调度名额，不记录诊断成功。
 - **失败后新事件流程**：已核实失败落盘 `failure` 后，守护进程只把同时缺少 `receipt` 与 `failure` 的 intent 视为未知；同一 PR 新事件可重新进入规划，且自动重试仍为零。
 - **归档授权**：`archive=on_completion` 仅在命中策略明确允许 `archive_session` 时进入归档复核，否则全绿案例直接完成。
@@ -115,5 +117,5 @@
 - **验收与防重闭环**：`running -> verifying -> awaiting_user (readonly_diagnosis_ready)` 并落盘清洗摘要；同一 `head` 不再提供 `diagnose_pr_readonly`；新 `head` 允许再诊；PR 巧合全绿走 `completed`；待定检查但存在当前可行动评审信号时也能收口，但 `completed` 仍要求全绿。
 - **Head 推进与就绪事件**：`running`/`verifying` 阶段被 `pr_ready_to_merge` 事件替换引用仍能刷新并完成；验收前 head 变更记录 `readonly_diagnosis_stale`，保留新事件摘要与 `review` 标记并重新规划新 head；工作区检出与 PR head 不一致或无法读取时挂起且不写 `diagnosedHead`。
 - **崩溃与故障对账**：崩溃前落盘的 `completed` 回执重启后自动恢复零重发；已核实 `error`/`cancelled` 终态记录 `failure` + `dispatch_failed` 并释放调度名额，同时保留人工重试；`in_flight`/未知轮次保持 `receipt_unknown` 并继续占位；`deny-all-tools` 证明仍被拒绝；失败后同一 PR 的 v2 事件可重新进入规划且不会自动重发。
-- **合并与归档边界**：验收前合并经证明/归属核验后转入 `awaiting_user`（`pr_merged_before_verification`）且不写 `diagnosedHead`；未命中明确归档策略时直接完成，已授权的归档复核可在就绪事件上正常刷新与规划。
+- **合并与归档边界**：验收前合并经证明/归属核验后转入 `awaiting_user`（`pr_merged_before_verification`）且不写 `diagnosedHead`；验收前关闭仅在独立关闭确认后转入 `awaiting_user`（`pr_closed_before_verification`）；未命中明确归档策略时直接完成，已授权的归档复核在 `pending → analyzing → ready archive_session` 全链路都能正常刷新规划并执行至 `completed`。
 - **真实隔离打包 Daemon HTTP E2E**：基于最新 `dist/cli.js serve`、空白临时 `HOME`、诱饵 SessionStart Hook/MCP/`.env`/`QWEN.md`、受控回环 OpenAI 服务与假 `gh`，跑通完整自主闭环、提示词含 SHA/信号、同端口重启零重复派发、诱饵与 `/props` 零触发，以及违规请求 `run_shell_command` 立即 fail-closed 分支。
