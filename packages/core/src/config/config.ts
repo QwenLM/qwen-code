@@ -9308,6 +9308,13 @@ export class Config {
   }
 
   onMcpServerConfigChange(listener: () => void): void {
+    if (this.mcpServerConfigChangeListeners.size === 0) {
+      this.extensionManager.addMutationListener(({ operation, phase }) => {
+        if (operation === 'setMcpServerDisabled' && phase === 'end') {
+          this.notifyMcpServerConfigChange();
+        }
+      });
+    }
     this.mcpServerConfigChangeListeners.add(listener);
   }
 
