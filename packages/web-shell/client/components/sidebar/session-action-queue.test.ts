@@ -1,0 +1,376 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
+import { sessionErrorInboxKey } from '../event-inbox/event-inbox-model';
+import { getSessionIdentity } from '../overview/overview-model';
+import { buildSessionActionQueue as build } from './session-action-queue';
+
+const now = '2026-12-24T01:00:00Z';
+const old = '2026-12-24T00:00:00Z';
+const head = 'a'.repeat(40);
+const other = 'b'.repeat(40);
+const url = 'https://github.com/Team/Repo/pull/7';
+const key = 'github.com/team/repo#7';
+const latestComment = {
+  id: 'c7',
+  author: 'Reviewer',
+  createdAt: now,
+  excerpt: 'Please check',
+};
+const newCommentIds = new Map([[key, latestComment.id]]);
+const verification = {
+  status: 'failed' as const,
+  updatedAt: now,
+  headSha: 'AAAAAAA',
+};
+
+function pr(
+  activity: Partial<DaemonSessionPrActivity> = {},
+  overrides: Partial<DaemonSessionPrInfo> = {},
+): DaemonSessionPrInfo {
+  return {
+    number: 7,
+    url,
+    state: 'open',
+    activity: {
+      headSha: head,
+      observedAt: now,
+      commentsObservedAt: now,
+      ...activity,
+    },
+    ...overrides,
+  };
+}
+function session(...prs: DaemonSessionPrInfo[]): DaemonSessionSummary {
+  return { sessionId: 's', workspaceCwd: '/a', prs };
+}
+function watches(overrides: Partial<DaemonAutofixPrWatch> = {}) {
+  const watch: DaemonAutofixPrWatch = {
+    pr: 7,
+    repo: 'Team/Repo',
+    host: 'github.com',
+    url,
+    session: 's',
+    headSha: head,
+    headRefName: 'topic',
+    health: 'fixing',
+    pushes: 0,
+    maxPushes: 2,
+    preparedAt: null,
+    lastCheck: now,
+    checkedRecently: true,
+    lastRound: null,
+    stopped: null,
+    watch: null,
+    ended: null,
+    needsHuman: [],
+    worktreeExists: true,
+    fix: null,
+    ...overrides,
+  };
+  return indexAutofixPrWatches(
+    new Map([['a', { available: true, watches: [watch] }]]),
+  );
+}
+
+describe('buildSessionActionQueue', () => {
+  it('keeps independent reasons and does not treat running or a fix role as evidence', () => {
+    const row = session(
+      pr(
+        {
+          mergeable: 'conflicting',
+          checks: 'failing',
+          verification,
+          reviewDecision: 'changes_requested',
+          unresolvedReviewThreads: 2,
+          latestComment,
+        },
+        { role: 'fix' },
+      ),
+    );
+    row.hasActivePrompt = true;
+    expect(build([row], { newCommentIds })).toMatchObject([
+      {
+        state: 'actionable',
+        reasons: ['conflict', 'ci', 'verify', 'changes', 'threads', 'comment'],
+      },
+    ]);
+  });
+  it('selects ownership independently of fresh facts across child and workspace aliases', () => {
+    const reviewer = session(
+      pr(
+        { checks: 'failing' },
+        {
+          source: 'review',
+          url: 'https://github.com/team/repo/pull/7/files?x=1#diff',
+        },
+      ),
+    );
+    const owner = {
+      ...session(
+        pr(
+          { observedAt: old, headSha: other, mergeable: 'conflicting' },
+          { source: 'worktree' },
+        ),
+      ),
+      workspaceCwd: '/b',
+      parentSessionId: 'p',
+    };
+    for (const rows of [
+      [reviewer, owner],
+      [owner, reviewer],
+    ]) {
+      expect(build(rows)).toMatchObject([
+        {
+          session: owner,
+          prKey: key,
+          pr: { activity: { headSha: head } },
+          reasons: ['ci'],
+        },
+      ]);
+    }
+    const fixer = {
+      ...session(pr({ checks: 'failing' }, { role: 'fix' })),
+      sessionId: 'fix',
+    };
+    expect(build([owner, reviewer, fixer])[0]?.session).toBe(fixer);
+  });
+  it('combines simultaneous partial snapshots without resurrecting an older failure', () => {
+    const stale = pr({ observedAt: old, checks: 'failing' });
+    expect(
+      build([
+        session(stale),
+        session(pr({ mergeable: 'conflicting' })),
+        session(pr({ verification })),
+      ]),
+    ).toMatchObject([{ reasons: ['conflict', 'verify'] }]);
+  });
+  it('rejects a stale head even with a later comment poll, and respects explicit head selection', () => {
+    const rows = [
+      session(
+        pr({
+          observedAt: old,
+          commentsObservedAt: '2026-12-24T02:00:00Z',
+          checks: 'failing',
+        }),
+      ),
+      session(pr({ headSha: other, verification })),
+    ];
+    expect(build(rows)).toEqual([]);
+    expect(build(rows, { headByPr: new Map([[key, head]]) })).toMatchObject([
+      { reasons: ['ci'] },
+    ]);
+    expect(build([rows[0]!], { headByPr: new Map([[key, other]]) })).toEqual(
+      [],
+    );
+  });
+  it('checks full verification and fix heads even when an activity or hint has a shared prefix', () => {
+    const prefix = head.slice(0, 7);
+    const stale = prefix + other.slice(7);
+    for (const [headSha, hint] of [
+      [prefix, head],
+      [head, prefix],
+    ]) {
+      const rows = [
+        session(
+          pr({
+            headSha,
+            checks: 'failing',
+            verification: { ...verification, headSha: stale },
+          }),
+        ),
+      ];
+      expect(
+        build(rows, {
+          headByPr: new Map([[key, hint]]),
+          watchIndex: watches({ headSha: stale }),
+        }),
+      ).toMatchObject([{ state: 'actionable', reasons: ['ci'] }]);
+    }
+  });
+  it.each(['closed', 'merged'] as const)(
+    'ignores %s copies even with a live watch',
+    (state) => {
+      expect(
+        build(
+          [session(pr({ checks: 'failing' })), session(pr({}, { state }))],
+          { watchIndex: watches() },
+        ),
+      ).toEqual([]);
+    },
+  );
+  it('ignores missing heads for CI, stale checks, stale threads, quiet and archived sessions', () => {
+    expect(
+      build([
+        session(pr({ checks: 'failing', headSha: undefined, verification })),
+        { ...session(pr({ checks: 'failing' })), isArchived: true },
+      ]),
+    ).toEqual([]);
+    expect(
+      build(
+        [
+          session(
+            pr({
+              checks: 'passing',
+              failingChecks: ['old'],
+              latestComment,
+              unresolvedReviewThreads: 2,
+              commentsObservedAt: old,
+            }),
+          ),
+        ],
+        { newCommentIds },
+      ),
+    ).toEqual([]);
+  });
+  it('requires the exact unhandled comment ID, not just a recent timestamp', () => {
+    const rows = [session(pr({ latestComment }))];
+    expect(build(rows)).toEqual([]);
+    expect(build(rows, { newCommentIds: new Map([[key, 'old']]) })).toEqual([]);
+    expect(build(rows, { newCommentIds })).toMatchObject([
+      { reasons: ['comment'] },
+    ]);
+  });
+  it.each([
+    { author: ' Me ' },
+    { author: 'ci[bot]' },
+    { excerpt: 'Released in v2' },
+    { excerpt: '<!-- pr-ui-verify --> PASS' },
+    { excerpt: '**Sandboxed verification: passed**' },
+  ])('filters comment noise %o', (fields) => {
+    expect(
+      build([session(pr({ latestComment: { ...latestComment, ...fields } }))], {
+        newCommentIds,
+        viewerLogin: 'me',
+      }),
+    ).toEqual([]);
+  });
+  it('reports structured findings once, never as another comment', () => {
+    const report = { ...verification, commentId: 'c7' };
+    for (const status of ['passed', 'passed_with_findings'] as const) {
+      const result = build(
+        [session(pr({ latestComment, verification: { ...report, status } }))],
+        { newCommentIds },
+      );
+      expect(result.map((item) => item.reasons)).toEqual(
+        status === 'passed' ? [] : [['verify']],
+      );
+    }
+  });
+  it('keeps waiting separate from failures including procedural changes requests', () => {
+    const pending = pr({
+      checks: 'pending',
+      pendingChecks: ['Approval gate'],
+      reviewDecision: 'review_required',
+      verification: { ...verification, status: 'running' },
+    });
+    expect(build([session(pending)])).toMatchObject([
+      {
+        state: 'waiting',
+        reasons: ['pendingCi', 'pendingReview', 'pendingVerify'],
+      },
+    ]);
+    expect(
+      build([
+        session(
+          pr({
+            checks: 'pending',
+            reviewDecision: 'changes_requested',
+            unresolvedReviewThreads: 0,
+          }),
+        ),
+      ]),
+    ).toMatchObject([{ state: 'waiting', reasons: ['pendingCi'] }]);
+  });
+  it('scopes fixes to a single PR and never hides a live intervention', () => {
+    const rows = [
+      {
+        ...session(
+          pr({ checks: 'failing' }),
+          pr({ checks: 'failing' }, { url: url.replace('Team', 'Else') }),
+        ),
+        isWaitingForPermission: true,
+      },
+    ];
+    expect(build(rows, { watchIndex: watches() })).toMatchObject([
+      { state: 'actionable', reasons: ['permission'] },
+      { state: 'processing', prKey: key, reasons: ['ci'] },
+      { state: 'actionable', prKey: 'github.com/else/repo#7', reasons: ['ci'] },
+    ]);
+    expect(
+      build(rows, { watchIndex: watches({ health: 'needs_human' }) })[1],
+    ).toMatchObject({ state: 'actionable', reasons: ['needsHuman', 'ci'] });
+  });
+  it('routes a live fix to its exact watch owner, not an identically named session elsewhere', () => {
+    const first = session(pr({ checks: 'failing' }, { source: 'create' }));
+    const second = {
+      ...session(pr({ checks: 'failing' })),
+      workspaceCwd: '/b',
+    };
+    const watchIndex = watches();
+    expect(build([first, second], { watchIndex })[0]?.session).toBe(first);
+    const scoped = new Map([
+      [key, { ...watchIndex.get(key)!, workspaceCwd: '/b' }],
+    ]);
+    expect(build([first, second], { watchIndex: scoped })[0]?.session).toBe(
+      second,
+    );
+  });
+  it('does not bury new comments under a fix or accept a stale or passive watch', () => {
+    expect(
+      build([session(pr({ latestComment }))], {
+        watchIndex: watches(),
+        newCommentIds,
+      }),
+    ).toMatchObject([{ state: 'actionable', reasons: ['comment'] }]);
+    for (const watchIndex of [
+      watches({ headSha: other }),
+      watches({ health: 'watching' }),
+      watches({ health: 'paused' }),
+    ]) {
+      expect(
+        build([session(pr({ checks: 'failing' }))], { watchIndex }),
+      ).toMatchObject([{ state: 'actionable', reasons: ['ci'] }]);
+    }
+  });
+  it('uses the workspace and failure generation for child error acknowledgements', () => {
+    const child = {
+      ...session(),
+      parentSessionId: 'p',
+      hasTurnError: true,
+      updatedAt: old,
+    };
+    const { id, fingerprint } = sessionErrorInboxKey(
+      getSessionIdentity(child),
+      'p',
+      old,
+    );
+    const inboxAcks = { [id]: { fingerprint, ackedAt: 1 } };
+    expect(
+      build([child, { ...child, hasActivePrompt: true, updatedAt: now }], {
+        inboxAcks,
+      }),
+    ).toEqual([]);
+    expect(
+      build(
+        [
+          { ...child, workspaceCwd: '/b' },
+          { ...child, updatedAt: now },
+          { ...child, isWaitingForUserQuestion: true },
+        ],
+        { inboxAcks },
+      ).map((item) => item.reasons),
+    ).toEqual([['turnError'], ['turnError'], ['question']]);
+  });
+});
