@@ -88,10 +88,20 @@ export function buildUsageDashboardErrors(params: {
     baseRequests,
   } = params;
 
-  const ledgerByDayModel = new Map<string, number>();
-  const recordByDayModel = new Map<string, number>();
+  // Session-level ledger counts include rows outside the requested range so a
+  // session that spans local midnight does not double-count its legacy
+  // summary errors on the end day.
+  const ledgerSessionModelCounts = new Map<string, number>();
+  const recordErrorsByDay = new Map<string, number>();
+  const recordErrorsByModel = new Map<string, number>();
+  const recordBySessionModel = new Map<
+    string,
+    { count: number; latestDay: string }
+  >();
   const reasonCounts = new Map<ModelFailureReason, number>();
   const modelReasons = new Map<string, Map<ModelFailureReason, number>>();
+  const failedByDay = new Map<string, number>();
+  const failedByModel = new Map<string, number>();
 
   const addModelReason = (
     model: string,
@@ -108,71 +118,66 @@ export function buildUsageDashboardErrors(params: {
     incrementMapCount(reasons, reason, count);
   };
 
+  const recordFailure = (day: string, model: string, count: number) => {
+    if (count <= 0) return;
+    incrementMapCount(failedByDay, day, count);
+    incrementMapCount(failedByModel, model, count);
+  };
+
   if (errorRecords) {
     for (const entry of errorRecords) {
+      const sessionKey = `${entry.sessionId}\0${entry.model}`;
+      incrementMapCount(ledgerSessionModelCounts, sessionKey, 1);
       if (entry.localDate < rangeStartKey || entry.localDate > rangeEndKey) {
         continue;
       }
-      const key = `${entry.localDate}\0${entry.model}`;
-      incrementMapCount(ledgerByDayModel, key, 1);
+      recordFailure(entry.localDate, entry.model, 1);
       addModelReason(entry.model, entry.failureReason, 1);
     }
   }
 
+  let totalRecordErrors = 0;
   for (const record of windowRecords) {
     if (!record.models) continue;
     const day = localDateKey(record.timestamp);
     for (const [model, metrics] of Object.entries(record.models)) {
       const count = metrics.errors ?? 0;
       if (count <= 0) continue;
-      const key = `${day}\0${model}`;
-      incrementMapCount(recordByDayModel, key, count);
+      incrementMapCount(recordErrorsByDay, day, count);
+      incrementMapCount(recordErrorsByModel, model, count);
+      totalRecordErrors += count;
+      const sessionKey = `${record.sessionId}\0${model}`;
+      const existing = recordBySessionModel.get(sessionKey);
+      if (existing) {
+        existing.count += count;
+        if (day > existing.latestDay) existing.latestDay = day;
+      } else {
+        recordBySessionModel.set(sessionKey, { count, latestDay: day });
+      }
     }
   }
 
-  const allDayModelKeys = new Set<string>([
-    ...ledgerByDayModel.keys(),
-    ...recordByDayModel.keys(),
-  ]);
-  const failedByDay = new Map<string, number>();
-  const failedByModel = new Map<string, number>();
-  const uncountedByDay = new Map<string, number>();
-  const uncountedByModel = new Map<string, number>();
   let totalFailed = 0;
-  let totalUncounted = 0;
+  for (const failed of failedByDay.values()) totalFailed += failed;
 
-  for (const key of allDayModelKeys) {
-    const sep = key.indexOf('\0');
-    const day = key.slice(0, sep);
-    const model = key.slice(sep + 1);
-    const ledgerCount = ledgerByDayModel.get(key) ?? 0;
-    const recordCount = recordByDayModel.get(key) ?? 0;
-    const effectiveFailed = Math.max(ledgerCount, recordCount);
-
-    // Reconcile historical session records that predate the API error ledger
-    // without double-counting errors already captured in the ledger:
-    // - Record-only errors surface as `unknown` in the reason breakdown.
-    // - Ledger-only errors are already counted as failures; add their surplus
-    //   to the request denominator so failures never exceed requests.
-    if (recordCount > ledgerCount) {
-      addModelReason(
-        model,
-        MODEL_FAILURE_REASON_UNKNOWN,
-        recordCount - ledgerCount,
-      );
-    } else if (ledgerCount > recordCount) {
-      const extra = ledgerCount - recordCount;
-      incrementMapCount(uncountedByDay, day, extra);
-      incrementMapCount(uncountedByModel, model, extra);
-      totalUncounted += extra;
-    }
-
-    incrementMapCount(failedByDay, day, effectiveFailed);
-    incrementMapCount(failedByModel, model, effectiveFailed);
-    totalFailed += effectiveFailed;
+  for (const [sessionKey, recordErrors] of recordBySessionModel) {
+    const sep = sessionKey.indexOf('\0');
+    const model = sessionKey.slice(sep + 1);
+    const ledgerCount = ledgerSessionModelCounts.get(sessionKey) ?? 0;
+    const surplus = Math.max(0, recordErrors.count - ledgerCount);
+    if (surplus <= 0) continue;
+    addModelReason(model, MODEL_FAILURE_REASON_UNKNOWN, surplus);
+    recordFailure(recordErrors.latestDay, model, surplus);
+    totalFailed += surplus;
   }
 
-  const totalRequests = Math.max(totalFailed, baseRequests + totalUncounted);
+  // `baseRequests` already contains legacy record errors once; replace them
+  // with the reconciled failure total so every denominator stays consistent
+  // with the per-day and per-model failure counts.
+  const totalRequests = Math.max(
+    totalFailed,
+    baseRequests - totalRecordErrors + totalFailed,
+  );
   const errorRate = totalRequests > 0 ? totalFailed / totalRequests : 0;
 
   const byReason: UsageDashboardErrorReason[] = [...reasonCounts.entries()]
@@ -193,9 +198,10 @@ export function buildUsageDashboardErrors(params: {
       }
     }
     const failed = failedByDay.get(date) ?? 0;
+    const legacyErrors = recordErrorsByDay.get(date) ?? 0;
     const dayRequests = Math.max(
       failed,
-      dayBaseRequests + (uncountedByDay.get(date) ?? 0),
+      dayBaseRequests - legacyErrors + failed,
     );
     return {
       date,
@@ -208,10 +214,10 @@ export function buildUsageDashboardErrors(params: {
   const byModel: UsageDashboardErrorModel[] = [...failedByModel.entries()]
     .filter(([, failed]) => failed > 0)
     .map(([model, failed]) => {
+      const legacyErrors = recordErrorsByModel.get(model) ?? 0;
       const modelRequests = Math.max(
         failed,
-        (windowModels.get(model)?.requests ?? 0) +
-          (uncountedByModel.get(model) ?? 0),
+        (windowModels.get(model)?.requests ?? 0) - legacyErrors + failed,
       );
       const reasons = modelReasons.get(model);
       let topReason: ModelFailureReason = MODEL_FAILURE_REASON_UNKNOWN;

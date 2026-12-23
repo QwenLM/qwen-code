@@ -38,6 +38,7 @@ import { ExitWorktreeTool } from './exit-worktree.js';
 import { GlobTool } from './glob.js';
 import { GrepTool } from './grep.js';
 import { ImageGenTool } from './image-gen.js';
+import { VideoGenTool } from './video-gen.js';
 import { ListAgentsTool } from './list-agents.js';
 import { LoopWakeupTool } from './loop-wakeup.js';
 import { LSTool } from './ls.js';
@@ -176,7 +177,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['grep_search (fallback)', (c) => new GrepTool(c), 1_050],
   ['glob', (c) => new GlobTool(c), 800],
   ['mcp_events', (c) => new McpEventsTool(c), 750],
-  ['task_create', (c) => new TaskCreateTool(c), 650],
+  ['task_create', (c) => new TaskCreateTool(c), 750],
   ['tool_call', () => new ToolCallTool(), 650],
   ['team_plan_approval', (c) => new TeamPlanApprovalTool(c), 600],
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
@@ -190,6 +191,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
   ['image_gen', (c) => new ImageGenTool(c)],
+  ['video_gen', (c) => new VideoGenTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],
   ['update_goal', (c) => new UpdateGoalTool(c)],

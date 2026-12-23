@@ -220,6 +220,8 @@ export interface ScriptCatalogEntry {
 /** Host-side catalog entry: the worker entry plus what discovery ranks and returns. */
 export interface ScriptToolDescription extends ScriptCatalogEntry {
   definition?: ScriptToolDefinition;
+  /** 仅供本地全文检索索引使用的未截断原始描述，不跨入 Worker 或向模型返回。 */
+  searchDescription?: string;
   /** Owning MCP server; searchTools filters and ranks by it. */
   namespace?: string;
 }
@@ -238,6 +240,7 @@ export interface CompactToolMatch {
 export interface ScriptNamespace {
   name: string;
   description?: string;
+  /** Optional on standalone discovery fixtures; CodeModeHost omits it from describeNamespace() because instructions are delivered via mcp_instructions_delta. */
   instructions?: string;
   tools: string[];
 }

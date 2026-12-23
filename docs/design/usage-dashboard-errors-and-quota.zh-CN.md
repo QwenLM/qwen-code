@@ -33,7 +33,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
 | 信号                   | 来源                                                                                                             | 落盘产物                                          | 说明                                                                                                                                                                                                                                                                                                                                                                         |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 结构化模型失败事件     | `logApiError`（`ApiErrorEvent`，受 `getUsageStatisticsEnabled()` 控制）                                          | `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl` | 记录 `failureReason`、`model`、`authType`、`statusCode`、`errorType`、`durationMs`、`executionId`、`sessionId`、`localDate`；绝不落盘原始 `error_message`。                                                                                                                                                                                                                  |
-| 历史旧记录失败数       | 既有 `UsageSummaryRecord.models[model].errors`                                                                   | `usage_record.jsonl` 及转录回放                   | 按 `(localDate, model)` 以 `max(ledgerCount, recordCount)` 对账；旧记录多出的差值归入 `unknown` 原因桶，账本多出的差值计入请求分母，既保留旧历史又不双计。                                                                                                                                                                                                                   |
+| 历史旧记录失败数       | 既有 `UsageSummaryRecord.models[model].errors`                                                                   | `usage_record.jsonl` 及转录回放                   | 按 `(sessionId, model)` 与该会话完整已加载账本行（含当前时间范围之外的行）对账，避免跨本地午夜的会话在结束日重复计数。账本行保留真实 `localDate`；旧记录多出的差值归入会话最近结束日的 `unknown` 原因桶；请求分母用对账后的失败总数替换既有旧记录错误数。                                                                                                                    |
 | 订阅额度耗尽           | `LoggingContentGenerator._logApiError` 中的 `subscriptionQuotaFromError(error)`（HTTP 402 `insufficient_quota`） | `<runtimeBaseDir>/usage/quota-windows.json`       | 持久化 `tier`（`lite`/`plus`/`pro`）、`window`（`weekly`/`subscription`）、`utilization: 1`、`status: 'exhausted'` 与 `resetAt`。                                                                                                                                                                                                                                            |
 | 配额耗尽错误文案       | `isQuotaExhaustedError(error)` / `failureReason === 'quota_exceeded'`                                            | `<runtimeBaseDir>/usage/quota-windows.json`       | 解析显式重置时间（ISO 8601 或 `MM-DD HH:MM:SS UTC`）及窗口描述（`1-week`、`5-hour`、`daily`、`monthly`）；两者均缺失的模糊文案不生成伪窗口。                                                                                                                                                                                                                                 |
 | 失败响应中的限流响应头 | 失败请求挂在 `error.headers` / `error.response.headers` 上的响应头                                               | `<runtimeBaseDir>/usage/quota-windows.json`       | 解析 `anthropic-ratelimit-unified-{5h,7d}-*`、`anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*`、`x-ratelimit-*-{requests,tokens}`、通用 `x-ratelimit-*` 及 `retry-after` / `retry-after-ms`。仅当存在合法 `limit > 0` 且 `0 <= remaining <= limit` 时才计算 `utilization`；`retry-after` 仅记录 `status: 'throttled'` 与 `resetAt`，不填 `utilization`。 |
@@ -67,10 +67,10 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - `errors?: UsageDashboardErrors`（`totalRequests`、`totalFailed`、`errorRate`、`byReason`、`daily`、`byModel`）
   - `quotaWindows?: UsageQuotaWindow[]`（无活跃窗口时省略）
 - `buildUsageDashboardErrors` 独立存放于兄弟模块 `usage-dashboard-errors.ts`；`buildUsageDashboard` 通过 options bag（`BuildUsageDashboardOptions`）接收 `errorRecords` 与 `quotaWindows`，不再追加尾部位置参数。
-- `buildUsageDashboard` 按 `(localDate, model)` 对账失败账本与 `windowRecords`：
-  - `effectiveFailed = max(ledgerCount, recordCount)`
-  - 若 `recordCount > ledgerCount`，差值归入 `unknown`（在 `byReason` 中可见）；
-  - 若 `ledgerCount > recordCount`（实时失败尚未刷新到会话记录），差值计入请求分母，确保 `errorRate` 始终落在 `[0, 1]`。
+- `buildUsageDashboard` 按 `(sessionId, model)` 与该会话完整已加载失败账本对账 `windowRecords`：
+  - 范围之内的账本行按真实 `localDate` 计入；范围之外的账本行仍计入会话总数，避免跨午夜会话在结束日重复计数；
+  - 仅当旧记录存在盈余（`recordCount > ledgerSessionCount`）时，差值归入会话最近结束日的 `unknown`（在 `byReason` 中可见）；
+  - 总请求、按日与按模型分母用对账后的失败总数替换请求总数中已包含的旧记录错误数，确保 `errorRate` 始终落在 `[0, 1]`。
 - `GET /usage/dashboard` 将 `entry.sources.errorRecords` 与 `entry.sources.quotaWindows` 放入 `buildUsageDashboard` 的 options bag，并在返回响应前按 `Date.now()` 再次过滤缓存中的 `quotaWindows`，确保 SWR 缓存命中时不会返回已过期的冷却窗口。
 
 ### 4. SDK 与 Web Shell UI
@@ -81,8 +81,9 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 活跃配额窗口（`UsageQuotaWindows`，无信号时静默隐藏）；
   - `totalFailed === 0` 时的干净空态；
   - 3 格 KPI（失败请求数、失败率、主要原因）、按日失败趋势（`daily.length > 1` 时复用 `SvgLineChart`）、按错误类型分布条及按模型失败明细表。
-- `UsageQuotaWindows` 在无活跃窗口时返回 `null` 不占屏；存在活跃信号时渲染预警色标签（`normal`、`warning`、`critical`、`exhausted`、`throttled`），仅在存在真实 `utilization` 时展示进度条，并以分钟级定时器刷新复位倒计时——页面隐藏（`document.hidden`）时暂停，恢复可见时立即重算并重启定时器，归零后自动隐藏。
-- 全部新增文案集中在 `usage-errors-messages.ts`，覆盖 Web Shell 全部 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+- `UsageQuotaWindows` 在无活跃窗口时返回 `null` 不占屏；存在活跃信号时渲染预警色标签（`normal`、`warning`、`critical`、`exhausted`、`throttled`），仅在存在真实 `utilization` 时展示进度条，并以分钟级定时器刷新复位倒计时——页面隐藏（`document.hidden`）时暂停，恢复可见时立即重算并重启定时器，归零后自动隐藏。客户端活跃过滤与服务端一致（无 `resetAt` 观测 24 小时过期，未来 `resetAt` 上限 31 天），倒计时单位后缀来自各语言字典。
+- 图表日键按 UTC 解析与格式化，避免夏令时切换缩短多日跨度标签；配额倒计时与剩余额度不再给整段本地化句子强加 `dir="ltr"`。
+- 全部新增文案集中在 `usage-errors-messages.ts`，覆盖 Web Shell 全部 6 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）。
 
 ## 约束与风险
 

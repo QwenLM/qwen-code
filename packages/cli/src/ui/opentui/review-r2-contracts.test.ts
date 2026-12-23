@@ -7,6 +7,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@opentui/core', () => ({
+  RGBA: { defaultForeground: (snapshot: string) => ({ snapshot }) },
   SyntaxStyle: { fromStyles: () => ({}) },
   MouseButton: { LEFT: 0 },
 }));

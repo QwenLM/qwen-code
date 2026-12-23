@@ -36,6 +36,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
@@ -56,6 +57,8 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
+import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -516,7 +519,7 @@ const EN: Messages = {
   'managed.permissionRules.description':
     'Rules belong to this conversation. Edit while idle. Deny takes priority, and explicit Ask always requires your approval, including in YOLO.',
   'managed.permissionRules.syntax':
-    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 32 per list and 64 in total.',
+    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 64 in Allow, 32 each in Ask and Deny, and 64 in total.',
   'managed.permissionRules.allow': 'Allow',
   'managed.permissionRules.ask': 'Ask every time',
   'managed.permissionRules.deny': 'Deny',
@@ -1407,6 +1410,10 @@ const EN: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': 'Open with',
+        'artifact.openFolder': 'Open containing folder',
+        'artifact.saveAs': 'Save as…',
+        'artifact.videoDecodeFailed': 'This browser could not play the video.',
         'composerMobile.expand': 'Expand editor',
         'composerMobile.tapOrHold': 'Type or hold to talk',
         'composerMobile.advancedMode': 'Switch to advanced mode',
@@ -1535,6 +1542,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':
@@ -2761,6 +2770,34 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.stopCapture': 'Stop capture',
         'webPreview.stopCaptureHint':
           'Revoke the inspector bridge session and return to the direct preview',
+        'artifact.selectionPromptPlaceholder': 'Ask Qwen about this selection…',
+        'artifact.selectionPromptLabel': 'Instruction for selected text',
+        'artifact.selectionMenuLabel': 'Selection actions',
+        'artifact.selectionAddToChat': 'Add to chat',
+        'artifact.selectionAddNote': 'Save note',
+        'artifact.selectionAddNoteHint':
+          'Type a note first to save it for batched review',
+        'artifact.selectionNotesCountOne': '1 note',
+        'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} notes`,
+        'artifact.selectionNotesShow': 'Show notes',
+        'artifact.selectionNotesHide': 'Hide notes',
+        'artifact.selectionNotesInsertAll': 'Insert all into chat',
+        'artifact.selectionNotesClearAll': 'Clear all',
+        'artifact.selectionNoteOutdated': 'Outdated',
+        'artifact.selectionNoteOutdatedTitle':
+          'This passage changed in the document',
+        'artifact.selectionNoteLocate': 'Jump to passage',
+        'artifact.selectionNoteInsert': 'Insert into chat',
+        'artifact.selectionNoteEdit': 'Edit note',
+        'artifact.selectionNoteSave': 'Save',
+        'artifact.selectionNoteCancel': 'Cancel',
+        'artifact.selectionNoteDelete': 'Remove note',
+        'artifact.selectionActionRemove': 'Remove this',
+        'artifact.selectionActionRemovePrefix': 'Remove this: ',
+        'artifact.selectionActionGoDeeper': 'Go deeper',
+        'artifact.selectionActionGoDeeperPrefix': 'Go deeper on this: ',
+        'artifact.selectionActionRephrase': 'Rephrase',
+        'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
@@ -2887,6 +2924,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceChanged': 'Source modified since published',
+  'turnOutputs.sourceMissing': 'Source file missing',
+  'turnOutputs.sourceUnavailable': 'Source file unavailable',
+  'turnOutputs.downloadCurrentSource': 'Download current source',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Download ${v?.name ?? ''} (workspace file modified since published)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Source file not found in the workspace: ${v.path}`
+      : 'Source file not found in the workspace',
   'sidebar.label': 'Workspace sidebar',
   'sidebar.home': 'Home',
   'sidebar.channelSettings': 'Settings',
@@ -3263,6 +3310,38 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+        'sidebar.deleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `Also delete ${count} ${noun}`;
+        },
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `Also delete ${count} unselected ${noun}`;
+        },
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          'Also delete sub-sessions (discovery incomplete)',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const single = n === 1 && !v?.atLeast;
+          return `${count} ${single ? 'sub-session is' : 'sub-sessions are'} still active. Deleting this session lets ${single ? 'it' : 'them'} keep running, but results cannot be delivered back.`;
+        },
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) => {
+          const n = Number(v?.count ?? 0);
+          const count = `${n}${v?.atLeast ? '+' : ''}`;
+          const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
+          return `${count} active or protected ${noun} will be skipped.`;
+        },
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          'Includes the session currently open in this tab, which will close after deletion.',
+        'sidebar.deleteChildrenSkippedNotice': (v) => {
+          const n = Number(v?.count ?? 0);
+          return `Deleted parent session; skipped ${n} active or protected ${n === 1 ? 'sub-session' : 'sub-sessions'}.`;
+        },
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
@@ -4157,6 +4236,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.restartEntries': (v) =>
     `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Source',
+  'mcp.source.bundled': 'Built-in',
   'mcp.source.extension': 'Extension',
   'mcp.source.project': 'Project MCP (.mcp.json)',
   'mcp.source.workspace': 'Workspace Settings',
@@ -4169,6 +4249,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.status.needsApproval': 'Needs approval',
   'mcp.status.rejected': 'Rejected',
   'mcp.status.connected': 'connected',
+  'mcp.status.standby': 'standby',
   'mcp.status.connecting': 'connecting',
   'mcp.status.disconnected': 'disconnected',
   'mcp.status.disconnectedTitle': 'Disconnected',
@@ -4413,6 +4494,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Models are unavailable; the daemon default will be used.',
   'model.none': 'No models available',
   'model.select': 'Select Model',
+  'model.manage': 'Manage models',
   'model.favorites': 'Favorites',
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
@@ -4445,6 +4527,19 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.purpose.chat': 'Conversation',
   'auth.purpose.chatHint':
     'Use this provider for conversation. The current model is retained when it is included in the configuration.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': 'Video generation',
+        'auth.purpose.videoHint':
+          'Choose the video API implemented by this HTTPS endpoint.',
+        'auth.videoProtocol': 'Video protocol',
+        'auth.videoBaseUrl.dashscope-video':
+          'Use the API base URL (e.g. https://example.com/api/v1). The video-synthesis path is added automatically.',
+        'auth.videoBaseUrl.openai-videos':
+          'Use the API base URL (e.g. https://example.com/v1), without /videos.',
+        'model.setVideo': 'Set Video Model',
+      }),
   'auth.purpose.image': 'Image generation',
   'auth.purpose.voice': 'Voice transcription',
   'auth.purpose.realtime': 'Live Voice',
@@ -4855,37 +4950,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Q&A activity',
-  'waitingGame.usageTitle': 'Token usage',
-  'waitingGame.openActivity': 'Open task activity',
-  'waitingGame.startGame': 'Start a random game',
-  'waitingGame.backToHeatmap': 'Back to activity',
-  'waitingGame.heatmap': 'Activity',
-  'waitingGame.tokens': 'Usage',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} Q&A`,
-  'waitingGame.jumpToMessage': 'Click to locate',
-  'waitingGame.tokenTotal': 'Total tokens',
-  'waitingGame.tokenInput': 'Input',
-  'waitingGame.tokenOutput': 'Output',
-  'waitingGame.tokenCached': 'Cached',
-  'waitingGame.tokenContext': 'Context',
-  'waitingGame.tokenEmpty': 'No token data yet',
-  'waitingGame.snakeControls': 'Arrows / WASD turn · Space pause · Esc close',
-  'waitingGame.collapse': 'Collapse',
-  'waitingGame.region': 'Waiting minigame',
-  'waitingGame.score': (v) => `Score ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `Best ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ move · → speed up · ← rotate · Space pause/resume · clear a column +50',
-  'waitingGame.paused': 'Paused',
-  'waitingGame.pausedHint': 'Press Space to resume',
-  'waitingGame.gameOver': 'Game over',
-  'waitingGame.restart': 'Play again',
-  'waitingGame.cleared': (v) => `Cleared ${v?.count ?? 0} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'Mute game sound',
-  'waitingGame.unmute': 'Unmute game sound',
   'theme.current': (v) => `current: ${v?.theme ?? ''}`,
   'theme.auto': 'Auto',
   'theme.dark': 'Dark',
@@ -5124,6 +5188,25 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tasks.video': 'Video',
+        'tasks.lastFrame': 'Last frame',
+        'tasks.submitting': 'Submitting',
+        'tasks.submission_unknown': 'Tracking inactive · Check the provider',
+        'tasks.queued': 'Queued',
+        'tasks.downloading': 'Downloading',
+        'tasks.partial': 'Partial',
+        'tasks.download_failed': 'Download failed',
+        'tasks.publishing': 'Registering files',
+        'tasks.unavailable': 'Unavailable',
+        'tasks.pending': 'Pending',
+        'tasks.saved': 'Saved',
+        'tasks.registered': 'Registered',
+        'tasks.retryDownloadFailed': 'Could not retry the download.',
+        'tasks.retryDownload': 'Retry download',
+      }),
   'tasks.empty': 'No tasks currently running',
   'tasks.refreshStale': 'Task status may be stale; reconnecting...',
   'tasks.cancelFailed': 'Failed to cancel task',
@@ -5138,6 +5221,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.paused': 'Paused',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
+  'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
   'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
@@ -5337,6 +5421,56 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
       : `Running ${v?.name ?? 'tool'}`,
   'toolGroup.runningPrefix': 'Running',
+  'toolSummary.explicitFailed': (v) => `${v?.action ?? 'Action'} failed`,
+  'toolSummary.explicitCancelled': (v) => `Cancelled ${v?.action ?? 'action'}`,
+  'toolSummary.mcp.running': (v) => `Calling ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.completed': (v) => `Called ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.failed': (v) => `Failed ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.cancelled': (v) => `Cancelled ${v?.tool ?? 'tool'}`,
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `Opening ${v.target}` : 'Opening page',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `Opened ${v.target}` : 'Opened page',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `Failed to open ${v.target}` : 'Failed to open page',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target ? `Cancelled opening ${v.target}` : 'Cancelled opening page',
+  'toolSummary.browser.script.running': 'Running page script',
+  'toolSummary.browser.script.completed': 'Ran page script',
+  'toolSummary.browser.script.failed': 'Failed to run page script',
+  'toolSummary.browser.script.cancelled': 'Cancelled page script',
+  'toolSummary.browser.click.running': 'Clicking page element',
+  'toolSummary.browser.click.completed': 'Clicked page element',
+  'toolSummary.browser.click.failed': 'Failed to click page element',
+  'toolSummary.browser.click.cancelled': 'Cancelled clicking page element',
+  'toolSummary.browser.fill.running': 'Filling form',
+  'toolSummary.browser.fill.completed': 'Filled form',
+  'toolSummary.browser.fill.failed': 'Failed to fill form',
+  'toolSummary.browser.fill.cancelled': 'Cancelled filling form',
+  'toolSummary.browser.screenshot.running': 'Taking screenshot',
+  'toolSummary.browser.screenshot.completed': 'Took screenshot',
+  'toolSummary.browser.screenshot.failed': 'Failed to take screenshot',
+  'toolSummary.browser.screenshot.cancelled': 'Cancelled screenshot',
+  'toolSummary.browser.snapshot.running': 'Capturing page snapshot',
+  'toolSummary.browser.snapshot.completed': 'Captured page snapshot',
+  'toolSummary.browser.snapshot.failed': 'Failed to capture page snapshot',
+  'toolSummary.browser.snapshot.cancelled': 'Cancelled page snapshot',
+  'toolSummary.browser.wait.running': 'Waiting for page',
+  'toolSummary.browser.wait.completed': 'Waited for page',
+  'toolSummary.browser.wait.failed': 'Failed waiting for page',
+  'toolSummary.browser.wait.cancelled': 'Cancelled waiting for page',
+  'toolSummary.browser.close.running': 'Closing page',
+  'toolSummary.browser.close.completed': 'Closed page',
+  'toolSummary.browser.close.failed': 'Failed to close page',
+  'toolSummary.browser.close.cancelled': 'Cancelled closing page',
+  'toolSummary.browser.listPages.running': 'Listing open pages',
+  'toolSummary.browser.listPages.completed': 'Listed open pages',
+  'toolSummary.browser.listPages.failed': 'Failed to list open pages',
+  'toolSummary.browser.listPages.cancelled': 'Cancelled listing pages',
+  'toolSummary.browser.selectPage.running': 'Switching page',
+  'toolSummary.browser.selectPage.completed': 'Switched page',
+  'toolSummary.browser.selectPage.failed': 'Failed to switch page',
+  'toolSummary.browser.selectPage.cancelled': 'Cancelled switching page',
   'thinking.expand': 'Expand thinking',
   'thinking.collapse': 'Collapse thinking',
   'thinking.running': (v) => `Thinking${v?.duration ? ` ${v.duration}` : ''}`,
@@ -6155,6 +6289,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
+  ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
@@ -6175,10 +6310,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...NEW_SESSION_POLICY_MESSAGES_EN,
+  ...PORTABLE_SESSION_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
+
+export const TOOL_SUMMARY_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('toolSummary.'),
+);
 
 /**
  * Every local-files message key, derived from the EN catalog so the
@@ -6238,6 +6379,7 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
   ar: 'العربية [ar]',
+  ja: '日本語 [ja]',
 };
 
 const Context = createContext<{
@@ -6284,6 +6426,15 @@ function isArabicTag(normalized: string): boolean {
   );
 }
 
+function isJapaneseTag(normalized: string): boolean {
+  return (
+    normalized === 'ja' ||
+    normalized.startsWith('ja-') ||
+    normalized === 'japanese' ||
+    normalized === '日本語'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -6300,6 +6451,9 @@ export function normalizeLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   return 'en';
 }
@@ -6336,6 +6490,9 @@ export function languageSettingToWebShellLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   if (
     normalized === 'en' ||

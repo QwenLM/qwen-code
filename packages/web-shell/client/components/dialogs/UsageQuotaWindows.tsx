@@ -19,37 +19,53 @@ import tabStyles from './UsageDashboardTab.module.css';
 import styles from './UsageErrorsView.module.css';
 
 const REFRESH_INTERVAL_MS = 60_000;
+const UNBOUNDED_OBSERVATION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_FUTURE_RESET_MS = 31 * 24 * 60 * 60 * 1000;
 
 export function formatQuotaCountdown(
   resetAt: string,
   nowMs: number,
-  lessThanMinute: string,
+  messages: UsageErrorsMessages,
 ): string | null {
   const targetMs = Date.parse(resetAt);
   if (!Number.isFinite(targetMs)) return null;
   const remainingMs = targetMs - nowMs;
   if (remainingMs <= 0) return null;
   const totalMinutes = Math.floor(remainingMs / 60_000);
-  if (totalMinutes < 1) return lessThanMinute;
+  if (totalMinutes < 1) return messages.lessThanMinute;
   const days = Math.floor(totalMinutes / (24 * 60));
   const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
   const minutes = totalMinutes % 60;
   if (days > 0) {
-    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    return hours > 0
+      ? `${days}${messages.durationDays} ${hours}${messages.durationHours}`
+      : `${days}${messages.durationDays}`;
   }
   if (hours > 0) {
-    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+    return minutes > 0
+      ? `${hours}${messages.durationHours} ${minutes}${messages.durationMinutes}`
+      : `${hours}${messages.durationHours}`;
   }
-  return `${minutes}m`;
+  return `${minutes}${messages.durationMinutes}`;
 }
 
 function isWindowActiveAt(
   window: DaemonUsageQuotaWindow,
   nowMs: number,
 ): boolean {
-  if (!window.resetAt) return true;
-  const resetMs = Date.parse(window.resetAt);
-  return Number.isFinite(resetMs) && resetMs > nowMs;
+  const observedMs = Date.parse(window.observedAt);
+  if (window.resetAt) {
+    const resetMs = Date.parse(window.resetAt);
+    if (!Number.isFinite(resetMs) || resetMs <= nowMs) return false;
+    return (
+      !Number.isFinite(observedMs) ||
+      resetMs - observedMs <= MAX_FUTURE_RESET_MS
+    );
+  }
+  return (
+    Number.isFinite(observedMs) &&
+    nowMs - observedMs <= UNBOUNDED_OBSERVATION_TTL_MS
+  );
 }
 
 function statusLabel(
@@ -141,11 +157,7 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
             Boolean,
           );
           const countdown = window.resetAt
-            ? formatQuotaCountdown(
-                window.resetAt,
-                nowMs,
-                messages.lessThanMinute,
-              )
+            ? formatQuotaCountdown(window.resetAt, nowMs, messages)
             : null;
           const pct =
             window.utilization !== undefined
@@ -177,7 +189,7 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
                     {statusLabel(window.status, messages)}
                   </span>
                   {countdown && (
-                    <span className={styles.countdown} dir="ltr">
+                    <span className={styles.countdown}>
                       {messages.resetsIn(countdown)}
                     </span>
                   )}
@@ -203,7 +215,7 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
                     <span>{pct}%</span>
                     {window.remaining !== undefined &&
                       window.limit !== undefined && (
-                        <span dir="ltr">
+                        <span>
                           {messages.remainingOf(
                             window.remaining.toLocaleString(),
                             window.limit.toLocaleString(),

@@ -280,7 +280,9 @@ export async function loadApiErrorLedgerSince(
   for (const month of months) {
     let rawLines: unknown[];
     try {
-      rawLines = await jsonl.read<unknown>(getApiErrorLedgerFilePath(month));
+      rawLines = await jsonl.read<unknown>(getApiErrorLedgerFilePath(month), {
+        throwOnNonEnoentError: true,
+      });
     } catch (error) {
       debugLogger.warn(
         `Failed to read API error ledger for ${month}: ${

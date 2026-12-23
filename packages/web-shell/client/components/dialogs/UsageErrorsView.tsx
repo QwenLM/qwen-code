@@ -17,6 +17,7 @@ import {
   usageErrorsMessages,
 } from './usage-errors-messages';
 import tabStyles from './UsageDashboardTab.module.css';
+import { dayMs, shortDayMs } from './usage-dashboard-dates';
 import styles from './UsageErrorsView.module.css';
 
 function formatErrorRate(rate: number): string {
@@ -29,17 +30,6 @@ function formatErrorRate(rate: number): string {
 function formatShare(share: number): string {
   if (!Number.isFinite(share) || share <= 0) return '0%';
   return `${Math.round(share * 100)}%`;
-}
-
-function dayMs(dateKey: string): number {
-  return new Date(`${dateKey}T00:00:00`).getTime();
-}
-
-function shortDayMs(ms: number, locale: string): string {
-  return new Date(ms).toLocaleDateString(locale, {
-    month: 'short',
-    day: 'numeric',
-  });
 }
 
 export interface UsageErrorsViewProps {

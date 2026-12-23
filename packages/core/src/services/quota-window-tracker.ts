@@ -18,7 +18,6 @@ import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage, getErrorStatus } from '../utils/errors.js';
 import { isQuotaExhaustedError } from '../utils/quotaErrorDetection.js';
-import { getRetryAfterDelayMs } from '../utils/retryPolicy.js';
 import { subscriptionQuotaFromError } from '../utils/subscription-quota.js';
 
 const debugLogger = createDebugLogger('QUOTA_WINDOW_TRACKER');
@@ -689,25 +688,6 @@ export function extractQuotaWindowSignalsFromError(
     });
     for (const entry of fromHeaders) {
       pushUnique(entry);
-    }
-  } else if (isThrottleLike && !hasResetAlready) {
-    const retryAfterMs = getRetryAfterDelayMs(error);
-    if (
-      retryAfterMs !== null &&
-      retryAfterMs > 0 &&
-      retryAfterMs <= MAX_FUTURE_RESET_MS
-    ) {
-      pushUnique({
-        id: buildWindowId(provider, model, 'cooldown'),
-        provider,
-        ...(model ? { model } : {}),
-        window: 'cooldown',
-        label: 'Rate limit cooldown',
-        status: 'throttled',
-        resetAt: new Date(observedAtMs + retryAfterMs).toISOString(),
-        observedAt: observedAtIso,
-        source: 'retry_after',
-      });
     }
   }
 

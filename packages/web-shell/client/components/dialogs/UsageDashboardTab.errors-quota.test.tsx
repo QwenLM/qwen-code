@@ -404,31 +404,264 @@ describe('UsageDashboardTab errors view & quota windows', () => {
 
   it('formats countdown boundaries cleanly', () => {
     const base = new Date('2026-07-15T12:00:00.000Z').getTime();
+    const en = usageErrorsMessages.en;
     expect(
-      formatQuotaCountdown('2026-07-15T11:59:59.000Z', base, '<1m'),
+      formatQuotaCountdown('2026-07-15T11:59:59.000Z', base, en),
     ).toBeNull();
-    expect(formatQuotaCountdown('2026-07-15T12:00:30.000Z', base, '<1m')).toBe(
+    expect(formatQuotaCountdown('2026-07-15T12:00:30.000Z', base, en)).toBe(
       '<1m',
     );
-    expect(formatQuotaCountdown('2026-07-15T12:45:00.000Z', base, '<1m')).toBe(
+    expect(formatQuotaCountdown('2026-07-15T12:45:00.000Z', base, en)).toBe(
       '45m',
     );
-    expect(formatQuotaCountdown('2026-07-15T14:05:00.000Z', base, '<1m')).toBe(
+    expect(formatQuotaCountdown('2026-07-15T14:05:00.000Z', base, en)).toBe(
       '2h 5m',
     );
-    expect(formatQuotaCountdown('2026-07-17T15:00:00.000Z', base, '<1m')).toBe(
+    expect(formatQuotaCountdown('2026-07-17T15:00:00.000Z', base, en)).toBe(
       '2d 3h',
     );
   });
 
+  it('localizes quota countdown units per language', () => {
+    const base = new Date('2026-07-15T12:00:00.000Z').getTime();
+    const resetAt = '2026-07-17T15:00:00.000Z';
+    const ru = formatQuotaCountdown(resetAt, base, usageErrorsMessages.ru);
+    expect(ru).toContain('2д');
+    expect(ru).toContain('3ч');
+    const zh = formatQuotaCountdown(
+      resetAt,
+      base,
+      usageErrorsMessages['zh-CN'],
+    );
+    expect(zh).toContain('2天');
+    expect(zh).toContain('3小时');
+  });
+
+  it('renders active quota windows in both Overview and Errors views', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const quotaWindows: DaemonUsageQuotaWindow[] = [
+      {
+        id: 'anthropic|claude-sonnet|5h',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.92,
+        status: 'critical',
+        resetAt: new Date(baseMs + 65 * 60_000).toISOString(),
+        observedAt: new Date(baseMs - 10_000).toISOString(),
+        source: 'ratelimit_headers',
+      },
+      {
+        id: 'openai|gpt-4.1|cooldown',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        window: 'cooldown',
+        status: 'throttled',
+        resetAt: new Date(baseMs + 12 * 60_000).toISOString(),
+        observedAt: new Date(baseMs - 5_000).toISOString(),
+        source: 'retry_after',
+      },
+    ];
+    mockState = {
+      dashboard: makeDashboard({
+        quotaWindows,
+        errors: {
+          totalRequests: 100,
+          totalFailed: 1,
+          errorRate: 0.01,
+          byReason: [{ reason: 'rate_limited', count: 1, share: 1 }],
+          daily: [
+            { date: '2026-07-14', failed: 0, requests: 50, errorRate: 0 },
+            { date: '2026-07-15', failed: 1, requests: 50, errorRate: 0.02 },
+          ],
+          byModel: [
+            {
+              model: 'gpt-4.1',
+              failed: 1,
+              requests: 50,
+              errorRate: 0.02,
+              topReason: 'rate_limited',
+            },
+          ],
+        },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+
+    renderTab();
+    const quotaSection = () =>
+      container!.querySelector('[data-testid="usage-quota-windows"]');
+    expect(quotaSection()).not.toBeNull();
+    expect(quotaSection()!.textContent).toContain('5-hour window');
+    expect(quotaSection()!.textContent).toContain('Rate-limit cooldown');
+
+    const errorsTab = container!.querySelector<HTMLButtonElement>(
+      '#usage-view-tab-errors',
+    );
+    expect(errorsTab).not.toBeNull();
+    act(() => {
+      errorsTab!.click();
+    });
+    expect(quotaSection()).not.toBeNull();
+    expect(quotaSection()!.textContent).toContain('5-hour window');
+    expect(quotaSection()!.textContent).toContain('Rate-limit cooldown');
+  });
+
+  it('keeps the daily-failures chart span in UTC days across DST transitions', () => {
+    const prevTz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-03-08T12:00:00.000Z'));
+      const dates = [
+        '2026-03-07',
+        '2026-03-08',
+        '2026-03-09',
+        '2026-03-10',
+        '2026-03-11',
+        '2026-03-12',
+        '2026-03-13',
+        '2026-03-14',
+      ];
+      mockState = {
+        dashboard: makeDashboard({
+          errors: {
+            totalRequests: 80,
+            totalFailed: 8,
+            errorRate: 0.1,
+            byReason: [{ reason: 'timeout', count: 8, share: 1 }],
+            daily: dates.map((date) => ({
+              date,
+              failed: date === '2026-03-08' ? 2 : 0,
+              requests: 10,
+              errorRate: 0.2,
+            })),
+            byModel: [
+              {
+                model: 'qwen3-coder',
+                failed: 8,
+                requests: 80,
+                errorRate: 0.1,
+                topReason: 'timeout',
+              },
+            ],
+          },
+        }),
+        loading: false,
+        error: null,
+        reload,
+      };
+
+      renderTab();
+      const errorsTab = container!.querySelector<HTMLButtonElement>(
+        '#usage-view-tab-errors',
+      );
+      act(() => {
+        errorsTab!.click();
+      });
+      const axis = container!.querySelector('[data-chart-time-axis]');
+      expect(axis).not.toBeNull();
+      expect(axis!.textContent).toContain('7d');
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
+  });
+
+  it('hides resetAt-less quota windows after the server 24h observation TTL', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const windows: DaemonUsageQuotaWindow[] = [
+      {
+        id: 'stale-unbounded',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.8,
+        status: 'warning',
+        observedAt: new Date(baseMs - 25 * 60 * 60 * 1000).toISOString(),
+        source: 'ratelimit_headers',
+      },
+    ];
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageQuotaWindows windows={windows} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="usage-quota-windows"]'),
+    ).toBeNull();
+  });
+
+  it('does not force dir=ltr on localized Arabic countdown and remaining text', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const windows: DaemonUsageQuotaWindow[] = [
+      {
+        id: 'ar-window',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.8,
+        remaining: 8,
+        limit: 100,
+        unit: 'requests',
+        status: 'warning',
+        resetAt: new Date(baseMs + 65 * 60_000).toISOString(),
+        observedAt: new Date(baseMs).toISOString(),
+        source: 'ratelimit_headers',
+      },
+    ];
+    act(() => {
+      root!.render(
+        <I18nProvider language="ar">
+          <UsageQuotaWindows windows={windows} />
+        </I18nProvider>,
+      );
+    });
+    const spans = Array.from(container!.querySelectorAll('span'));
+    const resetSpan = spans.find((span) =>
+      span.textContent?.includes('إعادة التعيين خلال'),
+    );
+    expect(resetSpan).toBeDefined();
+    expect(resetSpan!.getAttribute('dir')).not.toBe('ltr');
+    const remainingSpan = spans.find((span) =>
+      span.textContent?.includes('المتبقي'),
+    );
+    expect(remainingSpan).toBeDefined();
+    expect(remainingSpan!.getAttribute('dir')).not.toBe('ltr');
+  });
+
   it('provides all 5 locales and keeps zh-TW free of Simplified-only glyphs', () => {
+    const en = usageErrorsMessages.en;
+    const reasonKeys = Object.keys(en.reasons).sort();
+    const windowKeys = Object.keys(en.windows).sort();
     for (const lang of WEB_SHELL_LANGUAGES) {
       const m = usageErrorsMessages[lang];
       expect(m.overview.length).toBeGreaterThan(0);
       expect(m.errors.length).toBeGreaterThan(0);
       expect(m.quotaTitle.length).toBeGreaterThan(0);
+      expect(m.durationDays.trim()).toBeTruthy();
+      expect(m.durationHours.trim()).toBeTruthy();
+      expect(m.durationMinutes.trim()).toBeTruthy();
       expect(m.reasons['rate_limited']).toBeTruthy();
       expect(m.windows['5h']).toBeTruthy();
+      expect(Object.keys(m.reasons).sort()).toEqual(reasonKeys);
+      expect(Object.keys(m.windows).sort()).toEqual(windowKeys);
+      for (const key of reasonKeys) {
+        expect(m.reasons[key]?.trim()).toBeTruthy();
+      }
+      for (const key of windowKeys) {
+        expect(m.windows[key]?.trim()).toBeTruthy();
+      }
     }
 
     const zhTw = usageErrorsMessages['zh-TW'];
@@ -462,6 +695,9 @@ describe('UsageDashboardTab errors view & quota windows', () => {
       zhTw.statusThrottled,
       zhTw.resetsIn('1h'),
       zhTw.lessThanMinute,
+      zhTw.durationDays,
+      zhTw.durationHours,
+      zhTw.durationMinutes,
       zhTw.remainingOf('5', '10'),
       zhTw.unitRequests,
       zhTw.unitTokens,

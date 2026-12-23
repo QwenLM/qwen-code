@@ -33,6 +33,26 @@ function makeConfig(sessionId = 'sess-1'): Config {
   } as unknown as Config;
 }
 
+const ledgerDebugLogger = vi.hoisted(() => ({
+  isEnabled: () => false,
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (name: string) =>
+      name === 'USAGE_ERROR_LEDGER'
+        ? ledgerDebugLogger
+        : actual.createDebugLogger(name),
+  };
+});
+
 describe('usage-error-ledger', () => {
   let tempRoot: string;
 
@@ -163,9 +183,56 @@ describe('usage-error-ledger', () => {
         'utf-8',
       );
 
-      const loaded = await loadApiErrorLedgerSince('2026-07-01', now);
+      const futureEvent = new ApiErrorEvent({
+        executionId: 'exec-future',
+        model: 'm1',
+        durationMs: 100,
+        promptId: 'p3',
+        authType: 'openai',
+        errorMessage: 'future',
+        failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+      });
+      await recordApiErrorFromEvent(
+        makeConfig('s1'),
+        futureEvent,
+        undefined,
+        new Date(2026, 6, 25, 10, 0, 0),
+      );
+
+      const loaded = await loadApiErrorLedgerSince('2026-06-30', now);
       expect(loaded).toHaveLength(1);
       expect(loaded[0]?.executionId).toBe('exec-dup');
+    });
+  });
+
+  it('warns when a month ledger cannot be read while still loading other months', async () => {
+    const now = new Date(2026, 6, 20, 9, 0, 0);
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordApiErrorFromEvent(
+        makeConfig('s1'),
+        new ApiErrorEvent({
+          executionId: 'exec-june-ok',
+          model: 'm1',
+          durationMs: 100,
+          promptId: 'p1',
+          authType: 'openai',
+          errorMessage: 'june error',
+          failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+        }),
+        undefined,
+        new Date(2026, 5, 15, 10, 0, 0),
+      );
+      const julyPath = getApiErrorLedgerFilePath('2026-07');
+      await fs.mkdir(path.dirname(julyPath), { recursive: true });
+      await fs.mkdir(julyPath);
+
+      ledgerDebugLogger.warn.mockClear();
+      const loaded = await loadApiErrorLedgerSince('2026-06-01', now);
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]?.executionId).toBe('exec-june-ok');
+      expect(ledgerDebugLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to read API error ledger for 2026-07'),
+      );
     });
   });
 

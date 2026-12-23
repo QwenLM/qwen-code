@@ -27,6 +27,7 @@ import {
 } from './usage-error-ledger.js';
 import {
   buildUsageDashboard,
+  loadUsageDashboard,
   loadUsageDashboardSources,
 } from './usage-dashboard-service.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
@@ -131,24 +132,28 @@ describe('usage-dashboard errors and quota windows', () => {
     const errorRecords: ApiErrorLedgerRecord[] = [
       makeErrorRecord({
         id: 'e1',
+        sessionId: 's1',
         localDate: '2026-07-14',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
       }),
       makeErrorRecord({
         id: 'e2',
+        sessionId: 's1',
         localDate: '2026-07-14',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
       }),
       makeErrorRecord({
         id: 'e3',
+        sessionId: 's2',
         localDate: '2026-07-15',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_TIMEOUT,
       }),
       makeErrorRecord({
         id: 'e4',
+        sessionId: 's2',
         localDate: '2026-07-15',
         model: 'claude-sonnet',
         failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
@@ -257,6 +262,72 @@ describe('usage-dashboard errors and quota windows', () => {
     ]);
   });
 
+  it('reconciles session-record errors across local midnight without double-counting ledger rows', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-cross-midnight',
+        timestamp: new Date(2026, 6, 15, 0, 5, 0).getTime(),
+        startTime: new Date(2026, 6, 14, 23, 50, 0).getTime(),
+        models: {
+          'qwen3-coder': {
+            requests: 1,
+            errors: 1,
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 150,
+          },
+        },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'cross-1',
+        sessionId: 'sess-cross-midnight',
+        timestamp: new Date(2026, 6, 14, 23, 52, 0).toISOString(),
+        localDate: '2026-07-14',
+        localMonth: '2026-07',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-07-14')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-07-15')?.failed,
+    ).toBe(0);
+    expect(
+      week.errors!.byReason.some(
+        (entry) => entry.reason === MODEL_FAILURE_REASON_UNKNOWN,
+      ),
+    ).toBe(false);
+    expect(week.errors!.byReason).toEqual([
+      { reason: MODEL_FAILURE_REASON_RATE_LIMITED, count: 1, share: 1 },
+    ]);
+
+    const today = buildUsageDashboard(
+      records,
+      { range: 'today', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(today.errors!.totalFailed).toBe(0);
+    expect(today.errors!.byReason).toEqual([]);
+  });
+
   it('keeps errorRate <= 1 when live ledger errors precede session record flush', () => {
     const now = new Date(2026, 6, 15, 18, 0, 0);
     const errorRecords: ApiErrorLedgerRecord[] = [
@@ -335,6 +406,65 @@ describe('usage-dashboard errors and quota windows', () => {
       now,
     );
     expect(withOnlyExpired.quotaWindows).toBeUndefined();
+  });
+
+  it('loads error records and quota windows through the no-roots loadUsageDashboard path', async () => {
+    const now = new Date();
+    const futureReset = new Date(now.getTime() + 3600_000).toISOString();
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = tempRoot;
+    const fakeConfig = {
+      getSessionId: () => 'sess-no-roots',
+      getUsageStatisticsEnabled: () => true,
+    } as unknown as Config;
+    try {
+      await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+        await recordApiErrorFromEvent(
+          fakeConfig,
+          new ApiErrorEvent({
+            executionId: 'no-roots-exec',
+            model: 'qwen3-coder',
+            durationMs: 150,
+            promptId: 'p1',
+            authType: 'qwen-oauth',
+            errorMessage: 'rate limited',
+            statusCode: 429,
+            failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+          }),
+          'sess-no-roots',
+          now,
+        );
+        await recordQuotaWindowSignals(
+          [
+            {
+              id: 'qwen-oauth||weekly',
+              provider: 'qwen-oauth',
+              tier: 'pro',
+              window: 'weekly',
+              utilization: 1,
+              status: 'exhausted',
+              resetAt: futureReset,
+              observedAt: now.toISOString(),
+              source: 'subscription_quota',
+            },
+          ],
+          now,
+        );
+        const dashboard = await loadUsageDashboard({ range: 'today' });
+        expect(dashboard.errors?.totalFailed).toBeGreaterThan(0);
+        expect(dashboard.errors?.byReason[0]?.reason).toBe(
+          MODEL_FAILURE_REASON_RATE_LIMITED,
+        );
+        expect(
+          dashboard.quotaWindows?.some(
+            (window) => window.id === 'qwen-oauth||weekly',
+          ),
+        ).toBe(true);
+      });
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+    }
   });
 
   it('loads persisted error ledger and active quota windows via loadUsageDashboardSources and isolates untrusted roots', async () => {

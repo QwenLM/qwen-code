@@ -41,7 +41,11 @@
 }
 
 .kpiValue {
-  font-size: clamp(16px, 2.2vw, 22px);
+  font-size: clamp(
+    calc(16px * var(--web-shell-font-scale, 1)),
+    calc(2.2vw * var(--web-shell-font-scale, 1)),
+    calc(22px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;

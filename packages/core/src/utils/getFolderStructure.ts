@@ -12,6 +12,12 @@ import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import type { FileFilteringOptions } from './file-filtering-options.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from './file-filtering-options.js';
 import { createDebugLogger } from './debugLogger.js';
+import type { PermissionManager } from '../permissions/permission-manager.js';
+import type { ToolNames } from '../tools/tool-names.js';
+
+// Keep utils/ free of runtime upward imports from tools/ while staying type-checked against ToolNames.
+const READ_FILE_TOOL_NAME: (typeof ToolNames)['READ_FILE'] = 'read_file';
+const LIST_DIRECTORY_TOOL_NAME: (typeof ToolNames)['LS'] = 'list_directory';
 
 const debugLogger = createDebugLogger('FOLDER_STRUCTURE');
 
@@ -33,15 +39,48 @@ interface FolderStructureOptions {
   fileService?: FileDiscoveryService;
   /** File filtering ignore options. */
   fileFilteringOptions?: FileFilteringOptions;
+  /** Optional permission manager used to omit Read/LS-denied files and subtrees. */
+  permissionManager?: Pick<PermissionManager, 'evaluate'>;
 }
 // Define a type for the merged options where fileIncludePattern remains optional
 type MergedFolderStructureOptions = Required<
-  Omit<FolderStructureOptions, 'fileIncludePattern' | 'fileService'>
+  Omit<
+    FolderStructureOptions,
+    'fileIncludePattern' | 'fileService' | 'permissionManager'
+  >
 > & {
   fileIncludePattern?: RegExp;
   fileService?: FileDiscoveryService;
   fileFilteringOptions?: FileFilteringOptions;
+  permissionManager?: Pick<PermissionManager, 'evaluate'>;
 };
+
+async function isFolderEntryReadDenied(
+  permissionManager: Pick<PermissionManager, 'evaluate'> | undefined,
+  targetPath: string,
+  isDirectory: boolean,
+): Promise<boolean> {
+  if (!permissionManager) return false;
+  const toolName = isDirectory ? LIST_DIRECTORY_TOOL_NAME : READ_FILE_TOOL_NAME;
+  if (
+    (await permissionManager.evaluate({ toolName, filePath: targetPath })) ===
+    'deny'
+  ) {
+    return true;
+  }
+  // Content globs such as `Read(dir/**)` do not match the directory path token itself;
+  // probe a synthetic child path so denied subtrees are skipped before traversal.
+  if (
+    isDirectory &&
+    (await permissionManager.evaluate({
+      toolName: READ_FILE_TOOL_NAME,
+      filePath: path.join(targetPath, '__dir_probe__'),
+    })) === 'deny'
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /** Represents the full, unfiltered information about a folder and its contents. */
 interface FullFolderInfo {
@@ -94,6 +133,16 @@ async function readFullStructure(
       continue;
     }
     processedPaths.add(currentPath);
+
+    if (
+      await isFolderEntryReadDenied(
+        options.permissionManager,
+        currentPath,
+        true,
+      )
+    ) {
+      continue;
+    }
 
     if (currentItemCount >= options.maxItems) {
       // The budget ran out before this folder's own contents could be read.
@@ -154,6 +203,15 @@ async function readFullStructure(
           }
         }
         if (
+          await isFolderEntryReadDenied(
+            options.permissionManager,
+            filePath,
+            false,
+          )
+        ) {
+          continue;
+        }
+        if (
           !options.fileIncludePattern ||
           options.fileIncludePattern.test(fileName)
         ) {
@@ -181,6 +239,16 @@ async function readFullStructure(
 
         const subFolderName = entry.name;
         const subFolderPath = path.join(currentPath, subFolderName);
+
+        if (
+          await isFolderEntryReadDenied(
+            options.permissionManager,
+            subFolderPath,
+            true,
+          )
+        ) {
+          continue;
+        }
 
         let isIgnored = false;
         if (options.fileService) {
@@ -322,6 +390,7 @@ export async function getFolderStructure(
     fileService: options?.fileService,
     fileFilteringOptions:
       options?.fileFilteringOptions ?? DEFAULT_FILE_FILTERING_OPTIONS,
+    permissionManager: options?.permissionManager,
   };
 
   try {
