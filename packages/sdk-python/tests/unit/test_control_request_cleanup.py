@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import traceback
 import weakref
 from dataclasses import replace
 from typing import Any
@@ -163,15 +164,20 @@ async def test_timeout_during_failed_drain_does_not_leave_unhandled_exception() 
         )
         await _wait_for(lambda: not result._pending_control_requests)
         transport.release.set()
-        with pytest.raises(
-            ConnectionResetError, match="controlled delayed drain failure"
-        ):
-            assert task is not None
+        assert task is not None
+        try:
             await task
-        # Release the traceback so the loop can report an unobserved exception.
+        except ConnectionResetError as error:
+            assert "controlled delayed drain failure" in str(error)
+            # The failed write's traceback retains the request frame and its future.
+            if error.__traceback__ is not None:
+                traceback.clear_frames(error.__traceback__)
+        else:
+            pytest.fail("expected the delayed drain to fail")
         task = None
-        gc.collect()
+        # Let asyncio release the task wakeup callback before collecting cycles.
         await asyncio.sleep(0)
+        gc.collect()
         assert not warnings
         assert future_ref() is None
         assert not result.is_closed()
