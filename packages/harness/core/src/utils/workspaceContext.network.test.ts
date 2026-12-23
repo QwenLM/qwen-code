@@ -97,4 +97,15 @@ describe('WorkspaceContext network directories', () => {
 
     expect(fs.realpathSync).toHaveBeenCalledWith(local);
   });
+
+  it('removes a network directory by its supplied spelling without realpath-ing it', () => {
+    const context = new WorkspaceContext(cwd);
+    context.addDirectories(['//server/share']);
+
+    const result = context.removeDirectories(['//server/share']);
+
+    expect(result.removed).toEqual(['//server/share']);
+    expect(context.getDirectories()).not.toContain('//server/share');
+    expect(fs.realpathSync).not.toHaveBeenCalledWith('//server/share');
+  });
 });

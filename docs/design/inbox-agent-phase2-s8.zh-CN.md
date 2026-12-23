@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase2-s8.md) | [简体中文](inbox-agent-phase2-s8.zh-CN.md)
 
-状态：已在本地分支 `pr/inbox-p2-1-episodes` 基于 `origin/main`（`47b0a92e0c1d`）完成实现，并随第二阶段 S0 共享契约一同提交。守护进程接线与事件挂接按切片写边界留待 V2-P2 统一完成。
+状态：已在本地分支 `pr/inbox-p2-1-episodes` 基于 `origin/main`（`883c8cf71429`）完成实现，并随第二阶段 S0 共享契约一同提交。守护进程接线与事件挂接按切片写边界留待 V2-P2 统一完成。
 
 ## 范围
 

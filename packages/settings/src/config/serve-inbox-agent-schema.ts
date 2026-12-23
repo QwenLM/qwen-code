@@ -35,6 +35,7 @@ export const INBOX_AGENT_PR_SIGNALS = [
   'merged',
 ] as const;
 export const INBOX_AGENT_PLAYBOOK_IDS = [
+  'maintain_pr',
   'resolve_pr_conflict',
   'investigate_pr_ci',
   'address_pr_review',
