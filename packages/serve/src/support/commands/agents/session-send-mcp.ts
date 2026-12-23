@@ -15,9 +15,9 @@
  *
  * stdout is the MCP stream: nothing else may be written there. Diagnostics
  * go to stderr. The daemon spawns it as `qwen agents session-send-mcp`,
- * which cli.ts routes straight here before normal startup (no settings,
- * banners or update checks, nothing HOME-dependent: Codex starts MCP servers
- * with a minimal environment). This module stays light because
+ * which worker-roles.ts routes straight here before normal startup (no
+ * settings, banners or update checks, nothing HOME-dependent: Codex starts
+ * MCP servers with a minimal environment). This module stays light because
  * parse-arguments.ts registers the command on every start; the MCP SDK and zod
  * load from `session-send-mcp-server.ts` only when the command runs.
  */
@@ -94,7 +94,7 @@ export const sessionSendMcpCommand: CommandModule<object, SessionSendMcpArgs> =
 
 /**
  * `--url <endpoint>` / `--url=<endpoint>` from the argv after
- * `agents session-send-mcp`, for cli.ts's fast path. Undefined when absent,
+ * `agents session-send-mcp`, for the worker role. Undefined when absent,
  * empty, or given anything else (the daemon passes exactly this).
  */
 export function readSessionSendMcpUrl(

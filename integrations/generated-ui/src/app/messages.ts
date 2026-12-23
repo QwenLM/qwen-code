@@ -9,14 +9,8 @@
 const EN = {
   'title.placeholder': 'Interactive view',
   'view.label': 'Generated interactive content',
-  stop: 'Stop',
-  showMore: 'Show more',
-  showLess: 'Show less',
   'status.waiting': 'Waiting for the completed view…',
   'status.starting': 'Starting the interactive view…',
-  'status.running': 'Updating the view…',
-  'status.ready': 'Latest update applied',
-  'status.dirty': 'Parameters changed. Apply them in the view.',
   'status.stopped': 'Stopped',
   'status.error': 'The view runtime failed. Use the summary.',
   'stopped.title': 'This view is stopped.',
@@ -26,7 +20,6 @@ const EN = {
   'notice.outdated': 'The displayed update may still use earlier parameters.',
   'notice.queue':
     'Some interactions were not processed because the queue was full. Wait for the update, then repeat the intended action.',
-  'notice.local': 'Refreshing the page discards unsaved changes.',
   'notice.effectDropped':
     'Nothing was copied or downloaded because the values changed. Click again.',
   'notice.effectUnavailable':
@@ -34,20 +27,12 @@ const EN = {
   'continue.label': 'Continue analysis with current parameters',
   'continue.again': 'Review again after checking the session',
   'continue.fix': 'Ask the assistant to fix this view',
-  'help.unavailable':
-    'Continuing analysis requires a connected Qwen Code host with message review. Local interactions remain available.',
-  'help.fix':
-    'Review a message with this error before sending it to this session. The assistant can then show a corrected view.',
-  'help.continue':
-    'Sends the applied values to this session to continue the analysis.',
-  'help.continueChat':
-    'Sends the applied values to this session. You can also just keep chatting: after you change values, they are attached to your next message.',
   'continuation.notReady':
-    'Parameters are not ready. Wait for the view’s update, then apply any changed parameters before sending.',
+    'The view is still updating. Try again in a moment. Nothing was sent.',
   'continuation.tooLarge':
-    'The complete parameter message exceeds 16 KiB. Reduce parameter content and apply the update before sending. Nothing was sent for this attempt.',
+    'The complete parameter message exceeds 16 KiB. Shorten the values before sending. Nothing was sent for this attempt.',
   'continuation.waiting':
-    'Sending the applied values to the session… Later edits do not change this message.',
+    'Sending the current values to the session… Later edits do not change this message.',
   'continuation.waitingFix':
     'Waiting for session confirmation… Review the message in the host.',
   'continuation.accepted':
@@ -67,14 +52,8 @@ export type MessageKey = keyof typeof EN;
 const ZH_CN: Record<MessageKey, string> = {
   'title.placeholder': '交互视图',
   'view.label': '生成的交互内容',
-  stop: '停止',
-  showMore: '展开',
-  showLess: '收起',
   'status.waiting': '正在等待完整视图…',
   'status.starting': '正在启动交互视图…',
-  'status.running': '正在更新视图…',
-  'status.ready': '已应用最新更新',
-  'status.dirty': '参数已修改，请在视图中应用。',
   'status.stopped': '已停止',
   'status.error': '视图运行失败，请参考摘要。',
   'stopped.title': '此视图已停止。',
@@ -82,25 +61,16 @@ const ZH_CN: Record<MessageKey, string> = {
   'notice.superseded': '已跳过一次较早的更新，保留了你较新的输入。',
   'notice.outdated': '当前显示的结果可能仍基于之前的参数。',
   'notice.queue': '队列已满，部分操作未被处理。请等待更新完成后重新操作。',
-  'notice.local': '刷新页面会丢弃尚未保存的修改。',
   'notice.effectDropped': '值已经变化，所以没有复制或下载。请再点一次。',
   'notice.effectUnavailable': '此宿主无法从视图中复制或下载。',
   'continue.label': '用当前参数继续分析',
   'continue.again': '确认会话状态后重新审阅',
   'continue.fix': '请助手修复此视图',
-  'help.unavailable':
-    '继续分析需要连接到支持消息审阅的 Qwen Code 宿主。本地交互仍然可用。',
-  'help.fix':
-    '发送前会先让你审阅包含此错误的消息，助手随后可以展示修正后的视图。',
-  'help.continue': '把已应用的参数发送到此会话继续分析。',
-  'help.continueChat':
-    '把已应用的参数发送到此会话。也可以直接继续聊天：修改参数后，最新参数会附带在你的下一条消息里。',
-  'continuation.notReady':
-    '参数尚未就绪。请等待视图更新，并应用修改后的参数后再发送。',
+  'continuation.notReady': '视图仍在更新，请稍后再试。没有发送任何内容。',
   'continuation.tooLarge':
-    '完整参数消息超过 16 KiB。请减少参数内容并应用更新后再发送。本次没有发送任何内容。',
+    '完整参数消息超过 16 KiB。请减少参数内容后再发送。本次没有发送任何内容。',
   'continuation.waiting':
-    '正在把已应用的参数发送到会话… 之后的修改不会改变这条消息。',
+    '正在把当前参数发送到会话… 之后的修改不会改变这条消息。',
   'continuation.waitingFix': '正在等待会话确认… 请在宿主中审阅消息。',
   'continuation.accepted':
     '会话已接受请求，分析可能仍在进行，请在原会话中查看。',

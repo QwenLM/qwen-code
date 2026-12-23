@@ -4476,6 +4476,15 @@ export function createDaemonSessionActions({
       }
     },
 
+    async retryVideoDownload(sessionId, taskId) {
+      const session = sessionRef.current;
+      if (!session || session.sessionId !== sessionId)
+        return { retried: false };
+      return withActionTimeout(
+        session.retryVideoDownload(taskId),
+        'Video download retry timed out',
+      );
+    },
     async controlWorkflowTask(
       taskId: string,
       action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',

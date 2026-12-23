@@ -1353,9 +1353,11 @@ export function readSettingsSnapshot(
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
     tolerateUnsupportedVersion?: boolean;
+    globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
-  const { environment, tolerateUnsupportedVersion } = options;
+  const { environment, tolerateUnsupportedVersion, globalLayersSnapshot } =
+    options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1367,7 +1369,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment, tolerateUnsupportedVersion },
+    { environment, tolerateUnsupportedVersion, globalLayersSnapshot },
   );
 }
 
@@ -1838,15 +1840,16 @@ function readSettingsLayers(
   snapshotOf?: {
     readonly environment: Readonly<NodeJS.ProcessEnv>;
     readonly tolerateUnsupportedVersion?: boolean;
+    readonly globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
-  const reusedGlobalSnapshot = !snapshot
-    ? opts.globalLayersSnapshot
-    : undefined;
+  const reusedGlobalSnapshot = snapshot
+    ? snapshotOf.globalLayersSnapshot
+    : opts.globalLayersSnapshot;
   const globalLayers =
     reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
   const operatorSandbox =

@@ -52,6 +52,12 @@ class ClaimDatabaseClockTest {
         assertThat(store.findPendingChildren("a", 10)).extracting(PendingChild::childRunId).containsExactly("run");
         assertThat(store.claim("tenant", "session", "run", "key", "b", LEASE, ahead)).isNull();
 
+        // A renewal runs from the database time, not from the claim's end.
+        elapse("ma_operation", LEASE - 10_000);
+        assertThat(store.renew(held, "a", LEASE)).isTrue();
+        elapse("ma_operation", LEASE - 5_000);
+        assertThat(store.claim("tenant", "session", "run", "key", "b", LEASE, ahead)).isNull();
+
         // A step that outlived its lease still lands while nobody else took the row.
         elapse("ma_operation", LEASE);
         store.advance(held, "a", "watching", "child", 0, null, LEASE, behind);
@@ -59,6 +65,7 @@ class ClaimDatabaseClockTest {
 
         elapse("ma_operation", LEASE + 1);
         assertThat(store.claim("tenant", "session", "run", "key", "b", LEASE, behind)).isNotNull();
+        assertThat(store.renew(held, "a", LEASE)).isFalse();
         store.classify(held, "a", "unknown", "stale", ahead);
         assertThat(store.find("tenant", "session", "run").state()).isEqualTo("watching");
     }
@@ -80,6 +87,12 @@ class ClaimDatabaseClockTest {
         assertThat(store.findPendingMessages("a", 10)).hasSize(1);
         assertThat(store.claim("tenant", "session", "message", "b", LEASE, ahead)).isNull();
 
+        // A renewal runs from the database time, not from the claim's end.
+        elapse("ma_delivery", LEASE - 10_000);
+        assertThat(store.renew(held, "a", LEASE)).isTrue();
+        elapse("ma_delivery", LEASE - 5_000);
+        assertThat(store.claim("tenant", "session", "message", "b", LEASE, ahead)).isNull();
+
         // A step that outlived its lease still lands while nobody else took the row.
         elapse("ma_delivery", LEASE);
         store.advance(held, "a", "delivered", "target", 0, LEASE, behind);
@@ -87,6 +100,7 @@ class ClaimDatabaseClockTest {
 
         elapse("ma_delivery", LEASE + 1);
         assertThat(store.claim("tenant", "session", "message", "b", LEASE, behind)).isNotNull();
+        assertThat(store.renew(held, "a", LEASE)).isFalse();
         store.classify(held, "a", "unknown", "stale", ahead);
         assertThat(store.find("tenant", "session", "message").state()).isEqualTo("delivered");
     }

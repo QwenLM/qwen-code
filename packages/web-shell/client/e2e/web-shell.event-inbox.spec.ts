@@ -264,6 +264,11 @@ for (const width of [390, 1360]) {
         workspaceCwd,
         sessionId: 'idle-session',
         sessions: createBaseSessions(),
+        capabilities: {
+          workspaces: [
+            { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          ],
+        },
       }),
       { baseURL: String(testInfo.project.use.baseURL) },
     );
@@ -405,7 +410,14 @@ for (const width of [390, 1360]) {
           if (!savedWorkspaces.includes('project')) return reply({ items: [] });
           if (url.searchParams.get('cursor') === 'a+b')
             return reply({
-              items: [{ ...item, id: 'second', title: 'Second case' }],
+              items: [
+                {
+                  ...item,
+                  id: 'second',
+                  title:
+                    'Second case with a very long correlated title that must wrap inside narrow detail panes',
+                },
+              ],
             });
           return reply(
             state === 'awaiting_user'
@@ -465,11 +477,13 @@ for (const width of [390, 1360]) {
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
-    await button('Inbox Agent').click();
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
-    await agent.getByRole('button', { name: 'Load more', exact: true }).click();
     await expect(agent).toContainText('Second case');
+    const detailOverflow = await agent
+      .getByTestId('inbox-case-detail')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(detailOverflow).toBeLessThanOrEqual(1);
     expect(filters).toEqual(['awaiting_user', 'awaiting_user']);
     await expect(agent).toContainText('History 1');
     await agent.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -490,6 +504,7 @@ for (const width of [390, 1360]) {
       choice: 'redirect',
       sessionId: 'correct',
     });
+    await agent.getByRole('button', { name: /^back$/i }).click();
     await agent.getByRole('button', { name: /Manual review/ }).click();
     await agent
       .getByRole('button', { name: 'Cancel case', exact: true })
@@ -497,14 +512,18 @@ for (const width of [390, 1360]) {
     await expect
       .poll(() => manualWrites)
       .toEqual([{ revision: 1, choice: 'cancel' }]);
+    await agent.getByRole('button', { name: /^back$/i }).click();
     await agent.getByRole('button', { name: /Unconfirmed dispatch/ }).click();
     await expect(
       agent.getByRole('button', { name: 'Retry', exact: true }),
     ).toBeDisabled();
-    await expect(agent.getByLabel('Target session ID')).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Approve', exact: true }),
+    ).toHaveCount(0);
+    await expect(agent.getByLabel('Target session ID')).toHaveCount(0);
     await expect(
       agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(
       agent.getByRole('button', { name: 'Cancel case', exact: true }),
     ).toBeEnabled();
@@ -541,13 +560,15 @@ for (const width of [390, 1360]) {
     await expect(
       agent.getByRole('button', { name: 'Pause', exact: true }),
     ).toBeDisabled();
-    await agent.getByRole('button', { name: 'Cases', exact: true }).click();
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
     await expect(
       agent.getByRole('button', { name: 'Pause', exact: true }),
     ).toBeEnabled();
     await button('Pause').click();
     await expect(agent).toContainText('Settings saved');
-    await expect(agent).toContainText('receipt_unknown');
+    await expect(agent).toContainText('review_required');
     expect(patches).toEqual([
       { revision: 1, settings: { ...settings, mode: 'off' } },
     ]);
@@ -586,7 +607,7 @@ for (const width of [390, 1360]) {
       },
     });
     expect(writes).toHaveLength(2);
-    await button('Raw events').click();
+    await button('All events').click();
     await expect(agent).toHaveCount(0);
   });
 

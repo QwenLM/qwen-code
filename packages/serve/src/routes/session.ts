@@ -5,6 +5,7 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getServeSandboxSessionRequestError,
   sessionModelRequest,
@@ -395,6 +396,11 @@ import {
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
 } from '../restart-recovery-scan.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
+import {
+  attachRestartRecoveryAutoContinue,
+  createColdRecoverySessionRestorer,
+} from '../restart-recovery/auto-continue.js';
 import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
@@ -453,6 +459,9 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
+  daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
@@ -6539,6 +6548,32 @@ export function registerSessionRoutes(
   );
 
   app.post(
+    '/session/:id/tasks/:taskId/retry-download',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/tasks/:taskId/retry-download',
+      async (req, res, sessionId, runtime) => {
+        const taskId = req.params['taskId'];
+        if (!taskId || !runtime.trusted || !runtime.bridge.retryVideoDownload) {
+          res.status(200).json({ retried: false });
+          return;
+        }
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        res
+          .status(200)
+          .json(
+            await runtime.bridge.retryVideoDownload(
+              sessionId,
+              taskId,
+              clientId !== undefined ? { clientId } : undefined,
+            ),
+          );
+      },
+    ),
+  );
+
+  app.post(
     '/session/:id/tasks/:taskId/workflow-action',
     mutate({ strict: true }),
     withOwnerMutableSession(
@@ -9613,6 +9648,15 @@ export function registerSessionRoutes(
     })
     .strict();
 
+  const restoreColdRecoverySession = createColdRecoverySessionRestorer({
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    captureRuntimeGenerationAssertion,
+    daemonLog,
+    materializeLiveConversationDirectory:
+      deps.materializeLiveConversationDirectory,
+  });
+
   app.post(
     '/sessions/recovery/continue',
     mutate({ strict: true }),
@@ -9754,24 +9798,10 @@ export function registerSessionRoutes(
               failureCache: recoveryContinueFailureCache,
               isCancelled,
               restoreFor: (historyPageSize) =>
-                restoreSessionCore({
-                  action: 'load',
+                restoreColdRecoverySession({
                   runtime,
-                  workspaceCwd: runtime.workspaceCwd,
                   sessionId: requested.sessionId,
-                  archiveCoordinator,
-                  requestedSessionIdAdmission,
-                  assertRuntimeGenerationOpen:
-                    captureRuntimeGenerationAssertion(runtime),
-                  daemonLog,
-                  materializeLiveConversationDirectory:
-                    deps.materializeLiveConversationDirectory,
                   historyPageSize,
-                  liveReplayMode: undefined,
-                  compactedReplayMode: undefined,
-                  clientId: undefined,
-                  approvalMode: undefined,
-                  restoreSource: {},
                   isCancelled,
                 }),
             });
@@ -9976,6 +10006,24 @@ export function registerSessionRoutes(
     isSessionNotFoundError,
     logSessionRoutingFailure,
     inspectRestartRecoverySession,
+  });
+
+  attachRestartRecoveryAutoContinue(app, {
+    workspaceRegistry,
+    restartRecoveryCache,
+    archiveCoordinator,
+    failureCache: recoveryContinueFailureCache,
+    createSessionService: createWorkspaceRuntimeSessionService,
+    inspectSession: inspectRestartRecoverySession,
+    restoreSession: restoreColdRecoverySession,
+    onSessionRestored: deps.onSessionRestored,
+    getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: deps.getHostMemorySnapshot,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    ...(deps.daemonEnv !== undefined ? { environment: deps.daemonEnv } : {}),
+    daemonLog,
   });
 
   const workspaceSessionInfoHandler =

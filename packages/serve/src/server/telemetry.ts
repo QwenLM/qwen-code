@@ -369,6 +369,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/tasks/:taskId/retry-download',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/tasks/:taskId/retry-download',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/tasks/:taskId/workflow-action',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/tasks/:taskId/workflow-action',
