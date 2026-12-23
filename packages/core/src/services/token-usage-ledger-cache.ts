@@ -1445,6 +1445,7 @@ export async function maybePersistActiveMonthDiskCheckpoint(options: {
   } = options;
   const checkpointBytes = state.parsedBytes;
   if (
+    isTokenUsageDiskCacheDisabled() ||
     effectiveStats.ino === 0 ||
     bytesRead !== effectiveStats.size ||
     checkpointBytes <= 0 ||
@@ -1569,6 +1570,9 @@ export async function pruneStaleActiveMonthDiskCheckpoints(
   runtimeBaseDir: string,
   currentMonth: string,
 ): Promise<void> {
+  if (isTokenUsageDiskCacheDisabled()) {
+    return;
+  }
   let dir: string;
   try {
     dir = resolveSafeDiskCacheDir(runtimeBaseDir, false);

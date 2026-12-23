@@ -223,10 +223,30 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
       fs.writeFileSync(filePath, '{}\n', 'utf8');
     }
 
-    // No usage ledger directory exists at all (deleted/never written); the
-    // sweep must still remove expired active checkpoints.
+    // With disk caching disabled, stale checkpoints stay untouched and the
+    // cache directory is not listed.
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    const disabledTable = await loadTokenUsageDailyByModel(
+      '2026-12-01',
+      new Map(),
+    );
+    expect(disabledTable.size).toBe(0);
+    expect(
+      readdirSpy.mock.calls.filter(([dir]) => String(dir) === cacheDir),
+    ).toHaveLength(0);
+    expect(fs.existsSync(staleNovember)).toBe(true);
+    expect(fs.existsSync(staleOctober)).toBe(true);
+
+    // Re-enabling disk caching sweeps expired active checkpoints even when no
+    // usage ledger directory exists at all (deleted/never written).
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '');
+    readdirSpy.mockClear();
     const table = await loadTokenUsageDailyByModel('2026-12-01', new Map());
     expect(table.size).toBe(0);
+    expect(
+      readdirSpy.mock.calls.filter(([dir]) => String(dir) === cacheDir),
+    ).toHaveLength(1);
     expect(fs.existsSync(staleNovember)).toBe(false);
     expect(fs.existsSync(staleOctober)).toBe(false);
     expect(fs.existsSync(currentDecember)).toBe(true);
