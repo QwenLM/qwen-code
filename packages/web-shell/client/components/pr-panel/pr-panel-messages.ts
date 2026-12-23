@@ -93,6 +93,28 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.files.viewedSyncFailed': 'Could not update viewed state on GitHub.',
   'prPanel.files.viewedForbidden':
     'Permission denied: unable to update viewed state on GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `Expand diff for ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `Collapse diff for ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'Loading diff…',
+  'prPanel.changes.diffError': 'Failed to load file diff.',
+  'prPanel.changes.diffHeadMismatch':
+    'This pull request has newer commits. Refresh to view the updated diff.',
+  'prPanel.changes.diffNotFound':
+    'File diff is no longer available in this pull request.',
+  'prPanel.changes.diffRetry': 'Retry',
+  'prPanel.changes.diffRefresh': 'Refresh',
+  'prPanel.changes.binaryOrEmpty': 'Binary file or no textual diff available.',
+  'prPanel.changes.renamedWithoutChanges':
+    'File renamed without content changes.',
+  'prPanel.changes.renamedFrom': (v) => `Renamed from ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': 'Diff is too large to display inline.',
+  'prPanel.changes.diffTruncated':
+    'Diff truncated — open on GitHub to view full changes.',
+  'prPanel.changes.viewOnGitHub': 'View on GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `Unified diff for ${v?.['path'] ?? ''}`,
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -178,6 +200,22 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.files.viewedSyncFailed': '无法将文件已阅状态同步到 GitHub。',
   'prPanel.files.viewedForbidden':
     '无权限更新 GitHub 上的文件已阅状态（当前凭证可能为只读）。',
+  'prPanel.changes.expandDiffAria': (v) => `展开 ${v?.['path'] ?? ''} 的差异`,
+  'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差异`,
+  'prPanel.changes.loadingDiff': '正在加载差异…',
+  'prPanel.changes.diffError': '加载文件差异失败。',
+  'prPanel.changes.diffHeadMismatch':
+    '此拉取请求已有新的提交，请刷新以查看最新差异。',
+  'prPanel.changes.diffNotFound': '此拉取请求中已找不到该文件的差异。',
+  'prPanel.changes.diffRetry': '重试',
+  'prPanel.changes.diffRefresh': '刷新',
+  'prPanel.changes.binaryOrEmpty': '二进制文件或无可展示的文本差异。',
+  'prPanel.changes.renamedWithoutChanges': '文件已重命名且内容无改动。',
+  'prPanel.changes.renamedFrom': (v) => `重命名自 ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': '差异过大，无法直接内联展示。',
+  'prPanel.changes.diffTruncated': '差异已截断——请在 GitHub 查看完整变更。',
+  'prPanel.changes.viewOnGitHub': '在 GitHub 查看',
+  'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的统一差异`,
 };
 
 export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -263,6 +301,22 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.files.viewedSyncFailed': '無法將檔案已閱狀態同步至 GitHub。',
   'prPanel.files.viewedForbidden':
     '無權限更新 GitHub 上的檔案已閱狀態（目前憑證可能為唯讀）。',
+  'prPanel.changes.expandDiffAria': (v) => `展開 ${v?.['path'] ?? ''} 的差異`,
+  'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差異`,
+  'prPanel.changes.loadingDiff': '正在載入差異…',
+  'prPanel.changes.diffError': '載入檔案差異失敗。',
+  'prPanel.changes.diffHeadMismatch':
+    '此拉取請求已有更新的提交，請重新整理以檢視最新差異。',
+  'prPanel.changes.diffNotFound': '此拉取請求中已找不到該檔案的差異。',
+  'prPanel.changes.diffRetry': '重試',
+  'prPanel.changes.diffRefresh': '重新整理',
+  'prPanel.changes.binaryOrEmpty': '二進位檔案或無文字差異可顯示。',
+  'prPanel.changes.renamedWithoutChanges': '檔案已重新命名且內容未變更。',
+  'prPanel.changes.renamedFrom': (v) => `重新命名自 ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': '差異內容過大，無法直接內嵌顯示。',
+  'prPanel.changes.diffTruncated': '差異已截斷——請在 GitHub 檢視完整變更。',
+  'prPanel.changes.viewOnGitHub': '在 GitHub 檢視',
+  'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的統一差異`,
 };
 
 export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -355,6 +409,29 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
     'Не удалось синхронизировать статус просмотра с GitHub.',
   'prPanel.files.viewedForbidden':
     'Недостаточно прав для обновления статуса просмотра на GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `Развернуть diff для ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `Свернуть diff для ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'Загрузка diff…',
+  'prPanel.changes.diffError': 'Не удалось загрузить diff файла.',
+  'prPanel.changes.diffHeadMismatch':
+    'В этом пул-реквесте появились новые коммиты. Обновите, чтобы увидеть актуальный diff.',
+  'prPanel.changes.diffNotFound':
+    'Diff файла больше недоступен в этом пул-реквесте.',
+  'prPanel.changes.diffRetry': 'Повторить',
+  'prPanel.changes.diffRefresh': 'Обновить',
+  'prPanel.changes.binaryOrEmpty': 'Бинарный файл или нет текстовых изменений.',
+  'prPanel.changes.renamedWithoutChanges':
+    'Файл переименован без изменения содержимого.',
+  'prPanel.changes.renamedFrom': (v) => `Переименован из ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge':
+    'Diff слишком большой для встроенного отображения.',
+  'prPanel.changes.diffTruncated':
+    'Diff обрезан — откройте на GitHub для просмотра целиком.',
+  'prPanel.changes.viewOnGitHub': 'Открыть на GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `Единый diff для ${v?.['path'] ?? ''}`,
 };
 
 export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -442,4 +519,26 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.files.viewedSyncFailed': 'تعذّر تحديث حالة المعاينة على GitHub.',
   'prPanel.files.viewedForbidden':
     'تم رفض الإذن: تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `توسيع الفروقات للملف ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `طيّ الفروقات للملف ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'جارٍ تحميل الفروقات…',
+  'prPanel.changes.diffError': 'فشل تحميل فروقات الملف.',
+  'prPanel.changes.diffHeadMismatch':
+    'يحتوي طلب السحب هذا على إيداعات أحدث. حدّث لعرض الفروقات المحدثة.',
+  'prPanel.changes.diffNotFound':
+    'لم تعد فروقات هذا الملف متوفرة في طلب السحب.',
+  'prPanel.changes.diffRetry': 'إعادة المحاولة',
+  'prPanel.changes.diffRefresh': 'تحديث',
+  'prPanel.changes.binaryOrEmpty': 'ملف ثنائي أو لا توجد فروقات نصية للعرض.',
+  'prPanel.changes.renamedWithoutChanges':
+    'تمت إعادة تسمية الملف دون تغييرات في المحتوى.',
+  'prPanel.changes.renamedFrom': (v) => `أُعيدت تسميته من ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': 'الفروقات كبيرة جداً للعرض المضمّن.',
+  'prPanel.changes.diffTruncated':
+    'تم اقتطاع الفروقات — افتح على GitHub لعرض التغييرات الكاملة.',
+  'prPanel.changes.viewOnGitHub': 'عرض على GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `فروقات موحّدة للملف ${v?.['path'] ?? ''}`,
 };

@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
+  'workspace_github_pr_file_diff' as const;
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
 
@@ -396,6 +398,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files/diff?path=...` loads
+  // one changed file's bounded unified diff patch on demand so the Changes tab
+  // never fetches all patches upfront for large PRs.
+  workspace_github_pr_file_diff: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/files` includes GitHub's
   // per-file `viewedState` (`VIEWED` / `UNVIEWED` / `DISMISSED`), `prNodeId`,
   // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a

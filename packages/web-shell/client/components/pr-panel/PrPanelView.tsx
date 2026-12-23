@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
@@ -94,6 +95,7 @@ import type {
   PrDiscussionData,
   PrDiscussionResponse,
 } from './pr-discussion-types.js';
+import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import styles from './PrPanelView.module.css';
 
 export type PrPanelSection = 'summary' | 'changes';
@@ -136,6 +138,8 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  fileDiffSupported?: boolean;
+  fetchFileDiff?: PrFileDiffFetcher;
 }
 
 interface PendingViewedMutation {
@@ -399,6 +403,8 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  fileDiffSupported,
+  fetchFileDiff,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -414,6 +420,11 @@ export function PrPanelView({
   const viewedFilesSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
+    ) === true;
+  const effectiveFileDiffSupported =
+    fileDiffSupported ??
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
     ) === true;
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
@@ -444,6 +455,10 @@ export function PrPanelView({
   const [pendingViewedPaths, setPendingViewedPaths] = useState<Set<string>>(
     () => new Set(),
   );
+  const [filesEpoch, setFilesEpoch] = useState(0);
+  const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
+  const [pendingServerDiffRefresh, setPendingServerDiffRefresh] =
+    useState(false);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -825,6 +840,7 @@ export function PrPanelView({
             ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
           };
         }
+        setFilesEpoch((n) => n + 1);
         commitFilesState({ kind: 'ready', data: nextData });
         return;
       }
@@ -850,6 +866,10 @@ export function PrPanelView({
     clearPendingViewedMutations,
     rememberConfirmedViewedState,
   ]);
+
+  const activeFileDiffFetcher = effectiveFileDiffSupported
+    ? fetchFileDiff
+    : undefined;
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -880,6 +900,8 @@ export function PrPanelView({
     clearPendingViewedMutations();
     lastKnownViewedByHeadRef.current = null;
     filesStateRef.current = { kind: 'idle' };
+    setManualRefreshEpoch(0);
+    setPendingServerDiffRefresh(false);
     setFileFilterQuery('');
     setFeedback(null);
     setConfirmCloseOpen(false);
@@ -1144,6 +1166,8 @@ export function PrPanelView({
   );
 
   const handleRefreshAll = useCallback(() => {
+    setManualRefreshEpoch((n) => n + 1);
+    setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
     // Resolving a known mismatch must revalidate files even on Summary: when
@@ -2146,7 +2170,13 @@ export function PrPanelView({
         {activeSection === 'changes' && (
           <PrPanelChangesSection
             prNumber={prNumber}
+            prUrl={effectivePrUrl}
             filesState={filesState}
+            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}:${manualRefreshEpoch}`}
+            refreshServerDiffOnFirstExpand={pendingServerDiffRefresh}
+            onInitialDiffRefreshConsumed={() =>
+              setPendingServerDiffRefresh(false)
+            }
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
@@ -2156,6 +2186,8 @@ export function PrPanelView({
                 void loadFiles();
               }
             }}
+            onRefreshPr={handleRefreshAll}
+            fetchFileDiff={activeFileDiffFetcher}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
             viewedSupported={viewedFilesSupported}
