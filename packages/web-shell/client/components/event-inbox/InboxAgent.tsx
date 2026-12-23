@@ -288,7 +288,7 @@ export function InboxAgent({
   manualTrigger = 0,
   manualHandoff,
   analysisSequence,
-  onAnalysisCommitted,
+  advanceAnalysisSequence,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
@@ -303,7 +303,7 @@ export function InboxAgent({
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
-  onAnalysisCommitted?: () => number;
+  advanceAnalysisSequence?: () => number;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -537,7 +537,7 @@ export function InboxAgent({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      const committedSequence = onAnalysisCommitted?.();
+      const committedSequence = advanceAnalysisSequence?.();
       if (committedSequence !== undefined) {
         resultSeqRef.current = committedSequence;
       } else if (analysisSequence !== undefined) {
@@ -1459,6 +1459,9 @@ export function InboxAgent({
               disabled={busy || executing}
               onChange={(event) => {
                 userSelectedModel.current = true;
+                if (result && result === manualHandoff?.result) {
+                  advanceAnalysisSequence?.();
+                }
                 planGenRef.current += 1;
                 setResult(undefined);
                 setSource(undefined);

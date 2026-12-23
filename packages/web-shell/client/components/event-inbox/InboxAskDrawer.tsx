@@ -51,7 +51,7 @@ export interface InboxAskDrawerProps {
   target?: InboxAskTarget;
   narrow: boolean;
   analysisSequence?: number;
-  onAnalysisCommitted?: () => number;
+  advanceAnalysisSequence?: () => number;
   onOpenManual?: (handoff: InboxAskManualHandoff) => void;
 }
 
@@ -174,7 +174,7 @@ export function InboxAskDrawer({
   target,
   narrow,
   analysisSequence,
-  onAnalysisCommitted,
+  advanceAnalysisSequence,
   onOpenManual,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
@@ -360,7 +360,7 @@ export function InboxAskDrawer({
         ) {
           return;
         }
-        const committedSequence = onAnalysisCommitted?.();
+        const committedSequence = advanceAnalysisSequence?.();
         resultSequenceRef.current =
           committedSequence ??
           (analysisSequence !== undefined
@@ -400,7 +400,7 @@ export function InboxAskDrawer({
       client,
       effectiveScope,
       initial,
-      onAnalysisCommitted,
+      advanceAnalysisSequence,
       selectedModel,
       target,
     ],

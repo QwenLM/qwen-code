@@ -217,7 +217,7 @@ export function EventInboxPanel({
   >();
   const analysisSequenceRef = useRef(0);
   const [analysisSequence, setAnalysisSequence] = useState(0);
-  const commitAnalysis = useCallback(() => {
+  const advanceAnalysisSequence = useCallback(() => {
     analysisSequenceRef.current += 1;
     setAnalysisSequence(analysisSequenceRef.current);
     return analysisSequenceRef.current;
@@ -1234,7 +1234,7 @@ export function EventInboxPanel({
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
-            onAnalysisCommitted={commitAnalysis}
+            advanceAnalysisSequence={advanceAnalysisSequence}
             attention={
               alerts.length || prAlerts.length ? (
                 <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1307,7 +1307,7 @@ export function EventInboxPanel({
           target={askTarget}
           narrow={isNarrow}
           analysisSequence={analysisSequence}
-          onAnalysisCommitted={commitAnalysis}
+          advanceAnalysisSequence={advanceAnalysisSequence}
           onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');
