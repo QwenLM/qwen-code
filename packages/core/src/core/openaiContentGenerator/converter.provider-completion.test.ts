@@ -165,5 +165,17 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
     ]);
     expect(firstText.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
     expect(firstText.functionCalls).toBeUndefined();
+
+    const truncatedSecond = convertMany([
+      textChoice,
+      {
+        message: { role: 'assistant', content: 'partial' },
+        finish_reason: 'length',
+      },
+    ]);
+    expect(truncatedSecond.providerCompletion).toEqual({
+      explicitFinishReason: false,
+      toolCallOutput: false,
+    });
   });
 });
