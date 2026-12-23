@@ -151,6 +151,17 @@ describe('formatPrConflictBarSummary', () => {
         'ar',
       ),
     ).toBe('12+ ملف');
+
+    expect(
+      formatPrConflictBarSummary(
+        {
+          conflictingFileCount: 2,
+          behindCount: 5,
+          shallowUnrelatedHistories: true,
+        },
+        'ja',
+      ),
+    ).toBe('2 ファイル · 5 コミット遅れ · 浅いクローン');
   });
 
   it('defines non-empty resolving labels for every locale', () => {

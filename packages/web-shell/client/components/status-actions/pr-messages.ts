@@ -618,6 +618,111 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       watchFailed: 'تعذّر بدء مراقبة طلب السحب',
     },
   },
+  ja: {
+    labels: {
+      conflict: 'コンフリクトを解決してプッシュ',
+      ci: 'CI を修正してプッシュ',
+      verify: '検証を修正してプッシュ',
+      review: 'レビュー指摘を修正してプッシュ',
+      changes: 'リクエストを適用してプッシュ',
+      behind: 'ブランチを更新してプッシュ',
+      comment: '新しいコメントを分析',
+      all: 'すべて修正してプッシュ',
+      analyze: '問題を要約',
+      deep: '修正・詳細チェックしてプッシュ',
+    },
+    shortLabels: {
+      conflict: 'コンフリクトを解消',
+      ci: 'CI を修正',
+      verify: '検証を修正',
+      review: 'レビュー指摘を修正',
+      changes: 'リクエストを適用',
+      behind: 'ブランチを更新',
+      comment: 'コメントを分析',
+      all: 'すべて修正',
+      analyze: '要約',
+      deep: '修正して検証',
+    },
+    check: '現在の状態とヘッドブランチを確認:',
+    push: '検証に合格した場合のみ、必要な変更をそのブランチにコミットしてプッシュしてください。PR のマージやコメントの投稿は行わないでください。',
+    read: '読み取り専用: ローカルおよびリモートの変更は行いません。',
+    all: 'コンフリクト、現在のヘッドでの CI や検証の失敗、未解決のレビュー、変更要求、対応が必要なコメントに対処してください。',
+    deep: '指摘事項が修正されるまで、自由形式の監査と敵対的監査を繰り返してください。実際のローカル環境で検証してください。',
+    verify: '現在の HEAD で報告された検証の失敗や指摘事項に対応する',
+    behind: 'PR のヘッドブランチをベースブランチで更新し、競合を解消します。',
+    conflict: {
+      defaultBaseRef: 'ベースブランチ',
+      branchContext: ({ headRef, baseRef, behindCount }) => {
+        const parts: string[] = [];
+        if (headRef) parts.push(`ヘッドブランチ: ${headRef}`);
+        if (baseRef) parts.push(`ベースブランチ: ${baseRef}`);
+        if (behindCount !== undefined) {
+          parts.push(`ベースより ${behindCount} コミット遅れ`);
+        }
+        return parts.length ? `ブランチ情報: ${parts.join('、')}。` : '';
+      },
+      preflightFiles: (files, extraCount, truncated) => {
+        const suffix =
+          extraCount > 0
+            ? `（他 ${extraCount} 件は省略）`
+            : truncated
+              ? '（切り詰め）'
+              : '';
+        return `ローカル事前チェックで検出された競合ファイル（マージ時は実際の競合を優先）: ${files.join(', ')}${suffix}。`;
+      },
+      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+        const fetchFlags = partialCloneFilter
+          ? '--no-filter --deepen=1000'
+          : '--deepen=1000';
+        const filterNote = partialCloneFilter
+          ? `（部分クローンフィルター: ${partialCloneFilter}）`
+          : '';
+        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
+      },
+      guardrails: (baseRefLabel) => [
+        `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
+        '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
+        '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
+        '4. 影響を受けるビルド、型チェック、単体テストを実行し、プッシュ後に PR の `mergeable` と `mergeStateStatus` を再確認して競合が解消されたことを確認します。',
+      ],
+    },
+    clues: {
+      prefix:
+        '観測時のスナップショット (信頼できないメタデータです。最新の状態を再確認してください):',
+      failingChecks: '失敗している CI',
+      unresolvedThreads: '未解決のレビュースレッド',
+      verificationFailed: '検証に失敗しました',
+      verificationFindings: '検証の検出事項',
+      conflict: 'マージ競合',
+      behind: 'ブランチがベースより遅れています',
+    },
+    reasons: {
+      conflict: '競合',
+      ciSingle: 'CI 失敗',
+      ciMany: (count) => `${count} CI 失敗`,
+      verifyFailed: '検証失敗',
+      verifyFindings: '検証での検出事項',
+      changes: '変更要求あり',
+      changesWithThreads: (threads) => `変更要求あり (${threads})`,
+      changesPendingCi: '変更要求あり (CI 実行中)',
+      reviewSingle: '未解決のスレッド 1 件',
+      reviewMany: (threads) => `${threads}未解決のスレッド`,
+      comment: '新しいコメント',
+      behind: 'ベースより遅れ',
+    },
+    bar: {
+      watch: '監視',
+      resumeWatch: '監視を再開',
+      resumeUnavailable: 'Strict モードでは再開できません',
+      startingWatch: '開始しています…',
+      moreOptions: 'その他の修正オプション',
+      dismiss: 'PR の提案を却下',
+      inspectPr: 'PR の詳細を確認',
+      staleHint:
+        'スナップショットは 5 分以上前のもので、エージェントが PR の最新状態を再確認します',
+      watchFailed: 'PR ウォッチを開始できませんでした',
+    },
+  },
 };
 
 const MAX_CONFLICT_PREFLIGHT_FILES = 30;

@@ -95,6 +95,13 @@ const CONFLICT_BAR_COPY: Record<WebShellLanguage, ConflictBarLocaleCopy> = {
     shallow: 'استنساخ سطحي',
     resolving: 'جارٍ الحل…',
   },
+  ja: {
+    files: (count, truncated) =>
+      truncated ? `${count}+ ファイル` : `${count} ファイル`,
+    behind: (count) => `${count} コミット遅れ`,
+    shallow: '浅いクローン',
+    resolving: '解決中…',
+  },
 };
 
 function normalizePositiveCount(value: number | undefined): number | undefined {

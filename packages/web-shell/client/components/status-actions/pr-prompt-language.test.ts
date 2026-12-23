@@ -57,7 +57,7 @@ describe('normalizePromptLanguageValue', () => {
     }
   });
 
-  it('maps English, Russian, and Arabic designations and locale tags', () => {
+  it('maps English, Russian, Arabic, and Japanese designations and locale tags', () => {
     for (const value of ['English', 'english', 'en', 'en-US', 'en_GB']) {
       expect(normalizePromptLanguageValue(value)).toBe('en');
     }
@@ -66,6 +66,9 @@ describe('normalizePromptLanguageValue', () => {
     }
     for (const value of ['العربية', 'عربي', 'Arabic', 'ar', 'ar-SA', 'ar_EG']) {
       expect(normalizePromptLanguageValue(value)).toBe('ar');
+    }
+    for (const value of ['日本語', 'Japanese', 'ja', 'ja-JP', 'ja_JP']) {
+      expect(normalizePromptLanguageValue(value)).toBe('ja');
     }
   });
 
@@ -79,7 +82,6 @@ describe('normalizePromptLanguageValue', () => {
       '   ',
       'auto',
       'AUTO',
-      'Japanese',
       'French',
       'Klingon',
       'rum',
@@ -149,6 +151,16 @@ describe('resolvePrPromptLanguage', () => {
         uiLanguage: 'en',
         settings: {
           general: { outputLanguage: 'Japanese' },
+          language: '中文',
+        },
+      }),
+    ).toBe('ja');
+
+    expect(
+      resolvePrPromptLanguage({
+        uiLanguage: 'en',
+        settings: {
+          general: { outputLanguage: 'French' },
           language: '中文',
         },
       }),

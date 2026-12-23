@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type PrConflictPromptLanguage = 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ar';
+export type PrConflictPromptLanguage =
+  | 'en'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'ru'
+  | 'ar'
+  | 'ja';
 
 export interface PrConflictPromptInput {
   readonly number?: number;
@@ -305,6 +311,44 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       '5. بعد الدفع، أعد قراءة `mergeable` و `mergeStateStatus` للتأكد من زوال التعارضات. لا تدمج طلب السحب تلقائياً.',
     ],
   },
+  ja: {
+    defaultPrRef: 'プルリクエスト',
+    defaultBaseRefLabel: 'ベースブランチ',
+    title: (prRef) => `${prRef} のマージコンフリクトを解決してください。`,
+    branchContext: ({ headRef, baseRef, behindCount }) => {
+      const parts: string[] = [];
+      if (headRef) parts.push(`ヘッドブランチ: ${headRef}`);
+      if (baseRef) parts.push(`ベースブランチ: ${baseRef}`);
+      if (behindCount !== undefined) {
+        parts.push(`ベースより ${behindCount} コミット遅れ`);
+      }
+      return parts.length ? `ブランチ情報: ${parts.join('、')}。` : '';
+    },
+    preflightFiles: (files, extraCount, truncated) => {
+      const suffix =
+        extraCount > 0
+          ? `（他 ${extraCount} 件は省略）`
+          : truncated
+            ? '（切り詰め）'
+            : '';
+      return `ローカル事前チェックで検出された競合ファイル（マージ時は実際の競合を優先）: ${files.join(', ')}${suffix}。`;
+    },
+    shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
+      const fetchFlags = partialCloneFilter
+        ? '--no-filter --deepen=1000'
+        : '--deepen=1000';
+      const filterNote = partialCloneFilter
+        ? `（部分クローンフィルター: ${partialCloneFilter}）`
+        : '';
+      return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
+    },
+    guardrails: (baseRefLabel) => [
+      `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
+      '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
+      '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
+      '4. 影響を受けるビルド、型チェック、単体テストを実行し、プッシュ後に PR の `mergeable` と `mergeStateStatus` を再確認して競合が解消されたことを確認します。',
+    ],
+  },
 };
 
 function formatPrRef(
@@ -322,7 +366,7 @@ function formatPrRef(
 /**
  * Builds a structured, Node-free PR merge-conflict resolution prompt with
  * branch context, preflighted conflict file list, shallow-clone recovery
- * guidance, and execution guardrails across all 5 supported locales.
+ * guidance, and execution guardrails across all 6 supported locales.
  */
 export function buildPrConflictResolutionPrompt(
   input: PrConflictPromptInput,

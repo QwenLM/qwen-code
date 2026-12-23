@@ -48,7 +48,7 @@
 ### C2：浅克隆感知预检与统一冲突提示词
 
 - **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）**：执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`，带严格 ref 校验（`isSafeGitBaseRef`）、文件列表上限（`maxFiles = 30`）、`behindCount` / `aheadCount`、`isShallow` 与 `partialCloneFilter`。当浅克隆无共同祖先或 `merge-tree` 报 unrelated histories 时显式返回 `status: 'unavailable', reason: 'shallow_unrelated_histories'`，不再笼统归为 `'error'`。
-- **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 5 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
+- **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 6 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar` / `ja`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
 - **Daemon 只读路由（`packages/serve/src/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
 - **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。
 
@@ -67,7 +67,7 @@
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
 
-- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令按输出语言生成。
+- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`、`"日本語"`、`"Japanese"`、`"ja"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令按输出语言生成。
 - `PrSuggestionBar` 新增可选单行紧凑 `conflictSummary`（`tabular-nums`、`truncate`，零新增纵向占屏）与 `resolvingConflict` 乐观处理态，由 `usePrConflictOptimisticState` 管理（5 分钟 TTL，随 `observedAt` 前进或冲突消失自动复位）。
 
 ## 约束与风险

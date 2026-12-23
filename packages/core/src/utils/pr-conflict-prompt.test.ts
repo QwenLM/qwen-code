@@ -16,10 +16,11 @@ const LANGUAGES: readonly PrConflictPromptLanguage[] = [
   'zh-TW',
   'ru',
   'ar',
+  'ja',
 ];
 
 describe('buildPrConflictResolutionPrompt', () => {
-  it('renders structured conflict context, shallow-clone recovery, and guardrails in all 5 locales', () => {
+  it('renders structured conflict context, shallow-clone recovery, and guardrails in all 6 locales', () => {
     for (const language of LANGUAGES) {
       const prompt = buildPrConflictResolutionPrompt(
         {

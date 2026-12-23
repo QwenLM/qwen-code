@@ -141,6 +141,14 @@ export function normalizePromptLanguageValue(
   ) {
     return 'ar';
   }
+  if (
+    normalized === 'ja' ||
+    normalized.startsWith('ja-') ||
+    normalized === 'japanese' ||
+    normalized === '日本語'
+  ) {
+    return 'ja';
+  }
   return undefined;
 }
 
