@@ -794,7 +794,9 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       );
       mockClient.getInboxCase
         .mockResolvedValueOnce(initialDetail)
-        .mockResolvedValueOnce(updatedDetail);
+        .mockResolvedValueOnce(updatedDetail)
+        .mockResolvedValue(updatedDetail);
+      mockClient.decideInboxCase.mockResolvedValue(updatedDetail.case);
 
       await act(async () => {
         render(
@@ -832,6 +834,7 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
         ).toBe(true);
       } else {
         expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
       }
 
       fireEvent.click(
@@ -850,21 +853,33 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
         caseState === 'awaiting_user' ? 'Needs decision' : 'Cancelled',
       );
       expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
-      if (caseState === 'awaiting_user') {
-        expect(
-          (
-            screen.getByRole('button', {
-              name: 'Retry',
-            }) as HTMLButtonElement
-          ).disabled,
-        ).toBe(true);
-      }
       expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
       expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
       expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
       fireEvent.click(within(progressAfter).getByText('History'));
       expect(progressAfter.querySelectorAll('details li')).toHaveLength(3);
       expect(progressAfter.textContent).toContain('dispatch_failed');
+      if (caseState === 'awaiting_user') {
+        const retry = screen.getByRole('button', {
+          name: 'Retry',
+        }) as HTMLButtonElement;
+        expect(retry.disabled).toBe(false);
+        fireEvent.click(retry);
+        await waitFor(() =>
+          expect(mockClient.decideInboxCase).toHaveBeenCalledTimes(1),
+        );
+        expect(mockClient.decideInboxCase).toHaveBeenCalledWith(
+          id,
+          {
+            revision: initial.revision + 1,
+            choice: 'retry',
+            decisionId,
+          },
+          expect.any(AbortSignal),
+        );
+      } else {
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      }
     },
   );
 });
