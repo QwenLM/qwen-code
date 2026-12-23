@@ -804,3 +804,122 @@ test('run-with-openai-proxy.sh enables NODE_USE_ENV_PROXY for egress when bundle
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('logs sanitized upstream request_id and SSE response_id fallback to stderr', async () => {
+  let proxied;
+  let upstream;
+  let callIndex = 0;
+  try {
+    upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain request body
+      }
+      callIndex += 1;
+      if (callIndex === 1) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'x-dashscope-request-id': 'ds-req-9f8e7d6c-1234',
+          'x-request-id': 'fallback-id-ignored',
+        });
+        res.end('data: {"id":"chatcmpl-1"}\n\ndata: [DONE]\n\n');
+        return;
+      }
+      if (callIndex === 2) {
+        res.writeHead(500, {
+          'content-type': 'application/json',
+          'x-request-id': 'req_abc.123-xyz',
+        });
+        res.end('{"error":"upstream"}');
+        return;
+      }
+      if (callIndex === 3) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'x-request-id': 'bad::error::inject',
+        });
+        res.end('data: {"id":"chatcmpl-fallback-42","choices":[]}\n\n');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(
+        ': keep-alive\n\ndata: {"id":"chatcmpl-sse-99","choices":[]}\n\n',
+      );
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+
+    const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-reqid-'));
+    const portFile = join(dir, 'port');
+    const keyFile = join(dir, 'key');
+    writeFileSync(keyFile, 'file-upstream-key');
+    const child = spawn(process.execPath, [proxy], {
+      env: {
+        ...process.env,
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+        HTTPS_PROXY: '',
+        HTTP_PROXY: '',
+        https_proxy: '',
+        http_proxy: '',
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY_FILE: keyFile,
+        UPSTREAM_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+        OPENAI_PROXY_PORT: '0',
+        OPENAI_PROXY_PORT_FILE: portFile,
+        OPENAI_PROXY_TIMEOUT_MS: '5000',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    for (
+      let attempt = 0;
+      attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+      attempt++
+    ) {
+      await sleep(20);
+    }
+    const port = Number(readFileSync(portFile, 'utf8'));
+    proxied = {
+      stop: async () => {
+        child.kill();
+        if (child.exitCode === null) await once(child, 'exit');
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+
+    for (let i = 0; i < 4; i++) {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { authorization: 'Bearer short-run-token' },
+          body: '{}',
+        },
+      );
+      await response.text();
+    }
+
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=1 status=200 request_id=ds-req-9f8e7d6c-1234/,
+    );
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=2 status=500 request_id=req_abc\.123-xyz/,
+    );
+    assert.match(stderr, /\[openai-proxy\] req=3 status=200 request_id=-/);
+    assert.doesNotMatch(stderr, /bad::error::inject/);
+    assert.match(
+      stderr,
+      /\[openai-proxy\] req=3 response_id=chatcmpl-fallback-42/,
+    );
+    assert.match(stderr, /\[openai-proxy\] req=4 status=200 request_id=-/);
+    assert.match(stderr, /\[openai-proxy\] req=4 response_id=chatcmpl-sse-99/);
+  } finally {
+    if (proxied) await proxied.stop();
+    if (upstream) upstream.close();
+  }
+});
