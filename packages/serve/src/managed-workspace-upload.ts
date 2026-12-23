@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -14,8 +15,24 @@ import {
   workspaceFilePath,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
+import {
+  cleanWorkspaceSave,
+  MAX_SAVE_BYTES,
+  replaceWorkspaceFile,
+  saveIdentity,
+} from './managed-workspace-save.js';
+
+export function isWorkspaceUploadOperation(value: unknown): boolean {
+  return (
+    value === 'upload' ||
+    value === 'upload-status' ||
+    value === 'save' ||
+    value === 'save-status'
+  );
+}
 
 export interface WorkspaceUploadMetadata {
+  expectedSha256?: string;
   uploadId: string;
   path: string;
   sizeBytes: number;
@@ -51,16 +68,24 @@ export function workspaceUploadRequest(value: unknown): {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     refuse('invalid_request');
   const request = value as Record<string, unknown>;
+  const operation = request['operation'];
+  const save = operation === 'save' || operation === 'save-status';
+  const expectedSha256 = request['expectedSha256'];
   if (
     request['protocolVersion'] !== 1 ||
-    !['upload', 'upload-status'].includes(String(request['operation'])) ||
+    !isWorkspaceUploadOperation(operation) ||
+    (save
+      ? typeof expectedSha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(expectedSha256)
+      : expectedSha256 !== undefined) ||
     typeof request['uploadId'] !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       request['uploadId'],
     ) ||
     !Number.isSafeInteger(request['sizeBytes']) ||
     Number(request['sizeBytes']) < 0 ||
-    Number(request['sizeBytes']) > MAX_WORKSPACE_UPLOAD_BYTES ||
+    Number(request['sizeBytes']) >
+      (save ? MAX_SAVE_BYTES : MAX_WORKSPACE_UPLOAD_BYTES) ||
     typeof request['sha256'] !== 'string' ||
     !/^[0-9a-f]{64}$/.test(request['sha256'])
   )
@@ -68,12 +93,13 @@ export function workspaceUploadRequest(value: unknown): {
   const relative = workspaceFilePath(request['path']);
   if (relative === '.') refuse('invalid_path');
   const metadata = {
+    ...(typeof expectedSha256 === 'string' ? { expectedSha256 } : {}),
     uploadId: request['uploadId'],
     path: relative,
     sizeBytes: Number(request['sizeBytes']),
     sha256: request['sha256'],
   };
-  if (request['operation'] === 'upload-status') {
+  if (operation === 'upload-status' || operation === 'save-status') {
     if (request['data'] !== undefined) refuse('invalid_request');
     return { metadata };
   }
@@ -85,6 +111,7 @@ export function workspaceUploadRequest(value: unknown): {
     refuse('invalid_content');
   const bytes = Buffer.from(data, 'base64');
   if (
+    (save && (!isUtf8(bytes) || bytes.includes(0))) ||
     bytes.length !== metadata.sizeBytes ||
     bytes.toString('base64') !== data ||
     createHash('sha256').update(bytes).digest('hex') !== metadata.sha256
@@ -134,7 +161,8 @@ export async function writeWorkspaceUpload(
   bytes: Buffer,
   expected: { device: string; inode: string },
   verifyStorage: () => Promise<void>,
-  sessionScope?: SessionWorkspaceFileScope,
+  sessionScope: SessionWorkspaceFileScope | undefined,
+  recordIdentity: (identity: string) => Promise<void>,
 ): Promise<WorkspaceUploadResult> {
   let directories: Awaited<ReturnType<typeof workspaceFileDirectories>>;
   let parent: string;
@@ -151,6 +179,25 @@ export async function writeWorkspaceUpload(
     return failed(metadata, error);
   }
   const destination = path.join(directories.base, metadata.path);
+  if (metadata.expectedSha256 !== undefined) {
+    const verify = async () => {
+      await verifyStorage();
+      await directories.verify();
+    };
+    const failure = await replaceWorkspaceFile(
+      destination,
+      metadata.uploadId,
+      metadata.expectedSha256,
+      bytes,
+      verify,
+      recordIdentity,
+    );
+    return workspaceUploadResult(
+      metadata,
+      failure ? 'failed' : 'completed',
+      failure,
+    );
+  }
   const temporary = temporaryPath(parent, metadata);
   let ownsTemporary = false;
   let result: WorkspaceUploadResult;
@@ -187,7 +234,8 @@ export async function inspectWorkspaceUpload(
   metadata: WorkspaceUploadMetadata,
   expected: { device: string; inode: string },
   verifyStorage: () => Promise<void>,
-  sessionScope?: SessionWorkspaceFileScope,
+  sessionScope: SessionWorkspaceFileScope | undefined,
+  stagedIdentity: unknown,
 ): Promise<WorkspaceUploadResult> {
   await verifyStorage();
   const directories = await workspaceFileDirectories(
@@ -223,6 +271,8 @@ export async function inspectWorkspaceUpload(
         const current = await fs.lstat(destination, { bigint: true });
         completed =
           size === metadata.sizeBytes &&
+          (metadata.expectedSha256 === undefined ||
+            stagedIdentity === saveIdentity(before)) &&
           before.dev === current.dev &&
           before.ino === current.ino &&
           before.mtimeNs === after.mtimeNs &&
@@ -243,7 +293,11 @@ export async function inspectWorkspaceUpload(
   }
   await directories.verify();
   await verifyStorage();
-  await removeTemporary(temporaryPath(parent, metadata));
+  if (metadata.expectedSha256 === undefined) {
+    await removeTemporary(temporaryPath(parent, metadata));
+  } else {
+    await cleanWorkspaceSave(parent, metadata.uploadId);
+  }
   await syncDirectory(parent);
   return workspaceUploadResult(
     metadata,
