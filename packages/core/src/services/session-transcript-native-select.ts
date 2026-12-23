@@ -1849,6 +1849,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
       ...(sessionModel !== undefined ? { sessionModel } : {}),
       ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
       ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
+      ...(selectedGoalRecovery.recovery.kind === 'v2'
+        ? { goalState: selectedGoalRecovery.recovery.payload }
+        : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
       ...(executionEngine.status === 'verified' && executionEngine.recorded
         ? { executionEngine: executionEngine.engine }

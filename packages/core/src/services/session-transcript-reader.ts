@@ -473,6 +473,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sessionApprovalMode?: SessionApprovalModeRecordPayload;
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
     sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
+    goalState?: GoalStateRecordPayloadV2;
     lastAssistantModel?: string;
     executionEngine?: SessionExecutionEngine;
   };
@@ -628,6 +629,9 @@ function buildManagedSessionRestoreProjection(
         ? { sourceId: sessionSource.sourceId }
         : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
+      ...(goalRecovery.recovery.kind === 'v2'
+        ? { goalState: goalRecovery.recovery.payload }
+        : {}),
       ...(input.executionEngine.status === 'verified' &&
       input.executionEngine.recorded
         ? { executionEngine: input.executionEngine.engine }
@@ -6449,6 +6453,11 @@ export class SessionTranscriptReader {
         ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
         ...(sessionAutomaticMemory !== undefined
           ? { sessionAutomaticMemory }
+          : {}),
+        ...(goalRecovery.selectedGoalRecovery.recovery.kind === 'v2'
+          ? {
+              goalState: goalRecovery.selectedGoalRecovery.recovery.payload,
+            }
           : {}),
         ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
         ...(index.executionEngine.status === 'verified' &&
