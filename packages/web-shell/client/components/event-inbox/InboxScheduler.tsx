@@ -164,19 +164,27 @@ async function fetchInboxEventSnapshot(
 
 const row = 'flex flex-wrap items-center gap-1';
 
-function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+type DeliveryEvidence = 'unconfirmed' | 'failed' | 'known';
+
+function dispatchDeliveryEvidence(
+  history: DaemonInboxCaseDetail['history'],
+): DeliveryEvidence {
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
+    if (reason === 'intent' || reason === 'receipt_unknown') {
+      return 'unconfirmed';
+    }
+    if (reason === 'dispatch_failed') return 'failed';
     if (
       reason === 'not_delivered' ||
       reason === 'receipt' ||
       reason === 'bound' ||
       reason === 'late_receipt'
-    )
-      return false;
-    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+    ) {
+      return 'known';
+    }
   }
-  return false;
+  return 'known';
 }
 
 export function InboxViews({
@@ -318,7 +326,11 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !proposal &&
     lastReason === 'readonly_diagnosis_ready';
-  const unconfirmed = detail ? dispatchUnconfirmed(detail.history) : false;
+  const deliveryEvidence = detail
+    ? dispatchDeliveryEvidence(detail.history)
+    : 'known';
+  const unconfirmed = deliveryEvidence === 'unconfirmed';
+  const retryBlocked = unconfirmed || deliveryEvidence === 'failed';
   const canRetry =
     !!item &&
     !manualNotice &&
@@ -853,7 +865,7 @@ export function InboxScheduler({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || unconfirmed}
+              disabled={busy || retryBlocked}
               onClick={() => decide('retry')}
             >
               {label('retry')}

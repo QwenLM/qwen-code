@@ -821,6 +821,18 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       expect(progressBefore.querySelector('strong')?.textContent).toMatch(
         /Delivery uncertain/,
       );
+      if (caseState === 'awaiting_user') {
+        expect(screen.getByText(/Delivery is unconfirmed/)).toBeTruthy();
+        expect(
+          (
+            screen.getByRole('button', {
+              name: 'Retry',
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(true);
+      } else {
+        expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+      }
 
       fireEvent.click(
         within(card).getByRole('button', { name: 'Re-check status' }),
@@ -837,6 +849,19 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       expect(progressAfter.querySelector('strong')?.textContent).toBe(
         caseState === 'awaiting_user' ? 'Needs decision' : 'Cancelled',
       );
+      expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+      if (caseState === 'awaiting_user') {
+        expect(
+          (
+            screen.getByRole('button', {
+              name: 'Retry',
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(true);
+      }
+      expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+      expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
+      expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
       fireEvent.click(within(progressAfter).getByText('History'));
       expect(progressAfter.querySelectorAll('details li')).toHaveLength(3);
       expect(progressAfter.textContent).toContain('dispatch_failed');
