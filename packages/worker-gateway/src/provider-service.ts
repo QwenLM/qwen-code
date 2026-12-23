@@ -71,12 +71,17 @@ function canonicalizeValue(value: unknown, depth = 0): unknown {
     return value.map((item) => canonicalizeValue(item, depth + 1));
   }
   if (value && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
+    const sorted = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = canonicalizeValue(
-        (value as Record<string, unknown>)[key],
-        depth + 1,
-      );
+      Object.defineProperty(sorted, key, {
+        value: canonicalizeValue(
+          (value as Record<string, unknown>)[key],
+          depth + 1,
+        ),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return sorted;
   }
@@ -621,13 +626,10 @@ export class ExternalProviderService {
     }
 
     if (workerState === 'alive') {
-      const sameRuntime =
-        observedRuntimeId === null ||
-        observedRuntimeId === lease.runtimeInstanceId;
-      const sameIncarnation =
-        observedIncarnation === null ||
-        observedIncarnation === lease.runtimeIncarnation;
-      if (!sameRuntime || !sameIncarnation) {
+      if (
+        observedRuntimeId !== lease.runtimeInstanceId ||
+        observedIncarnation !== lease.runtimeIncarnation
+      ) {
         this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
         return {
           protocolVersion: 1,

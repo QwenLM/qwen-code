@@ -278,6 +278,20 @@ function decodePathSegment(segment: string): string {
   }
 }
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  if (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  ) {
+    return true;
+  }
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+    normalized,
+  );
+}
+
 export async function createWorkerGateway(
   config: WorkerGatewayConfig,
 ): Promise<WorkerGatewayInstance> {
@@ -286,6 +300,17 @@ export async function createWorkerGateway(
       400,
       'invalid_config',
       'providerToken is required to authenticate Java ExternalHttpRuntimeClient calls.',
+    );
+  }
+  const publicHost = config.publicHost?.trim() || '127.0.0.1';
+  if (
+    !isLoopbackHost(publicHost) &&
+    (!config.managementToken || config.managementToken.trim().length === 0)
+  ) {
+    throw new GatewayError(
+      400,
+      'invalid_config',
+      'managementToken (WORKER_GATEWAY_MANAGEMENT_TOKEN) is required when publicHost is not a loopback address.',
     );
   }
   const explicitProxyOrigin = config.proxyPublicOrigin
@@ -1408,9 +1433,8 @@ export async function createWorkerGateway(
     });
   });
 
-  const publicHost = config.publicHost ?? '127.0.0.1';
-  const providerHost = config.providerHost ?? '127.0.0.1';
-  const proxyHost = config.proxyHost ?? '127.0.0.1';
+  const providerHost = config.providerHost?.trim() || '127.0.0.1';
+  const proxyHost = config.proxyHost?.trim() || '127.0.0.1';
 
   let publicPort = 0;
   let providerPort = 0;

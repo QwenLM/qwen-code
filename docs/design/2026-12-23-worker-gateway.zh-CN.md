@@ -29,14 +29,15 @@ Step 1 定案了伴生 `external-workspace` SPI（`ExternalRuntimeClient`、`pri
 
 ## 方案与设计决策
 
-### 1. 三平面网络隔离
+### 1. 三平面网络隔离与管理面鉴权姿态
 
 - 将公网 Worker/管理端口、内部 Java External Provider 端口与单端口租约代理端口分离，使运维人员可将 Provider 与 Proxy 端口绑定在私网 VPC/回环接口上，仅通过 TLS 终端暴露公网 Worker 平面。
+- **管理面非回环 Fail-Closed 保护**：管理端点（`/v1/personal-workers/**`）通过 `X-Qwen-Tenant-Id` 与 `X-Qwen-Actor-Id` 接收由受信任控制面代理传入的租户/Actor 身份，并使用 `X-Qwen-Management-Token`（`WORKER_GATEWAY_MANAGEMENT_TOKEN`）鉴权。仅当 `publicHost` 为回环地址（`127.x.y.z`、`::1`、`localhost`）时允许省略 `managementToken` 以便本地开发与测试；任何非回环 `publicHost` 未配置 `managementToken` 将在启动期直接 fail-closed 拒绝（`400 invalid_config`）。
 - 三个 `http.Server` 实例统一配置 `headersTimeout = 30_000` ms 与 `keepAliveTimeout = 65_000` ms，对畸形请求 URL 返回 HTTP `400` 而不致升级处理器崩溃，并在 JSON 响应中统一附带 `Cache-Control: no-store`。
 
 ### 2. 设备配对、一次性注册与原子 SQLite 持久化（`SqliteGatewayStore` + `WorkerService`）
 
-- **Device Flow 与注册令牌**：支持 `POST /v1/worker/v1/pairing/start`（8 位无偏 `userCode` 与高熵 `deviceCode`）、归属者通过 `POST /v1/personal-workers/pairings/{approve,deny}` 审批/拒绝、设备通过 `POST /v1/worker/v1/pairing/poll` 认领凭据，以及通过 `POST /v1/personal-workers/enrollment-tokens` + `POST /v1/worker/v1/enroll` 直接签发一次性注册令牌。所有敏感凭据（`deviceCode`、`userCode`、`enrollmentToken`、`deviceToken`、`leaseToken`）仅以 SHA-256 哈希落盘，并采用常量时间比较校验。
+- **Device Flow 与注册令牌**：支持 `POST /v1/worker/v1/pairing/start`（8 位无偏 `userCode` 与高熵 `deviceCode`）、归属者通过 `POST /v1/personal-workers/pairings/{approve,deny}`（同时兼容别名 `POST /v1/personal-workers/device-codes/{approve,deny}`）审批/拒绝、设备通过 `POST /v1/worker/v1/pairing/poll` 认领凭据，以及通过 `POST /v1/personal-workers/enrollment-tokens` + `POST /v1/worker/v1/enroll` 直接签发一次性注册令牌。所有敏感凭据（`deviceCode`、`userCode`、`enrollmentToken`、`deviceToken`、`leaseToken`）仅以 SHA-256 哈希落盘，并采用常量时间比较校验。
 - **配额与一次性消费原子事务**：`SqliteGatewayStore.runInTransaction` 使用 `BEGIN IMMEDIATE` 事务包裹 `startPairing` 待审批配额检查以及 `pollPairing` / `enrollWithToken`（`enforceQuotas` + `consumeApprovedPairing` + `insertNode`）。若 Actor 或租户配额超限，消费操作完整回滚，既不误烧令牌也不残留半完成节点。
 - **单连接挤占与吊销围栏**：`WorkerStreamRegistry` 保证每个 `(tenantId, nodeId)` 最多仅有一条活跃 WSS 连接，旧连接以 `4409`（`CONNECTION_REPLACED_CLOSE_CODE`）关闭；令牌轮换或设备吊销时立即以 `4401`（`TOKEN_REVOKED_CLOSE_CODE`）驱逐现存连接并中止在途请求与终端通道。
 
@@ -53,21 +54,21 @@ Step 1 定案了伴生 `external-workspace` SPI（`ExternalRuntimeClient`、`pri
 - Java 侧始终只看到规范虚拟挂载根（`/personal/<workspaceId>`），真实宿主机路径（`canonicalRoot`，支持含空格与非 ASCII 字符的 POSIX/Windows 路径）严格收口在网关与 Worker 边界以内。
 - `translateBootForWorker` 校验 `boot.storage.mountRoot`、`boot.mountRoot` 与 `boot.storage.physicalKey`，在向 Worker 下发 `PROVISION` 前将 `mountRoot` 改写为 `canonicalRoot`。
 - `translateAttestRequestBody` / `translateAttestResponseBody` 在 `/internal/managed-runtime/v2/attest` 与 `/v3/attest` 上完成 `mountRoot` 与 `workspaceCwd` 的双向翻译（兼容 Windows 路径大小写与斜杠差异）。
-- `mapVirtualPathToHost` 与 `mapHostPathToVirtual` 拒绝空字节、控制字符、UNC 路径、盘符相对路径、`..` 路径穿越及同前缀兄弟目录越界（如 `/personal/pw_1_other`）。
+- `mapVirtualPathToHost`、`mapHostPathToVirtual` 与 `isValidCanonicalHostPath` 拒绝空字节、控制字符、全部 UNC 形式（`\\`、`//` 与 `/\`）、盘符相对路径、`..` 路径穿越（含 Windows 尾部点/空格分段如 `.. `）及同前缀兄弟目录越界（如 `/personal/pw_1_other`）。
 
 ### 5. External Provider SPI 与租约代理契约（`ExternalProviderService` + `gateway-server.ts`）
 
-- **对象句柄与字符串句柄兼容**：同时接受 Java 侧对象句柄（`{"requestId":"..."}`）与历史字符串句柄，按规范化键存储并在 `/provision`、`/observe`、`/reattach` 中原样回传句柄结构。
+- **对象句柄与字符串句柄兼容**：同时接受 Java 侧对象句柄（`{"requestId":"..."}`）与历史字符串句柄，使用 `Object.create(null)` 规范化对象键（消除 `__proto__` 碰撞）并区分 `str:`/`json:` 命名空间，在 `/provision`、`/observe`、`/reattach` 中原样回传句柄结构。
 - **Provision 完整性校验**：核验 `tenantId`、`workspaceId`、`storage.physicalKey`、`storage.providerId`、`storage.registrationRevision`、`scope.workspaceCwd`、跨句柄 `leaseId` 唯一性（`409 lease_conflict`），以及 Worker 返回的 `ready` 信封（`runtimeInstanceId`、`runtimeIncarnation`、`leaseId` 与 `epoch`）。
-- **Observe / Reattach 状态语义**：当个人 Worker 离线时返回 `UNKNOWN` 且不携带 `storage`（保持所有权可接管）；当原始存活实例核验通过时返回 `RUNNING`、`storage.continuity = "confirms"` 及严格 `endpoint` origin；当已停止、进程不存在、实例不匹配或设备吊销时返回 `GONE`。
+- **Observe / Reattach 状态语义**：当个人 Worker 离线时返回 `UNKNOWN` 且不携带 `storage`（保持所有权可接管）；仅当 Worker 明确回传且精确匹配 `runtimeInstanceId` 与 `runtimeIncarnation` 时才返回 `RUNNING`、`storage.continuity = "confirms"` 及严格 `endpoint` origin；已停止、进程不存在、运行标识缺失/不匹配或设备吊销时均返回 `GONE`。
 - **租约鉴权与围栏头**：HTTP 代理与 `/internal/managed-runtime/v3/terminal` WebSocket 升级均强制校验 `Authorization: Bearer <leaseToken>`、`X-Qwen-Managed-Lease-Id` 与 `X-Qwen-Managed-Lease-Epoch`；当请求携带 `X-Qwen-Managed-Runtime-Incarnation` 或 `X-Qwen-Managed-Storage-Revision`（如 `publication:*` 调用）时，网关额外校验其与活跃租约严格一致（否则返回 `403`）。
 - **`publication:stop-drained` 精确判停**：仅当 `POST /internal/managed-runtime/v2/publication:stop-drained` 返回 HTTP `200` 且 JSON 体明确为 `state === "drained"` 时，才将租约标记为 `STOPPED`。返回 `state === "undrained"` 或 `state === "unknown"` 时保持租约活跃，确保 Java Broker 可完成排空并重试。
-- **保留前缀 `terminal-attach:` 命名空间隔离**：普通工具执行提交路由（`/internal/managed-runtime/v2/execute`、`/v3/execute`、`/v3/executions`、`/v3/shells`、`/v3/user-shell`、`/v3/monitors`）严禁请求体中出现以 `terminal-attach:` 开头的 `executionCallId`、`callId`、`operationId`、`executionId` 或 `processOf`（命中即返回 `400 reserved_execution_call_id` 拦截）；同时不影响 `/v3/terminals`、`/v3/terminal` 与观测/控制路由。
+- **保留前缀 `terminal-attach:` 命名空间隔离**：普通工具执行提交路由（`/internal/managed-runtime/v2/execute`、`/v3/execute`、`/v3/executions`、`/v3/shells`、`/v3/user-shell`、`/v3/monitors`，经百分号解码、斜杠折叠与点段规范化后匹配）通过显式迭代栈在任意嵌套深度拒绝请求体中以 `terminal-attach:` 开头的 `executionCallId`、`callId`、`operationId`、`executionId` 或 `processOf`（命中即返回 `400 reserved_execution_call_id` 拦截）；同时不影响 `/v3/terminals`、`/v3/terminal` 与观测/控制路由。
 - **禁止代理重定向与 Cookie 注入**：Worker 返回 `3xx` 状态码一律以 `502 personal_worker_redirect_refused` 拒绝；代理响应头过滤中剔除 `location` 与 `set-cookie`。
 
 ### 6. Web 终端 WSS 多路复用与资源上限（`WorkerStreamRegistry`）
 
-- `/internal/managed-runtime/v3/terminal` 升级要求 `GET`、严格租约鉴权、合法 `terminalId` / `sessionId`（`^[A-Za-z0-9._:-]{1,128}$`）、可选 `replay` 属于 `{0,1,true,false}` 及严格 `cwd` 校验：以 `/` 开头的路径走 `mapVirtualPathToHost` 映射；不以 `/` 开头的 `cwd` 仅在 `sessionId` 未指定且自身为不含 `..` 的合法标识符时作为 Java `TerminalRelayHandler` 传入的 `sessionId` 处理（拦截 `cwd=../../etc/passwd` 等走私）。
+- `/internal/managed-runtime/v3/terminal` 升级要求 `GET`、严格租约头鉴权（浏览器侧 bearer-ticket/origin 鉴权由 Java `TerminalRelayHandshakeInterceptor` 负责；网关侧的严格 origin 校验通过 `requireStrictOrigin` 约束 `proxyPublicOrigin` 配置，而非检查服务端到网关跳上的 HTTP `Origin` 头）、合法 `terminalId` / `sessionId`（`^[A-Za-z0-9._:-]{1,128}$`）、可选 `replay` 属于 `{0,1,true,false}` 及严格 `cwd` 校验：以 `/` 开头的路径走 `mapVirtualPathToHost` 映射；不以 `/` 开头的 `cwd` 仅在 `sessionId` 未指定且自身为不含 `..` 的合法标识符时作为 Java `TerminalRelayHandler` 传入的 `sessionId` 处理（拦截 `cwd=../../etc/passwd` 等走私）。
 - 强制单节点并发终端通道上限（`maxTerminalChannelsPerNode`，默认 `32`，超限返回 `429`）、握手超时（`terminalOpenTimeoutMs`，默认 `15_000` ms，超时以 `4003 terminal_open_timeout` 关闭）、打开前缓冲上限（`64` 帧 / `1 MiB`）、严格 `utf8`/`base64` 编码与 `1 MiB` 单帧上限，以及 `4 MiB` WebSocket 发送缓冲背压限制。
 
 ## 约束、风险与权衡

@@ -9,7 +9,10 @@ import { computeExternalStorageRef, sha256Hex } from './crypto-utils.js';
 import { GatewayError } from './errors.js';
 import { isStrictBase64, requireStrictOrigin } from './http-utils.js';
 import {
+  assertNoReservedTerminalCallId,
   buildVirtualMountRoot,
+  isAttestPath,
+  isOrdinaryToolExecutionPath,
   isValidCanonicalHostPath,
   isValidJavaRegisteredPath,
   mapHostPathToVirtual,
@@ -227,5 +230,136 @@ describe('path-mapping and contract utilities', () => {
     expect(isStrictBase64('not-valid-base64!!!')).toBe(false);
     expect(isStrictBase64('abc')).toBe(false);
     expect(isStrictBase64('ab=c')).toBe(false);
+  });
+
+  it('rejects all UNC spellings, control chars, sibling-prefix escapes, and Windows trailing-dot/space traversal', () => {
+    expect(isValidCanonicalHostPath('\\\\attacker\\share')).toBe(false);
+    expect(isValidCanonicalHostPath('//attacker/share')).toBe(false);
+    expect(isValidCanonicalHostPath('/\\attacker\\share')).toBe(false);
+    expect(isValidCanonicalHostPath('/home/alice/bad\u0000dir')).toBe(false);
+    expect(isValidCanonicalHostPath('/home/alice/bad\u001fdir')).toBe(false);
+    expect(isValidCanonicalHostPath('C:\\Users\\alice\\.. \\repo')).toBe(false);
+    expect(isValidCanonicalHostPath('C:\\Users\\alice\\repo')).toBe(true);
+    expect(isValidCanonicalHostPath('C:/Users/alice/repo')).toBe(true);
+
+    // Sibling-prefix escapes rejected in both directions.
+    expect(() =>
+      mapVirtualPathToHost(
+        '/personal/pw_1_other/src',
+        '/personal/pw_1',
+        '/Users/alice/My Project',
+      ),
+    ).toThrow(GatewayError);
+    expect(
+      mapHostPathToVirtual(
+        '/Users/alice/My Project_other/src',
+        '/personal/pw_1',
+        '/Users/alice/My Project',
+      ),
+    ).toBeNull();
+
+    // Windows trailing-dot/space traversal segments rejected in both directions.
+    expect(() =>
+      mapVirtualPathToHost(
+        '/personal/pw_win/.. ',
+        '/personal/pw_win',
+        'C:\\Users\\alice\\repo',
+      ),
+    ).toThrow(GatewayError);
+    expect(() =>
+      mapVirtualPathToHost(
+        '/personal/pw_win/. ',
+        '/personal/pw_win',
+        'C:\\Users\\alice\\repo',
+      ),
+    ).toThrow(GatewayError);
+    expect(
+      mapHostPathToVirtual(
+        'C:\\Users\\alice\\repo\\.. ',
+        '/personal/pw_win',
+        'C:\\Users\\alice\\repo',
+      ),
+    ).toBeNull();
+    expect(
+      mapHostPathToVirtual(
+        '/Users/alice/My Project/sub\u0000evil',
+        '/personal/pw_1',
+        '/Users/alice/My Project',
+      ),
+    ).toBeNull();
+  });
+
+  it('translates /v2/attest workspaceCwd bidirectionally and blocks non-canonical or deeply nested terminal-attach: payloads', () => {
+    const virtualRoot = '/personal/pw_v2';
+    const realRoot = '/Users/alice/v2 repo';
+
+    expect(isAttestPath('/internal/managed-runtime/v2/attest')).toBe(true);
+    expect(isAttestPath('/internal/managed-runtime/v2//attest/')).toBe(true);
+    expect(
+      JSON.parse(
+        translateAttestRequestBody(
+          JSON.stringify({ workspaceCwd: virtualRoot }),
+          virtualRoot,
+          realRoot,
+        )!,
+      ),
+    ).toEqual({ workspaceCwd: realRoot });
+    expect(
+      JSON.parse(
+        translateAttestResponseBody(
+          JSON.stringify({ workspaceCwd: realRoot }),
+          virtualRoot,
+          realRoot,
+        )!,
+      ),
+    ).toEqual({ workspaceCwd: virtualRoot });
+
+    // Non-canonical route spellings normalize before matching ordinary execution paths.
+    expect(
+      isOrdinaryToolExecutionPath('/internal/managed-runtime/v3/%65xecute'),
+    ).toBe(true);
+    expect(
+      isOrdinaryToolExecutionPath('/internal/managed-runtime/v3//execute'),
+    ).toBe(true);
+    expect(
+      isOrdinaryToolExecutionPath(
+        '/internal/managed-runtime/v3/foo/../execute',
+      ),
+    ).toBe(true);
+
+    // Leading whitespace and deep nesting (>8 levels) are all caught without stack overflow.
+    expect(() =>
+      assertNoReservedTerminalCallId(
+        '/internal/managed-runtime/v3/%65xecute',
+        JSON.stringify({ executionCallId: '   terminal-attach:trimmed' }),
+      ),
+    ).toThrow(GatewayError);
+
+    // BOM-prefixed and unparseable payloads carrying terminal-attach: fail closed.
+    expect(() =>
+      assertNoReservedTerminalCallId(
+        '/internal/managed-runtime/v3/execute',
+        `\uFEFF${JSON.stringify({ executionCallId: 'terminal-attach:bom' })}`,
+      ),
+    ).toThrow(GatewayError);
+    expect(() =>
+      assertNoReservedTerminalCallId(
+        '/internal/managed-runtime/v3/execute',
+        '{"executionCallId":"terminal-attach:truncated"',
+      ),
+    ).toThrow(GatewayError);
+
+    let deep: Record<string, unknown> = {
+      executionCallId: 'terminal-attach:deep-30',
+    };
+    for (let i = 0; i < 30; i++) {
+      deep = { nested: deep };
+    }
+    expect(() =>
+      assertNoReservedTerminalCallId(
+        '/internal/managed-runtime/v3//execute',
+        JSON.stringify(deep),
+      ),
+    ).toThrow(GatewayError);
   });
 });

@@ -75,6 +75,8 @@ export function isValidCanonicalHostPath(value: string): boolean {
   if (
     typeof value !== 'string' ||
     value.length === 0 ||
+    value.startsWith('//') ||
+    value.startsWith('/\\') ||
     !ABSOLUTE_HOST_PATH_PATTERN.test(value)
   ) {
     return false;
@@ -85,11 +87,18 @@ export function isValidCanonicalHostPath(value: string): boolean {
   if (hasControlChars(value)) {
     return false;
   }
-  const body = /^[A-Za-z]:[\\/]/.test(value) ? value.slice(3) : value.slice(1);
+  const winDrive = /^[A-Za-z]:[\\/]/.test(value);
+  const body = winDrive ? value.slice(3) : value.slice(1);
   if (body.length > 0) {
     for (const seg of body.split(/[\\/]/)) {
       if (seg === '.' || seg === '..') {
         return false;
+      }
+      if (winDrive && seg.length > 0) {
+        const stripped = seg.replace(/[. ]+$/, '');
+        if (stripped.length === 0 || stripped === '.' || stripped === '..') {
+          return false;
+        }
       }
     }
   }
@@ -133,13 +142,19 @@ export function mapVirtualPathToHost(
   }
   const relative = normVirtualPath.slice(prefix.length);
   const segments = relative.split('/');
+  const winTarget = isWindowsStylePath(canonicalRoot);
   for (const seg of segments) {
+    const winStripped = winTarget ? seg.replace(/[. ]+$/, '') : seg;
     if (
       seg.length === 0 ||
       seg === '.' ||
       seg === '..' ||
       seg.includes('\\') ||
-      hasControlChars(seg)
+      hasControlChars(seg) ||
+      (winTarget &&
+        (winStripped.length === 0 ||
+          winStripped === '.' ||
+          winStripped === '..'))
     ) {
       throw new GatewayError(
         400,
@@ -148,7 +163,7 @@ export function mapVirtualPathToHost(
       );
     }
   }
-  const sep = isWindowsStylePath(canonicalRoot) ? '\\' : '/';
+  const sep = winTarget ? '\\' : '/';
   const base = stripTrailingSeparators(canonicalRoot);
   const joinedSuffix = segments.join(sep);
   return base.endsWith(sep)
@@ -190,10 +205,24 @@ export function mapHostPathToVirtual(
   const relative = normHost.slice(prefix.length);
   const segments = relative.split(sep);
   if (
-    segments.some(
-      (seg) =>
-        seg.length === 0 || seg === '.' || seg === '..' || seg.includes('/'),
-    )
+    segments.some((seg) => {
+      if (
+        seg.length === 0 ||
+        seg === '.' ||
+        seg === '..' ||
+        seg.includes('/') ||
+        hasControlChars(seg)
+      ) {
+        return true;
+      }
+      if (win) {
+        const stripped = seg.replace(/[. ]+$/, '');
+        if (stripped.length === 0 || stripped === '.' || stripped === '..') {
+          return true;
+        }
+      }
+      return false;
+    })
   ) {
     return null;
   }
@@ -330,7 +359,25 @@ export function translateBootForWorker(
 }
 
 export function normalizeRuntimeRoutePath(pathname: string): string {
-  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Keep the raw path when percent-encoding is malformed.
+  }
+  const unified = decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  const resolved: string[] = [];
+  for (const seg of unified.split('/')) {
+    if (seg === '' || seg === '.') {
+      continue;
+    }
+    if (seg === '..') {
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+  }
+  return `/${resolved.join('/')}`;
 }
 
 export function isAttestPath(pathname: string): boolean {
@@ -396,8 +443,6 @@ const CALL_ID_FIELD_NAMES = new Set([
   'processOf',
 ]);
 
-const MAX_CALL_ID_SCAN_DEPTH = 8;
-
 export function isSafeRuntimeIdentifier(value: string): boolean {
   return SAFE_RUNTIME_IDENTIFIER_RE.test(value);
 }
@@ -418,13 +463,22 @@ export function assertNoReservedTerminalCallId(
   if (!rawBody || !isOrdinaryToolExecutionPath(pathname)) {
     return;
   }
+  const normalizedBody =
+    rawBody.charCodeAt(0) === 0xfeff ? rawBody.slice(1) : rawBody;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawBody);
+    parsed = JSON.parse(normalizedBody);
   } catch {
+    if (normalizedBody.includes(RESERVED_TERMINAL_CALL_ID_PREFIX)) {
+      throw new GatewayError(
+        400,
+        'reserved_execution_call_id',
+        'Execution call IDs with the reserved "terminal-attach:" prefix cannot be used on ordinary tool execution paths.',
+      );
+    }
     return;
   }
-  if (containsReservedTerminalCallId(parsed, 0)) {
+  if (containsReservedTerminalCallId(parsed)) {
     throw new GatewayError(
       400,
       'reserved_execution_call_id',
@@ -433,35 +487,32 @@ export function assertNoReservedTerminalCallId(
   }
 }
 
-function containsReservedTerminalCallId(
-  value: unknown,
-  depth: number,
-): boolean {
-  if (depth > MAX_CALL_ID_SCAN_DEPTH || !value || typeof value !== 'object') {
-    return false;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (containsReservedTerminalCallId(item, depth + 1)) {
+function containsReservedTerminalCallId(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object') {
+      continue;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        stack.push(item);
+      }
+      continue;
+    }
+    for (const [key, entry] of Object.entries(
+      current as Record<string, unknown>,
+    )) {
+      if (
+        CALL_ID_FIELD_NAMES.has(key) &&
+        typeof entry === 'string' &&
+        entry.trim().startsWith(RESERVED_TERMINAL_CALL_ID_PREFIX)
+      ) {
         return true;
       }
-    }
-    return false;
-  }
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (
-      CALL_ID_FIELD_NAMES.has(key) &&
-      typeof entry === 'string' &&
-      entry.trim().startsWith(RESERVED_TERMINAL_CALL_ID_PREFIX)
-    ) {
-      return true;
-    }
-    if (
-      entry &&
-      typeof entry === 'object' &&
-      containsReservedTerminalCallId(entry, depth + 1)
-    ) {
-      return true;
+      if (entry && typeof entry === 'object') {
+        stack.push(entry);
+      }
     }
   }
   return false;
