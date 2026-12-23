@@ -591,6 +591,8 @@ const DISCOVERY_EMPTY_SENTINEL =
 export interface McpEventsConnection {
   client: EventsClientExtension;
   connectionId: string;
+  /** Whether this very connection is up, whatever the shared status says. */
+  connected: boolean;
 }
 
 /**
@@ -629,7 +631,7 @@ export class McpClient {
   /** Tells a connect attempt that a later `connect()` replaced it. */
   private connectAttempts = 0;
   /** The MCP Events client of this connection, when events are active. */
-  private readonly events?: McpEventsConnection;
+  private readonly events?: Omit<McpEventsConnection, 'connected'>;
   /** How the last discovery listed tools, so that a refresh lists the same way. */
   private lastToolsListing?: {
     cliConfig: Config;
@@ -1210,7 +1212,12 @@ export class McpClient {
   }
 
   getEvents(): McpEventsConnection | undefined {
-    return this.events;
+    return (
+      this.events && {
+        ...this.events,
+        connected: this.status === MCPServerStatus.CONNECTED,
+      }
+    );
   }
 
   clearOAuthState(): void {

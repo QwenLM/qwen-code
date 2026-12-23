@@ -72,6 +72,7 @@ describe('dedicated Managed Web gateway', () => {
     await new Promise<void>((resolve) => peer.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   function saveConfig(extra: Record<string, unknown> = {}) {
@@ -916,5 +917,45 @@ describe('dedicated Managed Web gateway', () => {
         .status,
     ).toBe(403);
     expect(calls).toHaveLength(0);
+  });
+
+  it('disposes a cached image-proxy agent when the gateway closes', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubEnv('https_proxy', 'http://127.0.0.1:10809');
+    vi.stubEnv('http_proxy', '');
+    vi.stubEnv('no_proxy', '');
+    vi.stubEnv('NO_PROXY', '');
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let upstreamDispatcher: { destroy: () => Promise<void> } | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.startsWith('https://93.184.216.34/')) {
+        upstreamDispatcher = (
+          init as RequestInit & {
+            dispatcher?: { destroy: () => Promise<void> };
+          }
+        ).dispatcher;
+        return new Response(png, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return realFetch(input, init);
+    });
+    await start();
+    const response = await get(
+      `/image-proxy?url=${encodeURIComponent('https://93.184.216.34/shot.png')}`,
+    );
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+    expect(upstreamDispatcher).toBeDefined();
+    const destroySpy = vi.spyOn(upstreamDispatcher!, 'destroy');
+    await gateway!.close();
+    expect(destroySpy).toHaveBeenCalled();
   });
 });
