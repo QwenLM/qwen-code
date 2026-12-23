@@ -249,7 +249,10 @@ describe('mobile-sidebar-layout', () => {
     const matchesSpy = vi.fn(
       (selector: string) => selector === ':focus-visible',
     );
-    const button = { matches: matchesSpy } as unknown as HTMLButtonElement;
+    const button = {
+      matches: matchesSpy,
+      closest: () => null,
+    } as unknown as HTMLButtonElement;
 
     // An open drawer suppresses both triggers: the hint would pin over the
     // brand header (defect 3).

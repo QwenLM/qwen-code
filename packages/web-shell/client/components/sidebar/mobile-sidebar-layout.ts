@@ -111,6 +111,8 @@ export function shouldShowRailNavigationHint(options: {
 }): boolean {
   const { mobileOpen, trigger, pointerType, button, suppressed } = options;
   if (mobileOpen || !button || suppressed) return false;
+  // The host owns the action’s popover and keyboard hints.
+  if (button.closest('[data-web-shell-rail-action]')) return false;
   if (trigger === 'pointer') {
     return pointerType !== 'touch';
   }

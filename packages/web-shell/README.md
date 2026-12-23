@@ -1135,6 +1135,7 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 />
 ```
 
+- `sidebar.footer.renderRail?: () => ReactNode` 可返回一个具有无障碍名称的 40 × 40px 操作按钮（例如环境选择器）。双栏时它固定在一级图标栏底部、折叠按钮之前，悬浮预览首页时保留节点和焦点；手机端在导航面板中显示。返回 `null` 不占用空间。双栏的 `footer.render` 仍位于首页栏底部。单栏仅在未提供 `render` 时回退到 `renderRail`，即使提供的 `render` 返回 `null` 也不会回退。
 - `primaryNav.customItems` 非空时自动启用双栏（56px 一级图标栏 + 300px 首页栏）；仅配置 `footer.customItems` 时保持单栏并将条目渲染在底部工具栏，在双栏模式下则收进「更多」菜单并与「会话总览」同级展示。
 - 提供 `renderContent` 时，点击入口会在保留左侧边栏的前提下于主内容区渲染该视图，支持按 `Escape`、点击首页／会话或调用 `close()` 返回聊天；仅提供 `onClick` 时作为动作入口，可通过 `active` 控制高亮态。
 - 自定义视图使用可滚动的主区容器，标题栏与内边距由宿主按需设置。两个区域的条目 ID 相同时，侧边栏只显示一级导航的条目。

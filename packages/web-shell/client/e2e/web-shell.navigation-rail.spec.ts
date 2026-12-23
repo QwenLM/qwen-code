@@ -577,3 +577,48 @@ test('local management commands keep Home visible and selected', async ({
     ).toHaveAttribute('aria-current', 'page');
   }
 });
+
+test('Home preview preserves the focused host rail action and its state', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.goto('/e2e/navigation-rail-harness.html?environment');
+  const rail = page.locator(railSelector);
+  await rail.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await expect(
+    page.getByTestId('inline-panel').getByRole('tab', { name: 'Extensions' }),
+  ).toBeFocused();
+  const action = rail.getByRole('button', { name: 'Environment' });
+  const hint = page.getByRole('tooltip').filter({ hasText: 'Environment' });
+  await action.hover();
+  await expect(hint).toHaveCount(0);
+  const collapse = rail.locator('[data-web-shell-sidebar-collapse]');
+  await rail.getByRole('button', { name: 'More', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(action).toBeFocused();
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(action).toHaveAttribute('aria-pressed', 'true');
+  const original = await action.elementHandle();
+  const bounds = await action.boundingBox();
+  const preview = page.locator('[data-web-shell-home-popover]');
+  for (const open of [true, false]) {
+    if (open) await rail.locator('[data-web-shell-home-trigger]').hover();
+    else await page.mouse.move(900, 400);
+    await expect(preview).toBeVisible({ visible: open });
+    await expect(page.locator('button[aria-label="Environment"]')).toHaveCount(
+      1,
+    );
+    expect(
+      await action.evaluate((node, first) => node === first, original),
+    ).toBe(true);
+    expect(await action.boundingBox()).toEqual(bounds);
+    await expect(action).toBeFocused();
+    await expect(action).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.keyboard.press('Enter');
+  await expect(action).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Tab');
+  await expect(collapse).toBeFocused();
+});

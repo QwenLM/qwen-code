@@ -270,6 +270,94 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(onMobileClose).toHaveBeenCalledTimes(2);
   });
 
+  it('shows a standalone rail action but no empty footer for a null result', () => {
+    const { container } = mountSidebar({
+      footer: { items: [], renderRail: () => <button>Environment</button> },
+    });
+    const footer = '[data-web-shell-rail-footer]';
+    expect(container.querySelector(footer)?.textContent).toBe('Environment');
+    const empty = mountSidebar({
+      footer: { items: [], renderRail: () => null },
+    });
+    expect(empty.container.querySelector(footer)).toBeNull();
+  });
+
+  it('keeps Home content separate from the single rail action before Collapse', () => {
+    const { container } = mountSidebar({
+      footer: {
+        items: ['settings', 'collapse'],
+        render: () => <span data-testid="home-extra" />,
+        renderRail: () => <button data-testid="rail-extra">Environment</button>,
+      },
+    });
+    const footer = container.querySelector('[data-web-shell-rail-footer]')!;
+    const home = '[data-testid="home-extra"]';
+    const rail = '[data-testid="rail-extra"]';
+    expect(container.querySelectorAll(home)).toHaveLength(1);
+    expect(footer.querySelector(home)).toBeNull();
+    expect(container.querySelectorAll(rail)).toHaveLength(1);
+    const buttons = footer.querySelectorAll('button');
+    expect(buttons[buttons.length - 2]).toBe(container.querySelector(rail));
+    expect(
+      buttons[buttons.length - 1].matches('[data-web-shell-sidebar-collapse]'),
+    ).toBe(true);
+  });
+
+  it('uses the rail action in single layout only when render is absent', () => {
+    const renderRail = vi.fn(() => (
+      <button data-testid="fallback">Environment</button>
+    ));
+    const single = (render?: () => React.ReactNode) =>
+      mountSidebar({
+        layout: 'single',
+        footer: { items: [], render, renderRail },
+      }).container;
+    expect(single(() => <button>Account</button>).textContent).toContain(
+      'Account',
+    );
+    single(() => null);
+    expect(renderRail).not.toHaveBeenCalled();
+    expect(single().querySelectorAll('[data-testid="fallback"]')).toHaveLength(
+      1,
+    );
+  });
+
+  it('reserves exactly one 40px action and 6px gap before moving entries to More', () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get');
+    try {
+      const visible = (pixels: number, populated: boolean) => {
+        height.mockImplementation(function (this: Element) {
+          return this.hasAttribute('data-web-shell-navigation-rail')
+            ? pixels
+            : 0;
+        });
+        const { container } = mountSidebar({
+          primaryNav: {
+            items: ['newTask'],
+            customItems: ['A', 'B', 'C'].map((id) => ({
+              id,
+              label: id,
+              icon: <span />,
+            })),
+          },
+          footer: {
+            items: ['collapse'],
+            renderRail: () => (populated ? <button>Environment</button> : null),
+          },
+        });
+        return container.querySelectorAll(
+          '[data-web-shell-navigation-rail] [data-web-shell-sidebar-custom-item]',
+        ).length;
+      };
+      // 20 padding + 46 Home + 132 entries + 16 section gap + 86 footer.
+      expect(visible(300, true)).toBe(3);
+      expect(visible(299, true)).toBe(1); // More itself costs another 46px.
+      expect(visible(254, false)).toBe(3);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it('promotes Settings above More in the rail footer, supports onOpenSettings override, and omits More when no other footer or overflow items exist', () => {
     const onCustomSettings = vi.fn();
     const onOpenSettings = vi.fn();

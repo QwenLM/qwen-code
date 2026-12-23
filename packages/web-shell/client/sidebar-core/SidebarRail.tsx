@@ -116,6 +116,7 @@ export interface SidebarRailProps {
   moreContent?: ReactNode;
   /** Host controls rendered inside the More popover (portal sources). */
   moreExtras?: ReactNode;
+  footerAction?: ReactNode;
   collapseControl?: ReactNode;
 }
 
@@ -185,6 +186,7 @@ export function SidebarNavigationSheet({
   diskInRail,
   healthStripCount,
   healthStrips,
+  footerAction,
   collapseControl,
 }: SidebarRailProps & {
   daemonStatus?: ReactNode;
@@ -314,6 +316,7 @@ export function SidebarNavigationSheet({
                   </button>
                 )}
               </div>
+              {footerAction}
               {collapseControl}
             </div>
           </nav>
@@ -352,6 +355,7 @@ export function SidebarRail({
   onSettingsClick,
   moreContent,
   moreExtras,
+  footerAction,
   collapseControl,
 }: SidebarRailProps) {
   const { t, isRtl } = useI18n();
@@ -392,9 +396,12 @@ export function SidebarRail({
     }
   });
 
+  const hasFooterAction =
+    footerAction != null && typeof footerAction !== 'boolean';
   const railBaseFooterSlots =
     (settingsVisible ? 1 : 0) +
     (hasBaseMoreContent ? 1 : 0) +
+    (hasFooterAction ? 1 : 0) +
     (collapseControl ? 1 : 0);
   const railBaseFooterHeight =
     railBaseFooterSlots > 0
@@ -435,8 +442,7 @@ export function SidebarRail({
   );
   const railMoreButtonVisible =
     hasBaseMoreContent || overflowRailNavEntries.length > 0;
-  const railFooterVisible =
-    settingsVisible || railMoreButtonVisible || Boolean(collapseControl);
+  const railFooterVisible = railBaseFooterSlots > 0 || railMoreButtonVisible;
   useEffect(() => {
     if (!railMoreButtonVisible) onMoreOpenChange(false);
   }, [railMoreButtonVisible, onMoreOpenChange]);
@@ -619,6 +625,14 @@ export function SidebarRail({
                 </PopoverContent>
                 {moreExtras}
               </Popover>
+            )}
+            {hasFooterAction && (
+              <div
+                data-web-shell-rail-action
+                className="grid size-[40px] shrink-0 place-items-center"
+              >
+                {footerAction}
+              </div>
             )}
             {collapseControl}
           </div>

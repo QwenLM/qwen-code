@@ -4,6 +4,27 @@ import '../styles/standalone.css';
 import { WebShellWithProviders } from '../index';
 
 const params = new URLSearchParams(location.search);
+function EnvironmentButton() {
+  const [active, setActive] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label="Environment"
+      aria-pressed={active}
+      onClick={() => setActive(!active)}
+      style={{
+        width: 40,
+        height: 40,
+        borderRadius: 10,
+        background: active ? '#155e75' : '#0369a1',
+        color: 'white',
+      }}
+    >
+      {active ? 'QA' : 'Dev'}
+    </button>
+  );
+}
+
 function Harness() {
   const custom = params.has('custom');
   const [theme, setTheme] = useState<'dark' | 'light'>(
@@ -69,6 +90,9 @@ function Harness() {
                               ],
                     },
                     footer: {
+                      renderRail: params.has('environment')
+                        ? () => <EnvironmentButton />
+                        : undefined,
                       items: params.has('rich-footer')
                         ? [
                             'settings',

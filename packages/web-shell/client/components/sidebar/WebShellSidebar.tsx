@@ -666,6 +666,8 @@ export interface WebShellSidebarFooterOptions {
   onOpenSettings?: () => void;
   /** Additional custom content rendered before the built-in footer items (left side). */
   render?: () => ReactNode;
+  /** One 40px action before Collapse on the rail or in phone navigation. Single-column fallback for render. */
+  renderRail?: () => ReactNode;
 }
 
 // The footer defaults and their platform-aware resolver live in a helper module
@@ -9305,7 +9307,9 @@ export function WebShellSidebar({
           )
         )
       }
-      primaryExtra={!railLayout && footerOptions?.render?.()}
+      primaryExtra={
+        !railLayout && (footerOptions?.render ?? footerOptions?.renderRail)?.()
+      }
       settingsVisible={settingsEntryEnabled}
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
@@ -10132,6 +10136,7 @@ export function WebShellSidebar({
         )}
         {railLayout && (
           <Navigation
+            footerAction={footerOptions?.renderRail?.()}
             themeControl={themeControl}
             versionLabel={settingsVersion}
             daemonStatus={daemonStatus}
