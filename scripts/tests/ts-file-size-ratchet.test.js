@@ -89,13 +89,13 @@ describe('ts-file-size-ratchet helpers', () => {
       isMeasuredProductionFile('packages/web-shell/client/App.spec.tsx'),
     ).toBe(false);
     expect(
-      isMeasuredProductionFile('packages/cli/src/serve/foo.test-helper.ts'),
+      isMeasuredProductionFile('packages/serve/src/foo.test-helper.ts'),
     ).toBe(false);
     expect(isMeasuredProductionFile('packages/core/src/types.d.ts')).toBe(
       false,
     );
     expect(
-      isMeasuredProductionFile('packages/cli/src/serve/__tests__/helper.ts'),
+      isMeasuredProductionFile('packages/serve/src/__tests__/helper.ts'),
     ).toBe(false);
     expect(
       isMeasuredProductionFile('packages/core/src/generated/client.ts'),
@@ -150,7 +150,7 @@ describe('ts-file-size-ratchet helpers', () => {
       isMeasuredProductionFile('packages/core/src/utils/bun-pty-test-utils.ts'),
     ).toBe(false);
     expect(
-      isMeasuredProductionFile('packages/cli/src/serve/test-tls-cert.ts'),
+      isMeasuredProductionFile('packages/serve/src/test-tls-cert.ts'),
     ).toBe(false);
     expect(isMeasuredProductionFile('packages/core/src/mocks/msw.ts')).toBe(
       false,

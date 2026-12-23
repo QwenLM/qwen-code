@@ -492,6 +492,14 @@ export class ManagedSessionRecordRefusedError extends Error {
   }
 }
 
+interface OmittedArtifactsRecordPayload {
+  omittedArtifacts: Array<{
+    title: string;
+    artifactId: string;
+    reason: string;
+  }>;
+}
+
 export interface ChatRecord extends TelemetryDeletionIds {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
@@ -673,6 +681,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | NotificationRecordPayload
     | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
+    | OmittedArtifactsRecordPayload
     | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
@@ -738,7 +747,7 @@ export interface NotificationRecordPayload {
     taskId: string;
     status: string;
     /** `peer`: a message from another session; `taskId` is the message id. */
-    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
     toolUseId?: string;
     sourceTurnId?: string;
     /** Structured fields for i18n rendering (persisted for page refresh). */

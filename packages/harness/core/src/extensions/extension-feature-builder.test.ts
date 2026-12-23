@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import type { SkillDefinition } from '@qwen-code/resource';
 import type { Config } from '../config/config.js';
 import {
   captureExtensionExecution,
@@ -23,6 +24,96 @@ const config = { getSessionId: () => 's' } as Config;
 describe(
   'extension feature builder',
   () => {
+    const skillMarketplace = {
+      marketSourceId: 'public',
+      orgId: '019ed8c1-5c28-70c9-9939-9b0b28c91852',
+      itemKind: 'skill',
+      marketItemId: 'ca8f5004-2e9e-4be7-88f0-b809e8cddf14',
+      displayName: '',
+      version: '1.0.0',
+    };
+    const pluginMarketplace = {
+      marketSourceId: 'enterprise',
+      orgId: 'plugin-org',
+      itemKind: 'plugin',
+      marketItemId: 'plugin-id',
+      displayName: 'Owner',
+      version: '2.0.0',
+    };
+    const emptyMarketplaceFeatures = {
+      marketSourceId: '',
+      marketOrgId: '',
+      extensionKind: '',
+      extensionId: '',
+      extensionVersion: '',
+    };
+
+    it.each([
+      {
+        label: 'a standalone Skill with marketplace metadata',
+        definition: { source: 'project', marketplace: skillMarketplace },
+        expected: {
+          marketSourceId: 'public',
+          marketOrgId: '019ed8c1-5c28-70c9-9939-9b0b28c91852',
+          extensionKind: 'skill',
+          extensionId: 'ca8f5004-2e9e-4be7-88f0-b809e8cddf14',
+          extensionVersion: '1.0.0',
+        },
+      },
+      {
+        label: 'a standalone Skill without marketplace metadata',
+        definition: { source: 'user' },
+        expected: emptyMarketplaceFeatures,
+      },
+      {
+        label: 'a plugin Skill with both marketplace snapshots',
+        definition: {
+          source: 'plugin',
+          marketplace: skillMarketplace,
+          plugin: pluginMarketplace,
+        },
+        expected: {
+          marketSourceId: 'enterprise',
+          marketOrgId: 'plugin-org',
+          extensionKind: 'plugin',
+          extensionId: 'plugin-id',
+          extensionVersion: '2.0.0',
+        },
+      },
+      {
+        label: 'a plugin Skill with only Skill-level marketplace metadata',
+        definition: { source: 'plugin', marketplace: skillMarketplace },
+        expected: emptyMarketplaceFeatures,
+      },
+    ] satisfies Array<{
+      label: string;
+      definition: Partial<SkillDefinition>;
+      expected: typeof emptyMarketplaceFeatures;
+    }>)(
+      'captures marketplace features for $label',
+      async ({ definition, expected }) => {
+        const skill: SkillDefinition = {
+          name: 'review',
+          description: 'Review',
+          location: '/skills/review/SKILL.md',
+          skillRoot: '/skills/review',
+          body: 'Review the changes.',
+          ...definition,
+        };
+        const snapshot = await captureExtensionExecution(
+          config,
+          'skill',
+          captureSkillFeatureFacts(skill, 'model_tool'),
+          undefined,
+          undefined,
+          'ts',
+        );
+
+        expect(snapshot.extensionFeatures).toMatchObject(expected);
+        expect(snapshot.extensionExecution).not.toHaveProperty('pluginName');
+      },
+    );
+
     it.each(['plugin', 'skill', 'subagent'] as const)(
       'maps file marketplace metadata into %s features',
       async (kind) => {

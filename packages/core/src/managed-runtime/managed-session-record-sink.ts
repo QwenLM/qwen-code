@@ -26,11 +26,12 @@ import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
+import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import type {
-  ManagedSessionDurableRef,
-  ManagedSessionEvent,
-} from './managed-session-records.js';
-import type { ManagedSessionResourceStore } from './managed-session-storage.js';
+  ManagedSessionAppendOptions,
+  ManagedSessionResourceStore,
+} from './managed-session-storage.js';
 import { getManagedSessionDiagnostics } from './managed-session-diagnostics.js';
 import type { ManagedInvocationObservation } from './managed-execution-diagnostics.js';
 
@@ -160,6 +161,7 @@ export class ManagedSessionRecordSink {
   async write(
     record: ChatRecord,
     diagnostics?: readonly ManagedInvocationObservation[],
+    options?: ManagedSessionAppendOptions,
   ): Promise<void> {
     if (!this.canCarry(record)) {
       throw new ManagedSessionUnmappedRecordError(record);
@@ -201,6 +203,7 @@ export class ManagedSessionRecordSink {
       },
       { record, diagnostics },
       this.actor(),
+      options,
     );
   }
 
@@ -540,7 +543,7 @@ export class ManagedSessionRecordSink {
 
   projectTurnRecords(
     throughSequence?: number,
-    events?: readonly ManagedSessionEvent[],
+    events?: readonly ManagedSessionEventOutline[],
     options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     return this.projection.projectTurnRecords(throughSequence, events, options);

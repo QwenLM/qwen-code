@@ -123,6 +123,7 @@ public class ManagedAgentProperties
     public static class Diagnostics
             implements ManagedAgentSettings.Diagnostics {
         private boolean exposeTraceId = true;
+        private boolean phaseTimingsPersistenceEnabled = true;
     }
 
     @Getter
@@ -188,6 +189,11 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private List<String> reasoningEfforts = List.of();
+
+        public void setReasoningEfforts(List<String> reasoningEfforts) {
+            this.reasoningEfforts = reasoningEfforts == null ? List.of() : List.copyOf(reasoningEfforts);
+        }
     }
 
     public void setServiceUser(String serviceUser) {
@@ -1126,8 +1132,6 @@ public class ManagedAgentProperties
          */
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readGrantRecheckInterval = Duration.ofSeconds(5);
-        @DurationUnit(ChronoUnit.MILLIS)
-        private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
         /**

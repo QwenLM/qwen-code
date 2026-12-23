@@ -33,8 +33,8 @@
       "zh": "独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。"
     },
     "qwen.managed-agent.diagnostics": {
-      "en": "Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.",
-      "zh": "只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。"
+      "en": "Read-only Session diagnostics controls, including W3C trace ID exposure and whether Turn and Tool phase timings are persisted to the database.",
+      "zh": "只读 Session 诊断控制项，包括 W3C trace ID 暴露以及是否将 Turn 与 Tool 阶段耗时持久化到数据库。"
     },
     "qwen.managed-agent.dispatch": {
       "en": "Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.",
@@ -356,6 +356,10 @@
       "en": "Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed.",
       "zh": "只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。"
     },
+    "qwen.managed-agent.diagnostics.phase-timings-persistence-enabled": {
+      "en": "Whether Turn and Tool phase timings are written to `ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json` during execution, including the approval-wait backfill. Set to `false` when an external OpenTelemetry backend already provides latency breakdowns, to skip that SQL; OpenTelemetry spans, metrics, and `traceparent` propagation are unaffected. While disabled, Turn and Tool diagnostics return `phaseTimings: null` for new Turns and Tools, and timings recorded earlier stay visible. Both columns remain part of the required schema.",
+      "zh": "是否在执行过程中将 Turn 与 Tool 阶段耗时写入 `ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`（包括审批等待耗时回填）。已由外部 OpenTelemetry 后端提供耗时拆解时可设为 `false`，省去这部分 SQL；OpenTelemetry Span、指标与 `traceparent` 传播不受影响。关闭期间，Turn 与 Tool 诊断接口对新的 Turn 与 Tool 返回 `phaseTimings: null`，此前已记录的耗时仍可查看。这两列仍是必需的数据库结构。"
+    },
     "qwen.managed-agent.dispatch.lease-duration": {
       "en": "How long a node's lease on dispatched work (a Turn, Session lifecycle operation, Action response, task cancel, rename or context compression) lasts before another node may take it over; Turn, lifecycle operation, Action response and task cancel holders renew it while working, but a rename or context compression does not. Startup refuses a value below twice `qwen.managed-agent.dispatch.lease-renew-interval`. A plain number is seconds.",
       "zh": "节点对已派发工作（Turn、Session 生命周期操作、Action 应答、任务取消、重命名或上下文压缩）所持租约的时长，过期后其他节点可接管；Turn、生命周期操作、Action 应答与任务取消的持有者在工作期间会续租，重命名与上下文压缩则不续租。小于 `qwen.managed-agent.dispatch.lease-renew-interval` 两倍的值启动时拒绝。不带单位的数字按秒计。"
@@ -445,17 +449,13 @@
       "en": "Number of LiteTopic shards used for the shared wake bootstrap lane (`1` to `256`, default `16`). Sharding partitions `wake.requested` notices by Session id across `<wake-bootstrap-lite-topic>-0` .. `-(N-1)` so a node crashing while holding an unacknowledged wake only delays its own shard until broker client expiry instead of stalling the entire cluster. Setting `1` uses `wake-bootstrap-lite-topic` directly without a suffix. Values outside `1..256`, or combinations whose longest derived shard name `<base>-(N-1)` exceeds 64 characters, fail startup.",
       "zh": "共享唤醒引导通道使用的 LiteTopic 分片数（`1` 到 `256`，默认 `16`）。分片按 Session id 将 `wake.requested` 通知分散到 `<wake-bootstrap-lite-topic>-0` .. `-(N-1)`，使某个节点在持有未确认唤醒期间崩溃时仅延迟对应分片至 broker 客户端过期，而不再阻塞全集群唤醒。设为 `1` 时直接使用 `wake-bootstrap-lite-topic` 不带后缀。超出 `1..256` 范围，或最长派生分片名 `<base>-(N-1)` 超过 64 个字符时启动失败。"
     },
-    "qwen.managed-agent.events.batch-interval": {
-      "en": "How long streamed text output from the Hosted Harness is buffered before it is written to the Session's events as one batch; a batch is written sooner on reaching `qwen.managed-agent.events.batch-max-events` or `qwen.managed-agent.events.batch-max-bytes`. Startup refuses a zero or negative value. A plain number is milliseconds.",
-      "zh": "Hosted Harness 流式输出的文本在作为一个批次写入 Session 事件前缓冲的时长；批次达到 `qwen.managed-agent.events.batch-max-events` 或 `qwen.managed-agent.events.batch-max-bytes` 时会提前写入。零或负值启动时拒绝。不带单位的数字按毫秒计。"
-    },
     "qwen.managed-agent.events.batch-max-bytes": {
-      "en": "How many bytes of streamed text output one event batch may collect before it is written early, estimated as each delta's UTF-8 text plus 128 bytes. Startup refuses a zero or negative value.",
-      "zh": "单个事件批次在提前写入前可累积的流式文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。"
+      "en": "How many bytes of pushed Harness output one event-ingest batch may collect before it is written early, estimated as each delta's UTF-8 text plus 128 bytes. Startup refuses a zero or negative value.",
+      "zh": "单个事件上报批次在提前写入前可累积的 Harness 推送文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。"
     },
     "qwen.managed-agent.events.batch-max-events": {
-      "en": "How many streamed text deltas one event batch may collect before it is written early; the queue between the Harness stream reader and the writer also holds twice this many, at least 128. Startup refuses a zero or negative value.",
-      "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
+      "en": "How many pushed Harness events one event-ingest batch may collect before it is written early. Startup refuses a zero or negative value.",
+      "zh": "单个事件上报批次在提前写入前可累积的 Harness 推送事件条数。零或负值启动时拒绝。"
     },
     "qwen.managed-agent.events.delta-materialize-delay": {
       "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize at once, no sooner than `qwen.managed-agent.events.materialize-interval` after the previous pass. Startup refuses a negative value. A plain number is seconds.",
@@ -680,8 +680,8 @@
       "type": "duration"
     },
     "qwen.managed-agent.model-catalog": {
-      "en": "The models offered for Sessions of the built-in `qwen-code` agent, selectable at Session creation and changeable later by a Workspace operator. A list of objects with `model-id` (a model ID configured in the Harness; required, unique, at most 128 characters) and `label` (display name, defaults to `model-id`, at most 512 characters); an invalid or duplicate entry is refused at startup. Set it in a YAML configuration file; there is no environment variable. Selection also needs `qwen.managed-agent.harness.workspace-files-enabled` and Harness support.",
-      "zh": "为内置 `qwen-code` agent 的 Session 提供的可选模型，可在创建 Session 时选择，之后也可由 Workspace operator 更改。元素为对象列表，包含 `model-id`（Harness 中配置的模型 ID；必填、唯一、最多 128 个字符）和 `label`（显示名称，默认等于 `model-id`，最多 512 个字符）；条目无效或重复时启动时拒绝。需在 YAML 配置文件中设置，没有对应的环境变量。模型选择还要求开启 `qwen.managed-agent.harness.workspace-files-enabled`，且 Harness 支持模型选择。",
+      "en": "The models offered for Sessions of the built-in `qwen-code` agent, selectable at Session creation and changeable later by a Workspace operator. A list of objects with `model-id` (a model ID configured in the Harness; required, unique, at most 128 characters), `label` (display name, defaults to `model-id`, at most 512 characters), and optional `reasoning-efforts` (a list of unique supported tiers from `low`, `medium`, `high`, `xhigh`, `max`); an invalid or duplicate entry is refused at startup. Set it in a YAML configuration file; there is no environment variable. Selection also needs `qwen.managed-agent.harness.workspace-files-enabled` and Harness support (`model-selection/1`, plus `reasoning-effort/1` for reasoning effort).",
+      "zh": "为内置 `qwen-code` agent 的 Session 提供的可选模型，可在创建 Session 时选择，之后也可由 Workspace operator 更改。元素为对象列表，包含 `model-id`（Harness 中配置的模型 ID；必填、唯一、最多 128 个字符）、`label`（显示名称，默认等于 `model-id`，最多 512 个字符）以及可选的 `reasoning-efforts`（去重后的受支持思考强度列表，取值限于 `low`、`medium`、`high`、`xhigh`、`max`）；条目无效或重复时启动时拒绝。需在 YAML 配置文件中设置，没有对应的环境变量。模型选择还要求开启 `qwen.managed-agent.harness.workspace-files-enabled`，且 Harness 支持相应能力（`model-selection/1`，思考强度另需 `reasoning-effort/1`）。",
       "default": ""
     },
     "qwen.managed-agent.model-config-base-urls": {

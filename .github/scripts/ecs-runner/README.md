@@ -174,6 +174,43 @@ browser jobs back to a shared host, provide network isolation as well as this
 font baseline; matching fonts alone does not prevent interrupted module loads.
 L1 remains a manual/host-provisioning check requiring an installed Chromium.
 
+## Maven preinstall
+
+The self-hosted Java lanes (`sdk-java.yml` and `release-managed-agent-reference.yml`)
+run Maven 3.9.11 directly on the pool host. #15539 added a per-host tarball cache
+with mirror fallback, and #15641 pointed Maven dependencies at the VPC intranet
+mirror, but cold hosts still download the distribution tarball and every job
+re-extracts it into `RUNNER_TEMP` (#15546).
+
+Provision a host once with:
+
+```bash
+sudo .github/scripts/ecs-runner/install-qwen-maven.sh
+```
+
+The installer verifies the downloaded archive against the pinned `MAVEN_SHA512`
+from `sdk-java.yml`, extracts it atomically into `/opt/maven/3.9.11` with
+root-owned read-only permissions, and writes `/opt/maven/3.9.11/.sha512`. It is
+idempotent: re-running when the pinned version and checksum marker already match
+downloads nothing and only re-verifies. No runner restart is needed.
+
+Verify at any time without root:
+
+```bash
+bash .github/scripts/ecs-runner/install-qwen-maven.sh --check
+```
+
+`Set up Maven (self-hosted)` prefers `/opt/maven/${MAVEN_VERSION}` when the
+directory, binary, `lib/` directory, `maven-core` jar, `boot/` classworlds
+launcher jar, and `.sha512` marker are non-symlinks matching the workflow's
+`MAVEN_SHA512` and not writable by a non-root runner user. On unprovisioned
+hosts, partial trees, or after a future Maven version bump, the step falls back
+to the existing per-host cache and checksum-verified mirror download (probing
+the VPC intranet mirror first).
+Containerized workflows (`verify-maven-repo.yml` and `qwen-triage.yml`) run
+inside `node:22-bookworm`, where `/opt` is container-local, so they are not
+covered by a host `/opt/maven` prefix.
+
 ## Regression check
 
 ```bash
@@ -181,6 +218,6 @@ node --test .github/scripts/ecs-runner/*.test.mjs
 ```
 
 The check runs the cleanup script with mocked host commands and temporary
-lock files; it does not contact Docker or remove real containers. The font
-suite stubs `fc-match`, `apt-get`, `dpkg-query` and Chromium the same way, so
-it neither installs packages nor starts a browser.
+lock files; it does not contact Docker or remove real containers. The font and
+Maven suites stub host tools (`fc-match`, `apt-get`, `dpkg-query`, Chromium,
+`curl`) the same way, so they neither install packages nor hit the network.

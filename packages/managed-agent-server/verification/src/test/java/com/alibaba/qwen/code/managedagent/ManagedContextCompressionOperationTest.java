@@ -13,14 +13,28 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,16 +44,18 @@ class ManagedContextCompressionOperationTest {
     protected ManagedSchemaJdbcTemplate jdbc;
     protected ManagedAgentStore store;
     private TransactionTemplate transactions;
+    private LockOrderProbeDataSource probe;
     protected String session;
 
     @BeforeEach
     void setUp() {
-        var dataSource = testDataSource();
-        ManagedSchema.initialize(dataSource);
-        jdbc = new ManagedSchemaJdbcTemplate(dataSource);
-        transactions = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        probe = new LockOrderProbeDataSource(testDataSource());
+        ManagedSchema.initialize(probe);
+        jdbc = new ManagedSchemaJdbcTemplate(probe);
+        transactions = new TransactionTemplate(new DataSourceTransactionManager(probe));
         var properties = new ManagedAgentProperties();
         properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
         store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
                 ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
@@ -138,6 +154,71 @@ class ManagedContextCompressionOperationTest {
     }
 
     @Test
+    void contextCompactedRecordsOneIdempotentPublicEvent() {
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        tx(() -> {
+            store.recordContextCompacted("tenant", session, 5L, meta);
+            store.recordContextCompacted("tenant", session, 5L, meta);
+            return null;
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT data_json FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", String.class,
+                "tenant", session)).contains("compactionRevision").contains("originalTokenCount");
+    }
+
+    @Test
+    void compressedSettlementRecordsContextCompactedWithTheSettlement() {
+        String id = admit("atomic", "atomic", 0, true).operation().operationId();
+        var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(operation, "owner"))).isTrue();
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", "compressed",
+                7L, null, meta))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT data_json FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", String.class,
+                "tenant", session)).contains("\"compactionRevision\":7").contains("200");
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", "compressed",
+                7L, null, meta))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+    }
+
+    @Test
+    void noopSettlementWithSixArgumentsDoesNotRecordContextCompacted() {
+        assertNonCompressedSettlementDoesNotRecord("noop", null);
+    }
+
+    @Test
+    void failedSettlementWithSixArgumentsDoesNotRecordContextCompacted() {
+        assertNonCompressedSettlementDoesNotRecord("failed", "test_failure");
+    }
+
+    private void assertNonCompressedSettlementDoesNotRecord(String outcome, String failureCode) {
+        String token = "gate-" + outcome;
+        String id = admit(token, token, 0, true).operation().operationId();
+        var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(operation, "owner"))).isTrue();
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", outcome,
+                9L, failureCode, meta))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isZero();
+    }
+
+    @Test
     void aRevokedInitiatorIsRefusedBeforeSubmissionAndReleasesTheBarrier() {
         String id = admit("before-send", "before-send", 0, true).operation().operationId();
         var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner", Duration.ofMinutes(1)))
@@ -171,6 +252,52 @@ class ManagedContextCompressionOperationTest {
         });
     }
 
+    @Test
+    @Timeout(25)
+    void compressedSettlementAndExtensionIdleCheckDoNotDeadlock() throws Exception {
+        String id = admit("race", "race", 0, true).operation().operationId();
+        var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(operation, "owner"))).isTrue();
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        probe.enabled = true;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<String> configuration = executor.submit(() -> {
+                Thread.currentThread().setName("config");
+                try {
+                    tx(() -> store.requireMcpManagement("tenant", "operator", session, "config-operation"));
+                    return "accepted";
+                } catch (ManagedAgentException error) {
+                    return error.getCode();
+                }
+            });
+            try {
+                assertThat(probe.configPaused.await(10, TimeUnit.SECONDS)).isTrue();
+                Future<Boolean> settlement = executor.submit(() -> {
+                    Thread.currentThread().setName("settle");
+                    return tx(() -> store.settleContextCompression(operation, "owner", "compressed",
+                            42L, null, meta));
+                });
+                assertThat(probe.settlementAdvanced.await(10, TimeUnit.SECONDS)).isTrue();
+                probe.releaseConfig.countDown();
+                assertThat(settlement.get(20, TimeUnit.SECONDS)).isTrue();
+                assertThat(configuration.get(20, TimeUnit.SECONDS)).isEqualTo("session_context_busy");
+            } finally {
+                probe.releaseConfig.countDown();
+            }
+        } finally {
+            probe.enabled = false;
+        }
+        assertThat(store.findOperation("tenant", session, id).orElseThrow().state()).isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT data_json FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", String.class,
+                "tenant", session)).contains("\"compactionRevision\":42");
+    }
+
     protected com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission admit(
             String key, String digest, long revision, boolean supported) {
         return tx(() -> store.beginContextCompression("tenant", session, "operator", "operator-digest",
@@ -179,5 +306,78 @@ class ManagedContextCompressionOperationTest {
 
     protected <T> T tx(Supplier<T> action) {
         return transactions.execute(status -> action.get());
+    }
+
+    private static final class LockOrderProbeDataSource extends DelegatingDataSource {
+        private volatile boolean enabled;
+        private final CountDownLatch configPaused = new CountDownLatch(1);
+        private final CountDownLatch releaseConfig = new CountDownLatch(1);
+        private final CountDownLatch settlementAdvanced = new CountDownLatch(1);
+
+        LockOrderProbeDataSource(javax.sql.DataSource source) {
+            super(source);
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return wrap(super.getConnection());
+        }
+
+        @Override
+        public Connection getConnection(String user, String password) throws SQLException {
+            return wrap(super.getConnection(user, password));
+        }
+
+        private Connection wrap(Connection connection) {
+            return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
+                        Object result = invoke(connection, method, arguments);
+                        if (result instanceof PreparedStatement statement
+                                && method.getName().equals("prepareStatement") && arguments != null
+                                && arguments.length == 1 && arguments[0] instanceof String sql) {
+                            return statement(statement, sql);
+                        }
+                        return result;
+                    });
+        }
+
+        private PreparedStatement statement(PreparedStatement statement, String raw) {
+            String sql = raw.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+            return (PreparedStatement) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[] {PreparedStatement.class}, (proxy, method, arguments) -> {
+                        if (!enabled || !method.getName().startsWith("execute")) {
+                            return invoke(statement, method, arguments);
+                        }
+                        String thread = Thread.currentThread().getName();
+                        if ("config".equals(thread)
+                                && sql.startsWith("select operation_id from ma_operation")) {
+                            configPaused.countDown();
+                            if (!releaseConfig.await(20, TimeUnit.SECONDS)) {
+                                throw new AssertionError("Configuration idle check was not released");
+                            }
+                            return invoke(statement, method, arguments);
+                        }
+                        if ("settle".equals(thread)) {
+                            boolean advancesAfter = sql.startsWith("update ma_operation ");
+                            if (!advancesAfter) {
+                                settlementAdvanced.countDown();
+                            }
+                            Object value = invoke(statement, method, arguments);
+                            if (advancesAfter) {
+                                settlementAdvanced.countDown();
+                            }
+                            return value;
+                        }
+                        return invoke(statement, method, arguments);
+                    });
+        }
+
+        private static Object invoke(Object target, Method method, Object[] arguments) throws Throwable {
+            try {
+                return method.invoke(target, arguments);
+            } catch (InvocationTargetException error) {
+                throw error.getCause();
+            }
+        }
     }
 }

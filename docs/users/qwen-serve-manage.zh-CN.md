@@ -22,9 +22,9 @@ qwen daemon cleanup                # run one cleanup pass now
 
 记录存放在运行时目录（`$QWEN_RUNTIME_DIR`、`$QWEN_HOME` 或 `~/.qwen`）下的 `daemon/daemon-<port>.json` 中。它们在 POSIX 上的权限为 `0600`，且从不包含 bearer 令牌。崩溃的守护进程遗留的记录会显示为 `stale`；`status --prune` 或 `stop` 会将其删除。`stop` 仅在监听器响应 `/health` 或其 PID 仍然存活时才发送 `SIGTERM`；`--force` 会在优雅退出超时后追加 `SIGKILL`。注册了多个守护进程时，请传入 `--port`；`stop` 也接受 `--all`。
 
-`qwen daemon cleanup` 会立即执行一轮守护进程的后台磁盘回收（过期的工具结果负载、未被引用的托管 npm 更新版本，以及过期的临时智能体工作树），无需等待计划的间隔。`--dry-run` 只报告数量和可回收的字节数，不删除任何内容；`--category tool-results,updates` 限定本轮回收的范围；`--json` 输出完整报告。它沿用与 `status --detail` 相同的发现、监听器身份校验和令牌规则；当报告包含错误，或所有请求的类别都被跳过时，以 `1` 退出：被跳过的类别意味着回收并未执行，因此绝不会被报告为已完成的一轮。计划频率和保留策略由 [`serve.cleanup.*`](./configuration/settings.md) 配置；会话范围的清理属于由 `general.cleanupPeriodDays` 驱动的内务清理引擎。
+`qwen daemon cleanup` 会立即执行一轮守护进程的后台磁盘回收（过期的工具结果负载、未被引用的托管 npm 更新版本，以及过期的临时智能体工作树），无需等待计划的间隔。`--dry-run` 只报告数量和可回收的字节数，不删除任何内容；`--category tool-results,updates` 限定本轮回收的范围；`--json` 输出完整报告。它的发现和监听器身份校验与 `status --detail` 相同。对要求 bearer 令牌的守护进程，它发送 `QWEN_SERVER_TOKEN`；没有设置该变量时，发送用 `--save-token` 保存的令牌。当报告包含错误，或所有请求的类别都被跳过时，以 `1` 退出：被跳过的类别意味着回收并未执行，因此绝不会被报告为已完成的一轮。计划频率和保留策略由 [`serve.cleanup.*`](./configuration/settings.md) 配置；会话范围的清理属于由 `general.cleanupPeriodDays` 驱动的内务清理引擎。
 
-`status --detail` 会向守护进程查询它自身的状态：版本、运行时长、活动会话和问题数量。只有当记录表明守护进程使用 bearer 令牌，且记录中的进程存活、可寻址、启动时间与记录一致时，它才会发送 `QWEN_SERVER_TOKEN`；如果记录中的 PID 命名空间是当前进程无法寻址的，就绝不会向其发送 bearer 令牌。没有令牌时，要求 bearer 令牌的守护进程会报告需要认证。
+`status --detail` 会向守护进程查询它自身的状态：版本、运行时长、活动会话和问题数量。只有当记录表明守护进程使用 bearer 令牌，且记录中的进程存活、可寻址、启动时间与记录一致时，它才会发送 `QWEN_SERVER_TOKEN`；如果记录中的 PID 命名空间是当前进程无法寻址的，就绝不会向其发送 bearer 令牌。它不读取保存的令牌：没有设置 `QWEN_SERVER_TOKEN` 时，要求 bearer 令牌的守护进程会报告需要认证。
 
 使用 `status --detail --json` 时，每个守护进程的 `detail` 还会保留 `/daemon/status` 中可用的 `runtime.process`、`runtime.memory` 和 `limits.memory` 诊断信息。数值保留原始单位和 null 值；旧版守护进程不提供的字段会被省略。`runtime.process` 描述的是守护进程本身，而不是它的进程树。子进程 RSS 是采样求和的结果：请查看 `children.sampled` 和 `oldestReadingAgeMs`，因为采样需要有活动的 SSE/WS 观察者，零个样本并不意味着子进程的内存占用为零。
 

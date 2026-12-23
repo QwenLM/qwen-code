@@ -509,7 +509,7 @@ export const MAX_PR_LIST_SEARCH_LENGTH = 256;
 export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,headRefOid,mergeable,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
 const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
@@ -538,6 +538,8 @@ export interface GitHubPullRequest {
    * when gh reports none (a deleted base, or a field set that predates it).
    */
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -1098,6 +1100,8 @@ interface GhPrListEntry {
   author?: { login?: string } | null;
   headRefName?: string;
   baseRefName?: string;
+  headRefOid?: string;
+  mergeable?: unknown;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1122,6 +1126,20 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
       state = entry.isDraft ? 'draft' : 'open';
       break;
   }
+  const headSha =
+    typeof entry.headRefOid === 'string' && entry.headRefOid.trim() !== ''
+      ? entry.headRefOid.trim()
+      : undefined;
+  const rawMergeable =
+    typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
+  const mergeable: GitHubPullRequest['mergeable'] =
+    rawMergeable === 'MERGEABLE'
+      ? 'mergeable'
+      : rawMergeable === 'CONFLICTING'
+        ? 'conflicting'
+        : rawMergeable === 'UNKNOWN'
+          ? 'unknown'
+          : undefined;
   return {
     number: entry.number,
     title: entry.title ?? '',
@@ -1129,6 +1147,8 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
     ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(mergeable ? { mergeable } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -3800,15 +3820,27 @@ export async function fetchGitHubPullRequestWatchFingerprintsBatch(
 
 // ── PR changed files ───────────────────────────────────────
 
-const GH_PR_FILES_FIELDS = 'files,additions,deletions,headRefOid,changedFiles';
+const GH_PR_FILES_FIELDS =
+  'files,additions,deletions,headRefOid,changedFiles,id,url';
 
 /** Upper bound on the per-file rows a PR files result reports. */
 export const GITHUB_PR_FILES_MAX = 300;
+
+export type GitHubPullRequestFileViewedState =
+  | 'VIEWED'
+  | 'UNVIEWED'
+  | 'DISMISSED';
+
+export type GitHubPullRequestViewedStateStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable';
 
 export interface GitHubPullRequestFile {
   path: string;
   additions: number;
   deletions: number;
+  viewedState?: GitHubPullRequestFileViewedState;
 }
 
 export interface GitHubPullRequestFiles {
@@ -3825,6 +3857,12 @@ export interface GitHubPullRequestFiles {
   deletions: number;
   /** `headRefOid`: the PR head commit, used to scope commit fallback. */
   headSha: string;
+  /** GraphQL PR node ID (e.g. `PR_kwDO...`) when returned by GitHub. */
+  prNodeId?: string;
+  /** Canonical PR web URL when returned by `gh pr view`; internal helper for viewed-state lookup. */
+  prUrl?: string;
+  /** Authoritative read status for per-file `viewedState`. */
+  viewedStateStatus?: GitHubPullRequestViewedStateStatus;
 }
 
 export type FetchGitHubPullRequestFilesResult =
@@ -3869,6 +3907,8 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     deletions?: unknown;
     headRefOid?: unknown;
     changedFiles?: unknown;
+    id?: unknown;
+    url?: unknown;
   };
   if (!Array.isArray(entry.files)) {
     throw new Error('unexpected gh output: expected a files array');
@@ -3900,12 +3940,26 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     typeof entry.changedFiles === 'number'
       ? nonNegativeNumber(entry.changedFiles)
       : all.length;
+  const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+  let hasUnsafeIdChar = false;
+  for (let i = 0; i < rawId.length; i += 1) {
+    const code = rawId.charCodeAt(i);
+    if (code <= 32 || code === 127) {
+      hasUnsafeIdChar = true;
+      break;
+    }
+  }
+  const prNodeId = rawId.length > 0 && !hasUnsafeIdChar ? rawId : undefined;
+  const prUrl =
+    typeof entry.url === 'string' ? pullRequestViewUrl(entry.url) : undefined;
   return {
     files,
     hiddenCount: Math.max(0, totalCount - files.length),
     additions,
     deletions,
     headSha: typeof entry.headRefOid === 'string' ? entry.headRefOid : '',
+    ...(prNodeId !== undefined ? { prNodeId } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
   };
 }
 
@@ -4042,7 +4096,7 @@ export interface GitHubPullRequestCommentActivity {
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  /** True whenever earlier review threads exist outside the window, so the count is a lower bound (possibly 0). */
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
@@ -4206,9 +4260,7 @@ function parseGhPrCommentActivityRecord(
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
         reviewThreadsHasPreviousPage = true;
-        if (count > 0) {
-          unresolvedReviewThreadsTruncated = true;
-        }
+        unresolvedReviewThreadsTruncated = true;
       }
     }
   }

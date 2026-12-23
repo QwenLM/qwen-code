@@ -148,6 +148,7 @@ const stableOwnerGuard = {
 };
 const stableFollowup = {
   followupState: null,
+  followupSuggestions: [],
   clear: vi.fn(),
   onAcceptFollowup: vi.fn(),
   onDismissFollowup: vi.fn(),
