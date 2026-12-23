@@ -185,6 +185,7 @@ export async function syncUserLanguage(params: {
 export async function syncWorkspaceRuntimeLanguage(params: {
   runtime: WorkspaceRuntime;
   language: string;
+  outputOnly?: boolean;
   clientId?: string;
   logLabel: string;
 }): Promise<LanguageRefreshSummary> {
@@ -195,9 +196,11 @@ export async function syncWorkspaceRuntimeLanguage(params: {
   try {
     const result = await runtime.bridge.setUserLanguage({
       language,
-      syncOutputLanguage: false,
+      syncOutputLanguage: params.outputOnly === true,
       scope: 'workspace',
-      workspaceOverrideRemoved: true,
+      ...(params.outputOnly
+        ? { outputOnly: true }
+        : { workspaceOverrideRemoved: true }),
     });
     refreshedRuntimes = 1;
     sessions = result.sessions;
@@ -210,6 +213,8 @@ export async function syncWorkspaceRuntimeLanguage(params: {
       );
     }
   }
+  if (params.outputOnly)
+    return { runtimes: refreshedRuntimes, sessions, failed };
   try {
     runtime.bridge.publishWorkspaceEvent({
       type: 'language_changed',

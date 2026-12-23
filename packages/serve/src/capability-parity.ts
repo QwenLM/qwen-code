@@ -634,6 +634,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed Workspace stop route',
   ),
   workspace_local_open: LEGACY_ONLY('a daemon-host open; Managed has none'),
+  workspace_local_file_open: LEGACY_ONLY(
+    'a daemon-host open; Managed has none',
+  ),
   workspace_local_terminal: LEGACY_ONLY(
     'a daemon-host terminal; Managed has none',
   ),
@@ -674,6 +677,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence: 'surface:TRANSCRIPT_QUERY',
   },
   workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
+  workspace_session_bundle_export_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
@@ -934,6 +940,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_CONTEXT_COMPRESSION',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
+  'SESSION_RUNTIME_RETRY',
   'SESSION_TURN_TIMELINE',
   'SESSION_TURN_TIMINGS',
   'SESSION_WORKTREE',
