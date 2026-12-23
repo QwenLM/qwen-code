@@ -252,17 +252,20 @@ describe('Worker Gateway guard & regression pins', () => {
     }
     registerStatus = 200;
 
-    // Non-2xx PROBE_DIR replies fail closed with 502 personal_worker_probe_failed.
-    probeStatus = 502;
-    const badProbe = await postJson(
-      `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId}/probe-directory`,
-      { path: '/home/alice/repo' },
-      actorHeaders('tenant-g', 'alice', 'mgmt-secret'),
-    );
-    expect(badProbe.status).toBe(502);
-    expect((badProbe.json['error'] as Record<string, unknown>)['code']).toBe(
-      'personal_worker_probe_failed',
-    );
+    // Non-2xx PROBE_DIR replies fail closed with 502 personal_worker_probe_failed;
+    // 302 exercises the clamp fallback rather than a preserved error status.
+    for (const badProbeStatus of [502, 302]) {
+      probeStatus = badProbeStatus;
+      const badProbe = await postJson(
+        `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId}/probe-directory`,
+        { path: '/home/alice/repo' },
+        actorHeaders('tenant-g', 'alice', 'mgmt-secret'),
+      );
+      expect(badProbe.status).toBe(502);
+      expect((badProbe.json['error'] as Record<string, unknown>)['code']).toBe(
+        'personal_worker_probe_failed',
+      );
+    }
     probeStatus = 200;
 
     // Hostile canonical roots returned by worker are rejected with 502.
