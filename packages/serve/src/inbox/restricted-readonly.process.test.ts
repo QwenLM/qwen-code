@@ -684,6 +684,62 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
         expect(transcriptText).not.toContain('dual shape text');
       }
 
+      // 9. Unparseable primary tool-call arguments must not fall back to a
+      //    default root listing or issue a completion proof.
+      const malformedArgs: Array<[string, string]> = [
+        ['trailing-text', '{"path":"src"} listing'],
+        ['concatenated-objects', '{"path":"src"}{"path":"docs"}'],
+      ];
+      for (const [label, rawArgs] of malformedArgs) {
+        queue.push(() => ({
+          id: `cmpl-${randomUUID().slice(0, 8)}`,
+          model: 'local',
+          object: 'chat.completion',
+          created: 1,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: `bad_args_${label}`,
+                    type: 'function',
+                    function: { name: 'list_directory', arguments: rawArgs },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+          usage: {
+            prompt_tokens: 80,
+            completion_tokens: 15,
+            total_tokens: 95,
+          },
+        }));
+      }
+      for (const _ of malformedArgs) {
+        queue.push(() => textCompletion('malformed args completed'));
+      }
+      for (const [label] of malformedArgs) {
+        const key = randomUUID();
+        const before = requests.length;
+        const outcome = await restored.runReadOnly(
+          { key, decisionId: randomUUID(), action: 'dispatch_playbook' },
+          `Check ${label} tool arguments.`,
+          assertCurrent,
+        );
+        expect(outcome.terminal).toBe('error');
+        expect(outcome.ceiling).toBe('read-only-workspace');
+        expect(turns.completedTurn(workspaceId, key)).toBeUndefined();
+        expect(requests.length).toBe(before + 1);
+        expect(readFileSync(transcriptPath, 'utf8')).not.toContain(
+          'malformed args completed',
+        );
+      }
+
       await restored.close();
       expect(existsSync(marker)).toBe(false);
     } finally {

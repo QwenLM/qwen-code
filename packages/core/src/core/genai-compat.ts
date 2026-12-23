@@ -113,6 +113,12 @@ export interface ProviderCompletion {
    * reason with no parsed calls).
    */
   hiddenToolCallOutput?: boolean;
+  /**
+   * A converted first-choice tool call carried non-empty arguments that failed
+   * JSON parsing and repair, so the ordinary session path fell back to `{}`.
+   * Restricted read-only turns reject this before executing the tool.
+   */
+  unparsedToolCallArguments?: boolean;
 }
 
 // Adapted from @google/genai 2.6.0's `GenerateContentResponse`

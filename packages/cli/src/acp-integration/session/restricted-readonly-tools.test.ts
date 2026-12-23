@@ -831,6 +831,51 @@ describe('restricted read-only workspace tools', () => {
     expect(generateContent).toHaveBeenCalledTimes(1);
   });
 
+  it('fails closed before executing tools when tool-call arguments failed to parse', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const emitted: string[] = [];
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-unparsed-args',
+      ceiling: 'read-only-workspace',
+    };
+    generateContent.mockResolvedValueOnce(
+      modelResponse(
+        [{ functionCall: { id: 'c1', name: 'list_directory', args: {} } }],
+        undefined,
+        FinishReason.STOP,
+        {
+          explicitFinishReason: true,
+          toolCallOutput: true,
+          unparsedToolCallArguments: true,
+        },
+      ),
+    );
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Investigate',
+        'turn-unparsed-args',
+        new AbortController().signal,
+        async (value) => {
+          emitted.push(value);
+        },
+        capture,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      message: expect.stringContaining('tool call'),
+    });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(emitted).toEqual([]);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+    expect(generateContent).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects secondary native candidates with function calls', async () => {
     const { ws } = createWorkspaceFixture();
     const { config, history, generateContent, recording } =

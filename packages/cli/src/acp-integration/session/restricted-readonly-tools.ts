@@ -1062,6 +1062,7 @@ export async function runReadOnlyWorkspacePrompt(
     const { calls, textParts } = extractStepCalls(response);
     if (
       response.providerCompletion?.hiddenToolCallOutput === true ||
+      response.providerCompletion?.unparsedToolCallArguments === true ||
       (response.providerCompletion?.toolCallOutput && calls.length === 0)
     ) {
       throw policyError(
