@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { isDiagnosticMcpServerRow } from './mcp-status-row-filter';
 import type { SessionReferenceResult } from './session-reference-search';
 import type {
   WebShellAtItem,
@@ -717,17 +718,7 @@ export function createMcpResourcesProvider(
         const lowerQuery = query.toLowerCase();
         return status.servers
           .filter(
-            (server) =>
-              !server.disabled &&
-              // Bundled / runtime-only pool diagnostic rows are absent from
-              // the workspace Config; resource lookup would only fail with
-              // "MCP server not configured".
-              server.configOrigin !== 'bundled' &&
-              !(
-                server.configOrigin === 'runtime' &&
-                server.config === undefined &&
-                server.entryCount !== undefined
-              ),
+            (server) => !server.disabled && !isDiagnosticMcpServerRow(server),
           )
           .map((server): AtMentionItem => {
             const safeName = sanitizeInsertText(server.name);

@@ -15,6 +15,7 @@ import type {
   WorkspaceExtensionProjection,
 } from '@qwen-code/sdk/daemon';
 import type { useI18n } from '../../i18n';
+import { isDiagnosticMcpServerRow } from '../../hooks/mcp-status-row-filter';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -104,13 +105,7 @@ export function summarizeMcp(
   // their pooled process never changes the "configured" count shown here or
   // on the MCP management page.
   const managedServers = status.servers.filter(
-    (server) =>
-      server.configOrigin !== 'bundled' &&
-      !(
-        server.configOrigin === 'runtime' &&
-        server.config === undefined &&
-        server.entryCount !== undefined
-      ),
+    (server) => !isDiagnosticMcpServerRow(server),
   );
   let connected = 0;
   let failed = 0;

@@ -76,8 +76,10 @@
 ### 5. Web Shell 展示（`packages/web-shell`）
 
 - `McpManagerPage.tsx`：`isManagedServerVisible` 本就只放行 `extension`、`workspace_settings` 与 `user_settings`，因此 `configOrigin: 'bundled'` 自动不出现在可编辑/可删除的 MCP 管理页中。
-- `useAtMentionSources.ts`：`@` MCP 资源选择器跳过 `configOrigin: 'bundled'` 以及仅存在于池中的 runtime 诊断行（`configOrigin: 'runtime'`、存在 `entryCount` 且无展示用 `config`），避免为不在工作区 Config 中的服务展示点开为空的资源目录；展示 `config` 被剥离的已配置扩展服务因 `configOrigin` 为 `extension` 仍然可选。
-- `workspaceOverviewModel.ts`：`summarizeMcp` 从 configured/connected/failed/disabled 计数中排除 `configOrigin: 'bundled'` 行以及仅存在于池中的 runtime 诊断行（`configOrigin: 'runtime'`、存在 `entryCount` 且无展示用 `config`），使侧栏摘要与 MCP 管理页一致，并且不会因内置或会话注入池化进程启动、回收而波动，同时不误伤缺少展示 `config` 的已配置扩展服务。
+- `mcp-status-row-filter.ts`（供 `useAtMentionSources.ts`、`workspaceOverviewModel.ts` 与 `ScheduledTasksDialog.tsx` 共用）：当 `configOrigin === 'bundled'`，或当 `configOrigin === 'runtime'`、无展示用 `config`、存在 `entryCount` 且无 `resourceCount` 时，视为仅池诊断行。启用的已配置行总是带 `resourceCount`（包括 `0`），因此 `tcp` 字段未被投影到展示 `config` 的已配置 runtime WebSocket 服务仍可见。
+- `useAtMentionSources.ts`：`@` MCP 资源选择器跳过 disabled 行与仅池诊断行，避免为不在工作区 Config 中的服务展示点开为空的资源目录；展示 `config` 被剥离的已配置扩展服务与 runtime 服务仍然可选。
+- `workspaceOverviewModel.ts`：`summarizeMcp` 从 configured/connected/failed/disabled 计数中排除仅池诊断行，使侧栏摘要在 bundled/runtime 仅池诊断类别上与 MCP 管理页一致（`project_mcp_json`/`system_settings` 等既有来源类别差异保持不变），并且不会因内置或会话注入池化进程启动、回收而波动。
+- `ScheduledTasksDialog.tsx`：定时任务对话框的 MCP 引用选择器复用同一共享过滤，因此也不会把仅池诊断行作为 `@mcp:` 引用提供。
 - `McpStatusMessage.tsx`：
   - `configOrigin === 'bundled'` 展示 `t('mcp.source.bundled')`。
   - `mcpStatus === 'connected'` 且 `transportState === 'standby'` 展示 `t('mcp.status.standby')`。
