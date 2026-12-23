@@ -105,6 +105,7 @@ const routes: Array<{
     response: view,
     invalid: [
       { policies: [{ ...policy, prSignals: [false] }] },
+      { policies: [{ ...policy, workspaceIds: ['other'] }] },
       { policies: [policy, policy] },
       { session: { ...settings.session, strategy: 'random' } },
       { knowledge: [{ workspaceId: 'w', text: 'a', path: 'b' }] },
@@ -179,7 +180,10 @@ it.each(routes)(
   async ({ method, path, call, body, response, invalid }) => {
     const ctrl = new AbortController();
     const fetch = vi
-      .fn<typeof globalThis.fetch>()
+      .fn<
+        Parameters<typeof globalThis.fetch>,
+        ReturnType<typeof globalThis.fetch>
+      >()
       .mockResolvedValueOnce(Response.json(response));
     const client = new DaemonClient({ baseUrl, token: 'test', fetch });
     try {
@@ -213,7 +217,10 @@ it.each(routes.filter(({ body }) => body === update || body === accept))(
   '$method $path surfaces 409 without replaying a stale revision',
   async ({ call }) => {
     const fetch = vi
-      .fn<typeof globalThis.fetch>()
+      .fn<
+        Parameters<typeof globalThis.fetch>,
+        ReturnType<typeof globalThis.fetch>
+      >()
       .mockResolvedValueOnce(Response.json({}, { status: 409 }));
     const client = new DaemonClient({ baseUrl, fetch });
     try {
@@ -229,7 +236,10 @@ it.each(routes.filter(({ body }) => body === update || body === accept))(
 it('handles optional listInboxCases filters and omits empty query strings', async () => {
   const emptyPage = { items: [] };
   const fetch = vi
-    .fn<typeof globalThis.fetch>()
+    .fn<
+      Parameters<typeof globalThis.fetch>,
+      ReturnType<typeof globalThis.fetch>
+    >()
     .mockResolvedValueOnce(Response.json(emptyPage))
     .mockResolvedValueOnce(Response.json(emptyPage));
   const client = new DaemonClient({ baseUrl, fetch });
@@ -268,7 +278,10 @@ it('keeps case filters and pagination when URLSearchParams.size is missing', asy
     'size',
   );
   const fetch = vi
-    .fn<typeof globalThis.fetch>()
+    .fn<
+      Parameters<typeof globalThis.fetch>,
+      ReturnType<typeof globalThis.fetch>
+    >()
     .mockResolvedValueOnce(Response.json({ items: [] }));
   const client = new DaemonClient({ baseUrl, fetch });
   try {
@@ -295,7 +308,10 @@ it('keeps case filters and pagination when URLSearchParams.size is missing', asy
 });
 
 it('rejects invalid inbox case IDs asynchronously without calling fetch', async () => {
-  const fetch = vi.fn<typeof globalThis.fetch>();
+  const fetch = vi.fn<
+    Parameters<typeof globalThis.fetch>,
+    ReturnType<typeof globalThis.fetch>
+  >();
   const client = new DaemonClient({ baseUrl, fetch });
   try {
     for (const badId of ['', '.', '..']) {

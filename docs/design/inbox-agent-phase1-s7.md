@@ -4,7 +4,7 @@
 
 ## Scope
 
-The manual assistant cannot inspect or correct scheduled work. Implement the seven [S0](inbox-agent-phase1.md) operations in `packages/sdk-typescript` and extend `packages/web-shell` in place. No daemon, scheduler, permissions or persistence changes.
+The manual assistant cannot inspect or correct scheduled work. Implement the seven S0 operations in `packages/sdk-typescript` and extend `packages/web-shell` in place. No daemon, scheduler, permissions or persistence changes.
 
 ## Decisions
 

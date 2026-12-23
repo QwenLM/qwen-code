@@ -147,10 +147,12 @@ async function openCase(title: string) {
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe('InboxScheduler', () => {
@@ -595,6 +597,65 @@ describe('InboxScheduler', () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it('ignores a late preview 409 after the event snapshot changed', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const v2 = {
+      id: 'b',
+      version: 'v2',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'B',
+      occurredAt: 2,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    const pending = deferred<Sdk.DaemonInboxAgentPreview>();
+    previewInboxAgent
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({
+        matches: [
+          { eventId: 'fresh-match', policyIds: ['p'], mode: 'observe' },
+        ],
+      });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button type="button" onClick={() => setEvents([v1, v2])}>
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    fireEvent.click(button('Update evidence'));
+    pending.reject(Object.assign(new Error('stale'), { status: 409 }));
+    await waitFor(() => expect(button('Preview matches').disabled).toBe(false));
+    expect(screen.queryByText(/Switch to Manual/)).toBeNull();
+    expect(screen.queryByText(/Event versions changed/)).toBeNull();
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/fresh-match/)).toBeTruthy();
   });
 
   it('clears the stale manual notice when the event snapshot changes', async () => {
