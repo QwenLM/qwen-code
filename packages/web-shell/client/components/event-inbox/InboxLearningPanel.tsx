@@ -199,6 +199,25 @@ export function InboxLearningPanel({
     setConfirmingDeleteId(null);
   }, [authorizedWorkspaces]);
 
+  useEffect(() => {
+    setExperienceForm((prev) => {
+      if (!prev?.id) return prev;
+      const latest = experiences.find((entry) => entry.id === prev.id);
+      if (!latest) return prev;
+      const sameEvidence =
+        latest.evidenceEpisodeIds.length === prev.evidenceEpisodeIds.length &&
+        latest.evidenceEpisodeIds.every(
+          (id, index) => id === prev.evidenceEpisodeIds[index],
+        );
+      if (latest.status === prev.status && sameEvidence) return prev;
+      return {
+        ...prev,
+        status: latest.status,
+        evidenceEpisodeIds: [...latest.evidenceEpisodeIds],
+      };
+    });
+  }, [experiences]);
+
   const episodesById = useMemo(
     () => new Map(episodePage.items.map((ep) => [ep.id, ep])),
     [episodePage.items],
@@ -369,8 +388,13 @@ export function InboxLearningPanel({
     backfillMaxSessions >= 1 &&
     backfillMaxSessions <= 200;
 
+  const editedExperience = experienceForm?.id
+    ? experiences.find((entry) => entry.id === experienceForm.id)
+    : undefined;
+
   const experienceFormValid = Boolean(
     experienceForm &&
+      (!experienceForm.id || editedExperience) &&
       experienceForm.workspaceId &&
       authorizedWorkspaces.includes(experienceForm.workspaceId) &&
       experienceForm.title.trim() &&
@@ -1083,6 +1107,10 @@ export function InboxLearningPanel({
                 onClick={() => {
                   const form = experienceForm;
                   const prSignals = splitLines(form.prSignalsText);
+                  const currentEntry = form.id ? editedExperience : undefined;
+                  const evidenceEpisodeIds = currentEntry
+                    ? currentEntry.evidenceEpisodeIds
+                    : form.evidenceEpisodeIds;
                   void runAction(async (signal) => {
                     await learning.upsertInboxExperience(
                       {
@@ -1092,10 +1120,12 @@ export function InboxLearningPanel({
                         guidance: form.guidance.trim(),
                         eventKinds: splitLines(form.eventKindsText),
                         ...(prSignals.length ? { prSignals } : {}),
-                        ...(form.evidenceEpisodeIds.length
-                          ? { evidenceEpisodeIds: form.evidenceEpisodeIds }
+                        ...(evidenceEpisodeIds.length
+                          ? { evidenceEpisodeIds }
                           : {}),
-                        status: form.status,
+                        status: currentEntry
+                          ? currentEntry.status
+                          : form.status,
                       },
                       signal,
                     );

@@ -566,7 +566,18 @@ for (const vp of viewports) {
   });
 }
 
-async function installManageScenario(page: Page, baseURL: string) {
+interface ManageScenarioOptions {
+  experienceItems?: () => Record<string, unknown>[];
+  experienceUpsertBodies?: unknown[];
+  proposal?: Record<string, unknown>;
+  onApply?: (body: unknown) => void;
+}
+
+async function installManageScenario(
+  page: Page,
+  baseURL: string,
+  options: ManageScenarioOptions = {},
+) {
   await installMockDaemon(
     page,
     createWebShellDaemonScenario({
@@ -615,7 +626,26 @@ async function installManageScenario(page: Page, baseURL: string) {
       return reply({ items: [] });
     }
     if (sub === '/learning/experience' && method === 'GET') {
-      return reply({ items: [] });
+      return reply({ items: options.experienceItems?.() ?? [] });
+    }
+    if (sub === '/learning/experience' && method === 'POST') {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      options.experienceUpsertBodies?.push(body);
+      return reply({
+        ...(typeof body.id === 'string' ? { id: body.id } : { id: 'exp-new' }),
+        workspaceId:
+          typeof body.workspaceId === 'string' ? body.workspaceId : 'project',
+        eventKinds: body.eventKinds ?? ['pr_attention'],
+        ...(Array.isArray(body.prSignals) ? { prSignals: body.prSignals } : {}),
+        title: body.title ?? '',
+        guidance: body.guidance ?? '',
+        evidenceEpisodeIds: Array.isArray(body.evidenceEpisodeIds)
+          ? body.evidenceEpisodeIds
+          : [],
+        status: body.status ?? 'active',
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      });
     }
     if (sub === '/learning/episodes' && method === 'GET') {
       return reply({ items: [] });
@@ -623,7 +653,7 @@ async function installManageScenario(page: Page, baseURL: string) {
     if (sub === '/manage' && method === 'POST') {
       return reply({
         kind: 'proposal',
-        proposal: {
+        proposal: options.proposal ?? {
           id: 'mp-landscape',
           settingsRevision: 9,
           operation: 'upsert_policy',
@@ -635,7 +665,9 @@ async function installManageScenario(page: Page, baseURL: string) {
       });
     }
     if (sub === '/manage/apply' && method === 'POST') {
-      applyBodies.push(req.postDataJSON());
+      const body = req.postDataJSON();
+      applyBodies.push(body);
+      options.onApply?.(body);
       return reply({ applied: true, settingsView: settingsView(5) });
     }
     return route.fulfill({ status: 404, json: {} });
@@ -765,3 +797,72 @@ for (const language of ['en', 'ru'] as const) {
     ]);
   });
 }
+
+test('Inbox Agent Phase 2: manage-bar disable is not reverted by an open experience edit form', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  let experienceStatus: 'active' | 'disabled' = 'active';
+  const experienceUpsertBodies: unknown[] = [];
+  await installManageScenario(page, String(testInfo.project.use.baseURL), {
+    experienceItems: () => [
+      {
+        id: 'exp-1',
+        workspaceId: 'project',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Ignore transient mirror errors',
+        guidance: 'Wait for retry before escalating.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: experienceStatus,
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      },
+    ],
+    experienceUpsertBodies,
+    proposal: {
+      id: 'mp-exp',
+      settingsRevision: 9,
+      operation: 'update_experience',
+      summary: 'Disable exp-1',
+      diffPreview: '- status: active\n+ status: disabled',
+      expiresAt: Date.now() + 600_000,
+    },
+    onApply: () => {
+      experienceStatus = 'disabled';
+    },
+  });
+
+  await page.goto('/event-inbox?language=en');
+  const agent = page.getByRole('region', { name: 'Inbox Agent' });
+  await expect(agent).toBeVisible();
+  await agent.getByTestId('inbox-scheduler-tab-learning').click();
+  const expCard = agent.getByTestId('inbox-experience-card-exp-1');
+  await expect(expCard).toBeVisible();
+  await expect(expCard).toContainText('Active');
+  await expCard.getByRole('button', { name: 'Edit', exact: true }).click();
+  const form = agent.getByTestId('inbox-experience-form');
+  await expect(form).toBeVisible();
+  await form.getByLabel('Title').fill('New title');
+
+  const manageBar = agent.getByTestId('inbox-manage-bar');
+  await manageBar
+    .getByLabel('Manage policies and learning')
+    .fill('Disable exp-1');
+  await manageBar.getByRole('button', { name: 'Send', exact: true }).click();
+  const proposal = manageBar.getByTestId('inbox-manage-proposal');
+  await expect(proposal).toBeVisible();
+  await proposal.getByTestId('inbox-manage-confirm').click();
+  await expect(expCard).toContainText('Disabled');
+
+  await form
+    .getByRole('button', { name: 'Save experience', exact: true })
+    .click();
+  await expect.poll(() => experienceUpsertBodies.length).toBe(1);
+  expect(experienceUpsertBodies[0]).toMatchObject({
+    id: 'exp-1',
+    title: 'New title',
+    status: 'disabled',
+  });
+  await expect(expCard).toContainText('Disabled');
+});
