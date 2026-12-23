@@ -16,7 +16,6 @@ import type {
   DaemonWorkspaceContextValue,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useEffect, useMemo, useRef } from 'react';
-import { isLocalDaemon } from '../../config/daemon';
 import type { FileUploadClient } from '../../hooks/useFileUpload';
 
 export type ArtifactWorkspaceActions = Pick<
@@ -109,6 +108,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
     | undefined,
   primaryActions: DaemonWorkspaceActions | undefined,
   workspaceCwd: string | undefined,
+  isLocalDaemon?: () => boolean,
 ): ArtifactWorkspaceTarget | undefined {
   const capabilities = workspace?.capabilities;
   const workspaceClient = workspace?.client;
@@ -126,7 +126,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
   const canOpen =
     localOwner &&
     Boolean(capabilities?.features?.includes('workspace_local_file_open')) &&
-    isLocalDaemon();
+    isLocalDaemon?.() === true;
   const canDelete =
     localOwner &&
     Boolean(capabilities?.features?.includes('workspace_file_delete'));
@@ -227,7 +227,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
               request: Parameters<WorkspaceDaemonClient['localFileAction']>[0],
             ) {
               const current = requireOwner();
-              if (!allowedRef.current.canOpen || !isLocalDaemon())
+              if (!allowedRef.current.canOpen || !isLocalDaemon?.())
                 throw new Error('Local file actions are unavailable');
               const result = await workspaceClient
                 .workspaceByCwd(current.cwd)
@@ -368,6 +368,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
     authority,
     primaryActions,
     workspaceClient,
+    isLocalDaemon,
     canOpen,
     canDelete,
     canCreateFile,
