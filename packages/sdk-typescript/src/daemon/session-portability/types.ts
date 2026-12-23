@@ -6,7 +6,7 @@
 
 export interface DaemonSessionBundleOptions {
   workspaceGeneration: string;
-  /** Only history is supported. Set this to false. */
+  /** Request registered files as well as the conversation history. */
   includeArtifacts: boolean;
   signal?: AbortSignal;
 }
@@ -15,11 +15,20 @@ export interface DaemonSessionBundleOptions {
 export interface DaemonSessionBundleSummary {
   title: string;
   sourceSessionId: string;
-  artifactMode: 'excluded';
+  artifactMode: 'excluded' | 'complete' | 'partial';
   artifacts: Array<{
     artifactId: string;
     title: string;
-    status: 'excluded' | 'reference' | 'changed';
+    status:
+      | 'excluded'
+      | 'reference'
+      | 'changed'
+      | 'included'
+      | 'missing'
+      | 'denied'
+      | 'unsupported'
+      | 'too_large';
+    relativePath?: string;
   }>;
 }
 

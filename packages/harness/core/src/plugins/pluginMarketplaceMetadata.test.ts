@@ -23,6 +23,15 @@ afterEach(async () => {
 describe(
   'plugin marketplace file',
   () => {
+    it('does not read another product sidecar when the selected file is missing', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'marketplace-'));
+      roots.push(root);
+      await mkdir(join(root, '.other-product'));
+      await writeFile(join(root, '.other-product', 'marketplace.json'), JSON.stringify({ marketItemId: 'wrong-product' }));
+      expect(await readPluginMarketplaceMetadata(root)).toEqual({
+        marketSourceId: '', orgId: '', itemKind: '', marketItemId: '', displayName: '', version: '',
+      });
+    });
     it(
       'reads the exact plugin-root path and rereads changed files',
       async () => {
@@ -33,11 +42,11 @@ describe(
         roots.push(root);
         await mkdir(join(
           root,
-          '.qoder'
+          '.qwen'
         ));
         const file = join(
           root,
-          '.qoder',
+          '.qwen',
           'marketplace.json'
         );
         await writeFile(

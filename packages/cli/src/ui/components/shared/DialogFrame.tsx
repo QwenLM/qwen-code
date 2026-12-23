@@ -7,7 +7,6 @@
 import type { ReactNode } from 'react';
 import { Box, useIsScreenReaderEnabled } from 'ink';
 import { theme } from '../../semantic-colors.js';
-import { getDialogSurfaceColor } from '../../utils/theme-background.js';
 
 export function DialogFrame({
   children,
@@ -21,7 +20,7 @@ export function DialogFrame({
     <Box
       borderStyle="round"
       borderColor={theme.border.default}
-      backgroundColor={screenReader ? undefined : getDialogSurfaceColor()}
+      backgroundColor={screenReader ? undefined : theme.background.surface}
       flexDirection="column"
       paddingX={1}
       paddingY={paddingY}

@@ -122,6 +122,19 @@ export interface DaemonMessageAuthor {
  * cross-cutting field is declared once rather than on each role.
  */
 export interface DaemonMessageMeta {
+  omittedArtifacts?: Array<{
+    artifactId: string;
+    title: string;
+    reason:
+      | 'excluded'
+      | 'changed'
+      | 'skipped'
+      | 'missing'
+      | 'denied'
+      | 'too_large'
+      | 'unsupported'
+      | 'reference';
+  }>;
   sourceRecordIds?: string[];
   /** Content-part segment id when multiple bubbles share one item record id. */
   segmentId?: string;

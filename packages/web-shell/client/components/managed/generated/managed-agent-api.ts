@@ -632,7 +632,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read the allowed model catalog and current model selection of a readable Session. No credentials or provider routes are returned. */
+        /** @description Read the allowed model catalog (including optional supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned. */
         post: operations["queryWebShellSessionModels"];
         delete?: never;
         options?: never;
@@ -649,7 +649,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the model selection of a Workspace Session for later Turns, including while a Turn or approval is active. Already admitted Turns keep their immutable model snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
+        /** @description Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
         post: operations["changeWebShellSessionModel"];
         delete?: never;
         options?: never;
@@ -1388,6 +1388,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/model-health/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call. */
+        post: operations["queryManagedModelHealth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/session-resources/query": {
         parameters: {
             query?: never;
@@ -1867,6 +1884,11 @@ export interface components {
                 presence_penalty?: number;
                 frequency_penalty?: number;
                 seed?: number;
+                /**
+                 * @description Optional reasoning effort tier mapped onto provider-specific request fields. Requires Harness capability reasoning-effort/1. Omit to keep model/provider defaults.
+                 * @enum {string}
+                 */
+                reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max";
             };
         };
         PublicArtifact: {
@@ -2001,6 +2023,11 @@ export interface components {
             agentId: string;
             /** @description Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
+            /**
+             * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
             modelConfig?: components["schemas"]["SessionModelConfig"];
             /** @description The server enforces the bound in UTF-16 code units (Java String.length()), so an astral character counts as two: a title this schema's code-point maxLength accepts can still exceed the server's 256-unit bound and answer 400 invalid_title. */
             title?: string | null;
@@ -3035,6 +3062,8 @@ export interface components {
             inputAttachments?: boolean;
             /** @description Optional capability for modelId on Workspace creation. Missing means false. */
             modelSelectionSupported?: boolean;
+            /** @description Optional capability for reasoningEffort on Workspace creation and model selection. Missing means false. */
+            reasoningEffortSupported?: boolean;
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
         };
@@ -3053,10 +3082,17 @@ export interface components {
             modelId?: string;
             /** Format: int64 */
             revision: number;
+            /**
+             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellModelOption: {
             modelId: string;
             label: string;
+            /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
+            reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
         };
         WebShellSessionModelsRequest: {
             sessionId: string;
@@ -3065,10 +3101,17 @@ export interface components {
             models: components["schemas"]["WebShellModelOption"][];
             modelSelection: components["schemas"]["WebShellModelSelection"];
             supported: boolean;
+            /** @description Whether the control plane and Hosted Harness support per-Session reasoning effort selection (reasoning-effort/1). Missing means false. */
+            reasoningEffortSupported?: boolean;
         };
         WebShellChangeModelRequest: {
             sessionId: string;
             modelId: string;
+            /**
+             * @description Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default.
+             * @enum {string|null}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
             /** Format: int64 */
             expectedRevision: number;
             idempotencyKey: string;
@@ -3481,7 +3524,7 @@ export interface components {
              */
             deliveryState: "pending" | "leased" | "confirmed" | "blocked";
         };
-        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 32 unique strings per list, 64 across all lists and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. */
+        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 64 unique strings in allow, 32 each in ask and deny, 64 across all lists, and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. Older permission-rules/1 validators that still cap allow at 32 entries fail closed and reject 33-64 allow rules rather than dropping or broadening them. */
         ManagedPermissionRules: {
             allow: string[];
             ask: string[];
@@ -4676,6 +4719,74 @@ export interface components {
         };
         WebShellClientFilesRespondReceipt: {
             settled: boolean;
+        };
+        WebShellModelHealthQueryRequest: {
+            workspaceId?: string | null;
+        };
+        /** @enum {string} */
+        ManagedModelHealthStatus: "healthy" | "degraded" | "unhealthy" | "unknown";
+        ManagedModelHealthLastError: {
+            /** Format: int64 */
+            at: number;
+            statusCode?: number;
+            failureReason?: string;
+            errorType?: string;
+        };
+        ManagedModelRouteHealthBaseline: {
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            updatedAt: number;
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate?: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            sampleCount: number;
+        };
+        ManagedModelRouteHealth: {
+            routeKey: string;
+            /** @enum {string} */
+            authType: "managed";
+            modelId: string;
+            /** @enum {string} */
+            source: "local";
+            status: components["schemas"]["ManagedModelHealthStatus"];
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            errors: number;
+            retries: number;
+            consecutiveErrors: number;
+            sampleCount: number;
+            activeSessions: number;
+            lastError?: components["schemas"]["ManagedModelHealthLastError"];
+            /** Format: int64 */
+            updatedAt: number;
+            baseline?: components["schemas"]["ManagedModelRouteHealthBaseline"];
+        };
+        ManagedModelHealthSnapshot: {
+            /** @enum {integer} */
+            v: 1;
+            /** Format: int64 */
+            generatedAt: number;
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            activeSessionWindowMs: number;
+            routes: components["schemas"]["ManagedModelRouteHealth"][];
         };
     };
     responses: {
@@ -7502,6 +7613,36 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedModelHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelHealthQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Cross-session model health snapshot aggregated across visible sessions. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedModelHealthSnapshot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     querySessionDiagnosticResources: {
