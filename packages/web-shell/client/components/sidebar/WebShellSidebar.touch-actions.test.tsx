@@ -899,17 +899,21 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       '[data-workspace-actions]',
     );
     expect(actionContainers).toHaveLength(2);
-    for (const box of actionContainers) {
+    const expectedLabels = [
+      ['New session: repo', 'Workspace actions'],
+      ['New session: other', 'Workspace actions'],
+    ];
+    actionContainers.forEach((box, index) => {
       // No inline visibility: hidden lock on touch/mobile drawer.
       expect(box.style.visibility).not.toBe('hidden');
       const buttons = box.querySelectorAll('button');
       expect(
         Array.from(buttons, (btn) => btn.getAttribute('aria-label')),
-      ).toEqual(['New session', 'Workspace actions']);
-    }
+      ).toEqual(expectedLabels[index]);
+    });
     const secondNewSession =
       actionContainers[1]!.querySelector<HTMLButtonElement>(
-        'button[aria-label="New session"]',
+        'button[aria-label="New session: other"]',
       )!;
     act(() => {
       click(secondNewSession);
@@ -925,9 +929,11 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     });
     await flushSidebar();
 
-    for (const box of container.querySelectorAll<HTMLElement>(
+    const ultraNarrowContainers = container.querySelectorAll<HTMLElement>(
       '[data-workspace-actions]',
-    )) {
+    );
+    expect(ultraNarrowContainers).toHaveLength(2);
+    for (const box of ultraNarrowContainers) {
       const buttons = box.querySelectorAll('button');
       expect(
         Array.from(buttons, (btn) => btn.getAttribute('aria-label')),

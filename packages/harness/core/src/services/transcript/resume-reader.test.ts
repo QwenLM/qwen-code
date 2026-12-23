@@ -2019,4 +2019,88 @@ describe('bounded transcript resume', () => {
     );
     expect(uuids).not.toContain(firstTail.uuid);
   });
+
+  it('离散前缀元数据邻近合并补读并收敛快照重复打开，恢复结果与完整读取一致', async () => {
+    const filePath = await tempFile();
+    const coordinator = new WriterCoordinator({ flushIntervalMs: 0 });
+    const writer = new SessionTranscriptWriter({
+      channel: await coordinator.acquire(filePath),
+      sessionId,
+      cwd,
+      entrypoint: 'test',
+    });
+    const boundary = createSystemMessage('compact_boundary', 'compacted');
+    const summary = createUserMessage('summary');
+    summary.isCompactSummary = true;
+    const tail = assistant('tail-answer');
+
+    try {
+      // 先写入超过 5 MiB 的历史正文使文件满足 compact-tail 条件。
+      for (let index = 0; index < 6; index++) {
+        const old = createUserMessage('old prompt');
+        old.uuid = `old-${index}`;
+        await writer.recordMessages(
+          [old, assistant(`old-answer-${index}`, 'x'.repeat(1024 * 1024))],
+          undefined,
+          { immediate: true },
+        );
+      }
+      // 模拟真实长会话：40 轮小消息之间穿插不同 leafUuid 的 summary 元数据（非物理紧邻）。
+      for (let turn = 0; turn < 40; turn++) {
+        const msg = createUserMessage(`short turn ${turn}`);
+        msg.uuid = `short-turn-${turn}`;
+        await writer.recordMessages([msg, assistant(`short-reply-${turn}`, 'ok')], undefined, {
+          immediate: true,
+        });
+        await append(filePath, [
+          {
+            type: 'summary',
+            summary: `turn summary ${turn}`,
+            leafUuid: msg.uuid,
+          } as Entry,
+        ]);
+      }
+      await writer.recordCustomTitle('coalesced-title');
+      await writer.recordMessages([boundary, summary, tail], undefined, {
+        immediate: true,
+      });
+    } finally {
+      await writer.close();
+      await coordinator.close();
+    }
+
+    const full = await new TranscriptRepository().resolveSession(filePath, {
+      sessionId,
+    });
+    expect(full).not.toBeNull();
+    const expectedState = new TranscriptRepository().createResumeReadState(
+      full!,
+      sessionId,
+    );
+
+    const consume = vi.spyOn(EntryScanner.prototype, 'consume');
+    const attempt = await beginResumeRead();
+    try {
+      const bounded = await new TranscriptRepository().readForResume(filePath, {
+        sessionId,
+        attempt,
+      });
+      expect(bounded).not.toBeNull();
+      expect(bounded!.messages).toEqual(full!.messages);
+      expect(bounded!.metadata).toEqual(full!.index.metadata);
+      expect(bounded!.writerState).toEqual(expectedState.writerState);
+
+      const callOptions = consume.mock.calls.map(([, , options]) => options);
+      const [, ...rereads] = callOptions;
+      const prefixReads = rereads.filter(
+        ({ endOffset }) => endOffset !== undefined,
+      );
+      // 40+ 条非物理紧邻元数据经 8 KiB 间隙合并后，扫描区间数应显著低于逐条读取。
+      expect(prefixReads.length).toBeLessThan(10);
+      // 全程两阶段扫描复用同一个已打开的 FileHandle。
+      expect(new Set(callOptions.map((opt) => opt.handle)).size).toBe(1);
+    } finally {
+      attempt.finish();
+    }
+  });
 });

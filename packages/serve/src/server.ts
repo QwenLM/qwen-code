@@ -4973,6 +4973,8 @@ export function createServeApp(
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
+    isLiveSessionActive: (sessionId) =>
+      liveCoordinator.isActiveSession(sessionId),
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -4980,8 +4982,6 @@ export function createServeApp(
               liveConversationWorkspaceForRoutes.materializeConversationDirectory(
                 sessionId,
               ),
-            isSessionActive: (sessionId: string) =>
-              liveCoordinator.isActiveSession(sessionId),
           },
         }
       : {}),

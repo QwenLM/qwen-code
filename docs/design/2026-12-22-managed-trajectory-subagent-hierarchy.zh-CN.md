@@ -31,17 +31,18 @@
 - 已知不产生子会话的工具名（`run_shell_command`、`shell`、`bash`、`monitor`）在发起任何查询前即被过滤。
 - 当前页不存在候选 `taskId` 时，**零额外网络请求**——不会调用 `listAgentTrace` 或 `tasks.get`。
 - 存在候选关联时：
-  1. 分页读取 `provider.diagnostics.listAgentTrace`（最多 `AGENT_TRACE_PAGE_BUDGET = 2` 页，每页 `limit = 50`，带游标前进守卫），直至全部候选 `taskId` 均已见过或翻完预算；trace 已返回的任务（含尚未附着 `childSessionId: null` 或非法自引用）记为已见，避免重复回退查询 `tasks.get`。
+  1. 分页读取 `provider.diagnostics.listAgentTrace`（最多 `AGENT_TRACE_PAGE_BUDGET = 2` 页，每页 `limit = 50`），直至全部候选 `taskId` 均已见过、`hasMore` 为假、`nextCursor` 缺失或达到 2 页上限；trace 已返回的任务（含尚未附着 `childSessionId: null` 或非法自引用）记为已见，避免重复回退查询 `tasks.get`。
   2. 仅在尚未凑满 `MAX_SUBAGENT_CHILDREN_PER_PAGE = 12` 个 trace 解析子会话之前，对仍未解析的关联按上限回退调用 `provider.tasks.get(parentSessionId, taskId)`（最多 `TASK_LOOKUP_BUDGET = 12` 次，并发 `4`），仅接受 `kind === 'child_agent' | 'workflow'` 且 `childSessionId` 非空且不等于 `parentSessionId` 的任务。
 - 单页解析出的去重子会话上限为 `MAX_SUBAGENT_CHILDREN_PER_PAGE = 12`（重复 `childSessionId` 保留首个发起工具；拒绝 `childSessionId === parentSessionId` 的自引用）。
-- **跨分页去重**：`createManagedTrajectoryTranscriptClient` 按 `olderCursor` 传递已投影的 `(parentKey, childSessionId)` 集合（刷新最新页时清空），确保跨两页分裂的发起工具（`tool_requested` 在旧页、`tool_completed` 在新页）只投影一次子会话，不重复累计请求、工具或助手文本；另一回合另一持久化条目复用同一原始 `callId` 时保持独立。
+- **跨分页去重**：`createManagedTrajectoryTranscriptClient` 按 `olderCursor` 以不可变前驱链存储每页新增的 `(parentKey, childSessionId)` 增量（翻 P 页仅占 O(P) 内存，刷新最新页时清空），确保跨两页分裂的发起工具（`tool_requested` 在旧页、`tool_completed` 在新页）只投影一次子会话，不重复累计请求、工具或助手文本；重读任一旧游标保持幂等，另一回合另一持久化条目复用同一原始 `callId` 时保持独立。
 
 ### 2. 有界子会话投影（`managed-trajectory-subagents.ts`）
 
 对每个解析出的子会话（工作池并发上限 `SUBAGENT_FETCH_CONCURRENCY = 4`，响应调用方 `AbortSignal`）：
 
 - 并行读取 `provider.getTranscript(childSessionId, { limit: 100 })` 与（开启 `modelStats` 时的）`readManagedTrajectoryStats(provider, childSessionId)`；若子转录含工具调用且开启 `toolTiming`，再读取 `readToolTimings(provider, childSessionId, ..., pageBudget = 2)`。
-- `listAgentTrace`、`tasks.get` 或任一子会话读取失败时优雅降级，绝不拖垮父会话轨迹页。
+- `listAgentTrace`、`tasks.get`、任一子会话读取或单子投影过程抛出异常时优雅降级——仅丢弃该子会话帧，保持兄弟子会话与父会话轨迹页完整。
+- 父侧与子侧工具计时帧构造及计划插入拼接共用 `createManagedToolTimingFrame` 与 `splicePlannedInsertions`，保持 `_meta.timing` 契约与插入顺序一致。
 - 仅在具体父发起调用的工具帧（`tool_call` / `tool_call_update`）上标记 `_meta.subagentType = label`，使另一回合复用同一原始 `callId` 的工具不会获得该标签；子工具行本身不标记 `subagentType`，从而保留 `read_file`、`edit`、`run_shell_command` 各自的图标。
 - 标签清洗会折叠空白、去除 `#`（防止破坏 `promptId` 分隔）、截断至 48 字符，缺省回退为 `'workflow'` 或 `'subagent'`；若 `${label}-${parentCallId}` 的任意连字符后缀与同页其他 `parentCallId` 冲突，则将标签中的 `-` 替换为空格，保证 `resolveParentTool` 的同页后缀无歧义。只存在于其他已加载页的调用 ID 在投影时不可知，由 `resolveParentTool` 以「当前回合优先、候选有歧义即跳过」兜底（见第 3 节）。
 - 为子会话转录事件统一标记 `_meta.parentToolCallId = parentCallId`：

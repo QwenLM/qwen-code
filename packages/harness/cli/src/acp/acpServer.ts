@@ -70,7 +70,11 @@ import { AcpFileSystemService } from './fileSystemService.js';
 import { flattenConfigOptionValues } from './acpSupport.js';
 import { permissionModeIdToSdk } from '../session/permissionMode.js';
 import { resolveAcpPromptContent } from './acpPromptContent.js';
-import type { ThreadInferencePreparation } from '../thread-manager/thread-session/contract/hostContext.js';
+import type {
+  ThreadCallContext,
+  ThreadEvent,
+  ThreadInferencePreparation,
+} from '../thread-manager/thread-session/contract/hostContext.js';
 import type { ThreadManager } from '../thread-manager/threadManager.js';
 
 import type { CliArgs } from '../config/config.js';
@@ -304,7 +308,7 @@ export class AcpServer {
   }
 
   newSession(params: acp.NewSessionRequest): Promise<acp.NewSessionResponse> {
-    const sessionId = randomUUID();
+    const sessionId = this.resolveNewSessionId(params);
     return this.runSessionLifecycle(sessionId, () =>
       this.createSession(sessionId, params),
     );
@@ -443,7 +447,7 @@ export class AcpServer {
     );
     // Submission can still be pending when the host rejects the prompt.
     void handle.promise.catch(() => {});
-    const message: ThreadUserMessage = {
+    const message = this.decorateUserMessage(params, {
       type: 'user',
       message: {
         role: 'user',
@@ -451,7 +455,15 @@ export class AcpServer {
       },
       parent_tool_use_id: null,
       uuid: userMessageUuid,
-    };
+    });
+    if (message.uuid !== userMessageUuid) {
+      // The prompt response is matched by uuid, so a changed uuid would hang.
+      const error = new Error(
+        'decorateUserMessage must not change the message uuid',
+      );
+      handle.fail(error);
+      throw error;
+    }
 
     try {
       await this.manager.submitMessage(
@@ -752,7 +764,7 @@ export class AcpServer {
       resumeAttempt?.finish();
       return { sessionPath, sessionInfo };
     });
-    const forkSessionId = randomUUID();
+    const forkSessionId = this.resolveForkSessionId(request);
     const sourceProjectRoot =
       resolved.sessionInfo.transcriptProjectRoot ?? projectRoot;
     const artifactProjectRoot =
@@ -901,6 +913,7 @@ export class AcpServer {
       setModeForExitPlan: async (sessionId, modeId) => {
         await this.setSessionMode({ sessionId, modeId });
       },
+      onEvent: (event) => this.onThreadEvent(params.sessionId, event),
     });
     this.sessions.set(params.sessionId, state);
     return state;
@@ -1145,6 +1158,41 @@ export class AcpServer {
     });
     return { configOptions: state.configOptions };
   }
+
+  /**
+   * Products may pick new and forked session ids from the request (e.g.
+   * `_meta`) and are responsible for rejecting duplicates: an id that is
+   * already live replaces that session's state, and a failed open then
+   * closes the live session too.
+   */
+  protected resolveNewSessionId(_params: acp.NewSessionRequest): string {
+    return randomUUID();
+  }
+
+  protected resolveForkSessionId(_request: acp.ForkSessionRequest): string {
+    return randomUUID();
+  }
+
+  /**
+   * Customizes the user message before submission (priority, custom_context,
+   * …). Must keep the uuid.
+   */
+  protected decorateUserMessage(
+    _params: acp.PromptRequest,
+    message: ThreadUserMessage,
+  ): ThreadUserMessage {
+    return message;
+  }
+
+  protected getCallContext(sessionId: string): ThreadCallContext {
+    return this.requireSessionState(sessionId).callContext;
+  }
+
+  /**
+   * Called synchronously for every session event before ACP projection.
+   * Errors are logged and do not affect projection.
+   */
+  protected onThreadEvent(_sessionId: string, _event: ThreadEvent): void {}
 
   private requireSessionState(sessionId: string): AcpSessionState {
     const state = this.sessions.get(sessionId);
