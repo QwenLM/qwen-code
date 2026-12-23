@@ -15,5 +15,6 @@ export * from './teamHelpers.js';
 export * from './identity.js';
 export * from './mailbox.js';
 export * from './tasks.js';
+export * from './goal-stages.js';
 export * from './promptAddendum.js';
 export * from './leaderPermissionBridge.js';

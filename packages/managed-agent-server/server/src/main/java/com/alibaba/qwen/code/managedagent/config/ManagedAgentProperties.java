@@ -1133,8 +1133,6 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readGrantRecheckInterval = Duration.ofSeconds(5);
         @DurationUnit(ChronoUnit.MILLIS)
-        private Duration batchInterval = Duration.ofMillis(75);
-        @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
         /**
          * How long the background materializer waits before folding continuing

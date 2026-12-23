@@ -45,16 +45,6 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/serve/src/inbox/conversation-model.ts',
-    {
-      reason:
-        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
-      accesses: {
-        'key:CLI_VERSION': 1,
-      },
-    },
-  ],
-  [
     'packages/serve/src/memory-import.ts',
     {
       reason:
@@ -469,8 +459,12 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-runtime-attestation-worker.ts',
     {
       reason:
-        'The Runtime worker scrubs the loader variables that only started its own process, so the commands it runs do not inherit them, and passes its environment to the terminal host that spawns PTY sessions. It also reads the QWEN_MANAGED_RUNTIME_OBSERVATION gate that decides whether the worker owns background observation.',
-      accesses: { 'key:QWEN_MANAGED_RUNTIME_OBSERVATION': 1, whole: 2 },
+        'The Runtime worker scrubs the loader variables that only started its own process, so the commands it runs do not inherit them, and passes its environment to the terminal host that spawns PTY sessions. It also reads the QWEN_MANAGED_RUNTIME_OBSERVATION gate that decides whether the worker owns background observation, and the operator opt-in QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV allowlist validated before forwarding non-secret variables to managed extension children.',
+      accesses: {
+        'key:QWEN_MANAGED_RUNTIME_OBSERVATION': 1,
+        'key:QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV': 1,
+        whole: 2,
+      },
     },
   ],
   [
@@ -1023,7 +1017,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/support/commands/daemon-cleanup.ts',
     {
       reason:
-        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: without --token `cleanup` takes the daemon token from the environment of that terminal.',
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: `cleanup` takes the daemon token from the environment of that terminal, or else the token saved for that daemon.',
       accesses: {
         whole: 1,
       },
@@ -1033,7 +1027,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/support/commands/daemon-managed.ts',
     {
       reason:
-        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: the managed options and data directory default to the environment of that terminal, as does the daemon token without --token.',
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: the managed options and data directory default to the environment of that terminal, and `status --detail` takes the daemon token from it.',
       accesses: {
         'key:QWEN_SERVER_TOKEN': 1,
         whole: 3,

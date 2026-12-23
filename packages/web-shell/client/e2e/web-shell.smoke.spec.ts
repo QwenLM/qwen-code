@@ -2310,7 +2310,7 @@ test('lets a pasted image grow the composer without collapsing the text viewport
     })
     .toBeGreaterThanOrEqual(44);
 
-  await image.locator('..').getByRole('button').click();
+  await page.getByRole('button', { name: 'Remove image', exact: true }).click();
   await expect(image).toHaveCount(0);
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
 });

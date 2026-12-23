@@ -10,12 +10,7 @@ import type { Config } from '../config/config.js';
 import { HookRegistry, type HookRegistryEntry } from './hookRegistry.js';
 import { HookRunner } from './hookRunner.js';
 import type { ImagePrepareRequest } from './imagePrepare.js';
-import type {
-  HookRequestAttribution,
-  SkillHookContext,
-  SubagentHookContext,
-  ModelSwitchFields,
-} from './types.js';
+import type { HookRequestAttribution, ModelSwitchFields } from './types.js';
 import {
   HookAggregator,
   EMPTY_FAILED_HOOK_RESULT,
@@ -442,7 +437,7 @@ export class HookSystem {
     originalRequestName?: string,
     signal?: AbortSignal,
     model?: string,
-    skillContext?: SkillHookContext,
+    requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
     try {
       return await this.hookEventHandler.firePreToolUseEvent(
@@ -453,7 +448,7 @@ export class HookSystem {
         originalRequestName,
         signal,
         model,
-        skillContext,
+        requestAttribution,
       );
     } catch (error) {
       runLogger.error(`PreToolUseEvent failed for ${toolName}:`, error);
@@ -473,8 +468,6 @@ export class HookSystem {
     signal?: AbortSignal,
     model?: string,
     fileWrite?: PostToolUseInput['file_write'],
-    skillContext?: SkillHookContext,
-    subagentContext?: SubagentHookContext,
     requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
     try {
@@ -488,9 +481,7 @@ export class HookSystem {
         signal,
         model,
         fileWrite,
-        skillContext,
-        subagentContext,
-        ...(requestAttribution ? [requestAttribution] : []),
+        requestAttribution,
       );
     } catch (error) {
       runLogger.debug(`PostToolUseEvent failed for ${toolName}:`, error);
@@ -535,9 +526,7 @@ export class HookSystem {
     originalRequestName?: string,
     signal?: AbortSignal,
     model?: string,
-    skillContext?: SkillHookContext,
     isInterrupt?: boolean,
-    subagentContext?: SubagentHookContext,
     requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
     return this.hookEventHandler.firePostToolUseFailureEvent(
@@ -551,8 +540,6 @@ export class HookSystem {
       isInterrupt,
       signal,
       model,
-      skillContext,
-      subagentContext,
       requestAttribution,
     );
   }
