@@ -11,8 +11,6 @@ on:
         required: false
       REVIEW_OPENAI_BASE_URL:
         required: false
-      QWEN_OPENAI_POOL_JSON:
-        required: false
   issue_comment:
     types: ['created']
   pull_request_review_comment:
@@ -1501,8 +1499,6 @@ jobs:
           # override below refuses that shape and keeps the default cohort.
           REVIEW_BASE_URL_CANARY: '${{ vars.QWEN_PR_REVIEW_BASE_URL_CANARY }}'
           REVIEW_API_KEY_CANARY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY_CANARY || '' }}"
-          REVIEW_OPENAI_POOL_JSON: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}"
-          REVIEW_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_OPENAI_POOL_WEIGHTS }}'
           # Runner class gates the canary endpoint override below: the canary
           # gateway is reachable only from the self-hosted pool, so a
           # GitHub-hosted runner keeps the default cohort. Passed as env (not
@@ -2407,36 +2403,21 @@ jobs:
           fi
           export OPENAI_MODEL OPENAI_BASE_URL OPENAI_API_KEY
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
-          if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ] || [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ]; then
+          if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ]; then
             PROXY_STATE="$(mktemp -d /tmp/qwen-review-proxy.XXXXXX)"
-            chmod 700 "$PROXY_STATE"
             proxy_key="$PROXY_STATE/key"
-            (umask 077 && printf '%s' "$OPENAI_API_KEY" > "$proxy_key")
+            printf '%s' "$OPENAI_API_KEY" > "$proxy_key"
             unset OPENAI_API_KEY
-            proxy_pool=""
-            if [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ]; then
-              proxy_pool="$PROXY_STATE/pool.json"
-              (umask 077 && printf '%s' "$REVIEW_OPENAI_POOL_JSON" > "$proxy_pool")
-              unset REVIEW_OPENAI_POOL_JSON
-            fi
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
-            proxy_info_file="$PROXY_STATE/info"
             # Forward the runner's pre-configure_qwen_network NO_PROXY (plus
             # loopback) to both NO_PROXY and no_proxy so host bypass rules
             # (e.g. direct domestic endpoints) hold without inheriting the
             # openai_host entry configure_qwen_network appended for qwen.
             proxy_no_proxy="${RUNNER_NO_PROXY:+${RUNNER_NO_PROXY},}127.0.0.1,localhost"
             PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
-              UPSTREAM_BASE_URL="$OPENAI_BASE_URL" \
-              UPSTREAM_POOL_FILE="$proxy_pool" \
-              UPSTREAM_POOL_WEIGHTS="${REVIEW_OPENAI_POOL_WEIGHTS:-}" \
-              UPSTREAM_POOL_SEED="${PR_NUMBER:-}" \
-              UPSTREAM_POOL_OFFSET="0" \
-              UPSTREAM_POOL_RUNNER_ENV="${RUNNER_ENVIRONMENT:-}" \
-              OPENAI_PROXY_PORT=0 \
+              UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
-              OPENAI_PROXY_INFO_FILE="$proxy_info_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
               NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \
@@ -2448,13 +2429,10 @@ jobs:
             [ "${OPENAI_PROXY_PORT:-}" ] || fail 'The model proxy did not publish a loopback port.'
             OPENAI_PROXY_HEALTH="$(curl --max-time 5 --noproxy '*' -fsS "http://127.0.0.1:${OPENAI_PROXY_PORT}/__health")" &&
               [ "$OPENAI_PROXY_HEALTH" = 'ok' ] || fail 'The model proxy health check failed.'
-            /bin/rm -f -- "$proxy_key" ${proxy_pool:+"$proxy_pool"}
-            if [ -s "$proxy_info_file" ]; then
-              REVIEW_ENDPOINT_HOST="$(cat "$proxy_info_file")"
-            fi
+            /bin/rm -f -- "$proxy_key"
             OPENAI_BASE_URL="http://127.0.0.1:${OPENAI_PROXY_PORT}"
             OPENAI_API_KEY="${PROXY_TOKEN}"
-            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY REVIEW_OPENAI_POOL_JSON REVIEW_OPENAI_POOL_WEIGHTS
+            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY
             export OPENAI_API_KEY OPENAI_BASE_URL
           fi
           # The run's own record of which cohort served this review: the model
@@ -2610,7 +2588,6 @@ jobs:
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
               -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_CACHE_URL -u ACTIONS_RUNTIME_URL
               -u REVIEW_API_KEY_CANARY -u REVIEW_BASE_URL_CANARY
-              -u REVIEW_OPENAI_POOL_JSON -u REVIEW_OPENAI_POOL_WEIGHTS
               -u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN
             )
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then

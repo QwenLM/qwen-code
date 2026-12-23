@@ -6862,8 +6862,11 @@ describe('qwen-triage verify hardening round 2', () => {
     // The proxy must require this run's bearer, not just a fixed dummy key.
     expect(runStep).toContain('"OPENAI_API_KEY=$PROXY_TOKEN"');
     expect(runStep).toContain(
-      'req.headers.authorization !== `Bearer ${token}`',
+      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
     );
+    expect(
+      readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8'),
+    ).toContain('!bearerMatches(req.headers.authorization)');
   });
 
   // Cleanups must not glob below a PR-writable path: .qwen/tmp can be a
