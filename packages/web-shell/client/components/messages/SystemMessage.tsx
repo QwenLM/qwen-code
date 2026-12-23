@@ -1,9 +1,10 @@
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { useSubagentDetails } from '../../subagentDetailsContext';
 import { parseBackgroundTurn } from '../../utils/background-turn';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useState } from 'react';
 import {
   CheckIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleMinusIcon,
   CircleXIcon,
@@ -197,6 +198,7 @@ export const SystemMessage = memo(function SystemMessage({
   const backgroundDetails = subagentDetails?.onOpenBackground;
   const openSession = subagentDetails?.onOpenSession;
   const [copied, flashCopied] = useCopiedFlash();
+  const [taskExpanded, setTaskExpanded] = useState(false);
   const handleCopy = useCallback(() => {
     void writeClipboardText(content)
       .then(() => {
@@ -587,6 +589,69 @@ export const SystemMessage = memo(function SystemMessage({
   );
 
   if (isTaskNotification) {
+    const awaitingProcessing =
+      notificationData?.['awaitingProcessing'] === true;
+    const compactTaskTitle =
+      source === 'background_task_completed'
+        ? taskKind === 'shell'
+          ? taskCommandLabel?.trim() || undefined
+          : taskKind === 'agent' || taskKind === 'monitor'
+            ? taskDescription?.trim() || undefined
+            : undefined
+        : undefined;
+
+    if (compactTaskTitle) {
+      const fullTaskText = taskI18nText ?? (content.trim() || compactTaskTitle);
+      return (
+        <button
+          type="button"
+          className={`${styles.notificationBubble} ${styles.backgroundResult} ${styles.backgroundTaskCompact} ${taskExpanded ? styles.backgroundTaskExpanded : ''}`}
+          aria-expanded={taskExpanded}
+          data-background-task-completed
+          onClick={() => setTaskExpanded((prev) => !prev)}
+        >
+          <span className={styles.backgroundTaskRow}>
+            <span
+              className={styles.notificationIcon}
+              data-tone={taskNotificationTone}
+              role="img"
+              aria-label={taskNotificationLabel}
+              title={taskNotificationLabel}
+            >
+              <TaskNotificationIcon aria-hidden="true" />
+            </span>
+            <span
+              className={
+                taskExpanded
+                  ? styles.backgroundTaskTextExpanded
+                  : styles.backgroundTaskText
+              }
+              title={taskExpanded ? undefined : fullTaskText}
+            >
+              {taskExpanded ? fullTaskText : compactTaskTitle}
+            </span>
+            {!taskExpanded && awaitingProcessing && (
+              <span
+                className={styles.backgroundTaskStatus}
+                title={t('background.pending')}
+              >
+                {t('background.pendingCompact')}
+              </span>
+            )}
+            <ChevronRightIcon
+              className={`${styles.backgroundTaskChevron} ${taskExpanded ? styles.backgroundTaskChevronExpanded : ''}`}
+              aria-hidden="true"
+            />
+          </span>
+          {taskExpanded && awaitingProcessing && (
+            <span className={styles.backgroundTaskMeta}>
+              {t('background.pending')}
+            </span>
+          )}
+        </button>
+      );
+    }
+
     return (
       <div
         className={`${styles.notificationBubble} ${styles.backgroundResult}`}
@@ -606,7 +671,7 @@ export const SystemMessage = memo(function SystemMessage({
         >
           {taskI18nText ?? <Markdown content={content} />}
         </div>
-        {notificationData?.['awaitingProcessing'] === true && (
+        {awaitingProcessing && (
           <span className="ms-auto shrink-0 text-muted-foreground">
             {t('background.pending')}
           </span>

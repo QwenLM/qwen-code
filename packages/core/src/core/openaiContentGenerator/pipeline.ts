@@ -48,8 +48,9 @@ import {
   type ReasoningEffort,
 } from '../reasoning-effort.js';
 import {
-  isQwenFamilyWireModel,
+  isQwenReasoningModel,
   isTieredEffortWireModel,
+  qwenReasoningModelId,
 } from '../modalityDefaults.js';
 import {
   resolveStreamIdleTimeoutMs,
@@ -639,8 +640,8 @@ export class NonSSEResponseError extends Error {
  */
 const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
 
-/** Output tokens a capped subscription thinking_budget leaves for the answer. */
-const SUBSCRIPTION_ANSWER_TOKENS = 8192;
+/** Output tokens a capped Qwen thinking_budget leaves for the answer. */
+const QWEN_ANSWER_TOKENS = 8192;
 
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
@@ -1701,6 +1702,8 @@ export class ContentGenerationPipeline {
     // wire: a "disabled" shape is a guaranteed request failure, so the flag
     // also overrides the config-level `reasoning: false` opt-out.
     const model = (context.model ?? '').toLowerCase();
+    const qwenModel = qwenReasoningModelId(context.model ?? '').toLowerCase();
+    const isQwen = isQwenReasoningModel(context.model ?? '');
     const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
       this.contentGeneratorConfig,
     );
@@ -1771,9 +1774,9 @@ export class ContentGenerationPipeline {
       // what actually ships: a qwen config with a non-qwen request model
       // would leak the field, and a non-qwen config with a qwen request
       // model would miss the disable signal (the regression).
-      if (!thinkingMandatory && isQwenFamilyWireModel(model)) {
+      if (!thinkingMandatory && isQwen) {
         if (isDashScope) {
-          if (isTieredEffortWireModel(model, reasoningCapabilities)) {
+          if (isTieredEffortWireModel(context.model, reasoningCapabilities)) {
             // The tier-native family reads reasoning_effort, not the
             // boolean: emit the canonical disable in the knob it reads
             // (the strip below preserves 'none'). Drop a user-supplied
@@ -1883,6 +1886,7 @@ export class ContentGenerationPipeline {
 
     if (reasoningDisabled && !thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
+      if (isQwen) delete typed['thinking_budget'];
       // User `extra_body` can explicitly enable thinking on custom/non-Qwen
       // gateways (e.g. `enable_thinking: true`). If an earlier branch already
       // emitted a gateway-native disable switch, drop the contradicting opt-in
@@ -2012,7 +2016,7 @@ export class ContentGenerationPipeline {
       isDashScope &&
       typed['tool_choice'] === 'required' &&
       (explicitThinkingMandatory ||
-        (isQwenFamilyWireModel(model) &&
+        (isQwen &&
           (typed['enable_thinking'] === true ||
             (thinkingBudget != null && typed['enable_thinking'] !== false) ||
             (typeof reasoningEffort === 'string' &&
@@ -2085,7 +2089,7 @@ export class ContentGenerationPipeline {
     // path, and generic hosts disable via chat_template_kwargs instead, so
     // the clamp stays off there.
     if (
-      model.startsWith('qwen4-max') &&
+      qwenModel.startsWith('qwen4-max') &&
       (typed['reasoning_effort'] === 'none' ||
         typed['enable_thinking'] === false)
     ) {
@@ -2127,24 +2131,24 @@ export class ContentGenerationPipeline {
       delete typed['max_output_tokens'];
     }
     // From qwen4 on, max_tokens caps thinking plus answer and the gateway
-    // rejects a thinking_budget above it (400). The window clamp can push
+    // rejects a thinking_budget at or above it (400). The window clamp can push
     // max_tokens below the ladder budget before compaction runs (#17258), so
-    // fit the injected budget under the final output cap, keeping room for
-    // the answer.
+    // reserve answer space for injected budgets. Preserve explicit budgets
+    // unless they would make the request invalid.
     const outputBudget = getWireOutputBudget(providerRequest);
-    const injectedBudget = typed['thinking_budget'];
+    const wireBudget = typed['thinking_budget'];
     if (
-      injectedThinkingBudget &&
-      model.startsWith('qwen4') &&
-      typeof injectedBudget === 'number' &&
-      outputBudget !== undefined
+      qwenModel.startsWith('qwen4') &&
+      typeof wireBudget === 'number' &&
+      outputBudget !== undefined &&
+      (injectedThinkingBudget || wireBudget >= outputBudget)
     ) {
       const answerRoom = Math.min(
-        SUBSCRIPTION_ANSWER_TOKENS,
-        Math.floor(outputBudget / 2),
+        QWEN_ANSWER_TOKENS,
+        Math.max(1, Math.floor(outputBudget / 2)),
       );
       typed['thinking_budget'] = Math.min(
-        injectedBudget,
+        wireBudget,
         outputBudget - answerRoom,
       );
     }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -21,7 +22,7 @@ import { ToolErrorType } from './tool-error.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import {
   captureRuntimeFileVersion,
   writeRuntimeFile,
@@ -98,6 +99,7 @@ import {
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -172,10 +174,7 @@ export interface EditToolParams {
    */
   ai_proposed_content?: string;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -828,8 +827,9 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // check below then rejects the edit, we keep an unused-but-correct
       // backup of the pre-edit state — not corrupt state. The next
       // makeSnapshot will reuse it if the file is unchanged.
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.file_path);
       } catch {
@@ -933,6 +933,11 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
             signal,
           );
         }
+        await recordFileEdit?.(
+          editData.currentContent,
+          params.content,
+          params._meta,
+        );
       };
       if (editData.isNewFile) {
         const userEncoding = this.config.getDefaultFileEncoding();
@@ -1208,7 +1213,7 @@ The user may modify \`new_string\`. The response reports any such change.`,
           },
           record_as_artifact: {
             type: 'boolean',
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
           },
         },
         required: ['file_path', 'old_string', 'new_string'],

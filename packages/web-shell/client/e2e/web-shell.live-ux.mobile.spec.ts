@@ -383,12 +383,12 @@ test('S2: mobile composer exposes inline Live button on welcome and wide active 
   expect(runningRowCheck.scrollWidth).toBe(390);
 });
 
-test('S4: phone navigation sheet promotes Live before Live monitor only when Live is enabled @smoke', async ({
+test('S4: phone navigation sheet promotes Live before Event Inbox only when Live is enabled @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
 
-  // Enabled arm: Live moves into the first group before Live monitor and Channels.
+  // Enabled arm: Live moves into the first group before Event Inbox and Channels.
   await installLiveScenario(page, testInfo, { liveEnabled: true });
   await page.goto('/?language=en-US');
   await expect(
@@ -405,15 +405,15 @@ test('S4: phone navigation sheet promotes Live before Live monitor only when Liv
       buttons.map((b) => b.getAttribute('aria-label') ?? ''),
     );
   expect(enabledLabels.indexOf('Live')).toBeGreaterThan(-1);
-  expect(enabledLabels.indexOf('Live monitor')).toBeGreaterThan(-1);
+  expect(enabledLabels.indexOf('Live monitor')).toBe(-1);
   expect(enabledLabels.indexOf('Live')).toBeLessThan(
-    enabledLabels.indexOf('Live monitor'),
+    enabledLabels.indexOf('Event Inbox'),
   );
   expect(enabledLabels.indexOf('Live')).toBeLessThan(
     enabledLabels.indexOf('Channels'),
   );
 
-  // Disabled arm: Live remains in the tools section below Live monitor and Channels.
+  // Disabled arm: Live remains in the tools section below Channels.
   await installLiveScenario(page, testInfo, { liveEnabled: false });
   await page.goto('/?language=en-US');
   await expect(
@@ -427,9 +427,7 @@ test('S4: phone navigation sheet promotes Live before Live monitor only when Liv
     .evaluateAll((buttons) =>
       buttons.map((b) => b.getAttribute('aria-label') ?? ''),
     );
-  expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
-    disabledLabels.indexOf('Live monitor'),
-  );
+  expect(disabledLabels.indexOf('Live monitor')).toBe(-1);
   expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
     disabledLabels.indexOf('Channels'),
   );

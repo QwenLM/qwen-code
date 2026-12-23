@@ -18,6 +18,13 @@ function counted(one, few, many) {
 }
 
 export default {
+  Usage: 'Расход',
+  Account: 'Аккаунт',
+  'Subscription plan': 'Тариф',
+  'Remaining credits': 'Остаток кредитов',
+  'Credits exhausted': 'Кредиты исчерпаны',
+  'Estimated weekly reset': 'Ожидаемое обновление',
+  'Weekly reset': 'Еженедельное обновление',
   user: 'пользователь',
   assistant: 'ассистент',
   thinking: 'размышление',
@@ -162,7 +169,6 @@ export default {
   Auth: 'Аутентификация',
   Model: 'Модель',
   'Fast Model': 'Быстрая модель',
-  'Agent Loop': 'Цикл агента',
   Sandbox: 'Песочница',
   'Session ID': 'ID сессии',
   'Base URL': 'Base URL',
@@ -259,6 +265,8 @@ export default {
     'Не удаётся откатиться к сжатому ходу. Попробуйте более недавний ход.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Не удаётся откатить диалог к этому ходу: он больше не соответствует истории модели (например, после повторной попытки). Попробуйте более недавний ход.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Безопасное восстановление {{files}} невозможно. Файлы изменились или их история неполна.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'Восстановление файлов недоступно для этого хода (нет записанных изменений или ход был до текущей сессии).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1092,11 +1100,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr <number | url>': 'Использование: /pr <номер | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1106,6 +1115,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Не удалось привязать PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Не удалось привязать PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} отвязан от этой сессии: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} не привязан к этой сессии.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} привязан к другому URL в этой сессии: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Не удалось отвязать PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Не удалось прочитать привязки PR этой сессии.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1973,8 +1990,10 @@ export default {
     '(↑ ↓ стрелки для навигации, Enter для выбора, Ctrl+C для выхода)\n',
   'Switch to plan mode or exit plan mode':
     'Переключиться в режим плана или выйти из режима плана',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Задаёт интенсивность рассуждений у моделей с поддержкой рассуждений ({{tiers}}); сопоставляется и ограничивается для каждого провайдера.',
+  'Set the reasoning effort for the current model.':
+    'Настроить глубину рассуждений текущей модели.',
+  'The current model does not expose reasoning effort tiers.':
+    'Текущая модель не поддерживает выбор глубины рассуждений.',
   'Exited plan mode. Previous approval mode restored.':
     'Режим плана завершён. Предыдущий режим утверждения восстановлен.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2614,6 +2633,9 @@ export default {
   'toolDisplayName.ExitWorktree': 'Выйти из Worktree',
   'toolDisplayName.Workflow': 'Рабочий процесс',
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
+  'toolDisplayName.McpEvents': 'Просмотр событий MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
+  'toolDisplayName.VideoGen': 'Генерация видео',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',
@@ -2757,8 +2779,8 @@ export default {
     'Переключить модель этой сессии (--fast — модель подсказок, --voice — модель голосовой транскрипции, [model-id] — переключить сразу).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     'Переключить модель этой сессии (--fast — модель подсказок, --voice — модель голосовой транскрипции, --vision — модель визуального моста, --project — сохранить в настройках проекта, --global — сохранить в пользовательских настройках, [model-id] — переключить сразу или [model-id] [prompt] — одноразовый запрос на другой модели; встроенный запрос отправляется как есть, без раскрытия @file).',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Переключить модель этой сессии (--fast — модель подсказок, --voice — модель голосовой транскрипции, --vision — модель визуального моста, --compaction — модель сжатия чата, --image — модель генерации изображений, --project — сохранить в настройках проекта, --global — сохранить в пользовательских настройках, [model-id] — переключить сразу или [model-id] [prompt] — одноразовый запрос на другой модели; встроенный запрос отправляется как есть, без раскрытия @file).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'Переключить модель этой сессии (--fast — модель подсказок, --voice — модель голосовой транскрипции, --vision — модель визуального моста, --compaction — модель сжатия чата, --image — модель генерации изображений, --video — модель генерации видео, --project — сохранить в настройках проекта, --global — сохранить в пользовательских настройках, [model-id] — переключить сразу или [model-id] [prompt] — одноразовый запрос на другой модели; встроенный запрос отправляется как есть, без раскрытия @file).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     'В этом режиме одноразовое встроенное переключение недоступно — сначала выполните «/model {{model}}», затем отправьте запрос.',
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -2780,6 +2802,13 @@ export default {
     'Сохранить выбор модели в пользовательских настройках (глобальная область)',
   'Select Fast Model': 'Выбрать быструю модель',
   'Select Vision Model': 'Выбрать модель зрения',
+  'Video API': 'API видео',
+  'Video Model': 'Видеомодель',
+  'Select Video Model': 'Выбрать видеомодель',
+  'Selected video model is unavailable.': 'Выбранная видеомодель недоступна.',
+  'Set the model used to generate videos': 'Задать модель для генерации видео',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'Задайте videoOnly, videoProtocol, HTTPS baseUrl и envKey в modelProviders и выберите уникальный маршрут через /model --video.',
   'Select Image Model': 'Выбрать модель изображений',
   'Select Compaction Model': 'Выбрать модель сжатия',
   'Select Voice Model': 'Выбрать голосовую модель',
@@ -3042,6 +3071,8 @@ export default {
     'Выбранная модель Advisor недоступна.',
   'Advisor configuration is unavailable.': 'Конфигурация Advisor недоступна.',
   'No compression needed.': 'Сжатие не требуется.',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'Токены контекста (ввод / автосжатие / жёсткий лимит): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'Длительность сессии: {{duration}}',
   'Prompts: {{count}}': 'Запросы: {{count}}',
   'API requests: {{count}}': 'Запросы API: {{count}}',

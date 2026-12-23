@@ -120,7 +120,7 @@ vi.mock('../config/settings-cache.js', async () => {
   };
 });
 
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
   buildEnabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
@@ -137,8 +137,8 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionService } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import type { CliArgs } from '../config/config.js';
-import { loadCliConfig } from '../config/config.js';
+import type { CliArgs } from '@qwen-code/serve/support/config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import {
   AgentSideConnection,
   type AgentSideConnection as AgentSideConnectionType,

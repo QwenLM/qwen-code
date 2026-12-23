@@ -26,6 +26,7 @@ import {
 } from './contract-version-utils.js';
 import {
   LOCATIONS,
+  compareMigrationVersions,
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
@@ -136,16 +137,6 @@ async function pomVersion(file, artifactId) {
     ),
     `${artifactId} version`,
   );
-}
-
-function compareMigrationVersions(left, right) {
-  const a = left.split('.').map(Number);
-  const b = right.split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
 }
 
 function migrationRange(root) {
@@ -418,7 +409,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const brokerClient = await readFile(
-    path.join(root, 'packages/cli/src/serve/managed-runtime-broker-client.ts'),
+    path.join(root, 'packages/serve/src/managed-runtime-broker-client.ts'),
     'utf8',
   );
   const applicationConfiguration = await readFile(
@@ -429,7 +420,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const hostedHarnessContract = await readFile(
-    path.join(root, 'packages/cli/src/serve/hosted-harness-contract.ts'),
+    path.join(root, 'packages/serve/src/hosted-harness-contract.ts'),
     'utf8',
   );
   const serverPomText = await readFile(serverPom, 'utf8');

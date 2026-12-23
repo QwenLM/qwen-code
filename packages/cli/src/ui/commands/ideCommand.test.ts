@@ -8,37 +8,45 @@ import type { MockInstance } from 'vitest';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ideCommand } from './ideCommand.js';
 import { type CommandContext } from './types.js';
-import { IDE_DEFINITIONS } from '@qwen-code/qwen-code-core';
-import * as core from '@qwen-code/qwen-code-core';
+import type {
+  Config,
+  IdeClient as IdeClientType,
+} from '@qwen-code/qwen-code-core';
+import { IDE_DEFINITIONS } from '@qwen-code/qwen-code-core/ide/detect-ide.js';
+import {
+  IdeClient,
+  IDEConnectionStatus,
+} from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { getIdeInstaller } from '@qwen-code/qwen-code-core/ide/ide-installer.js';
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { IdeConnectionEvent, IdeConnectionType } = await import(
-    '@qwen-code/qwen-code-core/telemetry/types.js'
-  );
-  const { getIdeInstaller } = await import(
-    '@qwen-code/qwen-code-core/ide/ide-installer.js'
-  );
-  const { logIdeConnection } = await import(
-    '@qwen-code/qwen-code-core/telemetry/loggers.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/ide/ide-client.js')),
-    ...(await import('@qwen-code/qwen-code-core/ide/detect-ide.js')),
-    IdeConnectionEvent,
-    IdeConnectionType,
-    ...(await import('@qwen-code/qwen-code-core/ide/constants.js')),
-    ...(await import('@qwen-code/qwen-code-core/ide/ideContext.js')),
-    logIdeConnection,
-    getIdeInstaller: vi.fn(getIdeInstaller),
+vi.mock(
+  '@qwen-code/qwen-code-core/ide/ide-client.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/ide/ide-client.js')
+    >()),
     IdeClient: {
       getInstance: vi.fn(),
     },
-  };
-});
+  }),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/ide/ide-installer.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/ide/ide-installer.js')
+      >();
+    return {
+      ...actual,
+      getIdeInstaller: vi.fn(actual.getIdeInstaller),
+    };
+  },
+);
 
 describe('ideCommand', () => {
   let mockContext: CommandContext;
-  let mockIdeClient: core.IdeClient;
+  let mockIdeClient: IdeClientType;
   let platformSpy: MockInstance;
 
   beforeEach(() => {
@@ -51,9 +59,9 @@ describe('ideCommand', () => {
       getCurrentIde: vi.fn(),
       getConnectionStatus: vi.fn(),
       getDetectedIdeDisplayName: vi.fn(),
-    } as unknown as core.IdeClient;
+    } as unknown as IdeClientType;
 
-    vi.mocked(core.IdeClient.getInstance).mockResolvedValue(mockIdeClient);
+    vi.mocked(IdeClient.getInstance).mockResolvedValue(mockIdeClient);
     vi.mocked(mockIdeClient.getDetectedIdeDisplayName).mockReturnValue(
       'VS Code',
     );
@@ -86,7 +94,7 @@ describe('ideCommand', () => {
       IDE_DEFINITIONS.vscode,
     );
     vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-      status: core.IDEConnectionStatus.Disconnected,
+      status: IDEConnectionStatus.Disconnected,
     });
     const command = await ideCommand();
     expect(command).not.toBeNull();
@@ -109,7 +117,7 @@ describe('ideCommand', () => {
       IDE_DEFINITIONS.vscode,
     );
     vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-      status: core.IDEConnectionStatus.Connected,
+      status: IDEConnectionStatus.Connected,
     });
     const command = await ideCommand();
     expect(command).not.toBeNull();
@@ -131,7 +139,7 @@ describe('ideCommand', () => {
 
     it('should show connected status', async () => {
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Connected,
+        status: IDEConnectionStatus.Connected,
       });
       const command = await ideCommand();
       const result = await command!.subCommands!.find(
@@ -147,7 +155,7 @@ describe('ideCommand', () => {
 
     it('should show connecting status', async () => {
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Connecting,
+        status: IDEConnectionStatus.Connecting,
       });
       const command = await ideCommand();
       const result = await command!.subCommands!.find(
@@ -162,7 +170,7 @@ describe('ideCommand', () => {
     });
     it('should show disconnected status', async () => {
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Disconnected,
+        status: IDEConnectionStatus.Disconnected,
       });
       const command = await ideCommand();
       const result = await command!.subCommands!.find(
@@ -179,7 +187,7 @@ describe('ideCommand', () => {
     it('should show disconnected status with details', async () => {
       const details = 'Something went wrong';
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Disconnected,
+        status: IDEConnectionStatus.Disconnected,
         details,
       });
       const command = await ideCommand();
@@ -202,9 +210,9 @@ describe('ideCommand', () => {
         IDE_DEFINITIONS.vscode,
       );
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Disconnected,
+        status: IDEConnectionStatus.Disconnected,
       });
-      vi.mocked(core.getIdeInstaller).mockReturnValue({
+      vi.mocked(getIdeInstaller).mockReturnValue({
         install: mockInstall,
       });
       platformSpy.mockReturnValue('linux');
@@ -221,7 +229,7 @@ describe('ideCommand', () => {
 
       // For the polling loop inside the action.
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Connected,
+        status: IDEConnectionStatus.Connected,
       });
 
       const actionPromise = command!.subCommands!.find(
@@ -230,7 +238,7 @@ describe('ideCommand', () => {
       await vi.runAllTimersAsync();
       await actionPromise;
 
-      expect(core.getIdeInstaller).toHaveBeenCalledWith(IDE_DEFINITIONS.vscode);
+      expect(getIdeInstaller).toHaveBeenCalledWith(IDE_DEFINITIONS.vscode);
       expect(mockInstall).toHaveBeenCalled();
       expect(mockContext.ui.addItem).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -268,7 +276,7 @@ describe('ideCommand', () => {
         '',
       );
 
-      expect(core.getIdeInstaller).toHaveBeenCalledWith(IDE_DEFINITIONS.vscode);
+      expect(getIdeInstaller).toHaveBeenCalledWith(IDE_DEFINITIONS.vscode);
       expect(mockInstall).toHaveBeenCalled();
       expect(mockContext.ui.addItem).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -293,11 +301,11 @@ describe('ideCommand', () => {
           filesystem: 'workspace-write',
           network: 'closed',
         }),
-      } as unknown as core.Config;
+      } as unknown as Config;
       mockContext.services.config = sandboxConfig;
 
       const command = await ideCommand(sandboxConfig);
-      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+      expect(IdeClient.getInstance).toHaveBeenCalledWith({
         sandboxed: true,
       });
 
@@ -306,7 +314,7 @@ describe('ideCommand', () => {
         '',
       );
 
-      expect(core.getIdeInstaller).not.toHaveBeenCalled();
+      expect(getIdeInstaller).not.toHaveBeenCalled();
       expect(mockInstall).not.toHaveBeenCalled();
       expect(mockContext.ui.addItem).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -324,10 +332,10 @@ describe('ideCommand', () => {
           filesystem: 'workspace-write',
           network: 'closed',
         }),
-      } as unknown as core.Config;
+      } as unknown as Config;
       mockContext.services.config = sandboxConfig;
       vi.mocked(mockIdeClient.getConnectionStatus).mockReturnValue({
-        status: core.IDEConnectionStatus.Disconnected,
+        status: IDEConnectionStatus.Disconnected,
       });
 
       const command = await ideCommand(sandboxConfig);
@@ -337,7 +345,7 @@ describe('ideCommand', () => {
       );
 
       expect(sandboxConfig.setIdeMode).toHaveBeenCalledWith(true);
-      expect(core.IdeClient.getInstance).toHaveBeenCalledWith({
+      expect(IdeClient.getInstance).toHaveBeenCalledWith({
         sandboxed: true,
       });
       expect(mockIdeClient.connect).toHaveBeenCalled();

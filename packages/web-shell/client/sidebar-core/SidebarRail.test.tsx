@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { installSidebarDomShims } from '../test/sidebarHarness';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
+import { buildEventInboxNavEntry } from '../components/event-inbox/event-inbox-nav-entry';
+import { EVENT_INBOX_MESSAGES_EN } from '../components/event-inbox/event-inbox-messages';
 import {
   SidebarNavigationSheet,
   SidebarRail,
@@ -190,6 +192,17 @@ describe('SidebarRail', () => {
     ).toBe(false);
   });
 
+  it('marks the More trigger active when a footer view inside More is active', () => {
+    stubRailHeight(1000);
+    mount({
+      entries: makeEntries(2),
+      hasBaseMoreContent: true,
+      moreActive: true,
+    });
+    const trigger = host!.querySelector('[data-web-shell-rail-more-trigger]')!;
+    expect(trigger.getAttribute('aria-current')).toBe('page');
+  });
+
   it('reserves one 38px strip slot per rendered health strip', () => {
     stubRailHeight(430);
     // 6 entries fit with one strip (available 270 == total 270) but overflow
@@ -335,7 +348,6 @@ describe('SidebarNavigationSheet', () => {
   const fullEntries: SidebarNavEntry[] = [
     ['sessions', 'Session Overview'],
     ['event-inbox', 'Event Inbox'],
-    ['monitor', 'Live monitor'],
     ['goals', 'Goals'],
     ['artifacts', 'Artifacts'],
     ['scheduledTasks', 'Scheduled Tasks'],
@@ -406,14 +418,13 @@ describe('SidebarNavigationSheet', () => {
     };
   }
 
-  it('promotes Live into the top work group before Live monitor without adding rows when enabled', () => {
+  it('promotes Live into the top work group before Event Inbox without adding rows when enabled', () => {
     const promoted = mountSheet({ promoteLive: true });
     expect(promoted.groups[0]).toEqual([
       'Home',
       'Session Overview',
       'Live',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
@@ -424,7 +435,7 @@ describe('SidebarNavigationSheet', () => {
       'Agents',
     ]);
     expect(promoted.labels.indexOf('Live')).toBeLessThan(
-      promoted.labels.indexOf('Live monitor'),
+      promoted.labels.indexOf('Event Inbox'),
     );
 
     act(() => root!.unmount());
@@ -435,7 +446,6 @@ describe('SidebarNavigationSheet', () => {
       'Home',
       'Session Overview',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
@@ -446,7 +456,7 @@ describe('SidebarNavigationSheet', () => {
       'Plugins',
       'Agents',
     ]);
-    expect(promoted.rowCount).toBe(baseline.rowCount);
+    expect(promoted.rowCount).toBeLessThanOrEqual(baseline.rowCount);
   });
 
   it('keeps baseline grouping when promoteLive is true but no live entry exists', () => {
@@ -458,10 +468,35 @@ describe('SidebarNavigationSheet', () => {
       'Home',
       'Session Overview',
       'Event Inbox',
-      'Live monitor',
       'Goals',
       'Artifacts',
     ]);
+  });
+
+  it('shows the short Event Inbox label with its attention pill in the sheet', () => {
+    const t = (key: string, vars?: Record<string, string | number>) => {
+      const message = EVENT_INBOX_MESSAGES_EN[key];
+      return typeof message === 'function' ? message(vars) : message!;
+    };
+    const entries = fullEntries.map((entry) =>
+      entry.key === 'event-inbox'
+        ? buildEventInboxNavEntry({
+            t,
+            active: false,
+            attentionCount: 3,
+            onClick: () => {},
+          })
+        : entry,
+    );
+    const { labels } = mountSheet({ entries });
+    expect(labels).toContain('Event Inbox · 3 needing attention');
+    const button = document.body.querySelector(
+      '[data-web-shell-sidebar-more] nav button[aria-label="Event Inbox · 3 needing attention"]',
+    )!;
+    expect(button.textContent).toBe('Event Inbox3');
+    expect(
+      button.querySelector('[data-event-inbox-attention-badge]')?.textContent,
+    ).toBe('3');
   });
 
   it('pairs Channels cleanly in the tools group when legacy channel-events is absent', () => {

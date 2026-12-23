@@ -96,12 +96,16 @@ interface UseQueuedPromptsArgs {
    * running turn; without it they stay queued for the next turn.
    */
   canInjectMidTurnMedia: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   workspaceFileActions?: Pick<DaemonWorkspaceActions, 'readFileBytes' | 'stat'>;
   streamingState: DaemonStreamingState;
   sessionHasActivePrompt?: boolean;
   /** Keep ordinary submissions local until the Goal is paused, cleared, or the
    * user explicitly inserts one into the current turn. */
   holdQueuedPromptsLocally?: boolean;
+  /** Skip initial reconciliation GETs for a freshly created empty session. */
+  skipInitialReconcile?: boolean;
   sessionActions: DaemonSessionActions;
   store: DaemonTranscriptStore;
   editorRef: RefBox<EditorHandle | null>;
@@ -532,10 +536,12 @@ export function useQueuedPrompts({
   canQueryMidTurn,
   canQueryPendingPrompts,
   canInjectMidTurnMedia,
+  shellCommandEnabled = true,
   workspaceFileActions,
   streamingState,
   sessionHasActivePrompt = false,
   holdQueuedPromptsLocally = false,
+  skipInitialReconcile = false,
   sessionActions: unguardedSessionActions,
   store,
   editorRef,
@@ -2024,6 +2030,7 @@ export function useQueuedPrompts({
       prevPendingVersionRef.current !== pendingPromptVersion;
     prevPendingVersionRef.current = pendingPromptVersion;
     if (!versionChanged) {
+      if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
       if (!canQueryMidTurn && queuedPromptsRef.current.length > 0) return;
       if (!sessionActive && !canQueryMidTurn) return;
       if (initialRefreshSessionIdRef.current === sessionId) return;
@@ -2041,6 +2048,7 @@ export function useQueuedPrompts({
     sessionId,
     sessionActive,
     canQueryMidTurn,
+    skipInitialReconcile,
     ownerToken,
     refreshPendingPrompts,
     reconcileMidTurnMessages,
@@ -3202,7 +3210,7 @@ export function useQueuedPrompts({
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
         (annotatedFileList.length === 0 || canSendMidTurnAnnotatedFiles) &&
-        !isCommandPrompt(trimmed);
+        !isCommandPrompt(trimmed, shellCommandEnabled);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
           ? `webui_${randomUUID()}`
@@ -3680,6 +3688,7 @@ export function useQueuedPrompts({
     [
       canInjectMidTurnMedia,
       canQueryMidTurn,
+      shellCommandEnabled,
       fallbackToPendingPrompt,
       reconcileMidTurnMessages,
       releaseChainedPrompt,
@@ -3829,6 +3838,7 @@ export function useQueuedPrompts({
       }
     }
     if (!canQueryMidTurn) return;
+    if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
     // Query-capable daemons own accepted rows. Never POST them again at idle;
     // only project the authoritative mid-turn and pending snapshots.
     const reconcileCtrl = new AbortController();
@@ -3847,6 +3857,7 @@ export function useQueuedPrompts({
     writeBlocked,
     holdForLocalQueue,
     canQueryMidTurn,
+    skipInitialReconcile,
     releaseChainedPrompt,
     submitPendingPrompt,
     restoreQueuedPromptsToEditor,
@@ -4199,7 +4210,7 @@ export function useQueuedPrompts({
         prompt.isRemoving ||
         prompt.isInserting ||
         eventCannotReproducePayload(prompt) ||
-        isCommandPrompt(prompt.text)
+        isCommandPrompt(prompt.text, shellCommandEnabled)
       ) {
         return;
       }
@@ -4468,6 +4479,7 @@ export function useQueuedPrompts({
     [
       canMutateMidTurn,
       canQueryMidTurn,
+      shellCommandEnabled,
       reconcileMidTurnMessages,
       reportError,
       sessionActions,

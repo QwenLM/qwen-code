@@ -425,6 +425,25 @@ describe('ManagedLocalOpsCard', () => {
     expect(logPre).toContain('text-align: left');
   });
 
+  it('lets every ancestor of the log pane shrink so a long line scrolls inside the pane', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ManagedLocalOpsCard.module.css'),
+      'utf8',
+    );
+    const block = (selector: string) => {
+      const start = css.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf('}', start) + 1);
+    };
+    // `.logPre` is a scroll container, but a flex/grid item defaults to
+    // min-width:auto, so one long log line widens the dialog instead.
+    for (const selector of ['.panel {', '.logsSection {', '.subcard {']) {
+      expect(block(selector)).toContain('min-width: 0');
+    }
+    expect(block('.logPre {')).toContain('overflow: auto');
+    expect(block('.logPre {')).toContain('white-space: pre');
+  });
+
   it('hides cleanly when the daemon returns 404 for /managed/local/ops/status', async () => {
     const request = vi.fn(
       async () => new Response('not found', { status: 404 }),
@@ -524,5 +543,321 @@ describe('ManagedLocalOpsCard', () => {
     expect(container.textContent).not.toContain(
       'No persisted durable workers recorded yet.',
     );
+  });
+
+  it('renders MySQL target instead of H2 database size when databaseEngine is mysql', async () => {
+    const mysqlStatus = makeStatus({
+      storage: {
+        status: 'ok',
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        dataDirectoryBytes: 2 * 1024 * 1024,
+        dataDirectoryBytesTruncated: false,
+        databaseBytes: null,
+        logsBytes: 512 * 1024,
+        backupsBytes: 0,
+        workspacesBytes: 0,
+        runtimeBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+        diskFreeBytes: 42 * 1024 * 1024 * 1024,
+        diskTotalBytes: 100 * 1024 * 1024 * 1024,
+        diskUsedPercent: 58,
+      },
+    });
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(mysqlStatus), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('MySQL storage');
+    expect(container.textContent).toContain('Database');
+    expect(container.textContent).toContain(
+      'MySQL (mysql://127.0.0.1:3306/qwen_managed_agent)',
+    );
+    expect(container.textContent).not.toContain('H2 database');
+    expect(container.textContent).not.toContain('H2 storage');
+    expect(container.textContent).not.toContain('H2 backups');
+    expect(container.textContent).not.toContain('Last H2 backup');
+  });
+
+  it('honors an externally supplied controller on both the injected-request and daemon paths', async () => {
+    const externalStatus = makeStatus({
+      dataDirectory: '/external/controller/managed-local',
+      java: { ...makeStatus().java, pid: 987654 },
+    });
+    const refresh = vi.fn();
+    const controller = {
+      status: externalStatus,
+      loadedAt: Date.parse('2026-12-15T00:00:20.000Z'),
+      loading: false,
+      error: null,
+      hidden: false,
+      refresh,
+    };
+
+    // Injected-request path (pure Managed gateway sidebar): the shared
+    // controller must win over an internal fetch of the injected requester.
+    const injected = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={injected} controller={controller} />
+        </I18nProvider>,
+      );
+    });
+    expect(injected).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('987654');
+    expect(container.textContent).toContain(
+      '/external/controller/managed-local',
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+
+    // Daemon path (embedded status dialog): the shared controller must also
+    // suppress the internal daemon REST fetch.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard controller={controller} />
+        </I18nProvider>,
+      );
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('987654');
+    expect(container.textContent).toContain(
+      '/external/controller/managed-local',
+    );
+  });
+
+  it('supports standalone auto-refresh with Pause/Resume, visibility gate, derived Issues summary, and redacted Copy diagnostics', async () => {
+    vi.useFakeTimers();
+    const clipboardSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardSpy },
+    });
+    const originalHidden = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      'hidden',
+    );
+    let docHidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => docHidden,
+    });
+
+    try {
+      let fetchCalls = 0;
+      const degradedPayload = makeStatus({
+        overallStatus: 'degraded',
+        java: {
+          ...makeStatus().java,
+          status: 'down',
+          ready: false,
+          actuatorStatus: 'DOWN',
+          components: { readinessState: 'DOWN', db: 'DOWN' },
+          error: 'token=super-secret-value failed',
+        },
+        controlPlane: {
+          sessions: { active: 2, harnessPlaced: 1 },
+          turns: { active: 1, actionParked: 0, recoveryBlocked: 1 },
+          pendingActions: 0,
+          recoveryBlockedHeads: 1,
+          claimBacklog: { count: 2, oldestAgeMs: 25_000 },
+          jvm: {
+            uptimeMs: 120_000,
+            heapUsedBytes: 128 * 1024 * 1024,
+            heapCommittedBytes: 256 * 1024 * 1024,
+            heapMaxBytes: 1024 * 1024 * 1024,
+            nonHeapUsedBytes: 48 * 1024 * 1024,
+            liveThreads: 40,
+            gcCount: 5,
+            gcTimeMs: 30,
+          },
+          dataSource: {
+            active: 20,
+            idle: 0,
+            maxActive: 20,
+            waitThreads: 2,
+            connectErrors: 1,
+          },
+        },
+      });
+      const request = vi.fn(async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify(degradedPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      expect(fetchCalls).toBe(1);
+
+      // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
+      const issuesRegion = container.querySelector(
+        '[data-managed-local-issues="true"]',
+      );
+      expect(issuesRegion).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_java_unhealthy"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_recovery_blocked"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_claim_backlog"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_datasource_pressure"]',
+        ),
+      ).not.toBeNull();
+
+      // Copy diagnostics exports redacted lines and flashes Copied feedback.
+      const copyBtn = container.querySelector<HTMLButtonElement>(
+        '[data-managed-local-copy-diagnostics="true"]',
+      )!;
+      expect(copyBtn.textContent).toBe('Copy diagnostics');
+      await act(async () => {
+        copyBtn.click();
+      });
+      expect(clipboardSpy).toHaveBeenCalledTimes(1);
+      const exported = (clipboardSpy.mock.calls[0] as unknown as [string])[0];
+      expect(exported).toContain('Managed Local Runtime Diagnostics');
+      expect(exported).toContain('Control plane workload: sessions=2 active');
+      expect(exported).toContain('DB pool: active=20/20');
+      expect(exported).not.toContain('super-secret-value');
+      expect(copyBtn.textContent).toBe('Copied');
+
+      // 5s interval polls silently while visible.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(2);
+
+      // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
+      docHidden = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(fetchCalls).toBe(2);
+
+      docHidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(fetchCalls).toBe(3);
+
+      // Pause refresh stops polling; Resume refresh re-enables it.
+      const pauseBtn = container.querySelector<HTMLButtonElement>(
+        '[data-managed-local-pause-toggle="true"]',
+      )!;
+      expect(pauseBtn.textContent).toBe('Pause refresh');
+      await act(async () => {
+        pauseBtn.click();
+      });
+      expect(pauseBtn.textContent).toBe('Resume refresh');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(fetchCalls).toBe(3);
+
+      // Resuming immediately catches up and restarts the 5s timer.
+      await act(async () => {
+        pauseBtn.click();
+      });
+      expect(fetchCalls).toBe(4);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(5);
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the derived lease-takeover issue when the countdown expires while refresh is paused', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
+    let fetchCalls = 0;
+    const request = vi.fn(async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify(makeStatus()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(fetchCalls).toBe(1);
+    expect(
+      container.querySelector(
+        '[data-managed-local-issue="managed_local_takeover_settling"]',
+      ),
+    ).not.toBeNull();
+
+    const pauseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-pause-toggle="true"]',
+    )!;
+    await act(async () => {
+      pauseBtn.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(41_000);
+    });
+
+    expect(fetchCalls).toBe(1);
+    expect(
+      container.querySelector('[data-managed-local-ops-takeover="settling"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-managed-local-issue="managed_local_takeover_settling"]',
+      ),
+    ).toBeNull();
+    expect(container.textContent).toContain('Steady');
   });
 });

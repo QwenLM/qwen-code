@@ -109,7 +109,7 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 - **按 `binaryPath` 懒启动与单飞握手**：worker 按解析后的 `binaryPath` 索引（上限 16 项）。握手完成前到达的并发请求共享同一启动 Promise，杜绝并发惊群拉起多个进程。
 - **Daemon 显式开启与环境开关**：
-  - 长驻宿主（`qwen serve`）启动时调用 `acquireSessionScannerWorkerMode()`（采用引用计数，同进程多个宿主重叠时互不误关），在 `serveAppLifecycle.addAppDrain` 中释放引用并在归零后调用 `shutdownSessionScannerWorkers()`。
+  - 三类长驻宿主——交互式 CLI、Managed runtime attestation/CSI worker、以及 `qwen serve` daemon——统一通过共享的 `acquireSessionScannerWorkerLifecycle()` helper（`session-scanner-worker-lifecycle.ts`）获取 worker 模式。它对 `acquireSessionScannerWorkerMode()` 做引用计数（同进程多宿主重叠时互不误关），并返回幂等的清理闭包：释放本宿主引用后，一旦 `hasActiveSessionScannerWorkerOwners()` 为假即调用 `shutdownSessionScannerWorkers()`——即使 `QWEN_SESSION_SCAN_WORKER=1` 强制开启（此时受环境变量影响的 `isSessionScannerWorkerEnabled()` 仍会返回 `true`）。CLI 通过 `registerCleanup` 注册该清理（仅交互式、非 Zed 集成），Managed worker 在 `close()` 中执行，daemon 直接把它注册为 `serveAppLifecycle.addAppDrain` 的一步。
   - 显式开启开关：`QWEN_SESSION_SCAN_WORKER=1`。
   - 禁用开关：`QWEN_DISABLE_RUST_SESSION_SCAN=1`、`QWEN_SESSION_SCAN_DISABLE=1`、`QWEN_DISABLE_RUST_SESSION_SCAN_WORKER=1` 或 `QWEN_SESSION_SCAN_WORKER=0`。
   - 保持 `inspectSessionScannerHealth` 健康探针、`admitSessionScan` 冷却梯子与 `retireSessionScannerBinary` 故障分类完全兼容；二进制退休时同步关闭其 worker。

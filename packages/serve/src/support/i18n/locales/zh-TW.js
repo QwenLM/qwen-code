@@ -9,6 +9,13 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  Usage: '用量',
+  Account: '帳號',
+  'Subscription plan': '訂閱方案',
+  'Remaining credits': '剩餘額度',
+  'Credits exhausted': '額度已用完',
+  'Estimated weekly reset': '預計每週重設時間',
+  'Weekly reset': '每週重設時間',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
@@ -296,6 +303,9 @@ export default {
   'toolDisplayName.ExitWorktree': '退出 Worktree',
   'toolDisplayName.Workflow': '工作流程',
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
+  'toolDisplayName.McpEvents': '查看 MCP 事件',
+  'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
+  'toolDisplayName.VideoGen': '影片生成',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',
@@ -397,7 +407,6 @@ export default {
   Auth: '認證',
   Model: '模型',
   'Fast Model': '快速模型',
-  'Agent Loop': 'Agent 迴圈',
   Sandbox: '沙箱',
   'Session ID': '會話 ID',
   'Base URL': 'Base URL',
@@ -485,6 +494,8 @@ export default {
     '無法回退到已被壓縮的輪次，請嘗試更近一些的輪次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '無法將對話回退到該輪次：它已無法與模型歷史對應（例如經過重試）。請嘗試更近一些的輪次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '無法安全還原 {{files}}。檔案已變更或歷史記錄不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '該輪次無法還原檔案（沒有擷取到檔案變更，或該輪次屬於本次會話之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1372,11 +1383,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr <number | url>': '用法：/pr <編號 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '無效的 PR 引用。用法：/pr <編號 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1386,6 +1398,14 @@ export default {
   'Failed to bind PR #{{number}}.': '綁定 PR #{{number}} 失敗。',
   'Failed to bind PR #{{number}}: {{message}}':
     '綁定 PR #{{number}} 失敗：{{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    '已取消綁定本會話的 PR #{{number}}：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} 未綁定到本會話。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    '本會話上的 PR #{{number}} 綁定的是其他 URL：{{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    '取消綁定 PR #{{number}} 失敗：{{message}}',
   'Could not read the PR bindings for this session.':
     '無法讀取本會話的 PR 綁定。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1528,8 +1548,8 @@ export default {
     '切換此會話的模型（--fast 可設置建議模型，--voice 可設置語音轉寫模型，[model-id] 可立即切換）',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--video 影片生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "此模式不支援內聯一次性覆寫——請先執行 '/model {{model}}'，再發送你的提示。",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1551,6 +1571,13 @@ export default {
     '將模型選擇持久化到使用者設定（全域）',
   'Select Fast Model': '選擇快速模型',
   'Select Vision Model': '選擇視覺模型',
+  'Video API': '影片 API',
+  'Video Model': '影片生成模型',
+  'Select Video Model': '選擇影片生成模型',
+  'Selected video model is unavailable.': '所選影片生成模型無法使用。',
+  'Set the model used to generate videos': '設定用於生成影片的模型',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    '請先在 modelProviders 中設定 videoOnly、videoProtocol、HTTPS baseUrl 和 envKey，再使用 /model --video 選擇唯一的影片模型。',
   'Select Image Model': '選擇圖像模型',
   'Select Compaction Model': '選擇壓縮模型',
   'Select Voice Model': '選擇語音模型',
@@ -2245,8 +2272,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭頭導航，Enter 選擇，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切換到計劃模式或退出計劃模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '設定具備推理能力的模型思考的強度（{{tiers}}）；依各供應商進行映射與鉗制。',
+  'Set the reasoning effort for the current model.': '設定目前模型的思考強度。',
+  'The current model does not expose reasoning effort tiers.':
+    '目前的模型不支援選擇思考強度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '選擇用於塑造回答表達方式的輸出風格（{{styles}}，或自訂風格名稱）。',
   'It is saved but does not apply while this workspace is untrusted.':
@@ -2461,6 +2489,8 @@ export default {
   // statsCommand non-interactive output
   'API requests: {{count}}': 'API 請求：{{count}}',
   'Code changes': '程式碼變更',
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    '上下文 token（提示 / 自動壓縮 / 硬上限）：{{prompt}} / {{auto}} / {{hard}}',
   Cost: '費用',
   'Estimated cost: ${{cost}}': '預估費用：${{cost}}',
   'Files: +{{added}} / -{{removed}} lines':

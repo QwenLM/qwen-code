@@ -25,6 +25,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    public default boolean supportsExternalPackageChildAgents() { return false; }
+
     /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
@@ -50,6 +52,8 @@ public interface HarnessConnector extends AutoCloseable {
     public default boolean supportsAgentDefinitionApprovalSelection() { return false; }
 
     public default boolean supportsModelSelection() { return false; }
+
+    public default boolean supportsReasoningEffort() { return false; }
 
     public default boolean supportsPersonalMemory() { return false; }
 

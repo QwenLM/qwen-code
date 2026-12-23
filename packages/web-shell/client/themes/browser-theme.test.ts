@@ -23,8 +23,10 @@ afterEach(() => {
   history.replaceState(null, '', '/');
 });
 
-it('respects explicit links without replacing the saved mode or opting into system by default', () => {
+it('follows the browser by default and respects explicit links without replacing the saved mode', () => {
   expect(readMode()).toBeUndefined();
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  expect(resolveMode(readMode())).toBe('light');
   localStorage.setItem(MODE_KEY, 'system');
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   expect(resolveMode(readMode())).toBe('dark');

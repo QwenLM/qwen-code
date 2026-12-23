@@ -196,6 +196,13 @@ export interface DaemonConnectionState {
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
   /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
+  /**
    * Restored artifact snapshot embedded in the load response. Available before
    * the replay renders so a session-level artifact entry can appear early;
    * live updates still come from the gated artifact fetch.
@@ -423,6 +430,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -484,6 +492,7 @@ export type AddDaemonSessionNotice = (
 ) => DaemonSessionNotice;
 
 export interface DaemonModelInfo {
+  channelKey?: string;
   id: string;
   baseModelId?: string;
   label: string;
@@ -498,6 +507,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -795,7 +807,9 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -837,6 +851,11 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
   recapSession(options?: {
     trigger?: 'automatic';
   }): Promise<DaemonSessionRecapResult>;
@@ -968,6 +987,10 @@ export interface DaemonSessionActions {
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ retried: boolean }>;
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',

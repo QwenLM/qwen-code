@@ -22,7 +22,7 @@ import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   SUB_SESSION_SOURCE_TYPE,
   WORKSPACE_SEND_SOURCE_TYPE,
-} from './session-source.js';
+} from './session/session-source.js';
 import { WS_A, makeBridge, makeChannel } from './internal/testUtils.js';
 
 type ExtNotificationFn = (

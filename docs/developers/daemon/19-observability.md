@@ -11,7 +11,7 @@
 | `QWEN_SERVE_DEBUG` stderr logs      | `bridge.ts` and call sites                                 | Env values `1` / `true` / `on` / `yes` (case-insensitive) print `qwen serve debug: ...` lines to stderr.                                                                                                                                                                                                                                              |
 | OpenTelemetry span instrumentation  | `server.ts` `daemonTelemetryMiddleware`                    | Classified daemon API requests that reach the telemetry middleware are wrapped in `withDaemonRequestSpan`; attributes include canonical route, workspace hash when resolved, sessionId, clientId, and status code. Permission routes have dedicated spans. Prompt lifecycle is traced end-to-end. Configuration lives in `settings.json` `telemetry`. |
 | OpenTelemetry daemon perf metrics   | `telemetry/*event-loop-lag*`, `daemon-metrics`             | Event loop lag gauges for daemon and ACP child processes, plus daemon-child pipe message byte histograms.                                                                                                                                                                                                                                             |
-| `DaemonLogger` structured file logs | `serve/daemon-logger.ts`                                   | Appends to a stable, size-rotated `daemon.log`. Caller `info` / `warn` / `error` records emitted with an active, recording, sampled OTel span include `trace_id` and `span_id`; file records also include `runId` and PID. Boot prints the selected stable/fallback path; full status exposes health, issues, and file-copy loss counters.            |
+| `DaemonLogger` structured file logs | `packages/serve/src/daemon-logger.ts`                      | Appends to a stable, size-rotated `daemon.log`. Caller `info` / `warn` / `error` records emitted with an active, recording, sampled OTel span include `trace_id` and `span_id`; file records also include `runId` and PID. Boot prints the selected stable/fallback path; full status exposes health, issues, and file-copy loss counters.            |
 | Per-request access-log middleware   | `server/access-log.ts`                                     | Logs method/path, status, duration, session, and first raw client ID after each request, except aggregated `304` revalidations (see the `304` polling note below). A 60-token burst / 2-per-second bucket aggregates excess traffic into five fixed status counters. Health, heartbeat, and successful SSE exclusions remain.                         |
 | `/health`                           | `server.ts` route                                          | Liveness probe; `?deep=1` returns extended details.                                                                                                                                                                                                                                                                                                   |
 | `/capabilities`                     | `server.ts` route                                          | Preflight feature discovery. See [`11-capabilities-versioning.md`](./11-capabilities-versioning.md).                                                                                                                                                                                                                                                  |
@@ -21,7 +21,7 @@
 | `/workspace/skills`                 | Route -> retained daemon observation                       | Warm reads return the retained daemon-local catalog immediately with `snapshot.ageMs`; background revalidation refreshes it. Cold reads await ACP, then daemon-local enumeration. Unavailable sources report `initialized: false` with `errors`.                                                                                                      |
 | `/workspace/providers`              | Route -> daemon-local provider (bridge extMethod fallback) | Catalog and default-model snapshot from workspace settings/env, independent of child liveness; `acpChannelLive` reports it. `initialized` is `true` on success and `false` with an `errors` entry when settings or model configuration cannot be resolved.                                                                                            |
 | Per-session SSE                     | `GET /session/:id/events`                                  | Real-time event stream.                                                                                                                                                                                                                                                                                                                               |
-| Web Shell UI                        | `GET /` (`packages/cli/src/serve/web-shell-static.ts`)     | Browser UI served from the bundled Web Shell assets: chat, session list, workspace inspector, and permission UX. On loopback, `http://127.0.0.1:4170/` is the quickest end-to-end validation path without writing SDK code. Registration rules are in [`02-serve-runtime.md`](./02-serve-runtime.md).                                                 |
+| Web Shell UI                        | `GET /` (`packages/serve/src/web-shell-static.ts`)         | Browser UI served from the bundled Web Shell assets: chat, session list, workspace inspector, and permission UX. On loopback, `http://127.0.0.1:4170/` is the quickest end-to-end validation path without writing SDK code. Registration rules are in [`02-serve-runtime.md`](./02-serve-runtime.md).                                                 |
 | `PermissionAuditRing`               | `permission-audit.ts`                                      | In-memory FIFO of 512 permission decisions.                                                                                                                                                                                                                                                                                                           |
 | Mediator `decisionReason` audit     | `permissionMediator.ts`                                    | Internal structured record explaining why a permission request resolved the way it did.                                                                                                                                                                                                                                                               |
 
@@ -203,6 +203,18 @@ Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve de
 - `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
 - `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
 
+When a queued message joins a running Turn, the Harness writes a `qwen serve debug: Hosted guidance timing {...}` line. It covers the pause between two replies of the same Turn. The line has the same fields:
+
+- `receivedAt` is when the claim that found the message started.
+- Its marks are:
+  - `claimed`;
+  - `assistantCommitted` (the previous reply's record);
+  - `guidanceCommitted` (the queued messages);
+  - `requestPrepared`, `modelStarted` and `firstEvent` for the next model request;
+  - `toolsExecuted`, when that request calls tools;
+  - `firstText`, when the next reply's first text reaches the Harness, or `ended`.
+- `store` lists the calls made in between: the claims, the commits and the tools' calls.
+
 Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId` and adds `status`, the HTTP status of the route's reply. Its `receivedAt` is when the route started. Its marks are `slot`, `writer` (writer acquired), `journal` (journal read back), `recovered` (journal replayed and activation installed), `sessionDiagnostics` and `executionDiagnostics` (model usage and execution diagnostics restored, when the store supports them) and `ended`.
 
 A `qwen serve debug: Hosted event loop delay {...}` line every 5 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20. Its `utilization` is the event-loop utilization over the same interval.
@@ -270,11 +282,11 @@ flowchart TD
 
 ## References
 
-- `packages/cli/src/serve/daemon-status-provider.ts`
-- `packages/cli/src/serve/daemon-logger.ts` (`DaemonLogger`, `buildDaemonLogLine`)
-- `packages/cli/src/serve/debug-mode.ts` (`isServeDebugMode`)
+- `packages/serve/src/daemon-status-provider.ts`
+- `packages/serve/src/daemon-logger.ts` (`DaemonLogger`, `buildDaemonLogLine`)
+- `packages/serve/src/debug-mode.ts` (`isServeDebugMode`)
 - `packages/acp-bridge/src/permissionMediator.ts` (`PermissionDecisionReason`)
-- `packages/cli/src/serve/server.ts` (`daemonTelemetryMiddleware`, access-log middleware)
+- `packages/serve/src/server.ts` (`daemonTelemetryMiddleware`, access-log middleware)
 - Configuration: [`17-configuration.md`](./17-configuration.md)
 - Error taxonomy: [`18-error-taxonomy.md`](./18-error-taxonomy.md)
 - User operations guide: [`../../users/qwen-serve-manage.md`](../../users/qwen-serve-manage.md)

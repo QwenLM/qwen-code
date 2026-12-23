@@ -8,6 +8,13 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  Usage: 'Verbrauch',
+  Account: 'Konto',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Verbleibendes Guthaben',
+  'Credits exhausted': 'Guthaben aufgebraucht',
+  'Estimated weekly reset': 'Voraussichtlicher Reset',
+  'Weekly reset': 'Wöchentlicher Reset',
   user: 'Benutzer',
   assistant: 'Assistent',
   thinking: 'Überlegung',
@@ -130,7 +137,6 @@ export default {
   Auth: 'Authentifizierung',
   Model: 'Modell',
   'Fast Model': 'Schnelles Modell',
-  'Agent Loop': 'Agent-Loop',
   Sandbox: 'Sandbox',
   'Session ID': 'Sitzungs-ID',
   'Base URL': 'Base URL',
@@ -223,6 +229,8 @@ export default {
     'Zu einem komprimierten Turn kann nicht zurückgespult werden. Bitte einen aktuelleren Turn versuchen.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Die Unterhaltung kann nicht zu diesem Turn zurückgespult werden: Er passt nicht mehr zum Modellverlauf (z. B. nach einem erneuten Versuch). Bitte einen aktuelleren Turn versuchen.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '{{files}} kann nicht sicher wiederhergestellt werden. Die Dateien wurden geändert oder ihr Verlauf ist unvollständig.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'Datei-Wiederherstellung ist für diesen Turn nicht verfügbar (keine erfassten Dateiänderungen, oder dieser Turn liegt vor der aktuellen Sitzung).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1065,11 +1073,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr <number | url>': 'Verwendung: /pr <Nummer | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Ungültiger PR-Verweis. Verwendung: /pr <Nummer | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1080,6 +1089,14 @@ export default {
     'PR #{{number}} konnte nicht gebunden werden.',
   'Failed to bind PR #{{number}}: {{message}}':
     'PR #{{number}} konnte nicht gebunden werden: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'Bindung von PR #{{number}} an diese Sitzung gelöst: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} ist nicht an diese Sitzung gebunden.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} ist in dieser Sitzung an eine andere URL gebunden: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Bindung von PR #{{number}} konnte nicht gelöst werden: {{message}}',
   'Could not read the PR bindings for this session.':
     'Die PR-Bindungen dieser Sitzung konnten nicht gelesen werden.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1953,8 +1970,10 @@ export default {
   'to expand details': 'zum Erweitern der Details',
   'Switch to plan mode or exit plan mode':
     'In den Plan-Modus wechseln oder den Plan-Modus verlassen',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Legt fest, wie intensiv schlussfolgerungsfähige Modelle denken ({{tiers}}); je nach Anbieter zugeordnet und begrenzt.',
+  'Set the reasoning effort for the current model.':
+    'Die Denkintensität des aktuellen Modells festlegen.',
+  'The current model does not expose reasoning effort tiers.':
+    'Beim aktuellen Modell lässt sich die Denkintensität nicht auswählen.',
   'Exited plan mode. Previous approval mode restored.':
     'Plan-Modus verlassen. Vorheriger Genehmigungsmodus wiederhergestellt.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
