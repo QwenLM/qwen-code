@@ -89,6 +89,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsReasoningEffort() {
+        return call(delegate::supportsReasoningEffort);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return call(delegate::supportsModelConfiguration);
     }

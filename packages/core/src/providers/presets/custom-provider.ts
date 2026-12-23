@@ -84,9 +84,10 @@ export function generateCustomEnvKey(
     .slice(0, 12)
     .toUpperCase();
 
-  return `${CUSTOM_API_KEY_ENV_PREFIX}${normalizeEnvSegment(
-    protocol,
-  )}_${normalizeEnvSegment(baseUrl)}_${suffix}`;
+  // Reserve space for the full endpoint hash and the longest purpose suffix.
+  const prefix = `${CUSTOM_API_KEY_ENV_PREFIX}${normalizeEnvSegment(protocol)}_${normalizeEnvSegment(baseUrl)}`;
+  const limit = 128 - '_AUXILIARY'.length - suffix.length - 1;
+  return `${prefix.slice(0, limit)}_${suffix}`;
 }
 
 export const customProvider: ProviderConfig = {

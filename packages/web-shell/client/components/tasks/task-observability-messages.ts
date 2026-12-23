@@ -8,6 +8,7 @@ import { arPlural, ruPlural } from '../../utils/plural.js';
 import {
   ENVIRONMENT_TASK_MESSAGES_AR,
   ENVIRONMENT_TASK_MESSAGES_EN,
+  ENVIRONMENT_TASK_MESSAGES_JA,
   ENVIRONMENT_TASK_MESSAGES_RU,
   ENVIRONMENT_TASK_MESSAGES_ZH,
   ENVIRONMENT_TASK_MESSAGES_ZH_TW,
@@ -69,10 +70,68 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'No events emitted yet.',
   'tasks.obs.monitorEventsUnsupported':
     'This daemon version does not expose the event buffer. Upgrade the daemon to inspect recent monitor events.',
+  'tasks.obs.monitorEventsMcp':
+    'Event contents are not shown here. The agent reads them with the mcp_events tool.',
   'tasks.obs.monitorEventsLoadFailed': 'Could not load recent monitor events.',
   'tasks.obs.monitorCopyEvents': 'Copy events',
   'tasks.obs.monitorEventsCopied': 'Copied',
   'tasks.obs.monitorEventsFilterEmpty': 'No events match the current filter.',
+};
+export const TASK_OBSERVABILITY_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_JA,
+  'tasks.action.stopping': '停止中…',
+  'tasks.obs.processState': 'プロセスの状態',
+  'tasks.obs.state.R': '実行中 (R)',
+  'tasks.obs.state.S': 'スリープ中 (S)',
+  'tasks.obs.state.D': 'ディスク I/O 待機 (D)',
+  'tasks.obs.state.T': '一時停止中 (T)',
+  'tasks.obs.state.Z': 'ゾンビ (Z)',
+  'tasks.obs.cpuTime': 'CPU 時間',
+  'tasks.obs.cpuActive': (v) => `アクティブ (+${v?.['delta'] ?? ''})`,
+  'tasks.obs.cpuIdle': 'アイドル',
+  'tasks.obs.childProcesses': '子プロセス',
+  'tasks.obs.childProcessesOf': (v) =>
+    `子プロセス (${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0})`,
+  'tasks.obs.quietFor': (v) => `出力がありません: ${v?.['duration'] ?? ''}`,
+  'tasks.obs.quietWarning':
+    'しばらく新しい出力がありません — 上のプロセス状態と CPU アクティビティを確認してください。',
+  'tasks.obs.redirectedNotice': (v) =>
+    `このコマンドには、次の宛先への stdout リダイレクトが含まれています: ${v?.['target'] ?? ''}; 出力はそちらに送られているため、ここでキャプチャされる出力は空になる場合があります。`,
+  'tasks.obs.followOn': '自動追従',
+  'tasks.obs.followPaused': '追従を一時停止',
+  'tasks.obs.filterPlaceholder': '出力を絞り込む…',
+  'tasks.obs.filterClear': 'フィルターをクリア',
+  'tasks.obs.filterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 行`,
+  'tasks.obs.filterEmpty': '現在のフィルターに一致する行はありません。',
+  'tasks.obs.loadMoreTail': '64 KB を読み込む',
+  'tasks.obs.loadingMoreTail': '読み込み中…',
+  'tasks.obs.downloadLog': 'ログをダウンロード',
+  'tasks.obs.stoppingNotice':
+    '停止シグナルを送信しました — プロセスの終了を待っています…',
+  'tasks.obs.monitorQuota': 'イベントクォータ',
+  'tasks.obs.monitorQuotaValue': (v) =>
+    `${v?.['count'] ?? 0} / ${v?.['max'] ?? 0}`,
+  'tasks.obs.monitorIdleCountdown': 'アイドルタイムアウト',
+  'tasks.obs.monitorIdleRemaining': (v) => `${v?.['remaining'] ?? ''} 残り`,
+  'tasks.obs.monitorIdleExpiring': 'まもなく期限切れ…',
+  'tasks.obs.monitorSinceLastEvent': '前回のイベントから',
+  'tasks.obs.monitorEventsTitle': '最近のイベント',
+  'tasks.obs.monitorEventsCount': (v) => `${v?.['count'] ?? 0} バッファ済み`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 件のイベント`,
+  'tasks.obs.monitorEventsFilterPlaceholder': 'イベントをフィルター…',
+  'tasks.obs.monitorEventsEmpty': 'イベントはまだ発行されていません。',
+  'tasks.obs.monitorEventsUnsupported':
+    'このデーモンのバージョンはイベントバッファを公開していません。最近のモニターイベントを確認するには、デーモンをアップグレードしてください。',
+  'tasks.obs.monitorEventsMcp':
+    'イベントの内容はここには表示されません。エージェントが mcp_events ツールで読み取ります。',
+  'tasks.obs.monitorEventsLoadFailed':
+    '最近のモニターイベントを読み込めませんでした。',
+  'tasks.obs.monitorCopyEvents': 'イベントをコピー',
+  'tasks.obs.monitorEventsCopied': 'コピーしました',
+  'tasks.obs.monitorEventsFilterEmpty':
+    '現在のフィルターに一致するイベントはありません。',
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -121,6 +180,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暂无事件。',
   'tasks.obs.monitorEventsUnsupported':
     '当前 Daemon 版本未提供事件缓冲，升级后可查看最近事件流。',
+  'tasks.obs.monitorEventsMcp':
+    '此处不显示事件内容，由 Agent 通过 mcp_events 工具读取。',
   'tasks.obs.monitorEventsLoadFailed': '无法加载最近事件流。',
   'tasks.obs.monitorCopyEvents': '复制事件',
   'tasks.obs.monitorEventsCopied': '已复制',
@@ -173,6 +234,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暫無事件。',
   'tasks.obs.monitorEventsUnsupported':
     '目前 Daemon 版本未提供事件緩衝，升級後可檢視最近事件流。',
+  'tasks.obs.monitorEventsMcp':
+    '此處不顯示事件內容，由 Agent 透過 mcp_events 工具讀取。',
   'tasks.obs.monitorEventsLoadFailed': '無法載入最近事件流。',
   'tasks.obs.monitorCopyEvents': '複製事件',
   'tasks.obs.monitorEventsCopied': '已複製',
@@ -226,6 +289,8 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'Событий пока нет.',
   'tasks.obs.monitorEventsUnsupported':
     'Эта версия демона не передаёт буфер событий. Обновите демон для просмотра последних событий.',
+  'tasks.obs.monitorEventsMcp':
+    'Содержимое событий здесь не отображается. Агент читает его с помощью инструмента mcp_events.',
   'tasks.obs.monitorEventsLoadFailed':
     'Не удалось загрузить последние события.',
   'tasks.obs.monitorCopyEvents': 'Копировать события',
@@ -288,6 +353,8 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'لم تصدر أي أحداث بعد.',
   'tasks.obs.monitorEventsUnsupported':
     'لا يوفر إصدار الخدمة الحالي ذاكرة مؤقتة للأحداث. قم بالترقية لعرض الأحداث الأخيرة.',
+  'tasks.obs.monitorEventsMcp':
+    'لا يُعرض محتوى الأحداث هنا. يقرؤه الوكيل باستخدام أداة mcp_events.',
   'tasks.obs.monitorEventsLoadFailed': 'تعذر تحميل الأحداث الأخيرة.',
   'tasks.obs.monitorCopyEvents': 'نسخ الأحداث',
   'tasks.obs.monitorEventsCopied': 'تم النسخ',
