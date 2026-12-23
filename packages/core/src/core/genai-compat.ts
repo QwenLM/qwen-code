@@ -106,6 +106,13 @@ export function createModelContent(value: PartListUnion): Content {
 export interface ProviderCompletion {
   explicitFinishReason: boolean;
   toolCallOutput: boolean;
+  /**
+   * Raw tool-call output present in the provider response that is not
+   * represented by the converted first-choice functionCall parts (legacy
+   * function_call, extra raw choices, malformed entries, or a tool-call finish
+   * reason with no parsed calls).
+   */
+  hiddenToolCallOutput?: boolean;
 }
 
 // Adapted from @google/genai 2.6.0's `GenerateContentResponse`

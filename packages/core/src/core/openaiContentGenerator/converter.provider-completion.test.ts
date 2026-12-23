@@ -70,6 +70,7 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
     expect(response.providerCompletion).toEqual({
       explicitFinishReason: true,
       toolCallOutput: true,
+      hiddenToolCallOutput: true,
     });
   });
 
@@ -86,6 +87,7 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
     expect(response.providerCompletion).toEqual({
       explicitFinishReason: true,
       toolCallOutput: true,
+      hiddenToolCallOutput: true,
     });
   });
 
@@ -119,6 +121,49 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
       toolCallOutput: false,
     });
     expect(stopResponse.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
+  });
+
+  it('flags hidden tool-call output not represented by converted parts', () => {
+    const validCall = {
+      id: 'call_1',
+      type: 'function',
+      function: { name: 'read_file', arguments: '{}' },
+    };
+    const malformed = convert({
+      message: {
+        role: 'assistant',
+        content: 'x',
+        tool_calls: [validCall, { id: 'call_bad', type: 'function' }],
+      },
+      finish_reason: 'tool_calls',
+    });
+    expect(malformed.functionCalls).toHaveLength(1);
+    expect(malformed.providerCompletion?.hiddenToolCallOutput).toBe(true);
+
+    const finishOnly = convert({
+      message: { role: 'assistant', content: 'x' },
+      finish_reason: 'tool_calls',
+    });
+    expect(finishOnly.functionCalls).toBeUndefined();
+    expect(finishOnly.providerCompletion?.hiddenToolCallOutput).toBe(true);
+
+    const dual = convert({
+      message: {
+        role: 'assistant',
+        content: 'x',
+        tool_calls: [validCall],
+        function_call: { name: 'read_file', arguments: '{}' },
+      },
+      finish_reason: 'tool_calls',
+    });
+    expect(dual.functionCalls).toHaveLength(1);
+    expect(dual.providerCompletion?.hiddenToolCallOutput).toBe(true);
+
+    const modern = convert({
+      message: { role: 'assistant', content: 'x', tool_calls: [validCall] },
+      finish_reason: 'tool_calls',
+    });
+    expect(modern.providerCompletion?.hiddenToolCallOutput).toBeUndefined();
   });
 
   it('aggregates tool-call markers across raw choices but converts only the first', () => {
@@ -165,5 +210,14 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
     ]);
     expect(firstText.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
     expect(firstText.functionCalls).toBeUndefined();
+    expect(firstText.providerCompletion?.hiddenToolCallOutput).toBe(true);
+    expect(
+      convertMany([toolChoice, textChoice]).providerCompletion
+        ?.hiddenToolCallOutput,
+    ).toBeUndefined();
+    expect(
+      convertMany([textChoice, legacyChoice]).providerCompletion
+        ?.hiddenToolCallOutput,
+    ).toBe(true);
   });
 });

@@ -778,6 +778,109 @@ describe('restricted read-only workspace tools', () => {
     expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
   });
 
+  it('fails closed before executing tools when hidden tool-call output accompanies a valid primary call', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const emitted: string[] = [];
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-hidden-tool',
+      ceiling: 'read-only-workspace',
+    };
+    generateContent.mockResolvedValueOnce(
+      modelResponse(
+        [
+          {
+            functionCall: {
+              id: 'c1',
+              name: 'read_file',
+              args: { path: 'README.md' },
+            },
+          },
+        ],
+        undefined,
+        FinishReason.STOP,
+        {
+          explicitFinishReason: true,
+          toolCallOutput: true,
+          hiddenToolCallOutput: true,
+        },
+      ),
+    );
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Investigate',
+        'turn-hidden-tool',
+        new AbortController().signal,
+        async (value) => {
+          emitted.push(value);
+        },
+        capture,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      message: expect.stringContaining('tool call'),
+    });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(emitted).toEqual([]);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+    expect(generateContent).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects secondary native candidates with function calls', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-secondary-native',
+      ceiling: 'read-only-workspace',
+    };
+    const responseWithSecondary = {
+      candidates: [
+        {
+          content: { role: 'model', parts: [{ text: 'primary text' }] },
+          finishReason: FinishReason.STOP,
+        },
+        {
+          content: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'c2',
+                  name: 'read_file',
+                  args: { path: 'README.md' },
+                },
+              },
+            ],
+          },
+          finishReason: FinishReason.STOP,
+        },
+      ],
+    } as unknown as GenerateContentResponse;
+    generateContent.mockResolvedValueOnce(responseWithSecondary);
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Investigate',
+        'turn-secondary-native',
+        new AbortController().signal,
+        async () => {},
+        capture,
+      ),
+    ).rejects.toMatchObject({ code: -32000 });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+    expect(generateContent).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
     'fails closed immediately when model requests forbidden tool %s without committing history',
     async (forbiddenTool) => {

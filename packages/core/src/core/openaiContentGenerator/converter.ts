@@ -1653,7 +1653,7 @@ export function convertOpenAIResponseToLlm(
   requestContext: RequestContext,
 ): GenerateContentResponse {
   const rawChoices = openaiResponse.choices ?? [];
-  const toolCallOutput = rawChoices.some((rawChoice) => {
+  const hasRawToolCallOutput = (rawChoice: (typeof rawChoices)[number]) => {
     const rawFinishReason = rawChoice.finish_reason;
     const rawMessage = rawChoice.message as
       | ExtendedCompletionMessage
@@ -1666,7 +1666,8 @@ export function convertOpenAIResponseToLlm(
       (typeof rawFinishReason === 'string' &&
         ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
     );
-  });
+  };
+  const toolCallOutput = rawChoices.some(hasRawToolCallOutput);
   const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
@@ -1674,12 +1675,6 @@ export function convertOpenAIResponseToLlm(
 
   if (choice) {
     const rawFinishReason = choice.finish_reason;
-    response.providerCompletion = {
-      explicitFinishReason:
-        typeof rawFinishReason === 'string' &&
-        rawFinishReason.trim().length > 0,
-      toolCallOutput,
-    };
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
@@ -1722,6 +1717,29 @@ export function convertOpenAIResponseToLlm(
         }
       }
     }
+
+    const rawFirstToolCalls = Array.isArray(message?.tool_calls)
+      ? message.tool_calls.length
+      : 0;
+    const convertedToolCalls = parts.filter(
+      (part) => part.functionCall !== undefined,
+    ).length;
+    const firstChoiceToolFinishReason =
+      typeof rawFinishReason === 'string' &&
+      ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase());
+    const hiddenToolCallOutput =
+      (message?.function_call !== undefined &&
+        message.function_call !== null) ||
+      convertedToolCalls < rawFirstToolCalls ||
+      (convertedToolCalls === 0 && firstChoiceToolFinishReason) ||
+      rawChoices.slice(1).some(hasRawToolCallOutput);
+    response.providerCompletion = {
+      explicitFinishReason:
+        typeof rawFinishReason === 'string' &&
+        rawFinishReason.trim().length > 0,
+      toolCallOutput,
+      ...(hiddenToolCallOutput ? { hiddenToolCallOutput: true } : {}),
+    };
 
     response.candidates = [
       {
