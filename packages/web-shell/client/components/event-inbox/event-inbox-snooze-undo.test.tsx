@@ -28,7 +28,7 @@ import type {
   DaemonSessionSummary,
   DaemonStatusReportIssue,
 } from '@qwen-code/sdk/daemon';
-import { I18nProvider, getTranslator } from '../../i18n';
+import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import {
   getSessionIdentity,
