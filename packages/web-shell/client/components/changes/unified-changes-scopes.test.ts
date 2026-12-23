@@ -370,5 +370,21 @@ describe('persisted Changes tab migration and deduplication', () => {
         latestReviewChanges: [],
       }),
     ).toBeUndefined();
+    expect(
+      restoreUncommittedChangesTab({
+        title: 'Changes',
+        workspaceCwd: '/repo',
+        sessionId: 's1',
+        latestReviewChanges: [{ toolCallId: 'tc2' }],
+      }),
+    ).toMatchObject({
+      id: 'review',
+      kind: 'review',
+      workspaceCwd: '/repo',
+      sourceSessionId: 's1',
+      initialScope: 'uncommitted',
+      changes: [{ toolCallId: 'tc2' }],
+      unfilteredChanges: [{ toolCallId: 'tc2' }],
+    });
   });
 });

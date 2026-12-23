@@ -118,6 +118,19 @@ describe('App unified Changes restore', () => {
       );
       expect(uncommitted).toBeDefined();
       expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+      const raw = window.localStorage.getItem(
+        'qwen-code-web-shell-right-panel-state',
+      );
+      const state = JSON.parse(raw ?? '{}') as Record<
+        string,
+        { tabs?: Array<{ id?: string; kind?: string; initialScope?: string }> }
+      >;
+      const savedReview = state['/tmp/project\0session-1']?.tabs?.find(
+        (tab) =>
+          tab.kind === 'review' &&
+          tab.id === 'review:historical-session:user-old',
+      );
+      expect(savedReview?.initialScope).toBe('uncommitted');
     });
   });
 });
