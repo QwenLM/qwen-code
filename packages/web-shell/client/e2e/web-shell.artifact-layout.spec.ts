@@ -120,21 +120,35 @@ for (const language of ['en', 'zh-CN']) {
         const summary = info.locator('..');
         const actions = summary.locator('[class*="actions"]');
         await expect(actions.getByRole('button')).toHaveCount(2);
-        const actionBounds = await actions.boundingBox();
-        const cardBounds = await summary.boundingBox();
-        expect(actionBounds).not.toBeNull();
-        expect(cardBounds).not.toBeNull();
-        expect(actionBounds!.x + actionBounds!.width).toBeLessThanOrEqual(
-          cardBounds!.x + cardBounds!.width,
-        );
+        await expect(actions).toBeVisible();
+        // The sidebar animates during resize. Compare all edges in one frame.
+        const layout = await info.evaluate((element) => {
+          const card = element.parentElement!;
+          const buttons = card
+            .querySelector('[class*="actions"]')!
+            .getBoundingClientRect();
+          return {
+            cardRight: card.getBoundingClientRect().right,
+            buttonsRight: buttons.right,
+            lines: Array.from(
+              element.querySelectorAll(':scope > div'),
+              (line) => {
+                const { width, right, bottom } = line.getBoundingClientRect();
+                return {
+                  width,
+                  clear: right <= buttons.left || bottom <= buttons.top,
+                };
+              },
+            ),
+          };
+        });
+        expect(layout.buttonsRight).toBeLessThanOrEqual(layout.cardRight);
+        expect(layout.lines.length).toBeGreaterThan(0);
+        for (const line of layout.lines) {
+          expect(line.width).toBeGreaterThan(0);
+          expect(line.clear).toBe(true);
+        }
         for (const text of await info.locator(':scope > div').all()) {
-          const bounds = await text.boundingBox();
-          expect(bounds).not.toBeNull();
-          expect(bounds!.width).toBeGreaterThan(0);
-          expect(
-            bounds!.x + bounds!.width <= actionBounds!.x ||
-              bounds!.y + bounds!.height <= actionBounds!.y,
-          ).toBe(true);
           await expect(text).toHaveCSS('overflow-x', 'hidden');
           await expect(text).toHaveCSS('text-overflow', 'ellipsis');
         }
