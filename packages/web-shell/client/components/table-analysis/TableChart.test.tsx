@@ -8,6 +8,8 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { TableAnalysisPanel } from './TableAnalysisPanel';
+import { useTableAnalysis } from '../../hooks/use-table-analysis';
 import {
   MarkdownSourceContext,
   TableComposerProvider,
@@ -102,6 +104,136 @@ function choose(select: HTMLSelectElement, value: string) {
     select.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
+
+describe('analysis panel', () => {
+  const panel = () =>
+    portal.querySelector<HTMLElement>('[data-web-shell-analysis-panel]');
+  const move = () =>
+    dialog()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-analysis-open]',
+    );
+
+  it('keeps the original viewer without an eligible destination', async () => {
+    await render();
+    await open();
+    expect(move()).toBeNull();
+    expect(marks()).toHaveLength(4);
+  });
+
+  it('only exposes eligible destinations and retires the previous chart on takeover', async () => {
+    function Host({ enabled = true, occupied = false, fullscreen = false }) {
+      const { chat, preview } = useTableAnalysis({
+        enabled,
+        dock: occupied ? null : portal,
+        drawer: occupied,
+        fullscreen,
+      });
+      return (
+        <TableComposerProvider value={{ ...target, analysis: chat }}>
+          <span data-preview-eligible={!!preview} />
+          <TableSelectionAction selection={selection} />
+          <TableSelectionAction selection={selection} />
+        </TableComposerProvider>
+      );
+    }
+    for (const props of [
+      { enabled: false },
+      { occupied: true },
+      { occupied: true, fullscreen: true },
+    ]) {
+      await render(<Host {...props} />);
+      await open();
+      expect(move()).toBeNull();
+      expect(
+        host
+          .querySelector('[data-preview-eligible]')!
+          .getAttribute('data-preview-eligible'),
+      ).toBe(String(!!props.occupied && !props.fullscreen));
+      await render(null);
+    }
+    await render(<Host />);
+    await open();
+    await act(async () => move()!.click());
+    expect(panel()).not.toBeNull();
+    const triggers = host.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-table-chart-trigger]',
+    );
+    await act(async () => triggers[1]!.click());
+    expect(panel()).toBeNull();
+    await act(async () => move()!.click());
+    expect(
+      portal.querySelectorAll('[data-web-shell-analysis-panel]'),
+    ).toHaveLength(1);
+    await act(async () =>
+      panel()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-analysis-close]')!
+        .click(),
+    );
+    expect(document.activeElement).toBe(triggers[1]);
+  });
+
+  it.each(['sample', 'owner', 'hidden', 'scope', 'destination', 'unmount'])(
+    'discards the portaled point on %s and never resurrects it',
+    async (mode) => {
+      const analysis = {
+        Panel: TableAnalysisPanel,
+        destination: portal,
+        dismiss: { current: undefined },
+      };
+      let current = true;
+      target.isCurrent = () => current;
+      target.analysis = analysis;
+      await render();
+      await open();
+      act(() =>
+        dialog()!
+          .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+          .click(),
+      );
+      await act(async () => move()!.click());
+      const add = panel()!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-chart-point-add]',
+      )!;
+      expect(add).toBeTruthy();
+      expect(analysis.dismiss.current).toBeTypeOf('function');
+      if (mode === 'owner') {
+        current = false;
+        await render();
+        current = true;
+      } else if (mode === 'hidden') {
+        await act(async () => {
+          host.hidden = true;
+          add.click();
+        });
+        host.hidden = false;
+      } else if (mode === 'unmount') await render(null);
+      else if (mode === 'sample') {
+        const input = document.createElement('input');
+        portal.append(input);
+        input.focus();
+        await render(
+          <TableSelectionAction
+            selection={{ ...selection, value: () => '99' }}
+          />,
+        );
+        expect(document.activeElement).toBe(input);
+      } else {
+        target =
+          mode === 'scope'
+            ? { ...target, scope: 'another/session' }
+            : { ...target, analysis: undefined };
+        await render();
+      }
+      expect(panel()).toBeNull();
+      expect(analysis.dismiss.current).toBeUndefined();
+      target = { ...target, scope: 'workspace/session', analysis };
+      await render();
+      expect(panel()).toBeNull();
+      expect(dialog()).toBeNull();
+      expect(draft).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('chart point', () => {
   const point = (index: number) =>
@@ -618,67 +750,92 @@ describe('table chart', () => {
     expect(dialog()).toBeNull();
   });
 
-  it('keeps a Markdown selection through a portaled control click and Escape', async () => {
-    await render(
-      <MarkdownSourceContext.Provider
-        value={{ path: 'sales.md', version: 'v2' }}
-      >
-        <EnhancedMarkdownTable>
-          <thead>
-            <tr>
-              <th>Team</th>
-              <th>Sales</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>East</td>
-              <td>2</td>
-            </tr>
-            <tr>
-              <td>East</td>
-              <td>1</td>
-            </tr>
-          </tbody>
-        </EnhancedMarkdownTable>
-      </MarkdownSourceContext.Provider>,
-    );
-    expect(trigger()).toBeNull();
-    const grid = host.querySelector('[aria-description]')!;
-    for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
+  it.each([false, true])(
+    'keeps a Markdown selection through a portaled control click and Escape (dock: %s)',
+    async (dock) => {
+      if (dock)
+        target.analysis = {
+          Panel: TableAnalysisPanel,
+          destination: portal,
+          dismiss: { current: undefined },
+        };
+      await render(
+        <MarkdownSourceContext.Provider
+          value={{ path: 'sales.md', version: 'v2' }}
+        >
+          <EnhancedMarkdownTable>
+            <thead>
+              <tr>
+                <th>Team</th>
+                <th>Sales</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>East</td>
+                <td>2</td>
+              </tr>
+              <tr>
+                <td>East</td>
+                <td>1</td>
+              </tr>
+            </tbody>
+          </EnhancedMarkdownTable>
+        </MarkdownSourceContext.Provider>,
+      );
+      expect(trigger()).toBeNull();
+      const grid = host.querySelector('[aria-description]')!;
+      for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
+        act(() => {
+          grid.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key,
+              shiftKey: key !== 'Enter',
+              bubbles: true,
+            }),
+          );
+        });
+      await open();
+      expect(dialog()!.textContent).toContain('sales.md');
       act(() => {
-        grid.dispatchEvent(
+        dialog()!
+          .querySelector('select')!
+          .dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, composed: true }),
+          );
+      });
+      expect(marks()).toHaveLength(2);
+      if (dock) {
+        await act(async () =>
+          dialog()!
+            .querySelector<HTMLButtonElement>('[data-web-shell-analysis-open]')!
+            .click(),
+        );
+        act(() => {
+          document.body.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, composed: true }),
+          );
+        });
+        expect(marks()).toHaveLength(2);
+      }
+      await act(async () => {
+        (dock
+          ? portal.querySelector('[data-web-shell-analysis-close]')!
+          : document
+        ).dispatchEvent(
           new KeyboardEvent('keydown', {
-            key,
-            shiftKey: key !== 'Enter',
+            key: 'Escape',
             bubbles: true,
+            cancelable: true,
           }),
         );
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
-    await open();
-    expect(dialog()!.textContent).toContain('sales.md');
-    act(() => {
-      dialog()!
-        .querySelector('select')!
-        .dispatchEvent(
-          new MouseEvent('mousedown', { bubbles: true, composed: true }),
-        );
-    });
-    expect(marks()).toHaveLength(2);
-    await act(async () => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(dialog()).toBeNull();
-    expect(trigger()).not.toBeNull();
-    expect(draft).not.toHaveBeenCalled();
-  });
+      expect(dialog()).toBeNull();
+      expect(trigger()).not.toBeNull();
+      expect(draft).not.toHaveBeenCalled();
+    },
+  );
 
   it('drops a range if an in-place preview update removes its anchor', async () => {
     const preview = (data: string) => (

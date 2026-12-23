@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
@@ -15,9 +15,11 @@ import { chartMessages } from './messages';
 export function TableChart({
   selection,
   onAdd,
+  children,
 }: {
   selection: TableSelection;
   onAdd?: (point: TableSelection) => boolean;
+  children?: (chart: ReactNode, sample: ChartSample) => ReactNode;
 }) {
   const { language } = useI18n();
   const m = chartMessages[language];
@@ -54,7 +56,7 @@ export function TableChart({
   const selectClass =
     'h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm text-foreground';
 
-  return (
+  const chart = (
     <div
       data-web-shell-table-chart=""
       className="grid min-w-0 grid-cols-1 gap-3 tabular-nums"
@@ -308,4 +310,5 @@ export function TableChart({
       )}
     </div>
   );
+  return children ? children(chart, sample) : chart;
 }

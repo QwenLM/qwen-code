@@ -319,6 +319,11 @@ import type {
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
+import {
+  isAnalysisTarget,
+  isWebTerminalTarget,
+  useChatShortcuts,
+} from './hooks/use-chat-shortcuts';
 import { TranscriptTooLargeNotice } from './components/TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
@@ -599,6 +604,7 @@ import {
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
+import { useTableAnalysis } from './hooks/use-table-analysis';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -1037,13 +1043,6 @@ const MIN_CHAT_PANE_WIDTH_WITH_ARTIFACT_PANEL = 500;
 const SUBAGENT_PANEL_ANIMATION_FALLBACK_MS = 700;
 const MIN_DOCKED_MESSAGE_AREA_WIDTH = 800;
 const DOCKED_ENVIRONMENT_PANEL_WIDTH = 332;
-
-function isWebTerminalTarget(event: Event): boolean {
-  const target = event.composedPath()[0] ?? event.target;
-  return (
-    target instanceof Element && target.closest('[data-web-terminal]') !== null
-  );
-}
 
 const DEFAULT_COMPOSER_TOOLBAR_ACTIONS = [
   'addMenu',
@@ -16495,7 +16494,8 @@ export function App({
       const target = e.composedPath()[0] ?? e.target;
       if (
         target instanceof Element &&
-        target.closest('[data-web-shell-context-popover]')
+        (target.closest('[data-web-shell-context-popover]') ||
+          isAnalysisTarget(e))
       )
         return;
       const message = btwMessage;
@@ -25238,31 +25238,12 @@ export function App({
     t,
   ]);
 
-  useEffect(() => {
-    const onGlobalShortcut = (e: KeyboardEvent) => {
-      if (interactionBlocked || isWebTerminalTarget(e)) return;
-      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        if (e.key === 'l' && !hasOpenModalSurface(portalRoot)) {
-          e.preventDefault();
-          handleClearScreen();
-          return;
-        }
-        if (e.key === 'o') {
-          // The compact toggle is gone; keep Ctrl+O suppressed everywhere so
-          // the key never falls through to the browser's Open File dialog.
-          e.preventDefault();
-          return;
-        }
-        if (e.key === 'y' && !hasOpenModalSurface(portalRoot)) {
-          e.preventDefault();
-          handleRetry();
-          return;
-        }
-      }
-    };
-    window.addEventListener('keydown', onGlobalShortcut, true);
-    return () => window.removeEventListener('keydown', onGlobalShortcut, true);
-  }, [interactionBlocked, handleClearScreen, handleRetry, portalRoot]);
+  useChatShortcuts(
+    interactionBlocked,
+    portalRoot,
+    handleClearScreen,
+    handleRetry,
+  );
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
@@ -27748,10 +27729,23 @@ export function App({
       onRestoreLayout: () => setArtifactPanelFullscreen(false),
       onOpenTrajectory: openTrajectoryPanel,
     });
+  const analysis = useTableAnalysis({
+    enabled:
+      !hostOwnsArtifactPreview &&
+      rightPanelHeaderItemVisible &&
+      rightPanelItems.length > 0,
+    dock:
+      artifactPanelOpen || remoteAgentPanel || environmentPanelVisible
+        ? null
+        : artifactPanelSlotEl,
+    drawer: isCoarsePointer || !isLargeScreen || !canDockArtifactPanel,
+    fullscreen: artifactPanelFullscreen,
+  });
   const tableComposer: TableComposer | undefined =
     !managedMode && mainView === 'chat' && panelStateKey
       ? {
           scope: panelStateKey,
+          analysis: analysis.chat,
           editor: editorRef,
           enabled:
             connected &&
@@ -27788,7 +27782,11 @@ export function App({
       workspaceContextActive &&
       !dialogOpen &&
       artifactPanelRestoredSessionKeyRef.current === panelStateKey
-        ? { ...tableComposer, reveal: revealPanelComposer }
+        ? {
+            ...tableComposer,
+            reveal: revealPanelComposer,
+            analysis: analysis.preview,
+          }
         : undefined,
     trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,

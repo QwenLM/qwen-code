@@ -2736,6 +2736,24 @@ describe('App session callbacks', () => {
       await flush();
       expect(testState.latestBtwMessageProps?.isPending).toBe(true);
 
+      scope.dataset.webShellAnalysisPanel = 'dock';
+      act(() => {
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        mockSessionActions.btwSessionStream.mock.calls.at(-1)?.[1]?.signal
+          ?.aborted,
+      ).toBe(false);
+      expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+      delete scope.dataset.webShellAnalysisPanel;
+
       // A keyboard scope is not a text surface; a button inside it cancels.
       const event = new KeyboardEvent('keydown', {
         key,

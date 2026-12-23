@@ -29,6 +29,11 @@ export interface TableComposer {
   enabled: boolean;
   isCurrent: () => boolean;
   reveal?: (focus: () => void) => void;
+  analysis?: {
+    Panel: typeof import('../table-analysis/TableAnalysisPanel').TableAnalysisPanel;
+    destination: HTMLElement | 'drawer' | 'preview';
+    dismiss: { current: (() => void) | undefined };
+  };
 }
 
 const TableComposerContext = createContext<TableComposer | undefined>(
@@ -152,6 +157,7 @@ export function TableSelectionAction({
               selection.rowCount,
               selection.columns,
             ])}
+            analysis={onAdded ? undefined : target.analysis}
             resolveSelection={resolveSelection}
             isCurrent={target.isCurrent}
             onAdd={add}
