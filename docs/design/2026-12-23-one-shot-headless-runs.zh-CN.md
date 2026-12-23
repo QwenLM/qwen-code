@@ -114,9 +114,12 @@
 钩子不能批准：
 
 - 分类器拦下的调用；分类器无法判断的调用，它可以批准；
-- 只有人才能确认的调用：`PreToolUse` 钩子回答了 `ask` 的调用、`git commit --amend`、被 Auto 拦住的破坏性命令，以及向用户提出的问题。
+- 只有人才能确认的调用：`PreToolUse` 钩子回答了 `ask` 的调用、`git commit --amend`、被 Auto 拦住的破坏性命令，以及向用户提出的问题；
+- Plan 模式下的文件编辑，以及 Plan 模式不能认定为只读的命令，即使有 Shell 规则允许该命令。交互会话会把具体命令展示给人看；而批准一切的钩子会让 Plan 模式的运行写入文件。
 
-`PreToolUse` 钩子回答 `allow` 仍然不批准任何调用。因此，对 `permissionsAllowOnly` 中的工具的判断必须移到钩子之后，但仍留在子代理的调用会经过的位置。在 Ask Permissions 和 Plan 下，命令内部的写操作（如 `touch x`）现在由一条派生的拒绝规则拒绝，钩子无法解除。今后它改为需要批准的调用。只有 Shell 允许规则时，除非钩子批准，否则仍会拒绝这次写入。
+在 Auto 下，要等到每次调用都单独判断之后才询问钩子（[交付步骤](#交付步骤)第 9 项）。在此之前，这样的运行和现在一样，不询问钩子就拒绝。否则钩子会批准分类器从未看过的调用：连续拦下三次之后的调用，以及对受保护文件的编辑。
+
+`PreToolUse` 钩子回答 `allow` 仍然不批准任何调用。因此，对 `permissionsAllowOnly` 中的工具的判断必须移到钩子之后，但仍留在子代理的调用会经过的位置。在 Ask Permissions 和 Plan 下，命令内部的写操作（如 `touch x`）现在由一条派生的拒绝规则拒绝，钩子无法解除。今后在 Ask Permissions 下它改为需要批准的调用，在 Plan 下仍然拒绝。只有 Shell 允许规则时，除非钩子批准，否则仍会拒绝这次写入。
 
 ## 哪些命令免批准执行
 
@@ -242,7 +245,7 @@
 - **丢弃输出。** 从一位开发者的代理会话中随机抽取 12,000 条互不相同的命令，现在有 4,401 条算作只读。在重定向后面没有其他词的前提下，接受 `/dev/null` 作为输出目标会增加 389 条。再加上十一组无害命令（包括 `git tag`、`sleep`、`date`、`diff` 和 `jq`），一共增加约 520 条，所以这些留到以后。这里没有考虑路径。
 - **仓库设置和输入方式。** 2026-12-23 在 `1984ee8da09` 上运行。仓库设置文件里的 `yolo`、`auto` 和 `auto-edit` 都会生效，用户设置里写了 `default` 也一样；`--approval-mode default` 能覆盖它们。选 `yolo` 时 `.mcp.json` 里的服务器会启动，其他情况下不启动，也没有提示。不指明模式时，`-p`、位置参数、管道和 stream-JSON 输入都从 Auto 开始。各 SDK 的行为是读源码得出的，没有运行。
 - **起始模式。** 2026-12-23 在 `f1133694f0c` 上用假模型运行，其分类器批准一切。不指明模式时，模型对 `skill`、`agent`、`web_fetch`、`cron_create` 和两个 MCP 服务器的调用都通过了；在 Ask Permissions 下，除受信任的 MCP 服务器外全部被拒绝。提示词里写明的技能在两种情况下都会加载。`web_search` 没有运行，它的默认权限与 `web_fetch` 相同。真实分类器会批准什么，没有测量。
-- **Auto 和钩子。** 2026-12-23 在 `1984ee8da09` 上用同类假模型运行，模式为 Auto，规则为 `Shell(npm test)`。新建文件、`touch x.txt`、`rm -rf build` 和用 `read_file` 读工作区外的文件，都没有调用分类器就被拒绝。连续拦下三次之后，`web_fetch` 和 `node -p 43` 也没有调用分类器就被拒绝。批准一切的 `PermissionRequest` 钩子在 Auto 和 Ask Permissions 下都没有被询问。
+- **Auto 和钩子。** 2026-12-23 在 `1984ee8da09` 上用同类假模型运行，模式为 Auto，规则为 `Shell(npm test)`。新建文件、`touch x.txt`、`rm -rf build` 和用 `read_file` 读工作区外的文件，都没有调用分类器就被拒绝。连续拦下三次之后，`web_fetch` 和 `node -p 43` 也没有调用分类器就被拒绝。批准一切的 `PermissionRequest` 钩子在 Auto 和 Ask Permissions 下都没有被询问。在一个各模式都询问钩子的试验版本里，同一个钩子在 Auto 下批准了连续拦下三次之后的 `web_fetch`，以及对 `.qwen/settings.json` 和 `.git/hooks/pre-commit` 的编辑，分类器都没有看过。在 Plan 下，规则为 `Shell(node *)` 时，它批准了一条写文件的 `node -e` 命令。
 - **回答和定时任务。** 在同一提交上运行。后台代理运行 8 秒时，文本输出只在最后打印第二次回答；JSON 输出包含两次，`result` 是第二次。在没有规则的 Ask Permissions 下，`/loop 1m` 创建了重复任务，运行在 20 秒后被杀掉时仍未退出，而模型自己的 `cron_create` 被拒绝。
 - **结束方式。** 在同一提交上，于模型回答期间测量。轮数上限的退出码是 53，`--max-wall-time` 是 55，SIGINT 和 SIGTERM 都是 130；使用 JSON 和 stream-JSON 输出时都没有 `result`。模型只返回思考内容时，退出码是 0，只打印一个空行；提示词为空时，退出码是 1。
 
@@ -255,10 +258,10 @@
 3. 结束方式：每种结束都有结果，SIGTERM 用 143，缺少提示词用 42，没有文字的运行打印一行说明。#15358、#16525 和 #16655 已经在处理轮数上限（#15325），这一项在其中合入的那个之上补齐。
 4. 未指定 `--json-schema` 时，文本输出打印每次回答。
 5. 等待后台 Shell 命令。
-6. 单次运行会询问 `PermissionRequest` 钩子。
+6. 除 Auto 外，单次运行会询问 `PermissionRequest` 钩子。
 7. 在单次运行中，进程内子代理沿用主任务的模式并免批启动。外部执行器保留启动审批，纯文字技能免批加载，Auto-Edit 只批准文件编辑。
 8. 单次运行从 Ask Permissions 开始，并显示 Shell。
-9. 在 Auto 模式的单次运行中，允许文件编辑，把工作区外的读写交给分类器，并且每次调用单独判断。
+9. 在 Auto 模式的单次运行中，允许文件编辑，把工作区外的读写交给分类器，每次调用单独判断，并询问 `PermissionRequest` 钩子。
 10. 显示 Monitor（包括 YOLO），并等待它。
 11. stream-JSON 输入从 Ask Permissions 开始。
 12. 无人值守的运行启动仓库的 MCP 服务器，并运行它的钩子。
@@ -288,7 +291,7 @@
 - `qwen -p --approval-mode auto-edit` 能编辑工作区内的文件，并拒绝 `web_fetch` 和用 `read_file` 读工作区外的文件。Auto-Edit 模式的交互会话行为不变。
 - 在 Auto 模式下，分类器批准时 `node -p 42` 会执行；分类器拦下或不可用时，只拒绝这一次调用，运行继续。
 - 在没有规则的 Auto 单次运行中，编辑工作区内的文件不调用分类器就会执行。`touch x.txt`、在工作区外的 `read_file` 和 `write_file`，分类器批准时执行，拦下时拒绝，并且发给它的请求里写明了路径。连续拦下 25 次之后，下一次调用仍会交给分类器。Auto 模式的交互会话仍会询问工作区外的读写，连续拦下三次后仍会转由用户决定。
-- 有批准一切的 `PermissionRequest` 钩子时，Ask Permissions 下的 `qwen -p` 会执行 `node -p 42` 和 `touch x.txt`，并能用 `write_file` 新建文件，在进程内子代理里也一样。没有钩子时 `touch x.txt` 被拒绝，有规则 `Shell(touch *)` 也一样。在 Auto 下，同一个钩子能批准分类器无法判断的调用，但不能批准它拦下的调用，也不能批准 `git commit --amend`。没有给出决定的钩子不改变任何结果，回答 `allow` 的 `PreToolUse` 钩子也一样。
+- 有批准一切的 `PermissionRequest` 钩子时，Ask Permissions 下的 `qwen -p` 会执行 `node -p 42` 和 `touch x.txt`，并能用 `write_file` 新建文件，在进程内子代理里也一样。没有钩子时 `touch x.txt` 被拒绝，有规则 `Shell(touch *)` 也一样。在 Auto 下，同一个钩子能批准分类器无法判断的调用，但不能批准它拦下的调用，也不能批准 `git commit --amend`。在 Plan 下，它能批准 `web_fetch`，但不能批准 `write_file`、`touch x.txt` 和 `node -p 42`，有匹配的 Shell 规则也一样。没有给出决定的钩子不改变任何结果，回答 `allow` 的 `PreToolUse` 钩子也一样。
 - 对 Shell 和 Monitor，通过绝对路径、相对路径、主目录、链接、通配符、重定向和选项读取外部文件都要询问，与已允许的命令写在一起时也一样。例如：`du ..`、`grep -nf../x a`、`grep --exclude-from=../x -r a .`、`git diff ../x a`、`cat ~root/x`、`ls -RL`。
 - `git remote show origin`、`printenv` 和 `cat <<< "$TOKEN"` 要询问。
 - `ls 2>/dev/null` 直接执行；`ls > out.txt`、`git 2>/dev/null push`、`git < /dev/null push` 和 `cat 2>/dev/null ../secret.txt` 要询问。
