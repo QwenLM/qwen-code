@@ -572,6 +572,7 @@ test('PR suggestion bar replaces switched drafts, splits multi-issue dropdown, r
   await page.locator('[data-web-shell-pr-suggestion-edit]').click();
   const editInput = page.locator('[data-web-shell-pr-suggestion-edit-input]');
   await expect(editInput).toBeVisible();
+  await expect(editInput).toHaveValue(/%url%/);
   await editInput.fill(`Custom check for ${url}`);
   await page.locator('[data-web-shell-pr-suggestion-fill-once]').click();
   await expect(editInput).toHaveCount(0);

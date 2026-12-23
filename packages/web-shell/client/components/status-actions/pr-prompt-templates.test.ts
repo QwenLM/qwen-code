@@ -34,7 +34,6 @@ describe('pr-prompt-templates key validation and extraction', () => {
       expect(isValidPrActionTemplateKey(`review:${event}`)).toBe(true);
       expect(isValidPrActionTemplateKey(`verify:${event}`)).toBe(true);
     }
-
     for (const invalid of [
       '',
       'unknown_event',
@@ -51,7 +50,6 @@ describe('pr-prompt-templates key validation and extraction', () => {
       expect(isValidPrActionTemplateKey(invalid)).toBe(false);
     }
   });
-
   it('drops invalid, empty, over-limit, and prototype keys when extracting and serializing', () => {
     const raw = JSON.parse(
       JSON.stringify({
@@ -69,13 +67,11 @@ describe('pr-prompt-templates key validation and extraction', () => {
       value: 'Polluted',
       enumerable: true,
     });
-
     const map = extractPrActionTemplates(raw);
     expect(Array.from(map.entries())).toEqual([
       ['default', 'Handle %repo% #%pr%'],
       ['fix:ci_failure', 'Fix CI'],
     ]);
-
     const serialized = serializePrActionTemplates(map, [
       ['__proto__', 'Bad'],
       ['constructor', 'Bad'],
@@ -90,7 +86,6 @@ describe('pr-prompt-templates key validation and extraction', () => {
       false,
     );
   });
-
   it('counts Unicode code points for astral characters', () => {
     const atLimit = '😀'.repeat(PR_ACTION_TEMPLATE_MAX_CODE_POINTS);
     expect(countCodePoints(atLimit)).toBe(PR_ACTION_TEMPLATE_MAX_CODE_POINTS);
@@ -122,7 +117,6 @@ describe('extractPrRepoAndNumber & renderPrActionTemplate', () => {
     });
     expect(extractPrRepoAndNumber('not-a-url')).toEqual({ repo: '', pr: '' });
   });
-
   it('substitutes known variables safely, keeps unknown/prototype/%title% literal, and sanitizes/caps %sender%', () => {
     const longSender = `alice\r\n\u0000\u001b[31m${'x'.repeat(250)}`;
     const rendered = renderPrActionTemplate(
@@ -139,7 +133,7 @@ describe('extractPrRepoAndNumber & renderPrActionTemplate', () => {
     expect(rendered).toContain('Repo=QwenLM/qwen-code #123');
     expect(rendered).toContain(`URL=${PR_URL}`);
     expect(rendered).toContain('Event=new_comment Role=fix');
-    expect(rendered).toContain('Pct=%');
+    expect(rendered).toContain('Pct=% Unknown=%unknown%');
     expect(rendered).toContain('Unknown=%unknown%');
     expect(rendered).toContain('Title=%title%');
     expect(rendered).toContain('Proto=%constructor%/%toString%/%__proto__%');
@@ -169,7 +163,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
     'resolves %s through fix:<event> -> <event> -> fix:default -> default -> builtin',
     (kind, eventKey, roleKey) => {
       const builtIn = `BUILTIN:${kind}`;
-
       const fromRoleEvent = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
@@ -185,9 +178,9 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         source: 'template',
         matchedKey: roleKey,
         templateKey: roleKey,
+        rawTemplate: 'ROLE_EVENT:%repo%#%pr%:%event%:%role%',
         prompt: `ROLE_EVENT:QwenLM/qwen-code#123:${eventKey}:fix`,
       });
-
       const fromBareEvent = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
@@ -204,7 +197,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         templateKey: roleKey,
         prompt: 'BARE_EVENT',
       });
-
       const fromFixDefault = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
@@ -220,7 +212,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         templateKey: roleKey,
         prompt: 'FIX_DEFAULT',
       });
-
       const fromDefault = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
@@ -235,7 +226,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         templateKey: roleKey,
         prompt: 'DEFAULT',
       });
-
       const fromBuiltIn = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
@@ -249,7 +239,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       });
     },
   );
-
   it('resolves comment only from new_comment and never inherits default or fix:default', () => {
     const builtIn = 'READ_ONLY_COMMENT';
     const ignoredDefaults = resolvePrActionPrompt({
@@ -275,7 +264,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       templateKey: 'new_comment',
       prompt: builtIn,
     });
-
     const matched = resolvePrActionPrompt({
       kind: 'comment',
       prUrl: PR_URL,
@@ -300,7 +288,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       prompt:
         'Summarize comment by reviewer1 on QwenLM/qwen-code #123 (new_comment).',
     });
-
     // When commentsStale is true, %sender% is blanked rather than leaking stale data.
     const staleSender = resolvePrActionPrompt({
       kind: 'comment',
@@ -320,7 +307,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
     });
     expect(staleSender.prompt).toBe('Sender=[]');
   });
-
   it('resolves all through fix:default -> default -> builtin', () => {
     const builtIn = 'BUILTIN:all';
     expect(
@@ -339,7 +325,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       templateKey: 'fix:default',
       prompt: 'FIX_ALL:QwenLM/qwen-code#123',
     });
-
     expect(
       resolvePrActionPrompt({
         kind: 'all',
@@ -353,7 +338,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       templateKey: 'fix:default',
       prompt: 'DEFAULT_ALL',
     });
-
     expect(
       resolvePrActionPrompt({
         kind: 'all',
@@ -367,7 +351,6 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
       prompt: builtIn,
     });
   });
-
   it.each<PrSuggestionKind>(['verify', 'behind', 'analyze', 'deep'])(
     'falls back cleanly to builtin with no templateKey for %s',
     (kind) => {

@@ -53,6 +53,8 @@ export interface ResolvedPrActionPrompt {
   readonly matchedKey?: string;
   /** Writable `serve.sessionPrWatch.actions` key for saving overrides, when this action has one. */
   readonly templateKey?: string;
+  /** Raw matched template before variable substitution, when `source === 'template'`. */
+  readonly rawTemplate?: string;
   readonly eventClass?: PrTemplateEventKey;
   readonly role?: PrTemplateRole;
 }
@@ -295,6 +297,7 @@ export function resolvePrActionPrompt(args: {
         source: 'template',
         matchedKey: key,
         templateKey: spec.templateKey,
+        rawTemplate: raw,
         eventClass: spec.eventClass,
         role: spec.role,
       };

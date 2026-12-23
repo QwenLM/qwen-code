@@ -71,7 +71,6 @@ describe('resolvePrBarRerunTarget', () => {
       repoSlug: 'github.com/QwenLM/qwen-code',
       expectedHeadSha: headSha.toLowerCase(),
     });
-
     const wwwGithubPr = makePr(
       { url: 'https://www.github.com/QwenLM/qwen-code/pull/42' },
       { checks: 'failing' },
@@ -86,7 +85,6 @@ describe('resolvePrBarRerunTarget', () => {
       repoSlug: 'github.com/QwenLM/qwen-code',
       expectedHeadSha: headSha.toLowerCase(),
     });
-
     const ghesPr = makePr(
       { number: 7, url: 'https://GHES.Corp.Example:8443/org/repo/pull/7' },
       { checks: 'failing', headSha: 'b'.repeat(64) },
@@ -98,7 +96,6 @@ describe('resolvePrBarRerunTarget', () => {
       repoSlug: 'ghes.corp.example:8443/org/repo',
       expectedHeadSha: 'b'.repeat(64),
     });
-
     const wwwGhesPr = makePr(
       { number: 9, url: 'https://www.ghe.corp.example/org/repo/pull/9' },
       { checks: 'failing' },
@@ -114,7 +111,6 @@ describe('resolvePrBarRerunTarget', () => {
       expectedHeadSha: headSha.toLowerCase(),
     });
   });
-
   it('rejects non-open PRs, non-failing CI, short SHAs, mismatched PR numbers, and unsafe hosts', () => {
     const cases: DaemonSessionPrInfo[] = [
       makePr({ state: 'closed' }, { checks: 'failing' }),
@@ -159,7 +155,6 @@ describe('formatPrBarRerunResult', () => {
       kind: 'success',
       message: 'Requested rerun for 2 failed CI runs.',
     });
-
     expect(
       formatPrBarRerunResult(
         {
@@ -175,7 +170,6 @@ describe('formatPrBarRerunResult', () => {
       message:
         'Requested rerun for 1 failed CI run. 2 more failed runs were not queued.',
     });
-
     expect(
       formatPrBarRerunResult(
         {
@@ -191,7 +185,6 @@ describe('formatPrBarRerunResult', () => {
       message:
         'Failed to rerun 1 CI run. Requested rerun for 1 failed CI run. 1 more failed run was not queued. Run is already queued.',
     });
-
     expect(
       formatPrBarRerunResult(
         {
@@ -206,7 +199,6 @@ describe('formatPrBarRerunResult', () => {
       kind: 'error',
       message: 'No rerunnable failed CI runs found.',
     });
-
     expect(
       formatPrBarRerunResult(
         {
@@ -243,11 +235,9 @@ describe('buildPrBarDirectActions', () => {
     });
     expect(actions.updateBranch?.requiresApprovalConfirmation).toBe(false);
     expect(actions.rerunFailedChecks).toBeUndefined();
-
     const result = await actions.updateBranch!.run();
     expect(updateBranch).toHaveBeenCalledWith(behindPr);
     expect(result).toEqual({ kind: 'success', message: 'Branch updated.' });
-
     const approvedByDecision = makePr(
       {},
       {
@@ -266,7 +256,6 @@ describe('buildPrBarDirectActions', () => {
         host: { prActions: { updateBranch } },
       }).updateBranch?.requiresApprovalConfirmation,
     ).toBe(true);
-
     const approvedByCount = makePr(
       {},
       {
@@ -288,7 +277,6 @@ describe('buildPrBarDirectActions', () => {
       }).updateBranch?.requiresApprovalConfirmation,
     ).toBe(true);
   });
-
   it('suppresses updateBranch when conflicting, standalone, invalid PR URL, or handler missing', () => {
     const updateBranch = vi.fn();
     const conflictingPr = makePr(
@@ -304,7 +292,6 @@ describe('buildPrBarDirectActions', () => {
         host: { prActions: { updateBranch } },
       }).updateBranch,
     ).toBeUndefined();
-
     const behindPr = makePr(
       {},
       { mergeable: 'mergeable', mergeStateStatus: 'behind' },
@@ -318,7 +305,6 @@ describe('buildPrBarDirectActions', () => {
         host: { standalone: true, prActions: { updateBranch } },
       }).updateBranch,
     ).toBeUndefined();
-
     expect(
       buildPrBarDirectActions({
         pr: makePr(
@@ -331,7 +317,6 @@ describe('buildPrBarDirectActions', () => {
         host: { prActions: { updateBranch } },
       }).updateBranch,
     ).toBeUndefined();
-
     expect(
       buildPrBarDirectActions({
         pr: behindPr,
@@ -348,7 +333,6 @@ describe('buildPrBarDirectActions', () => {
         },
       }).updateBranch,
     ).toBeUndefined();
-
     expect(
       buildPrBarDirectActions({
         pr: behindPr,
@@ -361,7 +345,6 @@ describe('buildPrBarDirectActions', () => {
         },
       }).updateBranch,
     ).toBeUndefined();
-
     expect(
       buildPrBarDirectActions({
         pr: behindPr,
@@ -372,7 +355,6 @@ describe('buildPrBarDirectActions', () => {
       }).updateBranch,
     ).toBeUndefined();
   });
-
   it('extracts structured HTTP error messages when updateBranch fails', async () => {
     const behindPr = makePr(
       {},
@@ -397,7 +379,6 @@ describe('buildPrBarDirectActions', () => {
       message: 'Update branch failed. Head SHA moved.',
     });
   });
-
   it('invokes rerunWorkspaceGitHubPrFailedChecks with host-qualified repo slug and workspace cwd, then triggers best-effort refresh', async () => {
     const workspaceJsonRequest = vi.fn(async () => ({
       headSha: headSha.toLowerCase(),
@@ -424,7 +405,6 @@ describe('buildPrBarDirectActions', () => {
         refreshWorkspace,
       },
     });
-
     expect(actions.rerunFailedChecks).toBeDefined();
     const outcome = await actions.rerunFailedChecks!.run();
     expect(outcome).toEqual({
@@ -444,7 +424,6 @@ describe('buildPrBarDirectActions', () => {
     expect(refreshPr).toHaveBeenCalledWith(ghesPr);
     expect(refreshWorkspace).not.toHaveBeenCalled();
   });
-
   it('falls back to refreshWorkspace when refreshPr fails and never masks rerun success', async () => {
     const workspaceJsonRequest = vi.fn(async () => ({
       headSha: headSha.toLowerCase(),
@@ -468,19 +447,16 @@ describe('buildPrBarDirectActions', () => {
         refreshWorkspace,
       },
     });
-
     const outcome = await actions.rerunFailedChecks!.run();
     expect(outcome.kind).toBe('success');
     await Promise.resolve();
     expect(refreshPr).toHaveBeenCalledOnce();
     expect(refreshWorkspace).toHaveBeenCalledWith('/repo/demo');
   });
-
   it('blocks rerunFailedChecks for missing capability, standalone, untrusted/unknown scopes, or empty cwd', () => {
     const client = { workspaceJsonRequest: vi.fn() };
     const pr = makePr({}, { checks: 'failing' });
     const attention = derivePrAttention(undefined, pr);
-
     for (const host of [
       { client, workspaceCwd: '/repo', features: [] },
       {
@@ -522,7 +498,6 @@ describe('buildPrBarDirectActions', () => {
       ).toBeUndefined();
     }
   });
-
   it('surfaces daemon errors cleanly when rerunWorkspaceGitHubPrFailedChecks rejects', async () => {
     const pr = makePr({}, { checks: 'failing' });
     const actions = buildPrBarDirectActions({
@@ -562,7 +537,6 @@ describe('createPrBarDirectActionsHost', () => {
       workspaceJsonRequest: vi.fn(),
     };
     const refreshWorkspace = vi.fn();
-
     expect(
       createPrBarDirectActionsHost({
         sessionId: 's1',
@@ -578,7 +552,6 @@ describe('createPrBarDirectActionsHost', () => {
         refreshWorkspace,
       }),
     ).toBeUndefined();
-
     const untrustedHost = createPrBarDirectActionsHost({
       sessionId: 's1',
       sessionWorkspaceCwd: '/untrusted',
@@ -597,7 +570,6 @@ describe('createPrBarDirectActionsHost', () => {
     expect(untrustedHost?.prActions).toBeUndefined();
     expect(untrustedHost?.refreshPr).toBeUndefined();
     expect(untrustedHost?.workspaceScope?.kind).toBe('untrusted');
-
     const trustedHost = createPrBarDirectActionsHost({
       sessionId: 's1',
       sessionWorkspaceCwd: '/repo',
@@ -617,7 +589,6 @@ describe('createPrBarDirectActionsHost', () => {
       kind: 'primary',
       cwd: '/repo',
     });
-
     const pr = makePr(
       {},
       { mergeable: 'mergeable', mergeStateStatus: 'behind', checks: 'failing' },

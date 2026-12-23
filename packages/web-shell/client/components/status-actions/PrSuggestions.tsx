@@ -425,6 +425,9 @@ function computePrSuggestions({
         ...(resolved.templateKey
           ? {
               templateKey: resolved.templateKey,
+              ...(resolved.rawTemplate !== undefined
+                ? { templateText: resolved.rawTemplate }
+                : {}),
               renderDraft: (draft: string) =>
                 renderPrActionTemplate(draft, {
                   ...extractPrRepoAndNumber(target.url),

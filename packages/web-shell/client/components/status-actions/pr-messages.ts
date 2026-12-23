@@ -791,6 +791,25 @@ export function formatPrReasonSummary(
   return `${parts[0]} · ${parts[1]} · +${parts.length - 2}`;
 }
 
+export function prActionTemplateStarter(
+  text: PrMessages,
+  kind: PrSuggestionKind,
+): string {
+  const readOnly = kind === 'comment' || kind === 'analyze';
+  return [
+    text.labels[kind],
+    `${text.check} %url%`,
+    kind === 'handoff' ? text.handoff : '',
+    kind === 'all' || kind === 'deep' ? text.all : '',
+    kind === 'verify' ? text.verify : '',
+    kind === 'behind' ? text.behind : '',
+    kind === 'deep' ? text.deep : '',
+    readOnly ? text.read : text.push,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 export function prPrompt(
   text: PrMessages,
   kind: PrSuggestionKind,

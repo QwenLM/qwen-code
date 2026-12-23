@@ -11,6 +11,7 @@ import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { derivePrAttention } from '../../utils/prAttention';
 import {
   formatPrReasonSummary,
+  prActionTemplateStarter,
   prMessages,
   prPrompt,
   type PrMessages,
@@ -91,6 +92,9 @@ describe('pr-messages i18n catalog', () => {
         );
         expect(prompt).toContain(messages.labels[kind]);
         expect(prompt).toContain('https://github.com/o/r/pull/1');
+        const starter = prActionTemplateStarter(messages, kind);
+        expect(starter).toContain('%url%');
+        expect(starter).not.toContain('https://github.com');
       }
       const handoffPrompt = prPrompt(
         messages,

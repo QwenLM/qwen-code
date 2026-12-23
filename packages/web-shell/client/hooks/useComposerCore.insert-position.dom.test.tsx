@@ -442,6 +442,13 @@ describe('useComposerCore insertText position & getText (#20858)', () => {
     expect(latest!.viewRef.current!.state.selection.main.anchor).toBe(
       latest!.handle.getText().length,
     );
+    act(() => {
+      latest!.handle.replaceTextRange?.(9999, 9999, '!');
+      latest!.handle.replaceTextRange?.(-3, 0, '[');
+    });
+    expect(latest!.handle.getText()).toBe(
+      `[${before.slice(0, start)}Fix CI & push!`,
+    );
   });
 
   it('replaceTextRange replaces only the target slice on touch composer', async () => {

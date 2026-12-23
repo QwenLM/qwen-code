@@ -214,7 +214,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       portalRoot.remove();
     }
   });
-
   it('falls back to an actionable SessionActionSheet when panel opener returns false or is unavailable', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_TIME);
@@ -328,7 +327,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       portalRoot.remove();
     }
   });
-
   it('keeps read-only and untrusted workspaces read-only on fallback sheet, panel click, and stale refresh', () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_TIME + 6 * 60_000);
@@ -393,7 +391,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       portalRoot.remove();
     }
   });
-
   it('wires prHost stale refresh through daemon client and clears stale state once summary updates', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_TIME + 6 * 60_000);

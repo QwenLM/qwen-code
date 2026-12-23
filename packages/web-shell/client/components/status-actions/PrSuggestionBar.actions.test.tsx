@@ -209,7 +209,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]')
           ?.textContent,
       ).toBe(text.bar.fillBlocked);
-
       allowFill = true;
       act(() =>
         stage.host
@@ -221,7 +220,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]'),
       ).toBeNull();
-
       allowFill = false;
       act(() =>
         stage.host
@@ -233,7 +231,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]'),
       ).not.toBeNull();
-
       renderBar(11, 'CI failed');
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]'),
@@ -242,7 +239,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       stage.cleanup();
     }
   });
-
   it('replaces filled draft on action switch, marks handled on submit to prevent ghost revival, and decouples non-watch workspaces', () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
@@ -271,7 +267,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       startInSession: vi.fn(),
       openWatch: vi.fn(),
     } as unknown as AutofixPrContextValue;
-
     const pr1 = makePr(
       { number: 51, url: 'https://github.com/owner/repo/pull/51' },
       { mergeable: 'conflicting', checks: 'failing', failingChecks: ['Lint'] },
@@ -292,7 +287,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-watch]'),
       ).toBeNull();
-
       act(() =>
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -301,7 +295,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           .click(),
       );
       expect(draft).toContain(`Context: \n${text.labels.analyze}`);
-
       act(() =>
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -312,7 +305,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(editor.replaceTextRange).toHaveBeenCalledOnce();
       expect(draft).toContain(`Context: \n${text.labels.all}`);
       expect(draft).not.toContain(text.labels.analyze);
-
       const commit = fillTracker.prepareSubmit(draft, {
         sessionId: 's1',
         workspaceCwd: '/repo',
@@ -322,7 +314,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
-
       stage.render(
         <TailHarness
           pr={makePr(
@@ -347,7 +338,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       stage.cleanup();
     }
   });
-
   it('renders stale-only in-place refresh with re-entrancy guard and error recovery', async () => {
     const stage = mountStage();
     let rejectRefresh!: (err: Error) => void;
@@ -385,7 +375,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           .querySelector('[data-web-shell-pr-suggestion-summary]')!
           .getAttribute('aria-label'),
       ).toContain(text.bar.openPrPanel);
-
       renderBar(true);
       const refreshBtn = stage.host.querySelector<HTMLButtonElement>(
         '[data-web-shell-pr-suggestion-refresh]',
@@ -397,7 +386,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(onRefresh).toHaveBeenCalledOnce();
       expect(refreshBtn.disabled).toBe(true);
       expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
-
       await act(async () => {
         rejectRefresh(new Error('rate limited'));
         await Promise.resolve();
@@ -407,7 +395,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         stage.host.querySelector('[data-web-shell-pr-suggestion-refresh-error]')
           ?.textContent,
       ).toContain('rate limited');
-
       await act(async () => {
         refreshBtn.click();
         await Promise.resolve();
@@ -421,7 +408,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       stage.cleanup();
     }
   });
-
   it('wires split multi-issue menu (without duplicate primary), template resolution on individual fixes, and cross-host rerun CI through StatusTail prHost', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
@@ -497,7 +483,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           '[data-web-shell-pr-suggestion-menu-action="deep"]',
         ),
       ).not.toBeNull();
-
       await act(async () => {
         stage.portalRoot
           .querySelector<HTMLElement>(
@@ -522,7 +507,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           '[data-web-shell-pr-suggestion-direct-feedback="success"]',
         )?.textContent,
       ).toContain('2');
-
       openDropdown(stage.host);
       await selectDropdownItem(
         stage.portalRoot.querySelector<HTMLElement>(
@@ -534,7 +518,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       stage.cleanup();
     }
   });
-
   it('runs direct updateBranch for behind PRs with approval confirmation Dialog and Agent fallback', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
@@ -581,7 +564,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       )!;
       act(() => primaryBtn.click());
       expect(updateSessionPrBranch).not.toHaveBeenCalled();
-
       const confirmDialog = stage.portalRoot.querySelector(
         '[data-web-shell-pr-suggestion-update-branch-confirm="90"]',
       )!;
@@ -600,7 +582,6 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           '[data-web-shell-pr-suggestion-direct-feedback="success"]',
         )?.textContent,
       ).toBe(text.bar.updateBranchSucceeded);
-
       openDropdown(stage.host);
       await selectDropdownItem(
         stage.portalRoot.querySelector<HTMLElement>(

@@ -12,6 +12,7 @@ import { I18nProvider, WEB_SHELL_LANGUAGES } from '../../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   cleanupMounted,
+  mounted,
   render,
   renderPanel,
 } from '../../test/settingsMessageHarness';
@@ -65,7 +66,6 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
         '[data-pr-action-template-row="fix:ci_failure"]',
       ),
     ).not.toBeNull();
-
     const workspaceContainer = renderPanel(
       { settings: [prActionsSetting({ 'fix:ci_failure': 'Fix CI first.' })] },
       { initialScope: 'workspace', initialCategory: 'Advanced' },
@@ -74,7 +74,6 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
       workspaceContainer.querySelector('[data-pr-action-templates-editor]'),
     ).toBeNull();
   });
-
   it('commits trimmed edits, additions, and two-step removals through SettingsMessage', async () => {
     const setValue = vi.fn().mockResolvedValue({
       key: PR_WATCH_ACTIONS_SETTING_KEY,
@@ -88,14 +87,12 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
       },
       { initialScope: 'user', initialCategory: 'Advanced' },
     );
-
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[data-pr-action-template-input="fix:ci_failure"]',
     )!;
     act(() => {
       setTextareaValue(textarea, '  Reproduce %repo% #%pr% locally.  ');
     });
-
     const saveBtn = container.querySelector<HTMLButtonElement>(
       '[data-pr-action-template-save="fix:ci_failure"]',
     )!;
@@ -109,7 +106,6 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
         'fix:ci_failure': 'Reproduce %repo% #%pr% locally.',
       },
     );
-
     // Two-step delete: first click arms confirmation, second click commits removal.
     const removeBtn = container.querySelector<HTMLButtonElement>(
       '[data-pr-action-template-remove="fix:ci_failure"]',
@@ -147,8 +143,19 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
       setTextareaValue(def, 'Edited default');
     });
     expect(ci.value).toBe('Edited CI');
+    act(() => {
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <PrActionTemplatesEditor
+            value={{ 'fix:ci_failure': 'Saved CI', default: 'Old default' }}
+            onCommit={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(ci.value).toBe('Edited CI');
+    expect(def.value).toBe('Edited default');
   });
-
   it('adds a new template, prevents double submission while in flight, and blocks over-limit text', async () => {
     let resolveCommit!: (ok: boolean) => void;
     const onCommit = vi.fn(
@@ -162,17 +169,14 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
         <PrActionTemplatesEditor value={{}} onCommit={onCommit} />
       </I18nProvider>,
     );
-
     expect(
       container.querySelector('[data-pr-action-templates-empty]'),
     ).not.toBeNull();
-
     act(() => {
       container
         .querySelector<HTMLButtonElement>('[data-pr-action-template-add]')!
         .click();
     });
-
     const newInput = container.querySelector<HTMLTextAreaElement>(
       '[data-pr-action-template-new-input]',
     )!;
@@ -186,19 +190,16 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
       '[data-pr-action-template-new-save]',
     )!;
     expect(newSave.disabled).toBe(true);
-
     act(() => {
       setTextareaValue(newInput, '  Check %repo% #%pr%  ');
     });
     expect(newSave.disabled).toBe(false);
-
     act(() => {
       newSave.click();
       newSave.click();
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledWith({ default: 'Check %repo% #%pr%' });
-
     await act(async () => {
       resolveCommit(true);
       await Promise.resolve();
@@ -207,7 +208,6 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
       container.querySelector('[data-pr-action-template-add-form]'),
     ).toBeNull();
   });
-
   it('ships complete 5-language copy with valid Traditional Chinese glyphs in zh-TW', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
       const pack = prActionTemplatesMessages[language];

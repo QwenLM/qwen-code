@@ -58,7 +58,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
       });
     }
   });
-
   it('persists trimmed valid templates at user scope and supports clearing and unsetting', async () => {
     const { app, persistSetting } = makeApp();
     const res = await request(app)
@@ -99,13 +98,11 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
         new_comment: 'Summarize %sender% comment read-only.',
       },
     );
-
     const clearRes = await request(app)
       .post('/workspace/settings')
       .send({ scope: 'user', key: ACTIONS_KEY, value: {} });
     expect(clearRes.status).toBe(200);
     expect(clearRes.body.value).toEqual({});
-
     const unsetRes = await request(app)
       .delete('/workspace/settings')
       .send({ scope: 'user', key: ACTIONS_KEY });
@@ -117,7 +114,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
       undefined,
     );
   });
-
   it('rejects workspace-scope writes and unsets on both routes with workspace_restricted_setting', async () => {
     const primary = makeApp();
     const qualified = makeQualifiedApp();
@@ -140,7 +136,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
       expect(postRes.body).toMatchObject({
         code: 'workspace_restricted_setting',
       });
-
       const deleteRes = await request(app)
         .delete(path)
         .send({ scope: 'workspace', key: ACTIONS_KEY });
@@ -151,7 +146,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
       expect(persistSetting).not.toHaveBeenCalled();
     }
   });
-
   it('rejects user-scope writes and unsets on workspace-qualified routes with invalid_scope', async () => {
     const { app, persistSetting } = makeQualifiedApp();
     const postRes = await request(app)
@@ -163,7 +157,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
       });
     expect(postRes.status).toBe(400);
     expect(postRes.body).toMatchObject({ code: 'invalid_scope' });
-
     const deleteRes = await request(app)
       .delete('/workspaces/primary/settings')
       .send({
@@ -174,7 +167,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
     expect(deleteRes.body).toMatchObject({ code: 'invalid_scope' });
     expect(persistSetting).not.toHaveBeenCalled();
   });
-
   it.each<[string, unknown]>([
     ['unknown event key', { unknown_event: 'Fix it' }],
     ['unknown role prefix', { 'admin:ci_failure': 'Fix it' }],
@@ -203,7 +195,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
     expect(res.body).toMatchObject({ code: 'invalid_value' });
     expect(persistSetting).not.toHaveBeenCalled();
   });
-
   it('accepts exactly 2000 astral code points (surrogate pairs counted as 1 code point each)', async () => {
     const { app, persistSetting } = makeApp();
     const boundary = '😀'.repeat(BOUND_ACTION_TEMPLATE_MAX_CODE_POINTS);
@@ -217,7 +208,6 @@ describe('serve.sessionPrWatch.actions workspace-settings contract', () => {
     expect(res.status).toBe(200);
     expect(persistSetting).toHaveBeenCalledOnce();
   });
-
   it('does not honor workspace-scope serve.sessionPrWatch.actions in effective values', async () => {
     const { app } = makeApp({
       workspaceSettings: {

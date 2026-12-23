@@ -75,6 +75,77 @@ export interface PrSuggestionFillTracker {
 }
 
 const MAX_PENDING_HANDLED = 20;
+export const PR_SUGGESTION_FILL_STORAGE_KEY =
+  'qwen.webShell.prSuggestionFill.v1';
+const PR_SUGGESTION_FILL_KINDS: ReadonlySet<string> = new Set([
+  'conflict',
+  'ci',
+  'verify',
+  'review',
+  'changes',
+  'behind',
+  'comment',
+  'handoff',
+  'all',
+  'analyze',
+  'deep',
+]);
+
+function isStoredPrSuggestionFillRecord(
+  value: unknown,
+): value is PrSuggestionFillRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record['owner'] !== 'string' ||
+    !record['owner'] ||
+    typeof record['key'] !== 'string' ||
+    !record['key'] ||
+    typeof record['kind'] !== 'string' ||
+    !PR_SUGGESTION_FILL_KINDS.has(record['kind']) ||
+    typeof record['prompt'] !== 'string' ||
+    !record['prompt'].trim()
+  ) {
+    return false;
+  }
+  return ['sessionId', 'workspaceCwd', 'prUrl'].every((field) => {
+    const entry = record[field];
+    return entry === undefined || typeof entry === 'string';
+  });
+}
+
+function readStoredLastFill(): PrSuggestionFillRecord | null {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage || typeof storage.getItem !== 'function') return null;
+    const raw = storage.getItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isStoredPrSuggestionFillRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLastFill(record: PrSuggestionFillRecord | null): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    if (record) {
+      if (typeof storage.setItem === 'function') {
+        storage.setItem(PR_SUGGESTION_FILL_STORAGE_KEY, JSON.stringify(record));
+      }
+      return;
+    }
+    if (typeof storage.removeItem === 'function') {
+      storage.removeItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore unavailable or restricted storage.
+  }
+}
 
 export function planPrSuggestionFill(
   draft: string,
@@ -229,7 +300,7 @@ export function createPrSuggestionFillHost(
 }
 
 export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
-  let lastFill: PrSuggestionFillRecord | null = null;
+  let lastFill: PrSuggestionFillRecord | null = readStoredLastFill();
   const handledListeners = new Set<
     (target: PrSuggestionHandledTarget) => void
   >();
@@ -257,6 +328,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
         editor.insertText(plan.insertText, { position: 'end' });
       }
       lastFill = record;
+      writeStoredLastFill(lastFill);
       return true;
     },
 
@@ -269,6 +341,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       if (!matchesPrFillScope(lastFill, scope)) return;
       if (text.trim() === '') {
         lastFill = null;
+        writeStoredLastFill(null);
       }
     },
 
@@ -294,6 +367,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
           lastFill.key === target.key
         ) {
           lastFill = null;
+          writeStoredLastFill(null);
         }
         if (handledListeners.size > 0) {
           for (const listener of handledListeners) {

@@ -31,7 +31,7 @@ import type {
   PrBarDirectActionResult,
   PrBarDirectActions,
 } from './pr-bar-direct-actions';
-import type { PrMessages } from './pr-messages';
+import { prActionTemplateStarter, type PrMessages } from './pr-messages';
 import {
   countCodePoints,
   PR_ACTION_TEMPLATE_MAX_CODE_POINTS,
@@ -77,6 +77,7 @@ export interface PrSuggestionBarAction {
   readonly shortLabel: string;
   readonly prompt: string;
   readonly templateKey?: string;
+  readonly templateText?: string;
   readonly renderDraft?: (draft: string) => string;
 }
 
@@ -489,7 +490,10 @@ export function PrSuggestionBar({
   const handleFillOnce = () => {
     if (!activeEdit || disabled || savingTemplate) return;
     if (!activeEdit.text.trim()) return;
-    if (handleFill({ ...activeEdit.action, prompt: activeEdit.text })) {
+    const rendered = activeEdit.action.renderDraft
+      ? activeEdit.action.renderDraft(activeEdit.text)
+      : activeEdit.text;
+    if (handleFill({ ...activeEdit.action, prompt: rendered })) {
       setEdit(undefined);
       setSaveError(undefined);
     } else {
@@ -904,7 +908,9 @@ export function PrSuggestionBar({
                         setEdit({
                           stateKey: effectiveStateKey,
                           action: primaryAction,
-                          text: primaryAction.prompt,
+                          text:
+                            primaryAction.templateText ??
+                            prActionTemplateStarter(text, primaryAction.kind),
                         });
                       }}
                     >

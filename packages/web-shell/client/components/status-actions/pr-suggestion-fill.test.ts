@@ -5,15 +5,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createPrSuggestionFillTracker,
   isDerivedFromPrSuggestionFill,
   isTrustedPrSuggestionWorkspace,
   planPrSuggestionFill,
+  PR_SUGGESTION_FILL_STORAGE_KEY,
   type PrSuggestionFillEditor,
   type PrSuggestionFillRecord,
 } from './pr-suggestion-fill';
+
+beforeEach(() => {
+  localStorage.removeItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+});
 
 const PR_URL = 'https://github.com/org/repo/pull/42';
 const OWNER = JSON.stringify(['/repo', 's1', PR_URL]);
@@ -65,7 +70,6 @@ function createFakeEditor(
     text = text.slice(0, from) + chunk + text.slice(to);
     focus();
   });
-
   const editor: PrSuggestionFillEditor = {
     getText: () => text,
     insertText,
@@ -73,7 +77,6 @@ function createFakeEditor(
     isShellMode: () => shellMode,
     ...(options?.withReplaceTextRange !== false ? { replaceTextRange } : {}),
   };
-
   return {
     editor,
     getText: () => text,
@@ -132,7 +135,6 @@ describe('planPrSuggestionFill', () => {
       ),
     ).toEqual({ kind: 'focus' });
   });
-
   it('conservatively falls back to append when the user edited the filled segment or switched PR owner', () => {
     const edited = `${analyzeRecord.prompt}\nAlso inspect flaky timeouts.`;
     expect(
@@ -161,7 +163,6 @@ describe('planPrSuggestionFill', () => {
       insertText: `\n${otherOwnerRecord.prompt}`,
     });
   });
-
   it('rejects shell mode, leading slash/bang drafts, and empty prompts', () => {
     expect(planPrSuggestionFill('', true, null, analyzeRecord)).toEqual({
       kind: 'reject',
@@ -237,6 +238,31 @@ describe('isDerivedFromPrSuggestionFill', () => {
 });
 
 describe('createPrSuggestionFillTracker', () => {
+  it('restores lastFill after a reload and clears persisted state on draft clear or submit', () => {
+    const first = createPrSuggestionFillTracker();
+    const started = createFakeEditor('Note');
+    expect(first.fill(started.editor, analyzeRecord)).toBe(true);
+    const reloaded = createPrSuggestionFillTracker();
+    const restored = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
+    expect(reloaded.fill(restored.editor, fixCiRecord)).toBe(true);
+    expect(restored.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+    reloaded.syncDraft('  ', { sessionId: 's1', workspaceCwd: '/repo' });
+    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+    localStorage.setItem(PR_SUGGESTION_FILL_STORAGE_KEY, '{"owner":"x"}');
+    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+    const submitting = createPrSuggestionFillTracker();
+    const fresh = createFakeEditor('');
+    expect(submitting.fill(fresh.editor, fixCiRecord)).toBe(true);
+    submitting.wrapQueuedCommit(
+      fixCiRecord.prompt,
+      's1',
+      '/repo',
+      fixCiRecord.prompt,
+      undefined,
+      vi.fn(),
+    )!();
+    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+  });
   it('replaces via replaceTextRange while preserving user prefix and falls back to mode:replace when unavailable', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('Note for agent');
@@ -269,7 +295,6 @@ describe('createPrSuggestionFillTracker', () => {
       `Custom prefix\n${fixCiRecord.prompt}`,
     );
   });
-
   it('refuses shell mode or slash drafts without calling expand or clobbering lastFill', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('');
@@ -285,7 +310,6 @@ describe('createPrSuggestionFillTracker', () => {
     expect(expand).not.toHaveBeenCalled();
     expect(tracker.getLastFill()).toEqual(analyzeRecord);
   });
-
   it('marks handled once on admitted submit, respects scope, ignores cleared drafts, and replays buffered commits', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('');

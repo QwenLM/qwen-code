@@ -245,7 +245,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
-
       // Ended watch with stale health='needs_human' must not trigger handoff.
       renderWatches([
         makeWatch({
@@ -259,7 +258,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
-
       // Active watch with needsHuman surfaces handoff + View Watch and hides Start Watch.
       renderWatches([
         makeWatch({
@@ -293,7 +291,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           .click(),
       );
       expect(openWatch).toHaveBeenCalledOnce();
-
       act(() =>
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -303,7 +300,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       );
       expect(filled.at(-1)).toContain(text.handoff);
       expect(filled.at(-1)).toContain('Watch needs human input: 2');
-
       // Dismiss, then transition to abandonedFix -> wakes bar.
       act(() =>
         stage.host
@@ -315,7 +311,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
-
       renderWatches([
         makeWatch({
           fix: {
@@ -333,7 +328,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
-
   it('compacts into a single non-wrapping row on narrow viewports (<=520px), folds secondary actions and disabled Strict resume Watch into menu', () => {
     const media = mockNarrowViewport(true);
     const stage = mountStage();
@@ -378,7 +372,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           '[data-web-shell-pr-suggestion-watch-unavailable]',
         ),
       ).toBeNull();
-
       openDropdown(stage.host);
       expect(
         stage.portalRoot.querySelector(
@@ -391,7 +384,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       expect(menuWatch.getAttribute('data-watch-unavailable')).toBe('true');
       expect(menuWatch.getAttribute('aria-disabled')).toBe('true');
       expect(menuWatch.textContent).toContain(text.bar.resumeUnavailable);
-
       act(() => media.setNarrow(false));
       expect(bar.getAttribute('data-compact')).toBeNull();
       expect(
@@ -412,7 +404,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
     }
     expect(media.listenerCount()).toBe(0);
   });
-
   it('opens prompt editor from dropdown, surfaces blocked-fill errors, saves default templates with concurrency guard', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
@@ -452,8 +443,7 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       const textarea = stage.portalRoot.querySelector<HTMLTextAreaElement>(
         '[data-web-shell-pr-suggestion-edit-input]',
       )!;
-      expect(textarea.value).toBe('Global push prompt for owner/repo #66');
-
+      expect(textarea.value).toBe('Global push prompt for %repo% #%pr%');
       act(() =>
         stage.portalRoot
           .querySelector<HTMLButtonElement>(
@@ -466,7 +456,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           '[data-web-shell-pr-suggestion-save-error]',
         )?.textContent,
       ).toBe(text.bar.fillBlocked);
-
       allowFill = true;
       act(() => {
         Object.getOwnPropertyDescriptor(
@@ -488,7 +477,6 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
         'Run local tests for %repo% #%pr% (%event%)',
       );
       expect(saveBtn.disabled).toBe(true);
-
       await act(async () => {
         resolveSave();
         await Promise.resolve();
@@ -501,6 +489,52 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           '[data-web-shell-pr-suggestion-edit-input]',
         ),
       ).toBeNull();
+    } finally {
+      stage.cleanup();
+    }
+  });
+  it('keeps raw template placeholders when saving an unedited preview and renders them for fill', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    const onSaveTemplate = vi.fn(async () => {});
+    const filled: string[] = [];
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default for %repo% #%pr%' }}
+          onFill={(p) => {
+            filled.push(p);
+            return true;
+          }}
+          onSaveTemplate={onSaveTemplate}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const input = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      )!;
+      expect(input.value).toBe('Default for %repo% #%pr%');
+      await act(async () => {
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      expect(onSaveTemplate).toHaveBeenCalledWith(
+        'fix:ci_failure',
+        'Default for %repo% #%pr%',
+      );
+      expect(filled.at(-1)).toBe('Default for owner/repo #66');
     } finally {
       stage.cleanup();
     }
