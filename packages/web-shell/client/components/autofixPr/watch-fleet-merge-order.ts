@@ -38,17 +38,24 @@ export interface PostMergeAffectedSibling {
   prKey: string;
   prNumber: number;
   repo?: string;
-  title?: string;
-  workspaceCwd?: string;
-  triggeredByPrNumbers: number[];
   sharedFiles: string[];
-  batchStatus?: 'pending' | 'failed' | 'auto_merged';
+  sharedFileCount: number;
 }
 
 export interface PostMergeCascadeSummary {
-  mergedPrNumbers: number[];
   affectedSiblings: PostMergeAffectedSibling[];
 }
+
+/**
+ * How a merge failure's cause was determined. Structured daemon error codes
+ * are authoritative; 'prose' is the fail-closed fallback for unstructured errors.
+ */
+export type MergeFailureSignal =
+  | 'collision'
+  | 'stale'
+  | 'head_mismatch'
+  | 'other'
+  | 'prose';
 
 export function extractBatchMergeCollisionInfo(
   item: Pick<ClassifiedFleetPr, 'prKey' | 'prUrl' | 'collisionGroup'>,
@@ -138,15 +145,46 @@ export function orderBatchMergeTargets(
     .map(({ target }) => target);
 }
 
+function sharedFileSegments(file: string): string[] {
+  return file
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .split('/')
+    .filter(Boolean);
+}
+
+function sharedFileLabel(
+  segments: readonly string[],
+  all: readonly (readonly string[])[],
+): string {
+  const basename = segments[segments.length - 1]!;
+  const repeated =
+    all.filter((other) => other[other.length - 1] === basename).length > 1;
+  if (!repeated) return basename;
+  for (let depth = 2; depth <= segments.length; depth += 1) {
+    const candidate = segments.slice(-depth).join('/');
+    const collides = all.some(
+      (other) =>
+        other !== segments &&
+        other.slice(-Math.min(depth, other.length)).join('/') === candidate,
+    );
+    if (!collides) return candidate;
+  }
+  return segments.join('/');
+}
+
 export function formatCollisionSharedFilesPreview(
   sharedFiles: readonly string[],
   totalCount?: number,
 ): string {
-  const labels = sharedFiles
+  const selected = sharedFiles
     .slice(0, MAX_COLLISION_SHARED_FILES_PREVIEW)
-    .map((p) => p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop()!)
-    .filter(Boolean);
-  if (labels.length === 0) return '';
+    .map(sharedFileSegments)
+    .filter((segments) => segments.length > 0);
+  if (selected.length === 0) return '';
+  const labels = selected.map((segments) =>
+    sharedFileLabel(segments, selected),
+  );
   const extra = Math.max(0, (totalCount ?? sharedFiles.length) - labels.length);
   return extra > 0 ? `${labels.join(', ')} (+${extra})` : labels.join(', ');
 }
@@ -155,8 +193,30 @@ export function formatCollisionSharedFilesPreview(
 // rather than by omitting them from the collision phrases below.
 const NON_COLLISION_FAILURE_RE =
   /draft|no longer open|not allowed|head sha changed|expected head sha is missing|head branch was modified|head commit changed|verification|protected branch|required status check|required review|approving review/i;
+// Only unambiguous multi-word phrases: bare tokens like `409`, `dirty`, or
+// `behind` appear in unrelated failures and repository names.
 const COLLISION_FAILURE_RE =
-  /conflict|dirty|behind|out of date|out-of-date|not mergeable|cannot be cleanly|base branch was modified|\b409\b/i;
+  /merge conflict|not mergeable|cannot be cleanly|base branch was modified|out[ -]of[ -]date/i;
+
+function failureIndicatesSiblingConflict(
+  failureReason: string,
+  failureSignal: MergeFailureSignal | undefined,
+): boolean {
+  switch (failureSignal) {
+    case 'collision':
+    case 'stale':
+      return true;
+    case 'head_mismatch':
+    case 'other':
+      return false;
+    case 'prose':
+    case undefined:
+      return (
+        !NON_COLLISION_FAILURE_RE.test(failureReason) &&
+        COLLISION_FAILURE_RE.test(failureReason)
+      );
+  }
+}
 
 function areCollisionsLinked(
   keyA: string | null,
@@ -177,14 +237,10 @@ export function findMergedCollisionCause(
   target: BatchMergeTarget,
   mergedTargets: readonly BatchMergeTarget[],
   failureReason: string,
-  isKnownConflictOrStale = false,
+  failureSignal?: MergeFailureSignal,
 ): string | undefined {
   if (mergedTargets.length === 0) return undefined;
-  if (
-    !isKnownConflictOrStale &&
-    (NON_COLLISION_FAILURE_RE.test(failureReason) ||
-      !COLLISION_FAILURE_RE.test(failureReason))
-  ) {
+  if (!failureIndicatesSiblingConflict(failureReason, failureSignal)) {
     return undefined;
   }
   const targetKey = canonicalizeAuditPrKey(target.prKey, target.prUrl);
@@ -209,11 +265,25 @@ interface AffectedAccumulator {
   prKey: string;
   prNumber: number;
   repo?: string;
-  title?: string;
-  workspaceCwd?: string;
-  triggeredBy: Set<number>;
   sharedFiles: Set<string>;
-  batchStatus?: 'pending' | 'failed' | 'auto_merged';
+  sharedFileTotal: number;
+}
+
+function resolveSharedFiles(
+  groupFiles: readonly string[] | undefined,
+  collision: BatchMergeCollisionInfo | undefined,
+): { files: readonly string[]; total: number } {
+  if (groupFiles) {
+    const unique = [
+      ...new Set(groupFiles.map((file) => file.trim()).filter(Boolean)),
+    ];
+    return { files: unique, total: unique.length };
+  }
+  const files = collision?.sharedFiles ?? [];
+  return {
+    files,
+    total: Math.max(collision?.sharedFileCount ?? 0, files.length),
+  };
 }
 
 export function findPostMergeAffectedSiblings(
@@ -222,7 +292,7 @@ export function findPostMergeAffectedSiblings(
 ): PostMergeCascadeSummary {
   const mergedResults = results.filter((item) => item.status === 'merged');
   if (mergedResults.length === 0) {
-    return { mergedPrNumbers: [], affectedSiblings: [] };
+    return { affectedSiblings: [] };
   }
 
   const openByKey = new Map<string, ClassifiedFleetPr>();
@@ -249,10 +319,8 @@ export function findPostMergeAffectedSiblings(
   }
 
   const mergedKeySet = new Set<string>();
-  const mergedPrNumbers: number[] = [];
   const mergedEntries: Array<{
     key: string;
-    prNumber: number;
     collision?: BatchMergeCollisionInfo;
   }> = [];
 
@@ -263,13 +331,9 @@ export function findPostMergeAffectedSiblings(
     );
     if (!key) continue;
     mergedKeySet.add(key);
-    if (!mergedPrNumbers.includes(result.target.prNumber)) {
-      mergedPrNumbers.push(result.target.prNumber);
-    }
     const collision = result.target.collision ?? openCollisionByKey.get(key);
     mergedEntries.push({
       key,
-      prNumber: result.target.prNumber,
       ...(collision ? { collision } : {}),
     });
   }
@@ -277,15 +341,15 @@ export function findPostMergeAffectedSiblings(
   const affectedMap = new Map<string, AffectedAccumulator>();
   const record = (
     siblingKey: string,
-    triggerPr: number,
     files: readonly string[],
+    total: number,
   ) => {
     if (mergedKeySet.has(siblingKey)) return;
     const openItem = openByKey.get(siblingKey);
     const batchResult = resultByKey.get(siblingKey);
     if (
       batchResult?.status === 'failed' &&
-      batchResult.reason?.startsWith('PR is no longer open')
+      batchResult.failureKind === 'pr_closed'
     ) {
       return;
     }
@@ -300,28 +364,16 @@ export function findPostMergeAffectedSiblings(
     let acc = affectedMap.get(siblingKey);
     if (!acc) {
       const repo = openItem?.repo ?? batchResult?.target.repo;
-      const title = openItem?.title ?? batchResult?.target.title;
-      const workspaceCwd =
-        openItem?.workspaceCwd ?? batchResult?.target.workspaceCwd;
-      const batchStatus =
-        batchResult &&
-        batchResult.status !== 'merged' &&
-        batchResult.status !== 'running'
-          ? batchResult.status
-          : undefined;
       acc = {
         prKey: openItem?.prKey ?? batchResult!.target.prKey,
         prNumber,
         ...(repo ? { repo } : {}),
-        ...(title ? { title } : {}),
-        ...(workspaceCwd ? { workspaceCwd } : {}),
-        triggeredBy: new Set<number>(),
         sharedFiles: new Set<string>(),
-        ...(batchStatus ? { batchStatus } : {}),
+        sharedFileTotal: 0,
       };
       affectedMap.set(siblingKey, acc);
     }
-    acc.triggeredBy.add(triggerPr);
+    acc.sharedFileTotal = Math.max(acc.sharedFileTotal, total);
     for (const file of files) {
       const trimmed = file.trim();
       if (trimmed) acc.sharedFiles.add(trimmed);
@@ -330,12 +382,11 @@ export function findPostMergeAffectedSiblings(
 
   for (const merged of mergedEntries) {
     for (const sibKey of merged.collision?.siblingPrKeys ?? []) {
-      record(
-        sibKey,
-        merged.prNumber,
-        openByKey.get(sibKey)?.collisionGroup?.sharedFiles ??
-          merged.collision!.sharedFiles,
+      const { files, total } = resolveSharedFiles(
+        openByKey.get(sibKey)?.collisionGroup?.sharedFiles,
+        merged.collision,
       );
+      record(sibKey, files, total);
     }
     for (const [openKey, openCollision] of openCollisionByKey) {
       if (
@@ -346,12 +397,11 @@ export function findPostMergeAffectedSiblings(
           merged.collision,
         )
       ) {
-        record(
-          openKey,
-          merged.prNumber,
-          openByKey.get(openKey)?.collisionGroup?.sharedFiles ??
-            openCollision.sharedFiles,
+        const { files, total } = resolveSharedFiles(
+          openByKey.get(openKey)?.collisionGroup?.sharedFiles,
+          openCollision,
         );
+        record(openKey, files, total);
       }
     }
     for (const [resultKey, result] of resultByKey) {
@@ -368,14 +418,11 @@ export function findPostMergeAffectedSiblings(
           merged.collision,
         )
       ) {
-        record(
-          resultKey,
-          merged.prNumber,
-          openByKey.get(resultKey)?.collisionGroup?.sharedFiles ??
-            result.target.collision?.sharedFiles ??
-            merged.collision?.sharedFiles ??
-            [],
+        const { files, total } = resolveSharedFiles(
+          openByKey.get(resultKey)?.collisionGroup?.sharedFiles,
+          result.target.collision ?? merged.collision,
         );
+        record(resultKey, files, total);
       }
     }
   }
@@ -385,13 +432,10 @@ export function findPostMergeAffectedSiblings(
       prKey: entry.prKey,
       prNumber: entry.prNumber,
       ...(entry.repo ? { repo: entry.repo } : {}),
-      ...(entry.title ? { title: entry.title } : {}),
-      ...(entry.workspaceCwd ? { workspaceCwd: entry.workspaceCwd } : {}),
-      triggeredByPrNumbers: [...entry.triggeredBy].sort((a, b) => a - b),
       sharedFiles: [...entry.sharedFiles],
-      ...(entry.batchStatus ? { batchStatus: entry.batchStatus } : {}),
+      sharedFileCount: Math.max(entry.sharedFileTotal, entry.sharedFiles.size),
     }))
     .sort((a, b) => a.prNumber - b.prNumber || a.prKey.localeCompare(b.prKey));
 
-  return { mergedPrNumbers, affectedSiblings };
+  return { affectedSiblings };
 }

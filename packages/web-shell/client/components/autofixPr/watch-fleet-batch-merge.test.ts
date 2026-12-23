@@ -775,6 +775,19 @@ describe('watch-fleet-batch-merge', () => {
       'Pull Request has merge conflicts (HTTP 409)',
       'github.com/acme/widgets#920',
     ],
+    // Collateral tokens in prose must not prove a sibling collision.
+    [
+      'gh: Repository rule violations found: Commits must have verified signatures. (HTTP 409)',
+      undefined,
+    ],
+    [
+      'gh: Could not resolve to a PullRequest with the number of 409. (HTTP 404)',
+      undefined,
+    ],
+    [
+      "gh: Repository with the name 'acme/dirty-ptr' is not accessible",
+      undefined,
+    ],
   ] as Array<[string, string | undefined]>)(
     'attributes 409 rejection by conflict semantics: %s',
     async (reason, expectedCause) => {

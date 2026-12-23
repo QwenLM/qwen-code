@@ -22,6 +22,7 @@ import {
   findMergedCollisionCause,
   type BatchMergeCollisionInfo,
   type BatchMergeOrderOptions,
+  type MergeFailureSignal,
 } from './watch-fleet-merge-order';
 import {
   isFleetPrVerificationBlocked,
@@ -49,12 +50,15 @@ export type BatchMergeItemStatus =
   | 'auto_merged'
   | 'failed';
 
+export type BatchMergeFailureKind = 'pr_closed';
+
 export interface BatchMergeItemResult {
   target: BatchMergeTarget;
   status: BatchMergeItemStatus;
   method?: DaemonSessionPrMergeMethod;
   sha?: string;
   reason?: string;
+  failureKind?: BatchMergeFailureKind;
   affectedByMergedPrKey?: string;
 }
 
@@ -188,6 +192,65 @@ function formatMergeError(error: unknown): string {
     return error.trim();
   }
   return 'Merge failed';
+}
+
+export interface ClassifiedMergeError {
+  reason: string;
+  signal: MergeFailureSignal;
+}
+
+function readStructuredError(error: unknown): {
+  status?: number;
+  code?: string;
+} {
+  if (typeof error !== 'object' || error === null) return {};
+  const record = error as { status?: unknown; body?: unknown };
+  const status =
+    typeof record.status === 'number' && Number.isFinite(record.status)
+      ? record.status
+      : undefined;
+  const body =
+    typeof record.body === 'object' &&
+    record.body !== null &&
+    !Array.isArray(record.body)
+      ? (record.body as { code?: unknown })
+      : undefined;
+  const code =
+    typeof body?.code === 'string' && body.code.length > 0
+      ? body.code
+      : undefined;
+  return {
+    ...(status !== undefined ? { status } : {}),
+    ...(code ? { code } : {}),
+  };
+}
+
+/**
+ * Map a thrown merge/auto-merge error onto a cause signal. Daemon error codes
+ * are authoritative; only generic or unstructured failures fall back to the
+ * tightened prose check in findMergedCollisionCause.
+ */
+export function classifyMergeError(error: unknown): ClassifiedMergeError {
+  const reason = formatMergeError(error);
+  const { status, code } = readStructuredError(error);
+  switch (code) {
+    case 'pr_merge_conflict':
+      return { reason, signal: 'collision' };
+    case 'pr_head_mismatch':
+      return { reason, signal: 'head_mismatch' };
+    case 'github_action_failed':
+      return { reason, signal: 'prose' };
+    case 'pr_action_unprocessable':
+    case 'pr_not_found':
+    case 'pr_action_forbidden':
+    case 'invalid_pr_action':
+    case 'github_rate_limited':
+    case 'github_timeout':
+    case 'github_cli_unavailable':
+      return { reason, signal: 'other' };
+  }
+  if (status !== undefined) return { reason, signal: 'other' };
+  return { reason, signal: 'prose' };
 }
 
 function isAutoMergeFallbackEligibleError(error: unknown): boolean {
@@ -340,13 +403,13 @@ export async function runWatchFleetBatchMerge(
     index: number,
     target: BatchMergeTarget,
     reason: string,
-    knownConflict = false,
+    failureSignal?: MergeFailureSignal,
   ) => {
     const cause = findMergedCollisionCause(
       target,
       mergedTargets,
       reason,
-      knownConflict,
+      failureSignal,
     );
     emit(index, {
       target,
@@ -382,7 +445,7 @@ export async function runWatchFleetBatchMerge(
 
     const initialBlockReason = options.resolveBlockingReason?.(target);
     if (initialBlockReason) {
-      emit(i, { target, status: 'failed', reason: initialBlockReason });
+      fail(i, target, initialBlockReason);
       continue;
     }
 
@@ -414,6 +477,7 @@ export async function runWatchFleetBatchMerge(
         target,
         status: 'failed',
         reason: `PR is no longer open (${info.state})`,
+        failureKind: 'pr_closed',
       });
       continue;
     }
@@ -450,7 +514,7 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (info.mergeable === 'conflicting' || info.mergeStateStatus === 'dirty') {
-      fail(i, target, 'PR has merge conflicts', true);
+      fail(i, target, 'PR has merge conflicts', 'collision');
       continue;
     }
 
@@ -473,7 +537,7 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (info.mergeable !== 'mergeable') {
-      fail(i, target, `PR is not mergeable (${info.mergeable})`, true);
+      fail(i, target, `PR is not mergeable (${info.mergeable})`, 'collision');
       continue;
     }
 
@@ -519,7 +583,7 @@ export async function runWatchFleetBatchMerge(
           i,
           target,
           `PR cannot be merged directly (${info.mergeStateStatus})`,
-          isBehind,
+          isBehind ? 'stale' : 'other',
         );
         continue;
       }
@@ -528,13 +592,13 @@ export async function runWatchFleetBatchMerge(
           i,
           target,
           `PR is ${info.mergeStateStatus} and repository does not allow Auto-Merge`,
-          isBehind,
+          isBehind ? 'stale' : 'other',
         );
         continue;
       }
       const preAutoBlockReason = options.resolveBlockingReason?.(target);
       if (preAutoBlockReason) {
-        emit(i, { target, status: 'failed', reason: preAutoBlockReason });
+        fail(i, target, preAutoBlockReason);
         continue;
       }
       if (info.autoMergeRequest !== null) {
@@ -552,11 +616,12 @@ export async function runWatchFleetBatchMerge(
           signal,
         );
         if (autoRes.autoMergeEnabled !== true) {
-          emit(i, {
+          fail(
+            i,
             target,
-            status: 'failed',
-            reason: 'Auto-Merge was not enabled',
-          });
+            'Auto-Merge was not enabled',
+            isBehind ? 'stale' : 'other',
+          );
         } else {
           emit(i, {
             target,
@@ -570,18 +635,15 @@ export async function runWatchFleetBatchMerge(
           cancelled = true;
           break;
         }
-        emit(i, {
-          target,
-          status: 'failed',
-          reason: formatMergeError(error),
-        });
+        const classified = classifyMergeError(error);
+        fail(i, target, classified.reason, classified.signal);
       }
       continue;
     }
 
     const preMergeBlockReason = options.resolveBlockingReason?.(target);
     if (preMergeBlockReason) {
-      emit(i, { target, status: 'failed', reason: preMergeBlockReason });
+      fail(i, target, preMergeBlockReason);
       continue;
     }
 
@@ -618,7 +680,7 @@ export async function runWatchFleetBatchMerge(
       ) {
         const fallbackBlockReason = options.resolveBlockingReason?.(target);
         if (fallbackBlockReason) {
-          emit(i, { target, status: 'failed', reason: fallbackBlockReason });
+          fail(i, target, fallbackBlockReason);
           continue;
         }
         if (info.autoMergeRequest !== null) {
@@ -636,11 +698,7 @@ export async function runWatchFleetBatchMerge(
             signal,
           );
           if (autoRes.autoMergeEnabled !== true) {
-            emit(i, {
-              target,
-              status: 'failed',
-              reason: 'Auto-Merge was not enabled',
-            });
+            fail(i, target, 'Auto-Merge was not enabled');
           } else {
             emit(i, {
               target,
@@ -655,11 +713,13 @@ export async function runWatchFleetBatchMerge(
             cancelled = true;
             break;
           }
-          fail(i, target, formatMergeError(autoError));
+          const classified = classifyMergeError(autoError);
+          fail(i, target, classified.reason, classified.signal);
           continue;
         }
       }
-      fail(i, target, formatMergeError(error));
+      const classified = classifyMergeError(error);
+      fail(i, target, classified.reason, classified.signal);
     }
   }
 

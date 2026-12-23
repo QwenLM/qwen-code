@@ -343,9 +343,78 @@ describe('WatchFleetBatchMergeDialog', () => {
     expect(toggle.checked).toBe(false);
     expect(listOrder()).toEqual(['batch-merge-item-60', 'batch-merge-item-62']);
 
+    // Re-checking restores collision-safe-first, and that order is what executes.
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.checked).toBe(true);
+    expect(listOrder()).toEqual(['batch-merge-item-62', 'batch-merge-item-60']);
+
     await click('batch-merge-confirm');
     await flush();
-    expect(mergedOrder).toEqual([60, 62]);
+    expect(mergedOrder).toEqual([62, 60]);
+  });
+  it('hides the collision-safe-first toggle when only one target is passed', () => {
+    const colliding: BatchMergeTarget = {
+      ...makeTarget(63, HEAD_1),
+      collision: {
+        collisionGroupId:
+          'github.com/acme/widgets#63,github.com/acme/widgets#64',
+        collisionSize: 2,
+        sharedFiles: ['src/shared.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: ['github.com/acme/widgets#64'],
+      },
+    };
+    mount({ targets: [colliding], mergeClient: undefined, onClose: vi.fn() });
+    expect(item(63)).not.toBeNull();
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-collision-safe-first"]',
+      ),
+    ).toBeNull();
+  });
+  it('resets the collision-safe-first toggle when the targets prop reference changes', async () => {
+    const colliding = (pr: number): BatchMergeTarget => ({
+      ...makeTarget(pr, HEAD_1),
+      collision: {
+        collisionGroupId:
+          'github.com/acme/widgets#64,github.com/acme/widgets#65',
+        collisionSize: 2,
+        sharedFiles: ['src/shared.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [`github.com/acme/widgets#${pr === 64 ? 65 : 64}`],
+      },
+    });
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        makeInfo(target.prNumber, target.expectedHeadSha!),
+      ),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+    const firstTargets = [colliding(64), makeTarget(65, HEAD_2)];
+    mount({
+      targets: firstTargets,
+      mergeClient,
+      onClose: vi.fn(),
+    });
+    const toggle = () =>
+      document.body.querySelector<HTMLInputElement>(
+        '[data-testid="batch-merge-collision-safe-first"]',
+      )!;
+    expect(toggle().checked).toBe(true);
+    await act(async () => {
+      toggle().click();
+    });
+    expect(toggle().checked).toBe(false);
+
+    rerender({
+      targets: [...firstTargets],
+      mergeClient,
+      onClose: vi.fn(),
+    });
+    expect(toggle().checked).toBe(true);
   });
   it('shows post-merge collision follow-up card with sibling cause, refresh, and watch actions when done', async () => {
     const group = {
@@ -393,7 +462,7 @@ describe('WatchFleetBatchMergeDialog', () => {
       workspaceCwd: '/repo',
       canStart: true,
       headSha: HEAD_2,
-      bucket: 'watching',
+      bucket: 'ready_to_merge',
       isActivelyWatched: false,
       isQueued: false,
       isAutonomous: false,
@@ -489,6 +558,7 @@ describe('WatchFleetBatchMergeDialog', () => {
     await click('batch-merge-cascade-refresh');
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
+    expect(btn('batch-merge-cascade-watch').textContent).toContain('(2)');
     await click('batch-merge-cascade-watch');
     await flush();
     expect(onWatchAffectedPrs).toHaveBeenCalledWith(
@@ -497,6 +567,35 @@ describe('WatchFleetBatchMergeDialog', () => {
         expect.objectContaining({ prNumber: 72 }),
       ]),
     );
+
+    // An actively watched sibling is excluded from the displayed count and dispatch list.
+    onWatchAffectedPrs.mockClear();
+    rerender({
+      targets: dialogTargets,
+      mergeClient,
+      liveClassifiedByKey: new Map([
+        [ready70.prKey, ready70],
+        [ready71.prKey, ready71],
+        [
+          uncheckedSibling72.prKey,
+          {
+            ...uncheckedSibling72,
+            bucket: 'watching',
+            isActivelyWatched: true,
+          },
+        ],
+      ]),
+      onRefresh,
+      onWatchAffectedPrs,
+      onClose: vi.fn(),
+    });
+    expect(btn('batch-merge-cascade-watch').textContent).toContain('(1)');
+    await click('batch-merge-cascade-watch');
+    await flush();
+    expect(onWatchAffectedPrs).toHaveBeenCalledTimes(1);
+    expect(onWatchAffectedPrs.mock.calls[0]![0]).toEqual([
+      expect.objectContaining({ prNumber: 71 }),
+    ]);
 
     // When all affected siblings are non-startable, keep the follow-up card visible but hide Watch.
     rerender({
@@ -556,12 +655,6 @@ describe('WatchFleetBatchMergeDialog', () => {
       hasFailingVerification: false,
       needsHumanCount: 0,
       pendingStart: false,
-      collisionGroup: {
-        groupKey: 'g-overflow',
-        prKeys: collisionGroupId.split(','),
-        sharedFiles,
-        activePrKey: null,
-      },
     });
     const live80 = live(80, HEAD_1);
     const live81 = live(81, HEAD_2);

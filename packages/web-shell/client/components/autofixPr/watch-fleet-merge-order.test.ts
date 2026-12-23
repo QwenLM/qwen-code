@@ -12,6 +12,7 @@ import type {
 import {
   annotateAndOrderBatchMergeTargets,
   extractBatchMergeCollisionInfo,
+  findMergedCollisionCause,
   findPostMergeAffectedSiblings,
   formatCollisionSharedFilesPreview,
   orderBatchMergeTargets,
@@ -133,6 +134,49 @@ describe('watch-fleet-merge-order', () => {
       ),
     ).toBe('a.ts, b.ts, c.ts (+1)');
     expect(formatCollisionSharedFilesPreview([])).toBe('');
+    // No overflow: bare labels without a (+0) suffix.
+    expect(formatCollisionSharedFilesPreview(['src/a.ts', 'src/b.ts'])).toBe(
+      'a.ts, b.ts',
+    );
+    expect(formatCollisionSharedFilesPreview(['src/a.ts', 'src/b.ts'], 2)).toBe(
+      'a.ts, b.ts',
+    );
+    // Duplicate basenames keep one extra trailing segment for disambiguation.
+    expect(
+      formatCollisionSharedFilesPreview([
+        'packages/a/index.ts',
+        'packages/b/index.ts',
+        'packages/c/index.ts',
+      ]),
+    ).toBe('a/index.ts, b/index.ts, c/index.ts');
+    // Backslash and trailing-slash paths normalize before basename extraction.
+    expect(
+      formatCollisionSharedFilesPreview(['packages\\a.ts/', 'src/b.ts///']),
+    ).toBe('a.ts, b.ts');
+  });
+
+  it('orders same-size collision groups by total shared-file count even when previews are sliced', () => {
+    const groupMore = makeGroup(
+      'more',
+      [401, 402],
+      ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+    );
+    const groupFewer = makeGroup(
+      'fewer',
+      [411, 412],
+      ['a.ts', 'b.ts', 'c.ts', 'd.ts'],
+    );
+    const moreItem = makeFleetPr(401, { collisionGroup: groupMore });
+    const fewerItem = makeFleetPr(411, { collisionGroup: groupFewer });
+    const moreInfo = extractBatchMergeCollisionInfo(moreItem)!;
+    const fewerInfo = extractBatchMergeCollisionInfo(fewerItem)!;
+    expect(moreInfo.sharedFiles).toHaveLength(3);
+    expect(fewerInfo.sharedFiles).toHaveLength(3);
+    expect(moreInfo.sharedFileCount).toBe(5);
+    expect(fewerInfo.sharedFileCount).toBe(4);
+
+    const ordered = annotateAndOrderBatchMergeTargets([moreItem, fewerItem]);
+    expect(ordered.map((entry) => entry.item.prNumber)).toEqual([411, 401]);
   });
 
   it('orders collision-free PRs first, then smaller groups, fewer shared files, and preserves original order stably', () => {
@@ -238,27 +282,203 @@ describe('watch-fleet-merge-order', () => {
       pr99Unrelated,
     ]);
 
-    expect(summary.mergedPrNumbers).toEqual([10, 11, 99]);
     expect(summary.affectedSiblings).toEqual([
       {
         prKey: prKey(12),
         prNumber: 12,
         repo: 'acme/widgets',
-        title: 'PR #12',
-        workspaceCwd: '/repo',
-        triggeredByPrNumbers: [10, 11],
         sharedFiles: ['src/core.ts', 'src/index.ts'],
-        batchStatus: 'failed',
+        sharedFileCount: 2,
       },
       {
         prKey: prKey(13),
         prNumber: 13,
         repo: 'acme/widgets',
-        title: 'PR #13',
-        workspaceCwd: '/repo',
-        triggeredByPrNumbers: [10, 11],
         sharedFiles: ['src/core.ts', 'src/index.ts'],
+        sharedFileCount: 2,
       },
+    ]);
+  });
+
+  it('sorts affected siblings numerically regardless of discovery order', () => {
+    const group = makeGroup('numeric', [98, 99, 100], ['src/shared.ts']);
+    const pr98 = makeFleetPr(98, { collisionGroup: group });
+    const pr99 = makeFleetPr(99, { collisionGroup: group });
+    const pr100 = makeFleetPr(100, { collisionGroup: group });
+    const summary = findPostMergeAffectedSiblings(
+      [
+        {
+          target: makeTargetFromItem(pr98),
+          status: 'merged',
+          method: 'squash',
+        },
+      ],
+      [pr98, pr100, pr99],
+    );
+    expect(summary.affectedSiblings.map((s) => s.prNumber)).toEqual([99, 100]);
+  });
+
+  it('discovers failed siblings only through the failed-results loop and cause links', () => {
+    const groupId = `${prKey(950)},${prKey(951)}`;
+    const merged = makeFleetPr(950, {
+      collisionGroup: makeGroup('g-merged', [950, 993], ['src/a.ts']),
+    });
+    const failedByLink = makeFleetPr(951, {
+      collisionGroup: makeGroup('g-failed', [950, 951], ['src/b.ts']),
+    });
+    const failedWithCause = makeFleetPr(952, {
+      collisionGroup: makeGroup('g-cause', [950, 952], ['src/c.ts']),
+    });
+    const mergedTarget: BatchMergeTarget = {
+      ...makeTargetFromItem(merged),
+      collision: {
+        collisionGroupId: groupId,
+        collisionSize: 2,
+        sharedFiles: ['src/a.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [prKey(993)],
+      },
+    };
+    const summary = findPostMergeAffectedSiblings(
+      [
+        { target: mergedTarget, status: 'merged', method: 'squash' },
+        {
+          target: {
+            ...makeTargetFromItem(failedByLink),
+            collision: {
+              collisionGroupId: groupId,
+              collisionSize: 2,
+              sharedFiles: ['src/b.ts'],
+              sharedFileCount: 1,
+              siblingPrKeys: [prKey(950)],
+            },
+          },
+          status: 'failed',
+          reason: 'PR has merge conflicts',
+        },
+        {
+          target: makeTargetFromItem(failedWithCause),
+          status: 'failed',
+          reason: 'Merge failed',
+          affectedByMergedPrKey: prKey(950),
+        },
+      ],
+      [],
+    );
+    expect(summary.affectedSiblings).toEqual([
+      {
+        prKey: prKey(951),
+        prNumber: 951,
+        repo: 'acme/widgets',
+        sharedFiles: ['src/b.ts'],
+        sharedFileCount: 1,
+      },
+      {
+        prKey: prKey(952),
+        prNumber: 952,
+        repo: 'acme/widgets',
+        sharedFiles: ['src/c.ts'],
+        sharedFileCount: 1,
+      },
+    ]);
+  });
+
+  it('carries the total shared-file count when only a sliced preview is available', () => {
+    const merged = makeFleetPr(960, {
+      collisionGroup: makeGroup(
+        'g-count',
+        [960, 961],
+        ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+      ),
+    });
+    const failed = makeFleetPr(961, {
+      collisionGroup: makeGroup(
+        'g-count',
+        [960, 961],
+        ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+      ),
+    });
+    const summary = findPostMergeAffectedSiblings(
+      [
+        {
+          target: makeTargetFromItem(merged),
+          status: 'merged',
+          method: 'squash',
+        },
+        {
+          target: {
+            ...makeTargetFromItem(failed),
+            collision: {
+              collisionGroupId: `${prKey(960)},${prKey(961)}`,
+              collisionSize: 2,
+              sharedFiles: ['a.ts', 'b.ts', 'c.ts'],
+              sharedFileCount: 5,
+              siblingPrKeys: [prKey(960)],
+            },
+          },
+          status: 'failed',
+          reason: 'PR has merge conflicts',
+          affectedByMergedPrKey: prKey(960),
+        },
+      ],
+      [],
+    );
+    expect(summary.affectedSiblings).toEqual([
+      {
+        prKey: prKey(961),
+        prNumber: 961,
+        repo: 'acme/widgets',
+        sharedFiles: ['a.ts', 'b.ts', 'c.ts'],
+        sharedFileCount: 5,
+      },
+    ]);
+    expect(
+      formatCollisionSharedFilesPreview(
+        summary.affectedSiblings[0]!.sharedFiles,
+        summary.affectedSiblings[0]!.sharedFileCount,
+      ),
+    ).toBe('a.ts, b.ts, c.ts (+2)');
+  });
+
+  it('excludes closed-PR failures only by structured failureKind, not reason wording', () => {
+    const group = makeGroup('g-closed', [970, 971], ['src/a.ts']);
+    const pr970 = makeFleetPr(970, { collisionGroup: group });
+    const pr971 = makeFleetPr(971, { collisionGroup: group });
+    const mergedResult: BatchMergeItemResult = {
+      target: makeTargetFromItem(pr970),
+      status: 'merged',
+      method: 'squash',
+    };
+    const structuredClosed = findPostMergeAffectedSiblings(
+      [
+        mergedResult,
+        {
+          target: makeTargetFromItem(pr971),
+          status: 'failed',
+          reason: 'custom wording',
+          failureKind: 'pr_closed',
+          affectedByMergedPrKey: prKey(970),
+        },
+      ],
+      [pr970, pr971],
+    );
+    expect(structuredClosed.affectedSiblings).toEqual([]);
+
+    // A reworded reason without the structured marker is still listed.
+    const rewordedReason = findPostMergeAffectedSiblings(
+      [
+        mergedResult,
+        {
+          target: makeTargetFromItem(pr971),
+          status: 'failed',
+          reason: 'PR is no longer open (closed)',
+          affectedByMergedPrKey: prKey(970),
+        },
+      ],
+      [pr970, pr971],
+    );
+    expect(rewordedReason.affectedSiblings.map((s) => s.prNumber)).toEqual([
+      971,
     ]);
   });
 
@@ -277,7 +497,7 @@ describe('watch-fleet-merge-order', () => {
       ],
       [pr50, pr51],
     );
-    expect(autoOnly).toEqual({ mergedPrNumbers: [], affectedSiblings: [] });
+    expect(autoOnly).toEqual({ affectedSiblings: [] });
 
     const mergedWithoutMetadata = findPostMergeAffectedSiblings(
       [
@@ -293,9 +513,105 @@ describe('watch-fleet-merge-order', () => {
       expect.objectContaining({
         prKey: prKey(51),
         prNumber: 51,
-        triggeredByPrNumbers: [50],
         sharedFiles: ['src/shared.ts'],
+        sharedFileCount: 1,
       }),
     ]);
+  });
+
+  describe('findMergedCollisionCause', () => {
+    const linkedTarget = (prNumber: number): BatchMergeTarget => ({
+      ...makeTargetFromItem(makeFleetPr(prNumber)),
+      collision: {
+        collisionGroupId: `${prKey(980)},${prKey(prNumber)}`,
+        collisionSize: 2,
+        sharedFiles: ['src/core.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [prKey(980)],
+      },
+    });
+    const mergedSibling = (prNumber: number): BatchMergeTarget => ({
+      ...makeTargetFromItem(makeFleetPr(prNumber)),
+      collision: {
+        collisionGroupId: `${prKey(980)},${prKey(981)}`,
+        collisionSize: 2,
+        sharedFiles: ['src/core.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [prKey(981)],
+      },
+    });
+
+    it('returns undefined when no sibling merged or when prose carries only a bare 409 token', () => {
+      const target = linkedTarget(981);
+      expect(
+        findMergedCollisionCause(target, [], 'merge conflict'),
+      ).toBeUndefined();
+      expect(
+        findMergedCollisionCause(
+          target,
+          [mergedSibling(980)],
+          'gh: Could not resolve to a PullRequest with the number of 409. (HTTP 404)',
+        ),
+      ).toBeUndefined();
+      expect(
+        findMergedCollisionCause(
+          target,
+          [mergedSibling(980)],
+          'Merge failed: 409',
+        ),
+      ).toBeUndefined();
+      expect(
+        findMergedCollisionCause(
+          target,
+          [mergedSibling(980)],
+          "gh: Repository with the name 'acme/dirty-ptr' is not accessible",
+        ),
+      ).toBeUndefined();
+    });
+
+    it('attributes the latest merged linked sibling when multiple siblings merged', () => {
+      const target = linkedTarget(981);
+      expect(
+        findMergedCollisionCause(
+          target,
+          [
+            mergedSibling(980),
+            { ...mergedSibling(980), prKey: prKey(979), prNumber: 979 },
+          ],
+          'Pull Request has merge conflicts',
+        ),
+      ).toBe(prKey(979));
+    });
+
+    it('links a target without collision metadata to a merged sibling list', () => {
+      const bareTarget = makeTargetFromItem(makeFleetPr(981));
+      const mergedWithSiblings: BatchMergeTarget = {
+        ...makeTargetFromItem(makeFleetPr(980)),
+        collision: {
+          collisionGroupId: `${prKey(980)},${prKey(981)}`,
+          collisionSize: 2,
+          sharedFiles: ['src/core.ts'],
+          sharedFileCount: 1,
+          siblingPrKeys: [prKey(981)],
+        },
+      };
+      expect(
+        findMergedCollisionCause(
+          bareTarget,
+          [mergedWithSiblings],
+          'Pull Request has merge conflicts',
+        ),
+      ).toBe(prKey(980));
+
+      const targetWithSiblings = linkedTarget(981);
+      const bareMerged = makeTargetFromItem(makeFleetPr(980));
+      expect(
+        findMergedCollisionCause(
+          targetWithSiblings,
+          [bareMerged],
+          'Pull Request has merge conflicts',
+        ),
+      ).toBe(prKey(980));
+    });
   });
 });

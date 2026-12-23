@@ -39,7 +39,10 @@ import {
   orderBatchMergeTargets,
   type PostMergeAffectedSibling,
 } from './watch-fleet-merge-order';
-import type { ClassifiedFleetPr } from './watch-fleet-model';
+import {
+  selectBatchWatchTargets,
+  type ClassifiedFleetPr,
+} from './watch-fleet-model';
 
 const MERGE_METHODS: readonly DaemonSessionPrMergeMethod[] = [
   'squash',
@@ -57,6 +60,8 @@ export interface WatchFleetBatchMergeDialogProps {
   onWatchAffectedPrs?: (
     siblings: readonly PostMergeAffectedSibling[],
   ) => void | Promise<unknown>;
+  /** Host-side watch eligibility (e.g. no local start in flight). */
+  isWatchableSibling?: (item: ClassifiedFleetPr) => boolean;
   onClose: (didMutate: boolean) => void;
 }
 
@@ -125,6 +130,7 @@ export function WatchFleetBatchMergeDialog({
   liveClassifiedByKey,
   onRefresh,
   onWatchAffectedPrs,
+  isWatchableSibling,
   onClose,
 }: WatchFleetBatchMergeDialogProps) {
   const { t } = useI18n();
@@ -149,7 +155,9 @@ export function WatchFleetBatchMergeDialog({
   }, [client, mergeClient]);
 
   const hasCollisionTargets = useMemo(
-    () => Boolean(targets?.some((target) => target.collision !== undefined)),
+    () =>
+      (targets?.length ?? 0) > 1 &&
+      Boolean(targets?.some((target) => target.collision !== undefined)),
     [targets],
   );
   const orderedTargets = useMemo(
@@ -171,17 +179,26 @@ export function WatchFleetBatchMergeDialog({
             displayResults,
             liveClassifiedByKey ? [...liveClassifiedByKey.values()] : [],
           )
-        : { mergedPrNumbers: [], affectedSiblings: [] },
+        : { affectedSiblings: [] },
     [displayResults, liveClassifiedByKey, phase],
   );
-  const watchableAffectedSiblings = useMemo(
-    () =>
-      cascadeSummary.affectedSiblings.filter((sibling) => {
-        const live = liveClassifiedByKey?.get(sibling.prKey);
-        return live ? live.canStart : true;
-      }),
-    [cascadeSummary.affectedSiblings, liveClassifiedByKey],
-  );
+  const watchableAffectedSiblings = useMemo(() => {
+    const liveItems = cascadeSummary.affectedSiblings
+      .map((sibling) => liveClassifiedByKey?.get(sibling.prKey))
+      .filter((item): item is ClassifiedFleetPr => Boolean(item));
+    const eligibleKeys = new Set(
+      selectBatchWatchTargets(liveItems)
+        .filter((item) => isWatchableSibling?.(item) ?? true)
+        .map((item) => item.prKey),
+    );
+    return cascadeSummary.affectedSiblings.filter((sibling) =>
+      eligibleKeys.has(sibling.prKey),
+    );
+  }, [
+    cascadeSummary.affectedSiblings,
+    isWatchableSibling,
+    liveClassifiedByKey,
+  ]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -462,6 +479,7 @@ export function WatchFleetBatchMergeDialog({
               {cascadeSummary.affectedSiblings.map((sibling) => {
                 const filePreview = formatCollisionSharedFilesPreview(
                   sibling.sharedFiles,
+                  sibling.sharedFileCount,
                 );
                 return (
                   <li
