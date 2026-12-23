@@ -45,7 +45,11 @@ Goals:
 - `LOCAL`, `SSH_LOCAL` and `EXTERNAL` Workspaces all support nested files.
 - The Hosted Harness, the `managed-instructions/1` capability and the
   `workspaceInstructionsRef` contract do not change.
-- A Workspace with only root files produces byte-identical text to today.
+- A Workspace with only root files that fit within the 64 KiB context limit
+  produces byte-identical text to today (when root files exceed the 56 KiB
+  single-page worker cap or 64 KiB limit, paging and pin-time fair truncation
+  preserve more of each file instead of truncating at the worker or dropping
+  the tail).
 
 Non-goals:
 
@@ -103,9 +107,9 @@ so root files keep their current labels:
 Add one nullable column to `ma_workspace` through a new compatible incremental
 migration, `V11__compat_workspace_instruction_files.sql`:
 
-| Column               | Meaning                                                                                                   |
-| -------------------- | --------------------------------------------------------------------------------------------------------- |
-| `instructions_files` | `MEDIUMTEXT` JSON `{"files":[{"name":"<path>","text":"..."}],"truncated":false}`; set only for `IMPORTED` |
+| Column               | Meaning                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `instructions_files` | `MEDIUMTEXT` JSON `{"revision":1,"files":[{"name":"<path>","text":"..."}],"truncated":false}`; set only for `IMPORTED` |
 
 Rules:
 
@@ -113,8 +117,11 @@ Rules:
   existing columns), so it satisfies the `compat_` contract and older builds
   continue to start and read `instructions_text` without migrating.
 - `ManagedInstructionStore` enforces that `instructions_files` is written only
-  for `IMPORTED` records and cleared to `NULL` on `API` writes. Rows written by
-  an older build with `instructions_files = NULL` fall back cleanly to
+  for `IMPORTED` records (tagged with the row's `instructions_revision`) and
+  cleared to `NULL` on `API` writes. Rows written by an older build with
+  `instructions_files = NULL`, or updated by an older build to a newer
+  `instructions_revision` without updating `instructions_files` (rolling
+  upgrade or rollback), fail the revision check and fall back cleanly to
   `instructions_text`.
 - `files` is sorted by `name`, holds unique paths, at most 64 entries, each
   `text` at most 64 KiB of UTF-8 without NUL, and at most 512 KiB in total.
@@ -153,10 +160,12 @@ worker:
    entries, an 8 s deadline, and 64 candidates. Hitting a limit sets
    `truncated: true`.
 2. **Reads** each candidate with the current `readInstructionFile` rules: the
-   real path stays inside the root, only regular files, non-blocking open, at
-   most 64 KiB with the current truncation note. One physical file is stored
-   once: a candidate whose real path is another candidate's path, or the same
-   as an earlier candidate's real path in path order, is skipped.
+   real path stays inside the root and does not pass through private segments
+   (`.git`, `.qwen-child-workspaces`, `.qwen-managed-*`), only regular files,
+   non-blocking open, at most 64 KiB with the current truncation note. One
+   physical file is stored once: a candidate whose real path is another
+   candidate's path, or the same as an earlier candidate's real path in path
+   order, is skipped.
 3. **Pages** the reply. It returns candidates after `after`, in path order,
    until the reply would exceed the current 56 KiB budget, and sets `next` to
    the last returned path when more remain. A file that alone does not fit an
@@ -194,10 +203,14 @@ whole import.
 - No segment may be `.git`, `node_modules`, `.qwen-child-workspaces`, or
   start with `.qwen-managed-`.
 - Paths are unique, in any order. The server sorts them before it stores or
-  digests them, so the materialization idempotency digest ignores order.
+  digests them, so the materialization idempotency digest ignores order (note
+  that hashing the canonical file catalog JSON changes the digest format for
+  non-empty `instructionFiles` relative to pre-V11 receipts, so cross-version
+  replays of a pre-V11 receipt fail closed with `idempotency_conflict`).
 - The §3.2 count and size limits apply, and a request over them is refused
-  with `instructions_too_large`. Both closed body limits grow from 160 KiB to
-  640 KiB.
+  with `instructions_too_large`. The closed body limit grows from 160 KiB to
+  640 KiB on `workspace:materialize-external` and operator workspace sync
+  (while `/default-user-instructions` stays at 160 KiB).
 - An empty list still records `''` with no files.
 
 Existing callers that send `QWEN.md` and `AGENTS.md` stay valid. The base
@@ -214,7 +227,8 @@ No route is added or removed.
 - `POST` with `text` sets source `API` and clears `instructions_files`. It
   overrides every directory, as today.
 - `POST` with `importFromWorkspace: true` runs the recursive import of §3.3.
-- The OpenAPI contract and `ApiModels` are updated in the same change.
+- The OpenAPI contract and `WorkspaceInstructions` response model are updated
+  in the same change.
 
 ### 3.6 Session pinning
 
@@ -235,8 +249,10 @@ directory. For `d = .`, or a record without files, it returns
 selects files as in §3.1 and assembles them with fair truncation:
 
 - When the selection exceeds 64 KiB, every file is capped at one shared
-  length, found by binary search, and cut with the current note. A short file
-  stays whole, and no layer loses all of its text to another.
+  length, found by binary search, and cut with the current note only when the
+  truncated result is strictly shorter in UTF-8 bytes than the original file.
+  That keeps total bytes monotonic in the cap, so shorter files near the cap
+  stay whole and no layer loses all of its text to another.
 - If the section labels alone do not fit, assembly falls back to the current
   tail truncation.
 
@@ -303,13 +319,16 @@ instructions` entry.
 Java, MySQL IT included:
 
 - `InstructionTexts`: path validation, uniqueness, count and size limits;
-  selection and order for nested directories; fair truncation keeps short
-  files whole and keeps every layer; a root-only selection is byte-identical
-  to today's assembly.
+  selection and order for nested directories; monotonic fair truncation keeps
+  short files (including files near the cap) whole and keeps every layer; a
+  root-only selection within 64 KiB is byte-identical to today's assembly;
+  storage JSON round-trips with revision binding.
 - `ManagedInstructionStore`: the import stores files, root text and
   revision 1; concurrent admissions import once; a refused file is skipped
-  while the rest are stored; `text` clears files;
-  operator sync with nested paths, stale revisions and lost-reply retries;
+  while the rest are stored; `text` clears files; stale `instructions_files`
+  from an older revision (V10/V11 rolling upgrade or rollback) falls back to
+  `instructions_text`; operator sync with nested paths, stale revisions,
+  split body limits (160 KiB vs 640 KiB), and lost-reply retries;
   `filesTruncated` round-trips.
 - `JdbcManagedSessionInstructions`: a Session in `packages/a/b` pins the
   chain; worktree paths map to the logical directory; a child Session copies

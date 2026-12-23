@@ -25,6 +25,14 @@ function refuse(code = 'unavailable'): never {
   throw new WorkspaceFileError(`ssh_runtime_file_${code}`);
 }
 
+function isPrivateWorkspaceSegment(segment: string): boolean {
+  return (
+    segment === '.git' ||
+    segment === '.qwen-child-workspaces' ||
+    segment.startsWith('.qwen-managed-')
+  );
+}
+
 export function workspaceFilePath(value: unknown): string {
   if (value === '.') return '.';
   if (
@@ -38,9 +46,7 @@ export function workspaceFilePath(value: unknown): string {
           !part ||
           part === '.' ||
           part === '..' ||
-          part === '.git' ||
-          part === '.qwen-child-workspaces' ||
-          part.startsWith('.qwen-managed-'),
+          isPrivateWorkspaceSegment(part),
       )
   )
     refuse('invalid_path');
@@ -188,18 +194,12 @@ const INSTRUCTION_WALK_MAX_DEPTH = 32;
 const INSTRUCTION_WALK_MAX_ENTRIES = 20_000;
 const INSTRUCTION_WALK_DEADLINE_MS = 8_000;
 const INSTRUCTION_WALK_MAX_CANDIDATES = 64;
-const INSTRUCTION_SKIP_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.qwen-child-workspaces',
-]);
-
 function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function isSkippedInstructionDir(name: string): boolean {
-  return INSTRUCTION_SKIP_DIRS.has(name) || name.startsWith('.qwen-managed-');
+  return name === 'node_modules' || isPrivateWorkspaceSegment(name);
 }
 
 function isInsideBase(base: string, real: string): boolean {
@@ -209,6 +209,14 @@ function isInsideBase(base: string, real: string): boolean {
     !relative.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relative)
   );
+}
+
+function isInsidePublicBase(base: string, real: string): boolean {
+  if (!isInsideBase(base, real)) return false;
+  return !path
+    .relative(base, real)
+    .split(path.sep)
+    .some(isPrivateWorkspaceSegment);
 }
 
 async function readInstructionContent(
@@ -399,7 +407,7 @@ async function readRecursiveInstructions(
   for (const rel of candidates) {
     try {
       const real = await fs.realpath(path.join(base, rel));
-      if (!isInsideBase(base, real)) continue;
+      if (!isInsidePublicBase(base, real)) continue;
       resolved.set(rel, real);
       if (real === path.resolve(base, rel)) canonicalCandidates.add(real);
     } catch {

@@ -219,8 +219,14 @@ public final class InstructionTexts {
         return fairTruncate(selected, rendered);
     }
 
-    /** Projects an imported file set into canonical JSON for {@code ma_workspace.instructions_files}. */
-    public static String toStorageJson(InstructionSet set) {
+    /**
+     * Projects an imported file set bound to {@code revision} into canonical JSON
+     * for {@code ma_workspace.instructions_files}.
+     */
+    public static String toStorageJson(long revision, InstructionSet set) {
+        if (revision < 1) {
+            throw new IllegalArgumentException("Instruction revision must be positive.");
+        }
         if (set == null || (set.files().isEmpty() && !set.truncated())) {
             return null;
         }
@@ -232,6 +238,7 @@ public final class InstructionTexts {
             wireFiles.add(item);
         }
         Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("revision", revision);
         payload.put("files", wireFiles);
         payload.put("truncated", set.truncated());
         try {
@@ -241,8 +248,12 @@ public final class InstructionTexts {
         }
     }
 
-    /** Decodes {@code ma_workspace.instructions_files}; returns {@code null} when absent. */
-    public static InstructionSet fromStorageJson(String raw) {
+    /**
+     * Decodes {@code ma_workspace.instructions_files} only when it matches {@code expectedRevision}.
+     * Returns {@code null} when absent or written for an older revision (for example after a rolling-upgrade
+     * or rollback write from a build that does not update {@code instructions_files}).
+     */
+    public static InstructionSet fromStorageJson(String raw, long expectedRevision) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
@@ -250,6 +261,16 @@ public final class InstructionTexts {
             JsonNode root = JSON.readTree(raw);
             if (!root.isObject() || !root.has("files") || !root.get("files").isArray()) {
                 throw new IllegalStateException("Malformed Workspace instruction files payload.");
+            }
+            JsonNode revisionNode = root.get("revision");
+            if (revisionNode == null) {
+                return null;
+            }
+            if (!revisionNode.isIntegralNumber() || !revisionNode.canConvertToLong()) {
+                throw new IllegalStateException("Malformed Workspace instruction files revision.");
+            }
+            if (revisionNode.longValue() != expectedRevision) {
+                return null;
             }
             List<InstructionFile> files = new ArrayList<>();
             for (JsonNode entry : root.get("files")) {
@@ -328,8 +349,14 @@ public final class InstructionTexts {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < selected.size(); i++) {
             InstructionFile file = selected.get(i);
-            String body = bodies[i].length > cap
-                    ? new String(bodies[i], 0, cap) + TRUNCATED : file.text();
+            String body = file.text();
+            if (bodies[i].length > cap) {
+                // Only apply truncation when it actually shortens the file so total bytes stay monotonic in cap.
+                String candidate = new String(bodies[i], 0, cap) + TRUNCATED;
+                if (bytes(candidate) < bytes(body)) {
+                    body = candidate;
+                }
+            }
             if (!out.isEmpty()) {
                 out.append("\n\n");
             }

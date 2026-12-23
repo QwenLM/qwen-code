@@ -1823,7 +1823,8 @@ class ManagedAgentApiContractTest {
                         + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
                         + " instructions_files = ?"
                         + " WHERE tenant_id = ? AND workspace_id = ?",
-                "{\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                "{\"revision\":1,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
                 workspaceTenant, "ws-a");
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-a/instructions")

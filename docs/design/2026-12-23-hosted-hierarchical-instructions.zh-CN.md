@@ -41,7 +41,9 @@ Managed Agent 中会丢失这些规则，同一仓库在 CLI 与 Hosted Session 
 - `LOCAL`、`SSH_LOCAL` 和 `EXTERNAL` Workspace 都支持嵌套文件。
 - Hosted Harness、`managed-instructions/1` 能力和 `workspaceInstructionsRef`
   契约不变。
-- 只有根文件的 Workspace 生成与现在逐字节相同的文本。
+- 只有根文件且总长不超过 64 KiB 上限的 Workspace 生成与现在逐字节相同的文本
+  （当根文件超过 56 KiB 单页 worker 上限或 64 KiB 上下文上限时，分页与 pin 时
+  公平截断会尽量保留各文件更多内容，而不再在 worker 侧提前截断或丢弃尾部）。
 
 非目标：
 
@@ -95,17 +97,19 @@ packages/web/QWEN.md
 通过新的兼容增量迁移 `V11__compat_workspace_instruction_files.sql` 为
 `ma_workspace` 增加一个可空列：
 
-| 列                   | 含义                                                                                                 |
-| -------------------- | ---------------------------------------------------------------------------------------------------- |
-| `instructions_files` | `MEDIUMTEXT` JSON `{"files":[{"name":"<path>","text":"..."}],"truncated":false}`；仅 `IMPORTED` 设置 |
+| 列                   | 含义                                                                                                              |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `instructions_files` | `MEDIUMTEXT` JSON `{"revision":1,"files":[{"name":"<path>","text":"..."}],"truncated":false}`；仅 `IMPORTED` 设置 |
 
 规则：
 
 - 该迁移仅新增一个可空列（不对已有列新增 `CHECK` 约束），满足 `compat_` 契约，
   旧版本构建无需迁移即可继续启动并读取 `instructions_text`。
 - `ManagedInstructionStore` 保证 `instructions_files` 仅在 `IMPORTED` 记录上写
-  入，在 `API` 写入时清空为 `NULL`。旧版本写入的 `instructions_files = NULL` 行
-  会平滑回退到 `instructions_text`。
+  入（并记录所属的 `instructions_revision`），在 `API` 写入时清空为 `NULL`。
+  旧版本写入的 `instructions_files = NULL` 行，以及滚升/回滚期间旧版本更新了
+  `instructions_revision` 却未更新 `instructions_files` 导致的过期列，都会在
+  revision 校验不匹配时平滑回退到 `instructions_text`。
 - `files` 按 `name` 排序，路径唯一，最多 64 项，每个 `text` 最多 64 KiB UTF-8 且
   不含 NUL，合计最多 512 KiB。
 - `truncated` 记录导入触及扫描或大小上限（§3.3）。
@@ -139,9 +143,10 @@ worker 的 `instructions` 操作增加两个可选请求字段：
    20,000 个条目、8 秒截止、64 个候选文件。触及任一上限时设置
    `truncated: true`。
 2. **读取**：按现有 `readInstructionFile` 规则读取每个候选文件：真实路径必须
-   位于根目录内、只读普通文件、非阻塞打开、最多 64 KiB 并带现有截断提示。同一
-   物理文件只存一次：若候选文件的真实路径是另一个候选文件的路径，或与路径顺序
-   中更早候选文件的真实路径相同，则跳过。
+   位于根目录内且不得经过私有路径段（`.git`、`.qwen-child-workspaces`、
+   `.qwen-managed-*`）、只读普通文件、非阻塞打开、最多 64 KiB 并带现有截断
+   提示。同一物理文件只存一次：若候选文件的真实路径是另一个候选文件的路径，或
+   与路径顺序中更早候选文件的真实路径相同，则跳过。
 3. **分页**：按路径顺序返回 `after` 之后的候选文件，直到回复将超过现有 56 KiB
    预算；还有剩余时把最后一个返回的路径设为 `next`。单个文件即使放入空回复也
    放不下时，按现有提示截断。
@@ -174,9 +179,11 @@ worker 的 `instructions` 操作增加两个可选请求字段：
 - 任一路径段不得为 `.git`、`node_modules`、`.qwen-child-workspaces`，也不得以
   `.qwen-managed-` 开头。
 - 路径唯一，顺序任意。服务端在存储或计算摘要前排序，因此物化的幂等摘要与顺序
-  无关。
-- 适用 §3.2 的数量和大小上限，超出的请求以 `instructions_too_large` 拒绝。两个封闭请求体
-  上限从 160 KiB 提高到 640 KiB。
+  无关（注意对非空 `instructionFiles` 改为对规范文件目录 JSON 做摘要，跨版本
+  重放旧版本回执会按 `idempotency_conflict` 失败关闭）。
+- 适用 §3.2 的数量和大小上限，超出的请求以 `instructions_too_large` 拒绝。
+  `workspace:materialize-external` 与运维同步 Workspace 指令的封闭请求体上限从
+  160 KiB 提高到 640 KiB（`/default-user-instructions` 保持 160 KiB）。
 - 空列表仍记录 `''` 且不含文件。
 
 现有发送 `QWEN.md` 和 `AGENTS.md` 的调用方保持有效。基础设计中“顺序错误即拒绝”
@@ -191,7 +198,7 @@ worker 的 `instructions` 操作增加两个可选请求字段：
 - 带 `text` 的 `POST` 设置 source 为 `API` 并清空 `instructions_files`，与现在
   一样覆盖所有目录。
 - 带 `importFromWorkspace: true` 的 `POST` 执行 §3.3 的递归导入。
-- OpenAPI 契约和 `ApiModels` 在同一变更中更新。
+- OpenAPI 契约和 `WorkspaceInstructions` 响应模型在同一变更中更新。
 
 ### 3.6 Session pin
 
@@ -209,7 +216,9 @@ worker 的 `instructions` 操作增加两个可选请求字段：
 按 §3.1 选择文件，并用公平截断拼装：
 
 - 选中内容超过 64 KiB 时，每个文件按同一个共享长度截断（通过二分查找确定），
-  并附现有提示。短文件保持完整，任何一层都不会因另一层而失去全部文本。
+  且仅当附带截断提示后的 UTF-8 字节数严格小于原文时才截断，否则保留原文。这
+  保证总字节数随上限单调非降，接近上限的较短文件保持完整，任何一层都不会因另
+  一层而失去全部文本。
 - 若仅分段标签就放不下，则回退到现有的尾部截断。
 
 公平截断从 worker 移到 `InstructionTexts`，使导入和运维同步遵循同一规则。资源
@@ -265,10 +274,13 @@ context usage 仍只报告一个 `Workspace instructions` 条目。
 Java（含 MySQL IT）：
 
 - `InstructionTexts`：路径校验、唯一性、数量和大小上限；嵌套目录的选择与顺序；
-  公平截断保持短文件完整并保留每一层；仅根目录的选择与现在的拼装逐字节相同。
+  单调公平截断保持短文件（含接近上限的较短文件）完整并保留每一层；64 KiB 以内
+  的仅根目录选择与现在的拼装逐字节相同；存储 JSON 带 revision 绑定往返校验。
 - `ManagedInstructionStore`：导入存储文件、根文本和 revision 1；并发 admission
-  只导入一次；被拒绝的单个文件被跳过而其余文件照常存储；`text` 清空文件；带嵌套路径的运维同步、过期 revision 和丢失回复
-  重试；`filesTruncated` 能往返。
+  只导入一次；被拒绝的单个文件被跳过而其余文件照常存储；`text` 清空文件；混版
+  滚升/回滚残留的过期 `instructions_files` 回退到 `instructions_text`；带嵌套
+  路径的运维同步、过期 revision、拆分后的请求体上限（160 KiB / 640 KiB）和丢
+  失回复重试；`filesTruncated` 能往返。
 - `JdbcManagedSessionInstructions`：位于 `packages/a/b` 的 Session pin 整条链；
   worktree 路径映射到逻辑目录；子 Session 复制父 Session；位于 `.` 的 Session
   pin 现在的文本。

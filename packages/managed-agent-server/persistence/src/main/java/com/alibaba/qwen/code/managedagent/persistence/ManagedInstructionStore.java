@@ -214,12 +214,13 @@ public class ManagedInstructionStore {
 
     private WorkspaceInstructions writeWorkspace(String tenant, String workspaceId, Long expectedRevision,
             String source, String text, InstructionSet fileSet, boolean acceptRetry) {
-        String filesJson = SOURCE_IMPORTED.equals(source) ? InstructionTexts.toStorageJson(fileSet) : null;
+        long revision = next(expectedRevision);
+        String filesJson = SOURCE_IMPORTED.equals(source)
+                ? InstructionTexts.toStorageJson(revision, fileSet) : null;
         String sql = "UPDATE ma_workspace SET instructions_revision = ?, instructions_source = ?,"
                 + " instructions_text = ?, instructions_files = ? WHERE tenant_id = ? AND workspace_id = ? AND" + ROOT
                 + (expectedRevision == null ? " AND instructions_revision IS NULL"
                         : " AND instructions_revision = ?");
-        long revision = next(expectedRevision);
         int updated = expectedRevision == null
                 ? jdbc.update(sql, revision, source, text, filesJson, tenant, workspaceId)
                 : jdbc.update(sql, revision, source, text, filesJson, tenant, workspaceId, expectedRevision);
@@ -235,10 +236,10 @@ public class ManagedInstructionStore {
     }
 
     private static WorkspaceInstructions fromStored(Long revision, String source, String text, String filesJson) {
-        if (!SOURCE_IMPORTED.equals(source) || filesJson == null) {
+        if (revision == null || !SOURCE_IMPORTED.equals(source) || filesJson == null) {
             return new WorkspaceInstructions(revision, source, text);
         }
-        InstructionSet set = InstructionTexts.fromStorageJson(filesJson);
+        InstructionSet set = InstructionTexts.fromStorageJson(filesJson, revision);
         if (set == null || (set.files().isEmpty() && !set.truncated())) {
             return new WorkspaceInstructions(revision, source, text);
         }

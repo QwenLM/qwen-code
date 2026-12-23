@@ -45,10 +45,11 @@ protocol, and `workspaceInstructionsRef` contract unchanged.
     `AGENTS.md` (excluding `.git`, `node_modules`, `.qwen-child-workspaces`,
     `.qwen-managed-*`).
   - Provide `normalizeStrict` (operator/materialization), `normalizeImported`
-    (lenient per-file skip on refused content), canonical `toStorageJson` /
-    `fromStorageJson` via explicit wire maps, and `assembleForDirectory` with
-    CLI file-name-major root-to-CWD order and code-point-safe binary-search
-    fair truncation to 64 KiB.
+    (lenient per-file skip on refused content), canonical
+    `toStorageJson(revision, set)` / `fromStorageJson(raw, expectedRevision)`
+    via explicit wire maps (ignoring stale revisions written by older builds),
+    and `assembleForDirectory` with CLI file-name-major root-to-CWD order and
+    monotonic code-point-safe binary-search fair truncation to 64 KiB.
 
 ### 4. Storage, Paged Import, Materialization, and Session Pinning (`persistence` & `server`)
 
@@ -70,12 +71,14 @@ protocol, and `workspaceInstructionsRef` contract unchanged.
 - Update `ExternalWorkspaceMaterializationStore`,
   `ExternalStorageRegistrationController`, and `InstructionOperatorController`
   to accept nested `instructionFiles`, order-insensitive idempotency digest,
-  and 640 KiB closed request body limit.
+  and 640 KiB closed request body limit for workspace sync/materialization
+  (keeping 160 KiB for `/default-user-instructions`).
 
-### 5. OpenAPI, Generated Types, Docs, and Verification
+### 5. OpenAPI, Docs, and Verification
 
-- Update `managed-agent-public-api.openapi.json` and regenerate
-  `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`.
+- Update `managed-agent-public-api.openapi.json` (note that
+  `generate-managed-agent-api.mjs` exports only `WebShell`-tagged operations
+  and `getSessionHookCatalog`, so no generated Web Shell file changes).
 - Update `packages/managed-agent-server/README.md` Workspace instructions docs.
 - Add unit, API contract, and MySQL IT coverage:
   - `InstructionTextsTest` (new), `ManagedInstructionStoreTest` &

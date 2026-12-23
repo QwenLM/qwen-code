@@ -180,6 +180,42 @@ class ManagedInstructionStoreTest {
     }
 
     @Test
+    void ignoresStaleInstructionsFilesLeftBehindByOlderVersionWrites() {
+        store.syncWorkspace("tenant", "ws", null, List.of(
+                new InstructionFile("QWEN.md", "root v1"),
+                new InstructionFile("packages/payments/QWEN.md", "pay v1")));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments"))
+                .contains("root v1").contains("pay v1");
+
+        // Simulate a V10 replica writing rev 2 IMPORTED without updating instructions_files.
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 2, instructions_source = 'IMPORTED',"
+                + " instructions_text = ? WHERE tenant_id = 'tenant' AND workspace_id = 'ws'", "root v2");
+        assertThat(store.workspace("tenant", "reader", "ws"))
+                .isEqualTo(new WorkspaceInstructions(2L, "IMPORTED", "root v2"));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments")).isEqualTo("root v2");
+
+        // Simulate V10 API overwrite (rev 3) followed by V10 IMPORTED clear (rev 4), still leaving rev 1 JSON behind.
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 3, instructions_source = 'API',"
+                + " instructions_text = 'api v3' WHERE tenant_id = 'tenant' AND workspace_id = 'ws'");
+        assertThat(store.workspace("tenant", "reader", "ws"))
+                .isEqualTo(new WorkspaceInstructions(3L, "API", "api v3"));
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 4, instructions_source = 'IMPORTED',"
+                + " instructions_text = '' WHERE tenant_id = 'tenant' AND workspace_id = 'ws'");
+        assertThat(store.workspace("tenant", "reader", "ws"))
+                .isEqualTo(new WorkspaceInstructions(4L, "IMPORTED", ""));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments")).isEmpty();
+
+        // A subsequent V11 write binds the new catalog to rev 5 cleanly.
+        var synced = store.syncWorkspace("tenant", "ws", 4L, List.of(
+                new InstructionFile("packages/payments/QWEN.md", "pay v5")));
+        assertThat(synced).isEqualTo(new WorkspaceInstructions(5L, "IMPORTED", "",
+                List.of(new InstructionFile("packages/payments/QWEN.md", "pay v5")), false));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments"))
+                .isEqualTo("--- Context from: packages/payments/QWEN.md ---\npay v5\n"
+                        + "--- End of Context from: packages/payments/QWEN.md ---");
+    }
+
+    @Test
     void concurrentFirstAdmissionsRecordOneImport() throws Exception {
         int admissions = 4;
         var reading = new CountDownLatch(admissions);
@@ -272,6 +308,23 @@ class ManagedInstructionStoreTest {
         mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
                 .content("{\"expectedRevision\":1,\"instructionFiles\":[{\"text\":\"q\"}]}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        // Default user instructions keeps the 160 KiB body cap while workspace sync allows up to 640 KiB.
+        mvc.perform(operator(post(BASE + "/default-user-instructions"))
+                .content(" ".repeat(160 * 1024 + 1)))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.error.code").value("instructions_too_large"));
+        String largeSync = "{\"expectedRevision\":1,\"instructionFiles\":["
+                + "{\"name\":\"a/QWEN.md\",\"text\":\"" + "a".repeat(60 * 1024) + "\"},"
+                + "{\"name\":\"b/QWEN.md\",\"text\":\"" + "b".repeat(60 * 1024) + "\"},"
+                + "{\"name\":\"c/QWEN.md\",\"text\":\"" + "c".repeat(60 * 1024) + "\"}]}";
+        mvc.perform(operator(post(BASE + "/workspaces/ws/instructions")).content(largeSync))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.files.length()").value(3));
+        mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
+                .content(" ".repeat(640 * 1024 + 1)))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.error.code").value("instructions_too_large"));
     }
 
     private MockHttpServletRequestBuilder operator(MockHttpServletRequestBuilder request) {

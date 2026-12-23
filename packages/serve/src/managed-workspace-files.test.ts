@@ -240,6 +240,32 @@ describe('Managed Workspace file snapshots', () => {
         path.join(outside, 'secret.md'),
         path.join(root, 'escaped/QWEN.md'),
       );
+      // Symlinks targeting private workspace directories or files are ignored.
+      await fs.writeFile(path.join(root, '.git/config'), 'git-secret');
+      await fs.writeFile(
+        path.join(root, '.qwen-managed-storage.json'),
+        'storage-secret',
+      );
+      await fs.mkdir(path.join(root, 'private-links'), { recursive: true });
+      await fs.symlink(
+        path.join(root, '.git/config'),
+        path.join(root, 'private-links/QWEN.md'),
+      );
+      await fs.symlink(
+        path.join(root, '.qwen-managed-worktrees/w1/QWEN.md'),
+        path.join(root, 'private-links/AGENTS.md'),
+      );
+      await fs.mkdir(path.join(root, 'private-links/child'), {
+        recursive: true,
+      });
+      await fs.symlink(
+        path.join(root, '.qwen-child-workspaces/c1/QWEN.md'),
+        path.join(root, 'private-links/child/QWEN.md'),
+      );
+      await fs.symlink(
+        path.join(root, '.qwen-managed-storage.json'),
+        path.join(root, 'private-links/child/AGENTS.md'),
+      );
       // Two symlinks to one non-candidate file keep only the earlier path.
       await fs.mkdir(path.join(root, 'shared'), { recursive: true });
       await fs.writeFile(path.join(root, 'shared/rules.md'), 'shared');

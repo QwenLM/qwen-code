@@ -144,16 +144,62 @@ class InstructionTextsTest {
     }
 
     @Test
-    void storageJsonRoundTripsCanonicalWireFormat() {
-        assertThat(InstructionTexts.toStorageJson(new InstructionSet(List.of(), false))).isNull();
+    void fairlyTruncatesMonotonicallySoShorterFilesNearCapStayWhole() {
+        String shortA = "a".repeat(21_750);
+        String shortB = "b".repeat(21_750);
+        String longerC = "c".repeat(21_850);
+        String assembled = InstructionTexts.assembleForDirectory(List.of(
+                new InstructionFile("QWEN.md", shortA),
+                new InstructionFile("a/QWEN.md", shortB),
+                new InstructionFile("a/b/QWEN.md", longerC)), "a/b");
+        assertThat(assembled.getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(InstructionTexts.MAX_BYTES);
+        assertThat(assembled)
+                .contains("--- Context from: QWEN.md ---\n" + shortA + "\n--- End of Context from: QWEN.md ---")
+                .contains("--- Context from: a/QWEN.md ---\n" + shortB + "\n--- End of Context from: a/QWEN.md ---")
+                .contains("--- Context from: a/b/QWEN.md ---\nc")
+                .contains("\n[Truncated: the instructions exceed the Hosted context limit.]\n"
+                        + "--- End of Context from: a/b/QWEN.md ---");
+
+        // Many tiny files (< truncation notice length) never inflate at cap 0 or trigger tail fallback.
+        List<InstructionFile> tinyAndHuge = new ArrayList<>();
+        StringBuilder path = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            if (!path.isEmpty()) {
+                path.append('/');
+            }
+            path.append("d").append(i);
+            tinyAndHuge.add(new InstructionFile(path + "/QWEN.md", "tiny-" + i));
+        }
+        tinyAndHuge.add(new InstructionFile("QWEN.md", "x".repeat(InstructionTexts.MAX_BYTES)));
+        String mixed = InstructionTexts.assembleForDirectory(tinyAndHuge, path.toString());
+        assertThat(mixed.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(InstructionTexts.MAX_BYTES);
+        assertThat(mixed)
+                .contains("--- Context from: " + path + "/QWEN.md ---\ntiny-19\n"
+                        + "--- End of Context from: " + path + "/QWEN.md ---")
+                .contains("\n[Truncated: the instructions exceed the Hosted context limit.]\n"
+                        + "--- End of Context from: QWEN.md ---");
+    }
+
+    @Test
+    void storageJsonRoundTripsCanonicalWireFormatAndChecksRevision() {
+        assertThat(InstructionTexts.toStorageJson(1L, new InstructionSet(List.of(), false))).isNull();
         var set = new InstructionSet(List.of(
                 new InstructionFile("QWEN.md", "root"),
                 new InstructionFile("packages/a/QWEN.md", "mod")), true);
-        String json = InstructionTexts.toStorageJson(set);
+        String json = InstructionTexts.toStorageJson(3L, set);
         assertThat(json).isEqualTo(
-                "{\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                "{\"revision\":3,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
                         + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":true}");
-        assertThat(InstructionTexts.fromStorageJson(json)).isEqualTo(set);
+        assertThat(InstructionTexts.fromStorageJson(json, 3L)).isEqualTo(set);
+        assertThat(InstructionTexts.fromStorageJson(json, 4L)).isNull();
+        assertThat(InstructionTexts.fromStorageJson(
+                "{\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"}],\"truncated\":false}", 1L)).isNull();
+        assertThatThrownBy(() -> InstructionTexts.toStorageJson(0L, set))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> InstructionTexts.fromStorageJson(
+                "{\"revision\":\"bad\",\"files\":[],\"truncated\":false}", 1L))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     private static void refused(Runnable action, int status, String code) {

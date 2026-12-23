@@ -70,7 +70,7 @@ public final class ExternalWorkspaceMaterializationStore {
         String instructions = normalized == null
                 ? null : InstructionTexts.assembleForDirectory(normalized, WorkspaceRelativePath.ROOT);
         String instructionsFiles = normalized == null
-                ? null : InstructionTexts.toStorageJson(new InstructionSet(normalized, false));
+                ? null : InstructionTexts.toStorageJson(1L, new InstructionSet(normalized, false));
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String digest = normalized == null
                 ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)

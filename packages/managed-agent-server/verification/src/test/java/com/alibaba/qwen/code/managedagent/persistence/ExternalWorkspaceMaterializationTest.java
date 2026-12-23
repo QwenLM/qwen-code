@@ -1418,7 +1418,7 @@ class ExternalWorkspaceMaterializationTest {
                         + "--- End of Context from: QWEN.md ---\n\n--- Context from: AGENTS.md ---\nRun lint.\n"
                         + "--- End of Context from: AGENTS.md ---")
                 .containsEntry("instructions_files",
-                        "{\"files\":[{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"},"
+                        "{\"revision\":1,\"files\":[{\"name\":\"AGENTS.md\",\"text\":\"Run lint.\"},"
                                 + "{\"name\":\"QWEN.md\",\"text\":\"Use tabs.\"},"
                                 + "{\"name\":\"packages/payments/QWEN.md\",\"text\":\"Pay rules.\"}],\"truncated\":false}");
         // Retry with the same files in a different order replays the original receipt.
