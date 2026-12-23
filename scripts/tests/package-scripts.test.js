@@ -3811,7 +3811,7 @@ describe('package scripts', () => {
         'npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests',
       );
       expect(verificationBody).toContain(
-        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh"',
+        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)',
       );
       expect(verificationBody).toContain('pkg.scripts?.test');
       expect(verificationBody).toContain('!= *vitest*');

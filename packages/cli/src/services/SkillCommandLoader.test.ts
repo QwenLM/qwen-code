@@ -822,5 +822,47 @@ describe('SkillCommandLoader', () => {
       const third = await loader.loadCommands(signal);
       expect(third.map((c) => c.name)).toEqual(['foo']);
     });
+
+    it('reports a skill whose body cannot be read before applying side effects', async () => {
+      const skill = makeSkill({
+        level: 'user',
+        allowedTools: ['Edit'],
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Shell',
+              hooks: [{ type: 'command', command: './gate.sh' }],
+            },
+          ],
+        } as unknown as SkillConfig['hooks'],
+      });
+      Object.defineProperty(skill, 'body', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error('damaged skill body');
+        },
+      });
+      mockSkillManager.listSkills.mockImplementation(
+        ({ level }: { level: string }) =>
+          level === 'user' ? Promise.resolve([skill]) : Promise.resolve([]),
+      );
+
+      const loader = new SkillCommandLoader(mockConfig);
+      const commands = await loader.loadCommands(signal);
+      const result = await commands[0].action?.({} as CommandContext, '');
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          type: 'message',
+          messageType: 'error',
+          content: expect.stringContaining(
+            'Skill "my-skill" could not be loaded:',
+          ),
+        }),
+      );
+      expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+      expect(mockAddSessionHook).not.toHaveBeenCalled();
+    });
   });
 });

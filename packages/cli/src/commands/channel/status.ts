@@ -8,7 +8,7 @@ import type { SessionTarget } from '@qwen-code/channel-base';
 import {
   QWEN_DAEMON_TOKEN_ENV,
   QWEN_SERVER_TOKEN_ENV,
-} from '../../serve/channel-worker-env.js';
+} from '@qwen-code/serve/channel-worker-env.js';
 import {
   formatChannelStartupFailures,
   safeChannelCommandErrorMessage,

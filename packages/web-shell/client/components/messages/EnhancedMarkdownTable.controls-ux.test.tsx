@@ -598,7 +598,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
     ).toBe('تجميد العمود الأول');
   });
 
-  it('keeps all 5 locale catalogs complete, zh-TW traditional, plural forms accurate, and transcript stub symmetric', () => {
+  it('keeps all 6 locale catalogs complete, zh-TW traditional, plural forms accurate, and transcript stub symmetric', () => {
     const enKeys = Object.keys(
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
     ).sort();
@@ -611,6 +611,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
+      tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA,
     ];
     for (const catalog of catalogs) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
@@ -624,7 +625,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       expect(`${key}: ${sample}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
 
-    // Verify pluralized clearAllFiltersAria across EN / ZH / ZH-TW / RU / AR.
+    // Verify pluralized clearAllFiltersAria across EN / ZH / ZH-TW / RU / AR / JA.
     const evalAria = (
       catalog: typeof tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
       count: number,
@@ -666,6 +667,12 @@ describe('EnhancedMarkdownTable controls UX', () => {
     expect(
       evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_AR, 11),
     ).toBe('مسح 11 مرشحًا نشطًا');
+    expect(
+      evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA, 1),
+    ).toBe('アクティブなフィルターを 1 件クリア');
+    expect(
+      evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA, 3),
+    ).toBe('アクティブなフィルターを 3 件クリア');
 
     // The transcript stub keeps the English fallback (the enhanced table stays
     // in that bundle, so an empty EN map would render raw keys) and empties
@@ -681,6 +688,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW',
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_RU',
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_AR',
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_JA',
     ] as const) {
       expect(tableControlsStub[name]).toEqual({});
     }
