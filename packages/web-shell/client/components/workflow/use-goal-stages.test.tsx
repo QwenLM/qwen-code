@@ -12,6 +12,7 @@ import type { ACPToolCall, Message } from '../../adapters/types';
 import { getTranslator } from '../../i18n';
 import { adaptGoalStages } from './goal-stages-adapter';
 import {
+  useGoalStages,
   useGoalStagesProjection,
   useGoalStagesWorkflow,
   type GoalStagesProjectionBundle,
@@ -73,12 +74,17 @@ function makeState(overrides: Partial<GoalStagesState> = {}): GoalStagesState {
     sessionActions: {
       getGoalStages: vi.fn().mockResolvedValue({ stages: sampleStages }),
       acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: sampleStages }),
+      controlGoal: vi.fn().mockResolvedValue({ snapshot: sampleGoal }),
     },
     sessionOwnerGuard: {
       capture: () => ({ isCurrent: () => true }),
     },
     applyServerStages: vi.fn(),
-    acknowledgeLocally: vi.fn(),
+    acknowledgeLocally: vi.fn(() => ({
+      pendingActions: {},
+      blockedGoalKey: null,
+    })),
+    rollbackLocalAck: vi.fn(),
     ...overrides,
   };
 }
@@ -231,6 +237,196 @@ describe('useGoalStagesProjection & useGoalStagesWorkflow', () => {
 
     expect(capturedBundle?.tools).toEqual([topAgentTool]);
     expect(capturedBundle?.projection?.activity.length).toBeGreaterThan(0);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('pins auto-resume to the confirmed goalId and revision instead of rebinding to a replacement goal', async () => {
+    const t = getTranslator('en');
+    const goalA: GoalSnapshotV2 = {
+      ...sampleGoal,
+      goal: { ...sampleGoal.goal!, goalId: 'goal-A', revision: 3 },
+    };
+    const goalB: GoalSnapshotV2 = {
+      ...sampleGoal,
+      goal: { ...sampleGoal.goal!, goalId: 'goal-B', revision: 1 },
+    };
+    const clearedStages: DaemonSessionGoalStage[] = [
+      sampleStages[0]!,
+      { ...sampleStages[1]!, pendingAction: undefined },
+    ];
+    const controlGoal = vi.fn().mockResolvedValue({ snapshot: goalB });
+    const runGoalControl = vi.fn();
+    const goalSnapshotRef: { current: GoalSnapshotV2 | null } = {
+      current: goalA,
+    };
+    const refreshGoal = vi.fn().mockImplementation(async () => {
+      // Simulate another client replacing Goal A with Goal B right after the
+      // confirmation check reads Goal A.
+      goalSnapshotRef.current = goalB;
+      return goalA;
+    });
+    const state = makeState({
+      goalSnapshot: goalA,
+      sessionActions: {
+        getGoalStages: vi.fn().mockResolvedValue({ stages: clearedStages }),
+        acknowledgeGoalStage: vi
+          .fn()
+          .mockResolvedValue({ stages: clearedStages }),
+        controlGoal,
+      },
+    });
+    let captured: ReturnType<typeof useGoalStagesWorkflow> | undefined;
+
+    function Harness() {
+      const projection = useGoalStagesProjection(state, [], [], []);
+      captured = useGoalStagesWorkflow({
+        state,
+        workflow: projection,
+        goalSnapshotRef,
+        goalControlBusy: false,
+        approvalOverlayActive: false,
+        artifacts: [],
+        selectedWorkflowTodoId: undefined,
+        setSelectedWorkflowTodoId: vi.fn(),
+        mainView: 'chat',
+        refreshGoal,
+        runGoalControl,
+        sendPrompt: vi.fn().mockResolvedValue(true),
+        openWorkflowInspector: vi.fn(),
+        expandWorkflowGraph: vi.fn(),
+        openSubagentPanel: vi.fn(),
+        openArtifactPanel: vi.fn(),
+        t,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    await act(async () => {
+      captured?.inlineCardProps?.goalContext.onConfirmContinue?.(
+        '2',
+        'Review plan.md and confirm execution',
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(runGoalControl).not.toHaveBeenCalled();
+    expect(controlGoal).toHaveBeenCalledTimes(1);
+    expect(controlGoal).toHaveBeenCalledWith({
+      action: 'resume',
+      expectedGoalId: 'goal-A',
+      expectedRevision: 3,
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('rolls back local gate dismissal when durable acknowledgement and prompt dispatch both fail', async () => {
+    const t = getTranslator('en');
+    const blockedGoal: GoalSnapshotV2 = {
+      ...sampleGoal,
+      goal: {
+        ...sampleGoal.goal!,
+        goalId: 'goal-blocked',
+        revision: 4,
+        status: 'blocked',
+        lastReason: 'Need approval to continue',
+      },
+    };
+    const getGoalStages = vi.fn().mockResolvedValue({ stages: sampleStages });
+    const acknowledgeGoalStage = vi
+      .fn()
+      .mockRejectedValue(new Error('503 Service Unavailable'));
+    const controlGoal = vi.fn().mockResolvedValue({ snapshot: blockedGoal });
+    const sendPrompt = vi.fn().mockResolvedValue(false);
+    let capturedState: GoalStagesState | undefined;
+    let capturedWorkflow: ReturnType<typeof useGoalStagesWorkflow> | undefined;
+
+    function Harness() {
+      const state = useGoalStages({
+        workspaceSettings: [
+          { key: 'experimental.goalStages', values: { effective: true } },
+        ],
+        workspaceSettingsState: { status: 'loaded' },
+        sessionWorkflowEnabled: false,
+        connection: { status: 'connected', sessionId: 'sess-1' },
+        logicalSessionKey: 'sess-1',
+        goalSnapshot: blockedGoal,
+        toolActivityMessages: [],
+        sessionActions: {
+          getGoalStages,
+          acknowledgeGoalStage,
+          controlGoal,
+        },
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      const projection = useGoalStagesProjection(state, [], [], []);
+      capturedState = state;
+      capturedWorkflow = useGoalStagesWorkflow({
+        state,
+        workflow: projection,
+        goalSnapshotRef: { current: blockedGoal },
+        goalControlBusy: false,
+        approvalOverlayActive: false,
+        artifacts: [],
+        selectedWorkflowTodoId: undefined,
+        setSelectedWorkflowTodoId: vi.fn(),
+        mainView: 'chat',
+        refreshGoal: vi.fn().mockResolvedValue(blockedGoal),
+        runGoalControl: vi.fn(),
+        sendPrompt,
+        openWorkflowInspector: vi.fn(),
+        expandWorkflowGraph: vi.fn(),
+        openSubagentPanel: vi.fn(),
+        openArtifactPanel: vi.fn(),
+        t,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(capturedState?.effectiveGoalStages[1]?.pendingAction).toBe(
+      'Review plan.md and confirm execution',
+    );
+    expect(capturedState?.showAttentionDot).toBe(true);
+    expect(capturedState?.blockedBannerAcknowledged).toBe(false);
+
+    await act(async () => {
+      capturedWorkflow?.inlineCardProps?.goalContext.onConfirmContinue?.(
+        '2',
+        'Review plan.md and confirm execution',
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(capturedState?.effectiveGoalStages[1]?.pendingAction).toBe(
+      'Review plan.md and confirm execution',
+    );
+    expect(capturedState?.showAttentionDot).toBe(true);
+    expect(capturedState?.blockedBannerAcknowledged).toBe(false);
 
     act(() => {
       root.unmount();

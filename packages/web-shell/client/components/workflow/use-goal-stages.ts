@@ -55,8 +55,13 @@ interface SessionOwnerGuardLike {
 
 type GoalStageSessionActions = Pick<
   DaemonSessionActions,
-  'getGoalStages' | 'acknowledgeGoalStage'
+  'getGoalStages' | 'acknowledgeGoalStage' | 'controlGoal'
 >;
+
+export interface LocalGoalStageAckToken {
+  pendingActions: Readonly<Record<string, string>>;
+  blockedGoalKey: string | null;
+}
 
 export interface UseGoalStagesArgs {
   workspaceSettings: readonly SettingLike[];
@@ -93,7 +98,8 @@ export interface GoalStagesState {
     stageId: string,
     trimmedAction: string | undefined,
     beforeGoal: GoalSnapshotV2['goal'] | null | undefined,
-  ) => void;
+  ) => LocalGoalStageAckToken;
+  rollbackLocalAck: (token: LocalGoalStageAckToken) => void;
 }
 
 export interface GoalStagesProjectionBundle {
@@ -149,30 +155,55 @@ export function useGoalStages({
       stageId: string,
       trimmedAction: string | undefined,
       beforeGoal: GoalSnapshotV2['goal'] | null | undefined,
-    ) => {
+    ): LocalGoalStageAckToken => {
+      const pendingActions: Record<string, string> = {};
       if (stageId && trimmedAction) {
+        pendingActions[stageId] = trimmedAction;
+      } else if (!stageId) {
+        for (const stage of goalStagesRef.current) {
+          const pending = stage.pendingAction?.trim();
+          if (pending) pendingActions[stage.id] = pending;
+        }
+      }
+      if (Object.keys(pendingActions).length > 0) {
         setAcknowledgedPendingActions((prev) => ({
           ...prev,
-          [stageId]: trimmedAction,
+          ...pendingActions,
         }));
-      } else if (!stageId) {
-        setAcknowledgedPendingActions((prev) => {
-          const next = { ...prev };
-          for (const stage of goalStagesRef.current) {
-            const pending = stage.pendingAction?.trim();
-            if (pending) next[stage.id] = pending;
-          }
-          return next;
-        });
       }
-      if (beforeGoal?.status === 'blocked') {
-        setAcknowledgedBlockedGoalKey(
-          `${beforeGoal.goalId}:${beforeGoal.revision}:${beforeGoal.lastReason ?? ''}`,
-        );
+      const blockedGoalKey =
+        beforeGoal?.status === 'blocked'
+          ? `${beforeGoal.goalId}:${beforeGoal.revision}:${beforeGoal.lastReason ?? ''}`
+          : null;
+      if (blockedGoalKey) {
+        setAcknowledgedBlockedGoalKey(blockedGoalKey);
       }
+      return { pendingActions, blockedGoalKey };
     },
     [],
   );
+
+  const rollbackLocalAck = useCallback((token: LocalGoalStageAckToken) => {
+    const entries = Object.entries(token.pendingActions);
+    if (entries.length > 0) {
+      setAcknowledgedPendingActions((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [stageId, action] of entries) {
+          if (next[stageId] === action) {
+            delete next[stageId];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (token.blockedGoalKey) {
+      setAcknowledgedBlockedGoalKey((prev) =>
+        prev === token.blockedGoalKey ? null : prev,
+      );
+    }
+  }, []);
 
   const goalStageMutationSignature = useMemo(() => {
     if (!enabled) return '';
@@ -290,6 +321,7 @@ export function useGoalStages({
     sessionOwnerGuard,
     applyServerStages,
     acknowledgeLocally,
+    rollbackLocalAck,
   };
 }
 
@@ -398,23 +430,57 @@ export function useGoalStagesWorkflow({
     acknowledgeLocally,
     applyServerStages,
     goalSnapshot,
+    rollbackLocalAck,
     sessionActions,
     sessionOwnerGuard,
     toolActivityMessages,
   } = state;
+
+  const resumePinnedGoal = useCallback(
+    async (
+      targetGoal: Pick<
+        NonNullable<GoalSnapshotV2['goal']>,
+        'goalId' | 'revision'
+      >,
+      owner: { isCurrent(): boolean },
+    ): Promise<boolean> => {
+      if (!owner.isCurrent()) return false;
+      try {
+        await sessionActions.controlGoal({
+          action: 'resume',
+          expectedGoalId: targetGoal.goalId,
+          expectedRevision: targetGoal.revision,
+        });
+        if (owner.isCurrent()) {
+          await refreshGoal().catch(() => undefined);
+        }
+        return true;
+      } catch {
+        if (owner.isCurrent()) {
+          await refreshGoal().catch(() => undefined);
+        }
+        return false;
+      }
+    },
+    [refreshGoal, sessionActions],
+  );
 
   const handleConfirmContinue = useCallback(
     (stageId: string, pendingAction?: string) => {
       const owner = sessionOwnerGuard.capture();
       const beforeGoal = goalSnapshotRef.current?.goal;
       const trimmedAction = pendingAction?.trim();
-      acknowledgeLocally(stageId, trimmedAction, beforeGoal);
+      const localAckToken = acknowledgeLocally(
+        stageId,
+        trimmedAction,
+        beforeGoal,
+      );
       let promptSettled = false;
       const ackRequest = {
         ...(stageId ? { stageId } : {}),
         ...(trimmedAction ? { pendingAction: trimmedAction } : {}),
       };
-      void sessionActions
+      const ackPromise = sessionActions
         .acknowledgeGoalStage(
           Object.keys(ackRequest).length > 0 ? ackRequest : undefined,
         )
@@ -422,53 +488,102 @@ export function useGoalStagesWorkflow({
           if (res && owner.isCurrent() && !promptSettled) {
             applyServerStages(res.stages);
           }
+          return Boolean(res);
         })
-        .catch(() => undefined);
+        .catch(() => false);
       if (
         !pendingAction &&
         beforeGoal &&
         beforeGoal.status !== 'blocked' &&
         canResumeGoal(beforeGoal)
       ) {
-        runGoalControl('resume');
+        const resumePromise = resumePinnedGoal(beforeGoal, owner);
+        void Promise.all([ackPromise, resumePromise]).then(
+          ([ackSucceeded, resumeSucceeded]) => {
+            if (!owner.isCurrent()) return;
+            const rollbackToken: LocalGoalStageAckToken = {
+              pendingActions:
+                !ackSucceeded && !resumeSucceeded
+                  ? localAckToken.pendingActions
+                  : {},
+              blockedGoalKey: !resumeSucceeded
+                ? localAckToken.blockedGoalKey
+                : null,
+            };
+            if (
+              Object.keys(rollbackToken.pendingActions).length > 0 ||
+              rollbackToken.blockedGoalKey !== null
+            ) {
+              rollbackLocalAck(rollbackToken);
+            }
+          },
+        );
         return;
       }
       const prompt = t(
         'workflow.goal.confirmContinuePrompt',
         pendingAction ? { pendingAction } : undefined,
       );
-      void sendPrompt(prompt, undefined, undefined, {
+      const promptPromise = sendPrompt(prompt, undefined, undefined, {
         suppressInputHistory: true,
       })
         .then(async (accepted) => {
           promptSettled = true;
-          if (accepted === false || !owner.isCurrent()) return;
+          if (accepted === false) return false;
+          if (!owner.isCurrent()) return true;
           const [latestSnapshot, latestStagesRes] = await Promise.all([
             refreshGoal().catch(() => null),
             sessionActions.getGoalStages().catch(() => null),
           ]);
-          if (!owner.isCurrent()) return;
+          if (!owner.isCurrent()) return true;
           if (latestStagesRes) {
             applyServerStages(latestStagesRes.stages);
           }
           if (
+            beforeGoal &&
             shouldAutoResumeGoalAfterConfirmation({
               beforeGoal,
               afterGoal: latestSnapshot?.goal ?? null,
               stages: latestStagesRes?.stages ?? [],
             })
           ) {
-            runGoalControl('resume');
+            await resumePinnedGoal(beforeGoal, owner);
           }
+          return true;
         })
-        .catch(() => undefined);
+        .catch(() => {
+          promptSettled = true;
+          return false;
+        });
+
+      void Promise.all([ackPromise, promptPromise]).then(
+        ([ackSucceeded, promptSucceeded]) => {
+          if (!owner.isCurrent()) return;
+          const rollbackToken: LocalGoalStageAckToken = {
+            pendingActions:
+              !ackSucceeded && !promptSucceeded
+                ? localAckToken.pendingActions
+                : {},
+            blockedGoalKey: !promptSucceeded
+              ? localAckToken.blockedGoalKey
+              : null,
+          };
+          if (
+            Object.keys(rollbackToken.pendingActions).length > 0 ||
+            rollbackToken.blockedGoalKey !== null
+          ) {
+            rollbackLocalAck(rollbackToken);
+          }
+        },
+      );
     },
     [
       acknowledgeLocally,
       applyServerStages,
       goalSnapshotRef,
       refreshGoal,
-      runGoalControl,
+      resumePinnedGoal,
+      rollbackLocalAck,
       sendPrompt,
       sessionActions,
       sessionOwnerGuard,

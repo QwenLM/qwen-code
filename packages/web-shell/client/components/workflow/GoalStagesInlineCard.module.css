@@ -316,6 +316,7 @@
 }
 
 .flowchartBody {
-  max-height: 240px;
-  overflow: hidden;
+  max-height: 260px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }

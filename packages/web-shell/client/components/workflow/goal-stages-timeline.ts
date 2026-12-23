@@ -114,10 +114,12 @@ export function buildGoalStageLogEntries(
   for (const message of messages) {
     if (message.role !== 'tool_group') continue;
     for (const tool of message.tools) {
+      if (tool.status !== 'completed') continue;
       const timestamp = extractToolTimestamp(tool, message.timestamp);
       const args = tool.args;
 
       if (tool.toolName === 'task_create') {
+        if (tool.status !== 'completed') continue;
         const stageId = extractCreatedStageId(
           tool,
           stageIdBySubject,
@@ -146,6 +148,7 @@ export function buildGoalStageLogEntries(
       }
 
       if (tool.toolName === 'task_update') {
+        if (tool.status !== 'completed') continue;
         const stageId =
           readTrimmedString(args?.['taskId']) ??
           readTrimmedString(args?.['id']);
@@ -194,6 +197,7 @@ export function buildGoalStageLogEntries(
         tool.toolName === 'publish_artifact' ||
         tool.toolName === 'create_artifact'
       ) {
+        if (tool.status !== 'completed') continue;
         const raw = asRecord(tool.rawOutput);
         const refs = [
           readTrimmedString(raw?.['id']),
@@ -225,6 +229,7 @@ export function buildGoalStageLogEntries(
       }
 
       if (tool.toolName === 'update_goal' || tool.toolName === 'set_goal') {
+        if (tool.status !== 'completed') continue;
         const status = readTrimmedString(args?.['status']);
         const detail =
           readTrimmedString(args?.['reason']) ?? status ?? undefined;
@@ -404,8 +409,10 @@ export function buildGoalStageTimelineFrames(
   for (const message of messages) {
     if (message.role !== 'tool_group') continue;
     for (const tool of message.tools) {
+      if (tool.status !== 'completed') continue;
       const timestamp = extractToolTimestamp(tool, message.timestamp);
       if (tool.toolName === 'task_create') {
+        if (tool.status !== 'completed') continue;
         const stageId = extractCreatedStageId(
           tool,
           stageIdBySubject,
@@ -456,35 +463,52 @@ export function buildGoalStageTimelineFrames(
   // Deterministic milestone fallback when transcript doesn't contain granular mutations.
   if (rawFrames.length < 2) {
     rawFrames.length = 0;
+    const firstProgressedIndex = adaptedTodos.findIndex(
+      (todo) => todo.status !== 'pending',
+    );
     const initialTodos = adaptedTodos.map((todo, idx) => ({
       ...todo,
-      status: (idx === 0 && adaptedTodos[0]?.status !== 'pending'
+      status: (idx === firstProgressedIndex
         ? 'in_progress'
         : 'pending') as TodoItem['status'],
     }));
+    const initialStage =
+      firstProgressedIndex >= 0
+        ? adaptedTodos[firstProgressedIndex]!
+        : adaptedTodos[0]!;
     pushFrame(
-      adaptedTodos[0]!.content,
+      initialStage.content,
       initialTodos,
       new Set<string>(),
       undefined,
-      adaptedTodos[0]!.id,
+      initialStage.id,
     );
 
     for (let i = 0; i < adaptedTodos.length; i += 1) {
       const stage = adaptedTodos[i]!;
       if (stage.status === 'pending') continue;
+      const nextProgressedIndex = adaptedTodos.findIndex(
+        (todo, idx) => idx > i && todo.status !== 'pending',
+      );
       const milestoneTodos = adaptedTodos.map((todo, idx) => {
-        if (idx < i) return { ...todo, status: 'completed' as const };
-        if (idx === i) return { ...todo, status: stage.status };
-        if (idx === i + 1 && adaptedTodos[i + 1]?.status !== 'pending') {
+        if (todo.status === 'pending') {
+          return { ...todo, status: 'pending' as const };
+        }
+        if (idx <= i) return { ...todo, status: todo.status };
+        if (idx === nextProgressedIndex) {
           return { ...todo, status: 'in_progress' as const };
         }
         return { ...todo, status: 'pending' as const };
       });
       const milestonePending = new Set<string>();
       for (let j = 0; j <= i; j += 1) {
-        const id = adaptedTodos[j]!.id;
-        if (pendingActionStageIds.has(id)) milestonePending.add(id);
+        const todo = adaptedTodos[j]!;
+        if (
+          pendingActionStageIds.has(todo.id) &&
+          milestoneTodos[j]!.status === todo.status
+        ) {
+          milestonePending.add(todo.id);
+        }
       }
       pushFrame(
         stage.content,

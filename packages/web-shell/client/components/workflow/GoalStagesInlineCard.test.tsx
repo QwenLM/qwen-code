@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -284,6 +286,71 @@ describe('GoalStagesInlineCard', () => {
         '[data-testid="goal-stages-inline-confirmation"]',
       ),
     ).toBeNull();
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('keeps parallel inline stages scrollable instead of clipping them with overflow hidden', () => {
+    const inlineCss = readFileSync(
+      resolve(__dirname, './GoalStagesInlineCard.module.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const flowRule = inlineCss.match(/\.flowchartBody\s*\{[^}]*\}/)?.[0];
+    expect(flowRule).toBeTruthy();
+    expect(flowRule).toMatch(/overflow:\s*auto/);
+    expect(flowRule).not.toMatch(/overflow:\s*hidden/);
+
+    const graphCss = readFileSync(
+      resolve(__dirname, './GoalStageFlowGraph.module.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const flushRule = graphCss.match(
+      /\.canvas\[data-flush='true'\]\s*\{[^}]*\}/,
+    )?.[0];
+    expect(flushRule).toBeTruthy();
+    expect(flushRule).toMatch(/overflow:\s*visible/);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const parallelStages = Array.from({ length: 6 }, (_, index) => ({
+      id: String(index + 1),
+      subject: `Parallel task ${index + 1}`,
+      description: `Independent stage ${index + 1}`,
+      status: 'pending' as const,
+      blocks: [],
+      blockedBy: [],
+    }));
+    const adapted = adaptGoalStages(parallelStages);
+    const projection = buildSessionWorkflowProjection(adapted.todos, [], []);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GoalStagesInlineCard
+            todos={adapted.todos}
+            tools={[]}
+            tasks={[]}
+            projection={projection}
+            artifacts={[]}
+            onSelectStage={vi.fn()}
+            onExpandGraph={vi.fn()}
+            onOpenSubagent={vi.fn()}
+            goalContext={{
+              snapshot: null,
+              stageDetails: adapted.stageDetails,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(
+      container.querySelectorAll(
+        '[data-testid="goal-stages-inline-flowchart"] [data-plan-node-id]',
+      ),
+    ).toHaveLength(6);
 
     act(() => root.unmount());
     container.remove();

@@ -34,9 +34,12 @@
 }
 
 .canvas[data-flush='true'] {
+  width: max-content;
+  min-width: 100%;
   border: 0;
   border-radius: 0;
   box-shadow: none;
+  overflow: visible;
 }
 
 .stageField {

@@ -249,4 +249,140 @@ describe('goal-stages-timeline', () => {
       ),
     ).toBe(true);
   });
+
+  it('ignores failed and in-flight task mutations in both log entries and timeline replay frames', () => {
+    const stages: DaemonSessionGoalStage[] = [
+      {
+        id: '1',
+        subject: 'Validate schema',
+        description: 'Run checks',
+        status: 'pending',
+        blocks: [],
+        blockedBy: [],
+      },
+      {
+        id: '2',
+        subject: 'Deploy release',
+        description: 'Ship build',
+        status: 'pending',
+        blocks: [],
+        blockedBy: ['1'],
+      },
+    ];
+    const messages: Message[] = [
+      {
+        id: 'm1',
+        role: 'tool_group',
+        timestamp: 1_000,
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'task_create',
+            status: 'completed',
+            args: { subject: 'Validate schema' },
+            rawOutput: { task: { id: '1' } },
+          },
+          {
+            callId: 'c2',
+            toolName: 'task_create',
+            status: 'completed',
+            args: { subject: 'Deploy release' },
+            rawOutput: { task: { id: '2' } },
+          },
+          {
+            callId: 'c-fail',
+            toolName: 'task_update',
+            status: 'failed',
+            args: {
+              taskId: '1',
+              status: 'completed',
+              metadata: {
+                summary: 'Rejected self-dependency update',
+                pendingAction: 'Should not appear',
+              },
+            },
+          },
+          {
+            callId: 'c-inflight',
+            toolName: 'task_update',
+            status: 'in_progress',
+            args: {
+              taskId: '2',
+              status: 'completed',
+            },
+          },
+        ],
+      },
+    ];
+
+    const log = buildGoalStageLogEntries(messages, stages, [], null);
+    expect(log.some((entry) => entry.id === 'tool-c-fail')).toBe(false);
+    expect(log.some((entry) => entry.id === 'tool-c-inflight')).toBe(false);
+    expect(log.some((entry) => entry.kind === 'gate')).toBe(false);
+
+    const adapted = adaptGoalStages(stages);
+    const frames = buildGoalStageTimelineFrames(
+      messages,
+      stages,
+      adapted.todos,
+      adapted.pendingActionStageIds,
+    );
+    for (const frame of frames) {
+      expect(frame.todos.every((todo) => todo.status === 'pending')).toBe(true);
+      expect(frame.pendingActionTodoIds.size).toBe(0);
+    }
+  });
+
+  it('never fabricates completion for earlier pending or in-progress parallel stages in sparse replay', () => {
+    const parallelStages: DaemonSessionGoalStage[] = [
+      {
+        id: '1',
+        subject: 'Branch A',
+        description: 'Still waiting',
+        status: 'pending',
+        blocks: [],
+        blockedBy: [],
+      },
+      {
+        id: '2',
+        subject: 'Branch B',
+        description: 'Finished independently',
+        status: 'completed',
+        blocks: [],
+        blockedBy: [],
+      },
+    ];
+    const adaptedPending = adaptGoalStages(parallelStages);
+    const framesPending = buildGoalStageTimelineFrames(
+      [],
+      parallelStages,
+      adaptedPending.todos,
+      adaptedPending.pendingActionStageIds,
+    );
+    expect(framesPending.length).toBeGreaterThanOrEqual(2);
+    for (const frame of framesPending) {
+      expect(frame.todos.find((todo) => todo.id === '1')?.status).toBe(
+        'pending',
+      );
+    }
+    expect(framesPending.at(-1)?.todos).toEqual(adaptedPending.todos);
+
+    const mixedParallelStages: DaemonSessionGoalStage[] = [
+      { ...parallelStages[0]!, status: 'in_progress' },
+      parallelStages[1]!,
+    ];
+    const adaptedMixed = adaptGoalStages(mixedParallelStages);
+    const framesMixed = buildGoalStageTimelineFrames(
+      [],
+      mixedParallelStages,
+      adaptedMixed.todos,
+      adaptedMixed.pendingActionStageIds,
+    );
+    for (const frame of framesMixed) {
+      expect(frame.todos.find((todo) => todo.id === '1')?.status).not.toBe(
+        'completed',
+      );
+    }
+    expect(framesMixed.at(-1)?.todos).toEqual(adaptedMixed.todos);
+  });
 });

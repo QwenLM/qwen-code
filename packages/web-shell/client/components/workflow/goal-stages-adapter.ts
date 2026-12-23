@@ -120,8 +120,8 @@ export function shouldAutoResumeGoalAfterConfirmation({
   return true;
 }
 
-function normalizeArtifactRef(value: string): string {
-  return value.trim().replace(/^\.\//, '').toLowerCase();
+function normalizeExactArtifactRef(value: string): string {
+  return value.trim().replace(/^\.\//, '');
 }
 
 function isFilenameRef(value: string): boolean {
@@ -138,7 +138,7 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
       idx + filename.length >= haystack.length
         ? ''
         : haystack[idx + filename.length]!;
-    if (!/[a-z0-9_.-]/.test(before) && !/[a-z0-9_.]/.test(after)) {
+    if (!/[A-Za-z0-9_.-]/.test(before) && !/[A-Za-z0-9_.]/.test(after)) {
       return true;
     }
     startIndex = idx + 1;
@@ -146,12 +146,38 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
   return false;
 }
 
+type UniqueArtifactLookup = Map<string, DaemonSessionArtifact | null>;
+
+function addUniqueArtifactKey(
+  map: UniqueArtifactLookup,
+  key: string | undefined,
+  artifact: DaemonSessionArtifact,
+): void {
+  if (!key) return;
+  const existing = map.get(key);
+  if (existing === undefined) {
+    map.set(key, artifact);
+  } else if (existing !== null && existing.id !== artifact.id) {
+    map.set(key, null);
+  }
+}
+
+function resolveUniqueLookup(
+  lookups: readonly [UniqueArtifactLookup, string | undefined][],
+): { artifact?: DaemonSessionArtifact; ambiguous: boolean } {
+  for (const [map, key] of lookups) {
+    if (!key) continue;
+    const hit = map.get(key);
+    if (hit === null) return { ambiguous: true };
+    if (hit !== undefined) return { artifact: hit, ambiguous: false };
+  }
+  return { ambiguous: false };
+}
+
 /**
- * Matches stage `artifactIds` entries against session artifacts by exact ID,
- * display filename, workspace path basename, title, or delimited filename
- * token inside title/display name (case-insensitive, deduplicated by artifact
- * ID) so stage deliverables link even when the model records a filename or
- * titled label alongside or instead of the opaque artifact ID.
+ * Matches stage `artifactIds` entries against session artifacts with strict
+ * exact-match precedence before unique case-insensitive fallbacks, rejecting
+ * ambiguous collisions instead of silently opening the wrong artifact.
  */
 export function matchStageArtifacts(
   artifactRefs: readonly string[],
@@ -159,63 +185,118 @@ export function matchStageArtifacts(
 ): DaemonSessionArtifact[] {
   if (artifactRefs.length === 0 || artifacts.length === 0) return [];
 
-  const byId = new Map<string, DaemonSessionArtifact>();
-  const byFallbackKey = new Map<string, DaemonSessionArtifact>();
+  const byExactId: UniqueArtifactLookup = new Map();
+  const byExactPath: UniqueArtifactLookup = new Map();
+  const byExactLabel: UniqueArtifactLookup = new Map();
+  const byExactBasename: UniqueArtifactLookup = new Map();
+  const byFoldedId: UniqueArtifactLookup = new Map();
+  const byFoldedPath: UniqueArtifactLookup = new Map();
+  const byFoldedLabel: UniqueArtifactLookup = new Map();
+  const byFoldedBasename: UniqueArtifactLookup = new Map();
   const searchableTexts: Array<{
     artifact: DaemonSessionArtifact;
-    displayName: string;
-    title: string;
+    exactDisplayName: string;
+    exactTitle: string;
+    foldedDisplayName: string;
+    foldedTitle: string;
   }> = [];
 
   for (const artifact of artifacts) {
-    const idKey = artifact.id.trim().toLowerCase();
-    if (idKey && !byId.has(idKey)) {
-      byId.set(idKey, artifact);
-    }
+    const exactId = artifact.id.trim();
+    addUniqueArtifactKey(byExactId, exactId, artifact);
+    addUniqueArtifactKey(byFoldedId, exactId.toLowerCase(), artifact);
 
-    const displayName = normalizeArtifactRef(artifactDisplayName(artifact));
-    const title = normalizeArtifactRef(artifact.title ?? '');
-    const workspacePath = normalizeArtifactRef(artifact.workspacePath ?? '');
-    const workspaceBasename = workspacePath.includes('/')
-      ? workspacePath.split('/').at(-1)
+    const exactDisplayName = normalizeExactArtifactRef(
+      artifactDisplayName(artifact),
+    );
+    const exactTitle = normalizeExactArtifactRef(artifact.title ?? '');
+    const exactWorkspacePath = normalizeExactArtifactRef(
+      artifact.workspacePath ?? '',
+    );
+    const exactWorkspaceBasename = exactWorkspacePath.includes('/')
+      ? exactWorkspacePath.split('/').at(-1)
       : undefined;
 
-    searchableTexts.push({ artifact, displayName, title });
+    addUniqueArtifactKey(byExactPath, exactWorkspacePath, artifact);
+    addUniqueArtifactKey(
+      byFoldedPath,
+      exactWorkspacePath.toLowerCase(),
+      artifact,
+    );
 
-    for (const key of [displayName, title, workspacePath, workspaceBasename]) {
-      if (key && !byFallbackKey.has(key)) {
-        byFallbackKey.set(key, artifact);
-      }
+    for (const label of [exactDisplayName, exactTitle]) {
+      addUniqueArtifactKey(byExactLabel, label, artifact);
+      addUniqueArtifactKey(byFoldedLabel, label.toLowerCase(), artifact);
     }
+
+    addUniqueArtifactKey(byExactBasename, exactWorkspaceBasename, artifact);
+    addUniqueArtifactKey(
+      byFoldedBasename,
+      exactWorkspaceBasename?.toLowerCase(),
+      artifact,
+    );
+
+    searchableTexts.push({
+      artifact,
+      exactDisplayName,
+      exactTitle,
+      foldedDisplayName: exactDisplayName.toLowerCase(),
+      foldedTitle: exactTitle.toLowerCase(),
+    });
   }
 
   const matched: DaemonSessionArtifact[] = [];
   const seenIds = new Set<string>();
 
   for (const ref of artifactRefs) {
-    const normalized = normalizeArtifactRef(ref);
-    if (!normalized) continue;
-    const basename = normalized.includes('/')
-      ? normalized.split('/').at(-1)
+    const exact = normalizeExactArtifactRef(ref);
+    if (!exact) continue;
+    const folded = exact.toLowerCase();
+    const exactBasename = exact.includes('/')
+      ? exact.split('/').at(-1)
       : undefined;
-    let artifact =
-      byId.get(normalized) ??
-      byFallbackKey.get(normalized) ??
-      (basename ? byFallbackKey.get(basename) : undefined);
+    const foldedBasename = exactBasename?.toLowerCase();
 
-    if (!artifact) {
-      const token =
-        basename && isFilenameRef(basename)
-          ? basename
-          : isFilenameRef(normalized)
-            ? normalized
+    const lookup = resolveUniqueLookup([
+      [byExactId, exact],
+      [byExactPath, exact],
+      [byExactLabel, exact],
+      [byFoldedId, folded],
+      [byFoldedPath, folded],
+      [byFoldedLabel, folded],
+      [byExactBasename, exact],
+      [byExactBasename, exactBasename],
+      [byFoldedBasename, folded],
+      [byFoldedBasename, foldedBasename],
+    ]);
+
+    let artifact = lookup.artifact;
+    if (!artifact && !lookup.ambiguous) {
+      const exactToken =
+        exactBasename && isFilenameRef(exactBasename)
+          ? exactBasename
+          : isFilenameRef(exact)
+            ? exact
             : undefined;
-      if (token) {
-        artifact = searchableTexts.find(
+      if (exactToken) {
+        const exactMatches = searchableTexts.filter(
           (entry) =>
-            containsFilenameToken(entry.displayName, token) ||
-            containsFilenameToken(entry.title, token),
-        )?.artifact;
+            containsFilenameToken(entry.exactDisplayName, exactToken) ||
+            containsFilenameToken(entry.exactTitle, exactToken),
+        );
+        if (exactMatches.length === 1) {
+          artifact = exactMatches[0]!.artifact;
+        } else if (exactMatches.length === 0) {
+          const foldedToken = exactToken.toLowerCase();
+          const foldedMatches = searchableTexts.filter(
+            (entry) =>
+              containsFilenameToken(entry.foldedDisplayName, foldedToken) ||
+              containsFilenameToken(entry.foldedTitle, foldedToken),
+          );
+          if (foldedMatches.length === 1) {
+            artifact = foldedMatches[0]!.artifact;
+          }
+        }
       }
     }
 

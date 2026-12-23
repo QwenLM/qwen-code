@@ -176,6 +176,40 @@ describe('matchStageArtifacts', () => {
       ),
     ).toEqual([]);
   });
+
+  it('prefers exact case-sensitive paths and skips ambiguous case-folded or basename collisions', () => {
+    const artifacts = [
+      {
+        id: 'art-lower',
+        kind: 'document',
+        status: 'available',
+        title: 'Lowercase Report',
+        workspacePath: 'reports/report.md',
+      },
+      {
+        id: 'art-upper',
+        kind: 'document',
+        status: 'available',
+        title: 'Uppercase Report',
+        workspacePath: 'Reports/report.md',
+      },
+    ] as DaemonSessionArtifact[];
+
+    expect(
+      matchStageArtifacts(['Reports/report.md'], artifacts).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['art-upper']);
+    expect(
+      matchStageArtifacts(['reports/report.md'], artifacts).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['art-lower']);
+
+    // Ambiguous folded path or colliding basename must not silently pick the first artifact.
+    expect(matchStageArtifacts(['REPORTS/REPORT.MD'], artifacts)).toEqual([]);
+    expect(matchStageArtifacts(['report.md'], artifacts)).toEqual([]);
+  });
 });
 
 describe('stripAcknowledgedPendingActions & pruneAcknowledgedPendingActions', () => {
