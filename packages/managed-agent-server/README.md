@@ -519,12 +519,18 @@ changes affect only Sessions created afterwards. The Harness must advertise
 
 - **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
   (read grant). Replace it with `POST` (operator grant) and
-  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
-  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
-  was never set is imported once from the Workspace root on the first Session.
-  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
-- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
-  `workspace:materialize-external` and syncs later changes through
+  `{ "expectedRevision": n, "text": "..." }` (overrides every directory), or
+  re-read the repository files with
+  `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that was
+  never set is imported once from the Workspace on the first Session, walking
+  nested `QWEN.md` and `AGENTS.md` files (bounded at 64 files, 512 KiB total,
+  and 30 s) so each Session pins the files along the path from the Workspace
+  root to its logical working directory (`QWEN.md` root-to-leaf, then
+  `AGENTS.md` root-to-leaf). `LOCAL` and `SSH_LOCAL` storage only: other
+  storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` (whose
+  `name` may be a workspace-relative path such as `packages/payments/QWEN.md`)
+  to `workspace:materialize-external` and syncs later changes through
   `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
 - **User layer.** Each actor reads and writes their own text through
   `/v1/agents/me/instructions`. It applies to every Session the actor owns,
@@ -533,11 +539,11 @@ changes affect only Sessions created afterwards. The Harness must advertise
   tenant default applies; the operator sets it through
   `/internal/managed-workspaces/v1/default-user-instructions`.
 
-Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
-repository `QWEN.md` no longer changes running or new Sessions until it is
-re-imported or synced. Existing development databases must be recreated after
-this V1 schema baseline change. See the
-[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
+Each pinned layer is capped at 64 KiB (with fair truncation across nested
+Workspace files), and writes use `expectedRevision`. Editing a repository
+`QWEN.md` no longer changes running or new Sessions until it is re-imported or
+synced. See the [base design](../../docs/design/2026-12-10-hosted-managed-instructions.md)
+and [hierarchical design](../../docs/design/2026-12-23-hosted-hierarchical-instructions.md).
 
 ## Public Session lifecycle
 

@@ -4443,6 +4443,29 @@ export interface DaemonUsageDashboard {
   heatmapDays: number;
 }
 
+export type DaemonUsageDashboardProgressStage =
+  | 'history'
+  | 'ledgers'
+  | 'discovering'
+  | 'scanning'
+  | 'aggregating';
+
+export interface DaemonUsageDashboardProgress {
+  stage: DaemonUsageDashboardProgressStage;
+  scannedFiles?: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+  completedRoots?: number;
+  totalRoots?: number;
+  elapsedMs?: number;
+}
+
+export interface DaemonUsageDashboardProgressResponse {
+  active: boolean;
+  progress?: DaemonUsageDashboardProgress;
+}
+
 /** Returned from `POST /session/:id/model`. ACP currently allows an opaque body. */
 export interface SetModelResult {
   [key: string]: unknown;

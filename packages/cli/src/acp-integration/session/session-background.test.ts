@@ -883,10 +883,6 @@ describe('Session', () => {
     const reminder =
       '<system-reminder>unfinished todo: wait for agent</system-reminder>';
     vi.mocked(mockConfig.takeActiveTodoReminder).mockReturnValue(reminder);
-    const internals = session as unknown as {
-      relatedAgentIds: Set<string>;
-    };
-    internals.relatedAgentIds.add('related-agent');
     const callback = mockBackgroundTaskRegistry.setNotificationCallback.mock
       .calls[0][0] as (
       displayText: string,
@@ -2034,7 +2030,7 @@ describe('Session', () => {
     expect(deleteWorkflowSnapshotSpy).not.toHaveBeenCalled();
   });
 
-  it('does not infer Todo ownership from Todo Stop Guard lineage', async () => {
+  it('starts an unowned Todo work chain for a completion that names none', async () => {
     mockChat.sendMessageStream = vi
       .fn()
       .mockImplementation(async () => createEmptyStream());
@@ -2043,10 +2039,6 @@ describe('Session', () => {
       prompt: [{ type: 'text', text: 'start work' }],
     });
     vi.mocked(mockConfig.startAutomaticActiveTodoWorkChain).mockClear();
-    const internals = session as unknown as {
-      relatedAgentIds: Set<string>;
-    };
-    internals.relatedAgentIds.add('guard-related-agent');
     const callback = mockBackgroundTaskRegistry.setNotificationCallback.mock
       .calls[0][0] as (
       displayText: string,
@@ -2055,7 +2047,7 @@ describe('Session', () => {
     ) => void;
 
     callback('Background task completed.', '<task-notification/>', {
-      agentId: 'guard-related-agent',
+      agentId: 'unowned-agent',
       status: 'completed',
     });
 
