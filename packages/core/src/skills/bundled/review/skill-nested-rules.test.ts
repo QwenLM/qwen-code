@@ -24,7 +24,9 @@ describe('review SKILL.md Step 2 nested rules loading', () => {
     expect(step2).toContain('--plan <absolute-plan-path>');
     expect(step2).toContain('--path <repo-relative-file>');
     expect(step2).toContain('nested `<dir>/AGENTS.md` and `<dir>/QWEN.md`');
-    expect(step2).toContain('absolute');
+    expect(step2).toMatch(
+      /fetch-pr --since.*repeat `load-rules`.*before `emit-workflow`/,
+    );
     expect(step2).toContain('nested sections are filtered to the brief');
   });
 });

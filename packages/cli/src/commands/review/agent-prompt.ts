@@ -104,7 +104,7 @@ import {
 import { HOSTNAME_RE, isOwnerRepo } from './lib/gh.js';
 import { SHA_RE } from './lib/ledger.js';
 import { pathRulesFor } from './lib/path-rules.js';
-import { scopeRulesForPlan } from './load-rules.js';
+import { pathsForPlan, scopeRulesForPlan } from './load-rules.js';
 import { shellQuotePath } from './lib/shell-quote.js';
 import { validateFindings, type Finding } from './findings.js';
 import { inertPath, scratchLabel } from './lib/paths.js';
@@ -865,10 +865,7 @@ export function buildChunkAgentPrompt(
   // files in THIS agent's territory. A chunk agent owns every dimension for its own
   // lines, so if a workflow is in front of it, the workflow's attack classes are its
   // problem — and no dimension would otherwise have told it so.
-  const chunkPaths = (Array.isArray(chunk.files) ? chunk.files : [])
-    .map((f) => f?.path)
-    .filter((p): p is string => typeof p === 'string');
-  const pathRules = pathRulesFor(chunkPaths);
+  const pathRules = pathRulesFor(pathsForPlan(report, { chunk: id }));
   if (pathRules) parts.push('', pathRules);
 
   const scopedRules = scopeRulesForPlan(rules, report, { chunk: id });
@@ -2374,23 +2371,14 @@ export function buildRoleBrief(
   //
   // Scoped, on purpose. A rule that fires on every review is a rule that gets
   // skimmed, and the whole point of this one is that it has to be read.
+  const scope =
+    role.startsWith('invariant-') && opts.file
+      ? { file: opts.file }
+      : role === 'reverse-audit' && typeof opts.chunk === 'number'
+        ? { chunk: opts.chunk }
+        : undefined;
   if (brief.reviewsCode) {
-    const paths = (
-      (Array.isArray(report.files) ? report.files : []) as Array<{
-        path?: unknown;
-      }>
-    )
-      .map((f) => f?.path)
-      .filter((p): p is string => typeof p === 'string');
-    // An invariant agent owns one file, and nothing else in the diff is its
-    // problem. Gate on the role, not just `opts.file`: only invariant agents are
-    // file-scoped, and narrowing a whole-diff reviewsCode agent to one file would
-    // silently drop the path rules for every other file it is supposed to cover.
-    const scoped =
-      role.startsWith('invariant-') && opts.file
-        ? paths.filter((p) => p === opts.file)
-        : paths;
-    const pathRules = pathRulesFor(scoped);
+    const pathRules = pathRulesFor(pathsForPlan(report, scope));
     if (pathRules) parts.push('', pathRules);
   }
 
@@ -2409,15 +2397,7 @@ export function buildRoleBrief(
       ? undefined
       : role === 'verify'
         ? opts.rules
-        : scopeRulesForPlan(
-            opts.rules,
-            report,
-            role.startsWith('invariant-') && opts.file
-              ? { file: opts.file }
-              : typeof opts.chunk === 'number'
-                ? { chunk: opts.chunk }
-                : undefined,
-          );
+        : scopeRulesForPlan(opts.rules, report, scope);
   parts.push(...tail(roleRules, brief.output));
   return parts.join('\n');
 }

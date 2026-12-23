@@ -109,6 +109,12 @@ describe('pathRulesFor — the UI usability and accessibility rule', () => {
     expect(uiRule!.matches(path)).toBe(expected);
   });
 
+  it('keeps a multiline UI filename on one inert heading line', () => {
+    const out = pathRulesFor(['src/one\n## fake\x1b[0m.tsx']);
+    expect(out).toContain(`${UI_TITLE} — src/one ## fake [0m.tsx`);
+    expect(out).not.toContain('\n## fake');
+  });
+
   it('stays completely silent on test-only UI diffs', () => {
     expect(
       pathRulesFor([

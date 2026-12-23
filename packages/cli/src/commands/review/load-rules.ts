@@ -29,6 +29,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { gitProbe } from './lib/git.js';
+import { CONTROL, inertText } from './lib/inert-text.js';
 
 interface LoadRulesArgs {
   base_ref: string;
@@ -58,10 +59,25 @@ export const MAX_NESTED_RULE_DIRS = 500;
 const LS_TREE_BATCH_SIZE = 200;
 // Keep each `git ls-tree` command line well below Windows' 32,767-char ceiling.
 const LS_TREE_MAX_BATCH_CHARS = 16_000;
-const NESTED_RULE_HEADER_RE = /^### From .+ \(applies to `(.+)\/\*\*`\)$/;
-// CommonMark §4.5: a backtick fence info string cannot contain backticks, so
-// an inline code span like ```` ```foo``` ```` at line start is not a fence.
-const FENCE_OPEN_RE = /^[ ]{0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/;
+const NESTED_RULE_HEADER_RE =
+  /^### From (.+)\/(?:AGENTS|QWEN)\.md \(applies to `\1\/\*\*`\)$/;
+
+function fenceAfter(line: string, fence: string): string {
+  if (fence) {
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return close?.[1].startsWith(fence) ? '' : fence;
+  }
+  // CommonMark §4.5: backtick fence info strings cannot contain backticks.
+  const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
+  return open?.[1] ?? open?.[2] ?? '';
+}
+
+function closeSourceFence(section: string): string {
+  // EOF implicitly closes a fence. Make that explicit before joining files.
+  let fence = '';
+  for (const line of section.split(/\r?\n/)) fence = fenceAfter(line, fence);
+  return fence ? `${section}\n${fence}` : section;
+}
 
 export function extractCodeReviewSection(content: string): string | null {
   // Find `## Code Review` heading and return everything up to the next
@@ -72,25 +88,11 @@ export function extractCodeReviewSection(content: string): string | null {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   let start = -1;
   let end = lines.length;
-  let fenceChar: '`' | '~' | null = null;
-  let fenceLen = 0;
+  let fence = '';
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (fenceChar !== null) {
-      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        fenceChar = null;
-        fenceLen = 0;
-      }
-      continue;
-    }
-    const open = FENCE_OPEN_RE.exec(line);
-    if (open) {
-      const marker = open[1] ?? open[2];
-      fenceChar = marker[0] as '`' | '~';
-      fenceLen = marker.length;
-      continue;
-    }
+    fence = fenceAfter(line, fence);
+    if (fence) continue;
     if (start < 0) {
       if (/^## Code Review\s*$/i.test(line)) start = i;
     } else if (/^## /.test(line)) {
@@ -114,7 +116,8 @@ export function nestedAncestorDirs(paths: readonly string[]): string[] {
       typeof raw !== 'string' ||
       raw.length === 0 ||
       raw.startsWith('/') ||
-      /[\0\r\n\\]/.test(raw)
+      CONTROL.test(raw) ||
+      raw.includes('\\')
     ) {
       continue;
     }
@@ -139,33 +142,19 @@ function splitRuleSections(rules: string): string[] {
   const lines = rules.replace(/\r\n/g, '\n').split('\n');
   const sections: string[] = [];
   let start = 0;
-  let fenceChar: '`' | '~' | null = null;
-  let fenceLen = 0;
+  let fence = '';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (fenceChar !== null) {
-      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        fenceChar = null;
-        fenceLen = 0;
-      }
-      continue;
-    }
-    const open = FENCE_OPEN_RE.exec(line);
-    if (open) {
-      const marker = open[1] ?? open[2];
-      fenceChar = marker[0] as '`' | '~';
-      fenceLen = marker.length;
-      continue;
-    }
+    fence = fenceAfter(line, fence);
+    if (fence) continue;
     if (
       i >= 1 &&
       i + 2 < lines.length &&
       line === '---' &&
       lines[i - 1] === '' &&
       lines[i + 1] === '' &&
-      /^### From /.test(lines[i + 2])
+      NESTED_RULE_HEADER_RE.test(lines[i + 2])
     ) {
       sections.push(lines.slice(start, i - 1).join('\n'));
       start = i + 2;
@@ -206,63 +195,42 @@ export function scopeRulesForPaths(
   return dropped ? kept.join('\n\n---\n\n') : rules;
 }
 
-/**
- * Narrow combined project rules to the paths owned by a specific agent launch
- * (one file for invariant agents, one chunk for territory/chunk auditors, or
- * all files in the plan for whole-diff finders). Includes `renameFrom` so
- * files moved out of a governed module keep that module's rules.
- */
+interface RulePlan {
+  files?: unknown;
+  chunks?: unknown;
+}
+
+interface RuleScope {
+  file?: string;
+  chunk?: number;
+}
+
+export function pathsForPlan(report: RulePlan, scope?: RuleScope): string[] {
+  if (scope?.file) return [scope.file];
+  let files = report.files;
+  if (typeof scope?.chunk === 'number') {
+    const chunks = Array.isArray(report.chunks) ? report.chunks : [];
+    files = chunks.find((c) => c?.id === scope.chunk)?.files;
+  }
+  return (Array.isArray(files) ? files : [])
+    .map((f) => f?.path)
+    .filter((p): p is string => typeof p === 'string');
+}
+
 export function scopeRulesForPlan(
   rules: string | undefined,
-  report: {
-    files?: unknown;
-    chunks?: unknown;
-  },
-  scope?: { file?: string; chunk?: number },
+  report: RulePlan,
+  scope?: RuleScope,
 ): string | undefined {
-  if (!rules || !rules.trim()) return rules;
-  const files = (
-    Array.isArray(report.files) ? report.files : []
-  ) as ReadonlyArray<{ path?: unknown; renameFrom?: unknown }>;
-  let paths: string[];
-  if (scope?.file) {
-    const out = new Set<string>([scope.file]);
-    for (const f of files) {
-      if (f?.path === scope.file && typeof f.renameFrom === 'string') {
-        out.add(f.renameFrom);
-      }
+  if (!rules?.trim()) return rules;
+  const paths = pathsForPlan(report, scope);
+  // Match only the owned destinations. An old name can itself be the
+  // destination of an unrelated rename in a different chunk.
+  const owned = new Set(paths);
+  for (const f of Array.isArray(report.files) ? report.files : []) {
+    if (owned.has(f?.path) && typeof f.renameFrom === 'string') {
+      paths.push(f.renameFrom);
     }
-    paths = [...out];
-  } else if (typeof scope?.chunk === 'number') {
-    const chunks = (
-      Array.isArray(report.chunks) ? report.chunks : []
-    ) as ReadonlyArray<{ id?: unknown; files?: unknown }>;
-    const chunk = chunks.find((c) => c?.id === scope.chunk);
-    const chunkFiles = (
-      Array.isArray(chunk?.files) ? chunk.files : []
-    ) as ReadonlyArray<{ path?: unknown }>;
-    const chunkFilePaths = chunkFiles
-      .map((f) => f?.path)
-      .filter((p): p is string => typeof p === 'string');
-    if (chunkFilePaths.length === 0) return rules;
-    const out = new Set<string>(chunkFilePaths);
-    for (const f of files) {
-      if (
-        typeof f?.path === 'string' &&
-        out.has(f.path) &&
-        typeof f.renameFrom === 'string'
-      ) {
-        out.add(f.renameFrom);
-      }
-    }
-    paths = [...out];
-  } else {
-    paths = [];
-    for (const f of files) {
-      if (typeof f?.path === 'string') paths.push(f.path);
-      if (typeof f?.renameFrom === 'string') paths.push(f.renameFrom);
-    }
-    if (paths.length === 0) return rules;
   }
   return scopeRulesForPaths(rules, paths);
 }
@@ -370,13 +338,13 @@ export function loadCombined(
   // a distinct warning for exactly this reason.
   const unread: string[] = [];
   let launchDirRefused = false;
-  const showFile = (path: string): string | null => {
+  const showFile = (path: string, knownBlob = false): string | null => {
     const { out, status, refusal } = gitProbe(
       'show',
       '--end-of-options',
       `${baseRef}:${path}`,
     );
-    if (status === null) {
+    if (status === null || (knownBlob && status !== 0)) {
       unread.push(path);
       if (refusal !== null) launchDirRefused = true;
     }
@@ -451,7 +419,7 @@ export function loadCombined(
       if (probeRefused) launchDirRefused = true;
       for (const { dir, path } of candidates) {
         if (!existing.has(path)) continue;
-        const content = showFile(path);
+        const content = showFile(path, true);
         if (!content) continue;
         const section = extractCodeReviewSection(content);
         if (section) {
@@ -465,7 +433,7 @@ export function loadCombined(
   }
 
   return {
-    combined: sections.join('\n\n---\n\n'),
+    combined: sections.map(closeSourceFence).join('\n\n---\n\n'),
     loaded,
     unread,
     launchDirRefused,
@@ -474,42 +442,44 @@ export function loadCombined(
 }
 
 function readPlanPaths(planPath: string): string[] {
+  const label = `plan ${inertText(planPath)}`;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(planPath, 'utf8'));
   } catch (err) {
     throw new Error(
-      `load-rules: cannot read plan ${planPath}: ${(err as Error).message}`,
+      `load-rules: cannot read ${label}: ${inertText((err as Error).message)}`,
     );
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`load-rules: plan ${planPath} is not a JSON object.`);
+    throw new Error(`load-rules: ${label} is not a JSON object.`);
   }
-  const files = (parsed as { files?: unknown }).files;
+  const files = (parsed as RulePlan).files;
   if (files === undefined) {
-    throw new Error(`load-rules: plan ${planPath} has no \`files\` field.`);
+    throw new Error(`load-rules: ${label} has no \`files\` field.`);
   }
   if (!Array.isArray(files)) {
-    throw new Error(
-      `load-rules: plan ${planPath} has a non-array \`files\` field.`,
-    );
+    throw new Error(`load-rules: ${label} has a non-array \`files\` field.`);
   }
   const paths: string[] = [];
-  for (const entry of files) {
-    if (!entry || typeof entry !== 'object') continue;
-    const f = entry as { path?: unknown; renameFrom?: unknown };
-    if (typeof f.path === 'string') paths.push(f.path);
-    if (typeof f.renameFrom === 'string') paths.push(f.renameFrom);
+  for (const [i, entry] of files.entries()) {
+    for (const key of ['path', 'renameFrom'] as const) {
+      const value = entry?.[key];
+      if (key === 'renameFrom' && value === undefined) continue;
+      if (typeof value !== 'string' || !value) {
+        throw new Error(
+          `load-rules: ${label} has an invalid files[${i}].${key}.`,
+        );
+      }
+      paths.push(value);
+    }
   }
   return paths;
 }
 
 async function runLoadRules(args: LoadRulesArgs): Promise<void> {
   const { base_ref: baseRef, out } = args;
-  const targetPaths: string[] = [];
-  if (args.plan !== undefined) {
-    targetPaths.push(...readPlanPaths(args.plan));
-  }
+  const targetPaths = args.plan === undefined ? [] : readPlanPaths(args.plan);
   if (args.path !== undefined) {
     const rawPaths = Array.isArray(args.path) ? args.path : [args.path];
     for (const p of rawPaths) {

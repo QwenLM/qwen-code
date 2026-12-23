@@ -170,6 +170,9 @@ describe('nestedAncestorDirs', () => {
         'packages\\web\\a.ts',
         'packages/bad\nline/a.ts',
         'packages/bad\0nul/a.ts',
+        'packages/bad\ttab/a.ts',
+        'packages/bad\x1b[0m/a.ts',
+        'packages/bad\u2028line/a.ts',
         'ok/src/[id]/page.tsx',
       ]),
     ).toEqual(['ok', 'ok/src', 'ok/src/[id]']);
@@ -324,6 +327,26 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
     expect(res.combined.indexOf('- pkgs shared rule')).toBeLessThan(
       res.combined.indexOf('- web agents rule'),
     );
+  });
+
+  it('keeps prose headings and EOF-terminated fences local to their source', () => {
+    const repo = initRepo({
+      '.qwen/review-rules.md': 'global\n~~~txt\nroot example',
+      'a/AGENTS.md':
+        '## Code Review\n- rule A\n\n---\n\n### From design review\n- only A\n````md\nexample\n```',
+      'b/QWEN.md': '## Code Review\n- rule B',
+    });
+    dirsToClean.push(repo);
+    process.chdir(repo);
+    const { combined } = loadCombined('main', { paths: ['a/x', 'b/y'] });
+    const a = scopeRulesForPaths(combined, ['a/x']);
+    const b = scopeRulesForPaths(combined, ['b/y']);
+    expect(a).toContain('### From design review\n- only A');
+    expect(a).not.toContain('- rule B');
+    expect(b).toContain('root example\n~~~');
+    expect(b).toContain('- rule B');
+    expect(b).not.toContain('- rule A');
+    expect(b).not.toContain('- only A');
   });
 
   it('reads nested rules strictly from trusted baseRef, ignoring PR branch and working tree edits', () => {
@@ -496,6 +519,14 @@ describe('loadCombined and load-rules CLI with nested AGENTS.md / QWEN.md', () =
       ['invalid.json', '{invalid', /cannot read plan/],
       ['array.json', '[]', /is not a JSON object/],
       ['missing-files.json', '{}', /has no `files` field/],
+      ['null-entry.json', '{"files":[null]}', /files\[0\]\.path/],
+      ['bad-entry.json', '{"files":[{"path":"x"},{}]}', /files\[1\]\.path/],
+      ['empty-path.json', '{"files":[{"path":""}]}', /files\[0\]\.path/],
+      [
+        'bad-rename.json',
+        '{"files":[{"path":"x","renameFrom":42}]}',
+        /files\[0\]\.renameFrom/,
+      ],
       [
         'non-array-files.json',
         '{"files":"x"}',

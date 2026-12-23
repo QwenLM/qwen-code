@@ -64,6 +64,7 @@ describe('loadCombined partial nested-rule scan failures and handler warnings', 
     expect(res.launchDirRefused).toBe(false);
     expect(res.unread).toEqual([
       'nested AGENTS.md/QWEN.md (partial scan: batch 2 ls-tree exited 128)',
+      'pkg000/AGENTS.md',
     ]);
 
     lsTreeCalls = 0;

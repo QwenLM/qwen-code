@@ -34,6 +34,7 @@
 // that does not earn its tokens on the median matching diff is not a rule.
 
 import { pathTool } from '../script-lint.js';
+import { inertPath } from './paths.js';
 
 export interface PathRule {
   /** Named in the brief, so an agent can say which rule it applied. */
@@ -412,10 +413,10 @@ function describePaths(rule: PathRule, which: readonly string[]): string {
   const prod = which.filter((p) => !demoted(p));
   const rest = which.filter((p) => demoted(p));
   const ordered = [...prod, ...rest];
-  if (ordered.length <= CAP) {
-    return ordered.join(', ');
-  }
-  return `${ordered.slice(0, CAP).join(', ')}, …and ${ordered.length - CAP} more`;
+  const shown = ordered.slice(0, CAP).map(inertPath).join(', ');
+  return ordered.length <= CAP
+    ? shown
+    : `${shown}, …and ${ordered.length - CAP} more`;
 }
 
 /**

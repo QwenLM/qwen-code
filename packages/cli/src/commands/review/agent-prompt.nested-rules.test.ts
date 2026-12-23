@@ -213,6 +213,12 @@ describe('agent-prompt nested project rule scoping', () => {
     expect(revChunk3).toContain('- root project rule');
     expect(revChunk3).not.toContain('- web-shell ux rule');
     expect(revChunk3).not.toContain('- managed-agent java rule');
+    const uiTitle = 'User interfaces — usability and accessibility';
+    expect(revChunk3).not.toContain(uiTitle);
+    expect(buildRoleBrief(plan, 'reverse-audit', { chunk: 1 })).toContain(
+      uiTitle,
+    );
+    expect(buildRoleBrief(plan, 'reverse-audit')).toContain(uiTitle);
 
     // Whole-diff finders keep moved-from module rules via renameFrom even when
     // only the renamed file remains in report.files.
@@ -257,6 +263,19 @@ describe('agent-prompt nested project rule scoping', () => {
     expect(buildRoleBrief(plan, '7', { rules: COMBINED_RULES })).not.toContain(
       '## Project rules',
     );
+  });
+
+  it('does not follow another rename that reuses the source path', () => {
+    const plan = makePlan();
+    const reused = {
+      ...plan.files[0],
+      path: plan.files[1].renameFrom!,
+      renameFrom: plan.files[0].path,
+    };
+    const files = [plan.files[1], reused];
+    const brief = buildChunkAgentPrompt({ ...plan, files }, 2, COMBINED_RULES);
+    expect(brief).toContain('- managed-agent java rule');
+    expect(brief).not.toContain('- web-shell ux rule');
   });
 
   it('omits Project rules on chunks with no matching nested rules while keeping downgrade guard on matching chunks', () => {
