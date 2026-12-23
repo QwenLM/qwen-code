@@ -1404,6 +1404,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.inFlight': '處理程序中斷',
   'restartRecovery.daemonShutdown': 'Daemon 重新啟動',
   'restartRecovery.interrupted': '已中斷',
+  'restartRecovery.circuitBroken':
+    '連續異常崩潰已觸發熔斷，自動續跑已暫停；請人工確認後再繼續或忽略。',
   'restartRecovery.cancellationNeedsConversation': '請開啟會話確認這次取消。',
   'restartRecovery.notContinuable': '此任務已不再等待恢復。',
   'restartRecovery.failed': '無法繼續',
@@ -4263,6 +4265,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.unavailable': '模型列表暫不可用，將使用守護程序預設模型。',
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',

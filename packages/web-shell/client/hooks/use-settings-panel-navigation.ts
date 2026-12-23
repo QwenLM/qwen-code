@@ -262,6 +262,11 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -277,6 +282,7 @@ export function useSettingsPanelNavigation({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
     handleOpenDaemonStatus,
   };
 }

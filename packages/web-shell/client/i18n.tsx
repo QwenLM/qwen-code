@@ -1536,6 +1536,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':
@@ -4426,6 +4428,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Models are unavailable; the daemon default will be used.',
   'model.none': 'No models available',
   'model.select': 'Select Model',
+  'model.manage': 'Manage models',
   'model.favorites': 'Favorites',
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
