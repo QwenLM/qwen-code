@@ -772,8 +772,8 @@ export interface ExtensionManagerSnapshotExportState {
     Extension,
     Record<string, MCPServerConfig>
   >;
-  readonly preLoadStamps?: ReadonlyMap<
-    string,
+  readonly preLoadStamps?: WeakMap<
+    Extension,
     ReadonlyMap<string, string> | null
   >;
   readonly getWorkspaceEnvFilePath: (
@@ -861,7 +861,7 @@ export function exportExtensionManagerCacheSnapshot(
     return null;
   }
   for (const extension of loaded) {
-    const preLoad = state.preLoadStamps?.get(path.resolve(extension.path));
+    const preLoad = state.preLoadStamps?.get(extension);
     if (
       !watchedStampsStableSincePreLoad(extension.path, watchedStamps, preLoad)
     ) {

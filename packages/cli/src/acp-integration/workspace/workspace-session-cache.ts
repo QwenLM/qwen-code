@@ -87,23 +87,47 @@ function containsEnvReference(value: unknown): boolean {
   return false;
 }
 
+function settingsObjectsForEnvScan(
+  settings: LoadedSettings,
+): Array<Record<string, unknown>> {
+  const objects: Array<Record<string, unknown>> = [];
+  if (settings.merged && typeof settings.merged === 'object') {
+    objects.push(settings.merged as Record<string, unknown>);
+  }
+  for (const scope of [
+    settings.system,
+    settings.systemDefaults,
+    settings.user,
+    settings.workspace,
+  ]) {
+    if (scope?.originalSettings && typeof scope.originalSettings === 'object') {
+      objects.push(scope.originalSettings as Record<string, unknown>);
+    }
+  }
+  return objects;
+}
+
 /**
- * The reuse path skips the model setters the reconcile loop applies. Those
- * values come from env-expanded settings, and expansion happened before a
- * first session's workspace `.env` was applied, so any remaining reference
- * means the cached value cannot be trusted from file stamps alone.
+ * Settings expand environment references while loading — before a session's
+ * workspace `.env` is applied — using `process.env` and home `.env` as
+ * fallback. Scanning every non-`hooks` top-level key across both `merged` and
+ * `originalSettings` catches unresolved placeholders and values already
+ * expanded against home `.env` that workspace `.env` later overrides (models,
+ * providers, `security`, `env`, or any future key) without disabling reuse for
+ * shell variables inside `hooks` commands (which are handled separately below).
  */
-function modelSettingsNeedEnvExpansion(settings: LoadedSettings): boolean {
-  const merged = settings.merged as Record<string, unknown> | undefined;
-  if (!merged) return false;
-  return [
-    merged['model'],
-    merged['fastModel'],
-    merged['compactionModel'],
-    merged['imageModel'],
-    merged['visionModel'],
-    merged['modelProviders'],
-  ].some(containsEnvReference);
+function nonHookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
+  return settingsObjectsForEnvScan(settings).some((obj) =>
+    Object.entries(obj).some(
+      ([key, value]) => key !== 'hooks' && containsEnvReference(value),
+    ),
+  );
+}
+
+function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
+  return settingsObjectsForEnvScan(settings).some((obj) =>
+    containsEnvReference(obj['hooks']),
+  );
 }
 
 function computeSettingsFilesStamp(
@@ -286,11 +310,10 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     if (!snapshot || snapshot.settingsFilesStamp === undefined) {
       return false;
     }
-    // Settings expand environment references while loading, which happens
-    // before a first session's workspace `.env` is applied. A file stamp
-    // cannot tell the literal `$VAR` from its expanded value, so never reuse
-    // when the merged settings still reference environment variables.
-    if (modelSettingsNeedEnvExpansion(settings)) {
+    // Settings expand environment references while loading, before a session's
+    // workspace `.env` is applied. File stamps cannot see that re-expansion,
+    // so decline reuse when non-hook settings reference environment variables.
+    if (nonHookSettingsHaveEnvReferences(settings)) {
       return false;
     }
     return computeSettingsFilesStamp(settings) === snapshot.settingsFilesStamp;
@@ -698,10 +721,13 @@ export async function reconcileSessionHooksBeforePublish(params: {
       config.getBareMode?.() === true ||
       config.isSafeMode?.() === true ||
       config.getShellExecutionSandbox?.() !== undefined);
+  const hooksHaveEnvReferences = hookSettingsHaveEnvReferences(settings);
   if (!hooksAlreadyInitializedWithSameSettings) {
     await applyHooksReload(
       config,
-      hooksUnchanged ? settings : getPostConfigRequestSettings(),
+      hooksUnchanged && !hooksHaveEnvReferences
+        ? settings
+        : getPostConfigRequestSettings(),
     );
   }
   return {

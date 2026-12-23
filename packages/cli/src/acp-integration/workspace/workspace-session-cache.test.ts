@@ -13,10 +13,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
 import { getSharedSkillWatcherCountForTesting } from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { LoadedSettings } from '../../config/settings.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  resetEnvironmentTrackingForTesting,
+  resetHomeEnvBootstrapForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import { LoadedSettings, loadSettings } from '../../config/settings.js';
 import {
   AcpWorkspaceSessionCache,
   reconcileSessionHooksBeforePublish,
+  reconcileSessionSettingsBeforePublish,
 } from './workspace-session-cache.js';
 
 function createFakeWatcher(): FSWatcher & {
@@ -457,5 +463,277 @@ describe('workspace session cache review regressions', () => {
       );
     });
     expect(applied).toEqual([256000]);
+  });
+});
+
+describe('env re-expansion parity against workspace .env under settings reuse', () => {
+  let root: string;
+  let homeDir: string;
+  let qwenHome: string;
+  let wsDir: string;
+  let prevRuntimeBaseDir: string;
+  const savedEnv: Record<string, string | undefined> = {};
+  const envKeys = [
+    'HOME',
+    'QWEN_HOME',
+    'MY_FAST',
+    'WS_SECRET',
+    'API_TOKEN',
+    'MY_BASE_URL',
+  ];
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-env-reexpand-'));
+    homeDir = path.join(root, 'home');
+    qwenHome = path.join(homeDir, '.qwen');
+    wsDir = path.join(root, 'repo');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(path.join(wsDir, '.qwen'), { recursive: true });
+    for (const k of envKeys) savedEnv[k] = process.env[k];
+    prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    delete process.env['MY_FAST'];
+    delete process.env['WS_SECRET'];
+    delete process.env['API_TOKEN'];
+    delete process.env['MY_BASE_URL'];
+    process.env['HOME'] = homeDir;
+    process.env['QWEN_HOME'] = qwenHome;
+    Storage.setRuntimeBaseDir(qwenHome);
+    resetEnvironmentTrackingForTesting();
+    resetHomeEnvBootstrapForTesting();
+  });
+
+  afterEach(() => {
+    resetEnvironmentTrackingForTesting();
+    resetHomeEnvBootstrapForTesting();
+    Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function makeReconcileConfig(
+    onFastModel?: (model: string | undefined) => void,
+  ): Config {
+    return {
+      getTargetDir: () => wsDir,
+      getBundledGeneratedUiStatus: () => ({ enabled: false }),
+      reloadModelProvidersConfig: vi.fn(),
+      setFastModel: (m: string | undefined) => onFastModel?.(m),
+      setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
+      setImageModel: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Config;
+  }
+
+  it('re-expands fastModel when home .env expanded it before workspace .env took effect', async () => {
+    fs.writeFileSync(path.join(qwenHome, '.env'), 'MY_FAST=from-home\n');
+    fs.writeFileSync(path.join(wsDir, '.env'), 'MY_FAST=from-ws\n');
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { folderTrust: { enabled: false } },
+        fastModel: '$MY_FAST',
+      }),
+    );
+
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    // Precondition: loadSettings resolved against home .env before loadEnvironment.
+    expect(settings.merged.fastModel).toBe('from-home');
+    expect(process.env['MY_FAST']).toBe('from-ws');
+
+    const cache = new AcpWorkspaceSessionCache();
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+    let appliedFast: string | undefined = settings.merged.fastModel;
+    await reconcileSessionSettingsBeforePublish({
+      daemonRoot: wsDir,
+      config: makeReconcileConfig((m) => {
+        appliedFast = m;
+      }),
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      configProviderRevision: 0,
+      deferWorkspaceActivation: false,
+      signal: undefined,
+      getProviderReloadRevision: () => 0,
+      getGeneratedUiReloadRevision: () => 0,
+      syncHostBaseUrlLayers: vi.fn(),
+      ensureAuthenticated: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(appliedFast).toBe('from-ws');
+  });
+
+  it('re-expands settings.env values referencing workspace .env variables', async () => {
+    fs.writeFileSync(path.join(wsDir, '.env'), 'WS_SECRET=real-secret\n');
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { folderTrust: { enabled: false } },
+        env: { API_TOKEN: '$WS_SECRET' },
+      }),
+    );
+
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const cache = new AcpWorkspaceSessionCache();
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+    await reconcileSessionSettingsBeforePublish({
+      daemonRoot: wsDir,
+      config: makeReconcileConfig(),
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      configProviderRevision: 0,
+      deferWorkspaceActivation: false,
+      signal: undefined,
+      getProviderReloadRevision: () => 0,
+      getGeneratedUiReloadRevision: () => 0,
+      syncHostBaseUrlLayers: vi.fn(),
+      ensureAuthenticated: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(process.env['API_TOKEN']).toBe('real-secret');
+  });
+
+  it('re-expands lazy hook commands referencing workspace .env variables', async () => {
+    fs.writeFileSync(path.join(wsDir, '.env'), 'WS_SECRET=hook-secret\n');
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { folderTrust: { enabled: false } },
+        hooks: {
+          SessionStart: [
+            { hooks: [{ type: 'command', command: 'echo $WS_SECRET' }] },
+          ],
+        },
+      }),
+    );
+
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const cache = new AcpWorkspaceSessionCache();
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+    let receivedHooks: unknown;
+    const config = {
+      getTargetDir: () => wsDir,
+      storage: { getProjectRoot: () => wsDir },
+      getDisableAllHooks: () => false,
+      setDisableAllHooks: vi.fn().mockResolvedValue(undefined),
+      getHookSystem: () => undefined,
+      isHookSystemInitializing: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      getShellExecutionSandbox: () => undefined,
+      setHooksFromSettings: (hooks: unknown) => {
+        receivedHooks = hooks;
+      },
+      setProjectHooksApproval: vi.fn(),
+      usesWorkspaceModelPreferences: () => false,
+    } as unknown as Config;
+
+    await reconcileSessionHooksBeforePublish({
+      config,
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      currentHooksReloadRevision: 0,
+      getModelPreferencesReloadRevision: () => 0,
+    });
+    expect(JSON.stringify(receivedHooks)).toContain('echo hook-secret');
+  });
+
+  it('re-expands security.auth.baseUrl referencing workspace .env while preserving reuse when only hooks reference env vars', async () => {
+    fs.writeFileSync(
+      path.join(wsDir, '.env'),
+      'MY_BASE_URL=https://ws.example/v1\n',
+    );
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: {
+          folderTrust: { enabled: false },
+          auth: { baseUrl: '$MY_BASE_URL' },
+        },
+      }),
+    );
+
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const cache = new AcpWorkspaceSessionCache();
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+    let syncedBaseUrl: string | undefined;
+    await reconcileSessionSettingsBeforePublish({
+      daemonRoot: wsDir,
+      config: makeReconcileConfig(),
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      configProviderRevision: 0,
+      deferWorkspaceActivation: false,
+      signal: undefined,
+      getProviderReloadRevision: () => 0,
+      getGeneratedUiReloadRevision: () => 0,
+      syncHostBaseUrlLayers: () => {
+        syncedBaseUrl = settings.merged.security?.auth?.baseUrl;
+      },
+      ensureAuthenticated: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(syncedBaseUrl).toBe('https://ws.example/v1');
+
+    // Negative control: a shell variable inside `hooks` alone must not disable
+    // settings reuse on non-hook paths.
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { folderTrust: { enabled: false } },
+        hooks: {
+          SessionStart: [
+            { hooks: [{ type: 'command', command: 'echo $QWEN_PROJECT_DIR' }] },
+          ],
+        },
+      }),
+    );
+    const hookOnlySettings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const hookOnlySnapshot = cache.captureSettingsSnapshot(
+      hookOnlySettings,
+      wsDir,
+      {
+        providerReloadRevision: 0,
+        generatedUiReloadRevision: 0,
+        hooksReloadRevision: 0,
+        modelPreferencesReloadRevision: 0,
+      },
+    );
+    expect(
+      cache.isSettingsFilesUnchanged(hookOnlySettings, hookOnlySnapshot),
+    ).toBe(true);
   });
 });

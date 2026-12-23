@@ -557,8 +557,12 @@ export class ExtensionManager {
   private lastSourceFingerprint: string | undefined;
   private inFlightSourceRevalidation: Promise<boolean> | undefined;
   // Subresource stamps sampled before each extension's async subresource load,
-  // so an export can decline a snapshot whose file changed mid-load.
-  private preLoadStamps = new Map<string, Map<string, string> | null>();
+  // keyed by Extension instance so two installs sharing a linked source path
+  // cannot overwrite each other's baseline.
+  private readonly preLoadStamps = new WeakMap<
+    Extension,
+    Map<string, string> | null
+  >();
 
   private withNetworkPolicy(
     installMetadata: ExtensionInstallMetadata | undefined,
@@ -2058,9 +2062,6 @@ export class ExtensionManager {
     // Stamping post-load would mask that change until something else moved.
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
-    if (requestedNames.size === 0) {
-      this.preLoadStamps.clear();
-    }
     const manifestResult = this.readTrustedWorkspaceManifest();
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
@@ -2729,10 +2730,9 @@ export class ExtensionManager {
         // exactly the same extensions.
         return extension;
       }
-      const root = path.resolve(extension.path);
       if (!options.manifestOnly && options.capturePreLoadStamps !== false) {
         this.preLoadStamps.set(
-          root,
+          extension,
           captureExtensionLoadBaseline(extension, head.preLoadStamps),
         );
       }
@@ -2751,9 +2751,9 @@ export class ExtensionManager {
           // before `getEnvContents()` reads the stored values into the
           // runtime MCP servers.
           this.preLoadStamps.set(
-            root,
+            extension,
             captureExtensionSettingsBaseline(
-              this.preLoadStamps.get(root),
+              this.preLoadStamps.get(extension),
               this.getWorkspaceEnvFilePath(extension.id, context.workspaceDir),
               this.getUserSettingsDirectory(extension.name),
             ),
