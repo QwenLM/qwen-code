@@ -83,15 +83,18 @@ vi.mock('./managed-session-records.js', async (importOriginal) => {
 
 // The Stage H golden case needs the IDs a writer draws to repeat.
 const ids = vi.hoisted(() => ({ fixed: false, next: 0 }));
+const fixedId = () =>
+  `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`;
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
   return {
     ...actual,
-    randomUUID: () =>
-      ids.fixed
-        ? `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`
-        : actual.randomUUID(),
+    randomUUID: () => (ids.fixed ? fixedId() : actual.randomUUID()),
   };
+});
+vi.mock('uuid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('uuid')>();
+  return { ...actual, v7: () => (ids.fixed ? fixedId() : actual.v7()) };
 });
 
 const SESSION_KEY: ManagedSessionKey = {
@@ -917,6 +920,8 @@ describe('HTTP Managed Session store', () => {
         'managed-agent-instructions',
         instructionsBytes,
       );
+      // UUIDv7: time-ordered ids keep the server's resource-id index local.
+      expect(instructionsRef.resourceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/);
       const skillsRef = await stores.resourceStore.publish(
         'managed-agent-skills',
         skillsBytes,

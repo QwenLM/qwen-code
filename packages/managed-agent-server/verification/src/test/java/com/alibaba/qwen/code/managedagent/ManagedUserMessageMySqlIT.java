@@ -396,6 +396,46 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         }
     }
 
+    @Test
+    void receiptLookupUsesBusinessKeyIndexesOnMySql() {
+        String tenant = UUID.randomUUID().toString();
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.executeWithoutResult(transaction -> {
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'receipt-idx', 'agent', 'ACTIVE', 0, 0)", tenant);
+            mysqlJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                    + " status, gmt_create, gmt_modified) VALUES (?, 'receipt-idx', 'turn-idx', 'prompt-idx', '[]', ?,"
+                    + " 'RUNNING', 1, 1)", tenant, "sha256:" + "0".repeat(64));
+            mysqlJdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                    + " actor_id, input_json, state, turn_id, prompt_id)"
+                    + " VALUES (?, 'receipt-idx', 'umsg_idx', 1, 1, 'actor', '[]', 'claimed', 'turn-idx', 'prompt-idx')",
+                    tenant);
+        });
+        try {
+            transactions.executeWithoutResult(transaction -> {
+                var plan = mysqlJdbc.queryForList("EXPLAIN SELECT m.message_id, m.sequence_number, m.revision,"
+                                + " CASE WHEN m.state = 'claimed' AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')"
+                                + " THEN 'recovery_blocked' ELSE m.state END,"
+                                + " m.turn_id, m.consumed_sequence"
+                                + " FROM ma_user_message m"
+                                + " LEFT JOIN ma_turn t"
+                                + " ON t.tenant_id = m.tenant_id AND t.session_id = m.session_id AND t.turn_id = m.turn_id"
+                                + " WHERE m.tenant_id = ? AND m.session_id = ? AND m.message_id = ?",
+                        tenant, "receipt-idx", "umsg_idx");
+                assertThat(plan).hasSize(2);
+                assertThat(plan.get(0).get("key")).isEqualTo("uk_ma_user_message_business_key");
+                assertThat(plan.get(1).get("key")).isEqualTo("uk_ma_turn_business_key");
+            });
+        } finally {
+            transactions.executeWithoutResult(transaction -> {
+                for (String table : List.of("ma_user_message", "ma_turn", "ma_session")) {
+                    mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
+                }
+            });
+        }
+    }
+
     /** Runs {@code body} in the transaction that {@code method}'s own annotation starts in production. */
     private <T> T inTransactionOf(Class<?> type, String method, Supplier<T> body) {
         var attribute = new AnnotationTransactionAttributeSource().getTransactionAttribute(Arrays.stream(type.getMethods())

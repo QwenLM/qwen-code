@@ -1,8 +1,6 @@
 name: 'Release Managed server runtime'
 
 on:
-  release:
-    types: ['published']
   workflow_dispatch:
     inputs:
       tag:
@@ -16,18 +14,18 @@ on:
         default: true
 
 concurrency:
-  group: 'managed-runtime-${{ github.event.release.tag_name || inputs.tag }}'
+  group: 'managed-runtime-${{ inputs.tag }}'
   cancel-in-progress: false
 
 permissions:
   contents: 'read'
 
 env:
-  RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
+  RELEASE_TAG: '${{ inputs.tag }}'
 
 jobs:
   prepare:
-    if: "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}"
+    if: "${{ github.repository == 'QwenLM/qwen-code' && github.event_name == 'workflow_dispatch' }}"
     # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
@@ -41,19 +39,14 @@ jobs:
         id: 'gate'
         env:
           GH_TOKEN: '${{ github.token }}'
-          EVENT_NAME: '${{ github.event_name }}'
           WORKFLOW_REF: '${{ github.ref }}'
         run: |-
           set -euo pipefail
-          if [[ "${EVENT_NAME}" == 'workflow_dispatch' && "${WORKFLOW_REF}" != 'refs/heads/main' ]]; then
+          if [[ "${WORKFLOW_REF}" != 'refs/heads/main' ]]; then
             echo 'Manual Managed runtime releases must run from main.' >&2
             exit 1
           fi
           if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
-            if [[ "${EVENT_NAME}" == 'release' ]]; then
-              echo 'eligible=false' >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
             echo 'An exact CLI release tag is required.' >&2
             exit 1
           fi
@@ -199,7 +192,7 @@ jobs:
 
   publish:
     needs: ['prepare', 'release']
-    if: "${{ needs.prepare.outputs.eligible == 'true' && (github.event_name == 'release' || !inputs.dry_run) }}"
+    if: "${{ needs.prepare.outputs.eligible == 'true' && github.event_name == 'workflow_dispatch' && !inputs.dry_run }}"
     runs-on: 'ubuntu-latest'
     timeout-minutes: 90
     environment:
