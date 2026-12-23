@@ -1023,7 +1023,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/support/commands/daemon-cleanup.ts',
     {
       reason:
-        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: without --token `cleanup` takes the daemon token from the environment of that terminal.',
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: `cleanup` takes the daemon token from the environment of that terminal, or else the token saved for that daemon.',
       accesses: {
         whole: 1,
       },
@@ -1033,7 +1033,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/support/commands/daemon-managed.ts',
     {
       reason:
-        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: the managed options and data directory default to the environment of that terminal, as does the daemon token without --token.',
+        '`qwen daemon` is a client command the user runs in a terminal, not daemon code: the managed options and data directory default to the environment of that terminal, and `status --detail` takes the daemon token from it.',
       accesses: {
         'key:QWEN_SERVER_TOKEN': 1,
         whole: 3,
