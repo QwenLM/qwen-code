@@ -201,6 +201,176 @@ describe('Managed Workspace file snapshots', () => {
     }
   });
 
+  it('walks nested instruction files, skips private dirs, dedupes symlinks, and pages within 56 KiB', async () => {
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'root qwen');
+    await fs.symlink('QWEN.md', path.join(root, 'AGENTS.md'));
+    await fs.mkdir(path.join(root, 'packages/payments'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'packages/payments/QWEN.md'),
+      'payments qwen',
+    );
+    await fs.writeFile(
+      path.join(root, 'packages/payments/AGENTS.md'),
+      'payments agents',
+    );
+    // Skipped directories must never contribute files.
+    for (const dir of [
+      '.git',
+      'node_modules/pkg',
+      '.qwen-child-workspaces/c1',
+      '.qwen-managed-worktrees/w1',
+    ]) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+      await fs.writeFile(path.join(root, dir, 'QWEN.md'), `skip-${dir}`);
+    }
+    // Symlinked directories and symlinks escaping the root are ignored.
+    await fs.mkdir(path.join(root, 'real-sub'), { recursive: true });
+    await fs.writeFile(path.join(root, 'real-sub/QWEN.md'), 'real sub');
+    await fs.symlink(
+      path.join(root, 'real-sub'),
+      path.join(root, 'linked-sub'),
+    );
+    const outside = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-recursive-outside-')),
+    );
+    try {
+      await fs.writeFile(path.join(outside, 'secret.md'), 'secret');
+      await fs.mkdir(path.join(root, 'escaped'), { recursive: true });
+      await fs.symlink(
+        path.join(outside, 'secret.md'),
+        path.join(root, 'escaped/QWEN.md'),
+      );
+      // Two symlinks to one non-candidate file keep only the earlier path.
+      await fs.mkdir(path.join(root, 'shared'), { recursive: true });
+      await fs.writeFile(path.join(root, 'shared/rules.md'), 'shared');
+      await fs.symlink(
+        path.join(root, 'shared/rules.md'),
+        path.join(root, 'packages/AGENTS.md'),
+      );
+      await fs.symlink(
+        path.join(root, 'shared/rules.md'),
+        path.join(root, 'packages/QWEN.md'),
+      );
+      // Symlink pointing to another candidate yields to the canonical candidate.
+      await fs.mkdir(path.join(root, 'alias'), { recursive: true });
+      await fs.symlink(
+        path.join(root, 'QWEN.md'),
+        path.join(root, 'alias/QWEN.md'),
+      );
+
+      const page = await request('instructions', { recursive: true });
+      expect(page).toEqual({
+        protocolVersion: 1,
+        files: [
+          { name: 'QWEN.md', text: 'root qwen' },
+          { name: 'packages/AGENTS.md', text: 'shared' },
+          { name: 'packages/payments/AGENTS.md', text: 'payments agents' },
+          { name: 'packages/payments/QWEN.md', text: 'payments qwen' },
+          { name: 'real-sub/QWEN.md', text: 'real sub' },
+        ],
+        truncated: false,
+      });
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+
+    // Invalid recursive / after parameters are rejected.
+    await expect(
+      request('instructions', { recursive: 'yes' }),
+    ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_request' });
+    await expect(
+      request('instructions', { after: 'QWEN.md' }),
+    ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_request' });
+    await expect(
+      request('instructions', { recursive: true, after: '' }),
+    ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_request' });
+  });
+
+  it('pages large recursive instruction sets within 56 KiB and reports candidate truncation', async () => {
+    for (const dir of ['a', 'b', 'c']) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+      await fs.writeFile(
+        path.join(root, dir, 'QWEN.md'),
+        dir.repeat(35 * 1024),
+      );
+    }
+    const collected: Array<{ name: string; text: string }> = [];
+    let after: string | undefined;
+    let pages = 0;
+    for (;;) {
+      const response = (await request('instructions', {
+        recursive: true,
+        ...(after ? { after } : {}),
+      })) as {
+        protocolVersion: number;
+        files: Array<{ name: string; text: string }>;
+        next?: string;
+        truncated: boolean;
+      };
+      expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(
+        56 * 1024,
+      );
+      expect(response.truncated).toBe(false);
+      collected.push(...response.files);
+      pages++;
+      if (!response.next) break;
+      after = response.next;
+      expect(pages).toBeLessThan(10);
+    }
+    expect(pages).toBe(3);
+    expect(collected.map((file) => file.name)).toEqual([
+      'a/QWEN.md',
+      'b/QWEN.md',
+      'c/QWEN.md',
+    ]);
+    expect(collected[0]!.text).toBe('a'.repeat(35 * 1024));
+
+    // A single file exceeding 56 KiB JSON-encoded is trimmed cleanly on a code point.
+    await fs.mkdir(path.join(root, 'huge'), { recursive: true });
+    await fs.writeFile(path.join(root, 'huge/QWEN.md'), '中'.repeat(30 * 1024));
+    const hugePage = (await request('instructions', {
+      recursive: true,
+      after: 'c/QWEN.md',
+    })) as { files: Array<{ name: string; text: string }> };
+    expect(Buffer.byteLength(JSON.stringify(hugePage))).toBeLessThanOrEqual(
+      56 * 1024,
+    );
+    expect(hugePage.files).toHaveLength(1);
+    expect(hugePage.files[0]!.name).toBe('huge/QWEN.md');
+    expect(hugePage.files[0]!.text).toMatch(/\n\[Truncated: [^\]]+\]$/);
+
+    // More than 64 candidates sets truncated: true.
+    for (let i = 0; i < 65; i++) {
+      const dir = path.join(root, `m${String(i).padStart(2, '0')}`);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'QWEN.md'), `rule-${i}`);
+    }
+    const capped = (await request('instructions', {
+      recursive: true,
+    })) as { truncated: boolean };
+    expect(capped.truncated).toBe(true);
+  });
+
+  it('marks truncated when exceeding depth 32 without dropping shallower siblings', async () => {
+    let deep = root;
+    for (let i = 0; i < 33; i++) {
+      deep = path.join(deep, `d${i}`);
+    }
+    await fs.mkdir(deep, { recursive: true });
+    await fs.writeFile(path.join(deep, 'QWEN.md'), 'too-deep');
+    await fs.mkdir(path.join(root, 'z-sibling'), { recursive: true });
+    await fs.writeFile(path.join(root, 'z-sibling/QWEN.md'), 'sibling');
+
+    const page = (await request('instructions', { recursive: true })) as {
+      files: Array<{ name: string; text: string }>;
+      truncated: boolean;
+    };
+    expect(page.truncated).toBe(true);
+    expect(page.files).toEqual([
+      { name: 'z-sibling/QWEN.md', text: 'sibling' },
+    ]);
+  });
+
   it.skipIf(!hasMkfifo)(
     'skips a FIFO at an instruction name instead of blocking on it',
     async () => {

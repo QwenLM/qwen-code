@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionSet;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedInstructionStore.UserInstructions;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedInstructionStore.WorkspaceInstructions;
@@ -113,37 +114,69 @@ class ManagedInstructionStoreTest {
     }
 
     @Test
-    void operatorSyncAssemblesTheFilesAndAcceptsItsOwnRetry() {
-        var files = List.of(new InstructionFile("QWEN.md", "\n q \n"), new InstructionFile("AGENTS.md", "  "));
-        var synced = store.syncWorkspace("tenant", "ws", null, files);
+    void operatorSyncAssemblesNestedFilesAndAcceptsOrderInsensitiveRetry() {
+        var input = List.of(
+                new InstructionFile("packages/payments/QWEN.md", "  pay  "),
+                new InstructionFile("QWEN.md", "\n q \n"),
+                new InstructionFile("AGENTS.md", "  "));
+        var expectedFiles = List.of(
+                new InstructionFile("QWEN.md", "q"),
+                new InstructionFile("packages/payments/QWEN.md", "pay"));
+        var synced = store.syncWorkspace("tenant", "ws", null, input);
         assertThat(synced).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED",
-                "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---"));
-        assertThat(store.syncWorkspace("tenant", "ws", null, files)).isEqualTo(synced);
+                "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---",
+                expectedFiles, false));
+        // Order-insensitive retry succeeds with the stored record.
+        assertThat(store.syncWorkspace("tenant", "ws", null, List.of(
+                new InstructionFile("QWEN.md", "q"),
+                new InstructionFile("packages/payments/QWEN.md", "pay")))).isEqualTo(synced);
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments"))
+                .isEqualTo("--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---\n\n"
+                        + "--- Context from: packages/payments/QWEN.md ---\npay\n"
+                        + "--- End of Context from: packages/payments/QWEN.md ---");
+        assertThat(store.workspaceTextForSession("tenant", "ws", "."))
+                .isEqualTo("--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---");
         refused(() -> store.syncWorkspace("tenant", "ws", null, List.of()), 409, "instructions_revision_conflict");
-        assertThat(store.syncWorkspace("tenant", "ws", 1L, List.of())).isEqualTo(new WorkspaceInstructions(2L, "IMPORTED", ""));
+        assertThat(store.syncWorkspace("tenant", "ws", 1L, List.of()))
+                .isEqualTo(new WorkspaceInstructions(2L, "IMPORTED", ""));
         refused(() -> store.syncWorkspace("tenant", "missing", null, List.of()), 404, "workspace_not_found");
         refused(() -> store.syncWorkspace("tenant", "ws", 2L,
-                List.of(new InstructionFile("AGENTS.md", "a"), new InstructionFile("QWEN.md", "q"))), 400, "invalid_request");
+                List.of(new InstructionFile("QWEN.md", "a"), new InstructionFile("QWEN.md", "b"))),
+                400, "invalid_request");
         refused(() -> store.syncWorkspace("tenant", "ws", 2L, List.of(new InstructionFile("README.md", "r"))),
                 400, "invalid_request");
+        refused(() -> store.syncWorkspace("tenant", "ws", 2L,
+                List.of(new InstructionFile("node_modules/pkg/QWEN.md", "r"))), 400, "invalid_request");
     }
 
     @Test
-    void sessionsImportTheWorkspaceFilesOnceAndKeepAnyStoredRecord() {
+    void sessionsImportNestedWorkspaceFilesOnceAndApiTextClearsStoredFiles() {
         when(files.instructionFiles("tenant", "ws")).thenThrow(new IllegalStateException("worker failed"));
         assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
         assertThat(store.workspace("tenant", "reader", "ws").revision()).isNull();
 
         reset(files);
-        when(files.instructionFiles("tenant", "ws")).thenReturn(List.of(new InstructionFile("QWEN.md", "q")));
-        String imported = "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---";
-        assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo(imported);
-        assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo(imported);
+        when(files.instructionFiles("tenant", "ws")).thenReturn(new InstructionSet(List.of(
+                new InstructionFile("QWEN.md", "q"),
+                new InstructionFile("packages/payments/QWEN.md", "pay")), true));
+        String rootImported = "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---";
+        String nestedImported = rootImported + "\n\n"
+                + "--- Context from: packages/payments/QWEN.md ---\npay\n"
+                + "--- End of Context from: packages/payments/QWEN.md ---";
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments")).isEqualTo(nestedImported);
+        assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo(rootImported);
         verify(files, times(1)).instructionFiles("tenant", "ws");
-        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", imported));
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(
+                1L, "IMPORTED", rootImported,
+                List.of(new InstructionFile("QWEN.md", "q"), new InstructionFile("packages/payments/QWEN.md", "pay")),
+                true));
 
-        store.setWorkspace("tenant", "operator", "ws", 1L, "api text");
-        assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo("api text");
+        // API text overrides every directory and clears stored files.
+        assertThat(store.setWorkspace("tenant", "operator", "ws", 1L, "api text"))
+                .isEqualTo(new WorkspaceInstructions(2L, "API", "api text"));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/payments")).isEqualTo("api text");
+        assertThat(store.workspace("tenant", "reader", "ws"))
+                .isEqualTo(new WorkspaceInstructions(2L, "API", "api text"));
     }
 
     @Test
@@ -153,7 +186,7 @@ class ManagedInstructionStoreTest {
         when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
             reading.countDown();
             assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
-            return List.of(new InstructionFile("QWEN.md", "q"));
+            return new InstructionSet(List.of(new InstructionFile("QWEN.md", "q")), false);
         });
         String imported = "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---";
         List<Callable<String>> admit = Collections.nCopies(admissions,
@@ -166,7 +199,8 @@ class ManagedInstructionStoreTest {
         } finally {
             pool.shutdownNow();
         }
-        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", imported));
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(
+                1L, "IMPORTED", imported, List.of(new InstructionFile("QWEN.md", "q")), false));
     }
 
     @Test
@@ -174,19 +208,25 @@ class ManagedInstructionStoreTest {
         String synced = "--- Context from: AGENTS.md ---\nsynced\n--- End of Context from: AGENTS.md ---";
         when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
             store.syncWorkspace("tenant", "ws", null, List.of(new InstructionFile("AGENTS.md", "synced")));
-            return List.of(new InstructionFile("QWEN.md", "q"));
+            return new InstructionSet(List.of(new InstructionFile("QWEN.md", "q")), false);
         });
         assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo(synced);
-        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", synced));
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(
+                1L, "IMPORTED", synced, List.of(new InstructionFile("AGENTS.md", "synced")), false));
     }
 
     @Test
-    void refusedFileContentRecordsAnEmptyImportOnce() {
-        when(files.instructionFiles("tenant", "ws")).thenReturn(List.of(new InstructionFile("QWEN.md", "a\0b")));
-        assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
+    void refusedFileIsSkippedWhileValidFilesAreStored() {
+        when(files.instructionFiles("tenant", "ws")).thenReturn(new InstructionSet(List.of(
+                new InstructionFile("QWEN.md", "a\0b"),
+                new InstructionFile("packages/good/QWEN.md", "good")), false));
+        assertThat(store.workspaceTextForSession("tenant", "ws", "packages/good"))
+                .isEqualTo("--- Context from: packages/good/QWEN.md ---\ngood\n"
+                        + "--- End of Context from: packages/good/QWEN.md ---");
         assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
         verify(files, times(1)).instructionFiles("tenant", "ws");
-        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", ""));
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(
+                1L, "IMPORTED", "", List.of(new InstructionFile("packages/good/QWEN.md", "good")), false));
     }
 
     @Test
@@ -197,13 +237,14 @@ class ManagedInstructionStoreTest {
         assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
         assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", ""));
 
-        when(files.instructionFiles("tenant", "ws")).thenReturn(List.of(new InstructionFile("AGENTS.md", "a")));
+        when(files.instructionFiles("tenant", "ws")).thenReturn(
+                new InstructionSet(List.of(new InstructionFile("AGENTS.md", "a")), false));
         assertThat(store.importWorkspace("tenant", "operator", "ws", 1L).text())
                 .isEqualTo("--- Context from: AGENTS.md ---\na\n--- End of Context from: AGENTS.md ---");
     }
 
     @Test
-    void operatorRoutesRequireTheOperatorCredential() throws Exception {
+    void operatorRoutesRequireTheOperatorCredentialAndExposeFiles() throws Exception {
         mvc.perform(get(BASE + "/default-user-instructions").header("X-Qwen-Tenant-Id", "tenant"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("operator_credential_required"));
@@ -213,10 +254,18 @@ class ManagedInstructionStoreTest {
         mvc.perform(operator(get(BASE + "/default-user-instructions")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.text").value("house rules"));
         mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
-                .content("{\"expectedRevision\":null,\"instructionFiles\":[{\"name\":\"QWEN.md\",\"text\":\"q\"}]}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.source").value("IMPORTED"));
+                .content("{\"expectedRevision\":null,\"instructionFiles\":["
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"},"
+                        + "{\"name\":\"QWEN.md\",\"text\":\"q\"}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.source").value("IMPORTED"))
+                .andExpect(jsonPath("$.files[0].name").value("QWEN.md"))
+                .andExpect(jsonPath("$.files[1].name").value("packages/a/QWEN.md"))
+                .andExpect(jsonPath("$.filesTruncated").value(false));
         mvc.perform(operator(get(BASE + "/workspaces/ws/instructions")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.files[1].name").value("packages/a/QWEN.md"));
         mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
                 .content("{\"expectedRevision\":1,\"instructionFiles\":[],\"extra\":true}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));

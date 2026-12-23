@@ -1819,6 +1819,15 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
                         .header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 1, instructions_source = 'IMPORTED',"
+                        + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
+                        + " instructions_files = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                "{\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-a/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor), null);

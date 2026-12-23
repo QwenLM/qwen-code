@@ -5,7 +5,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { constants, promises as fs, type BigIntStats } from 'node:fs';
+import {
+  constants,
+  promises as fs,
+  type BigIntStats,
+  type Dirent,
+} from 'node:fs';
 import path from 'node:path';
 
 export const MAX_WORKSPACE_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -179,32 +184,36 @@ const INSTRUCTION_FILE_BYTES = 64 * 1024;
 const INSTRUCTION_RESULT_BYTES = 56 * 1024;
 const INSTRUCTIONS_TRUNCATED =
   '\n[Truncated: the instructions exceed the Hosted context limit.]';
+const INSTRUCTION_WALK_MAX_DEPTH = 32;
+const INSTRUCTION_WALK_MAX_ENTRIES = 20_000;
+const INSTRUCTION_WALK_DEADLINE_MS = 8_000;
+const INSTRUCTION_WALK_MAX_CANDIDATES = 64;
+const INSTRUCTION_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.qwen-child-workspaces',
+]);
 
-/**
- * One instruction file at the Workspace root. A symlink may name another file
- * inside the root (`AGENTS.md -> QWEN.md`) but never a host file, one physical
- * file is read once, and anything missing or unreadable is simply absent.
- */
-async function readInstructionFile(
-  base: string,
-  name: string,
-  seen: Set<string>,
-): Promise<string | undefined> {
-  let real: string;
-  try {
-    real = await fs.realpath(path.join(base, name));
-  } catch {
-    return undefined;
-  }
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isSkippedInstructionDir(name: string): boolean {
+  return INSTRUCTION_SKIP_DIRS.has(name) || name.startsWith('.qwen-managed-');
+}
+
+function isInsideBase(base: string, real: string): boolean {
   const relative = path.relative(base, real);
-  if (
-    relative === '..' ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative) ||
-    seen.has(real)
-  )
-    return undefined;
-  seen.add(real);
+  return (
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+async function readInstructionContent(
+  real: string,
+): Promise<string | undefined> {
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
     // O_NONBLOCK keeps a planted FIFO from blocking the open.
@@ -229,6 +238,207 @@ async function readInstructionFile(
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * One instruction file at the Workspace root. A symlink may name another file
+ * inside the root (`AGENTS.md -> QWEN.md`) but never a host file, one physical
+ * file is read once, and anything missing or unreadable is simply absent.
+ */
+async function readInstructionFile(
+  base: string,
+  name: string,
+  seen: Set<string>,
+): Promise<string | undefined> {
+  let real: string;
+  try {
+    real = await fs.realpath(path.join(base, name));
+  } catch {
+    return undefined;
+  }
+  if (!isInsideBase(base, real) || seen.has(real)) return undefined;
+  seen.add(real);
+  return readInstructionContent(real);
+}
+
+function instructionPageFits(
+  files: Array<{ name: string; text: string }>,
+  nextCursor: string | undefined,
+  truncated: boolean,
+): boolean {
+  return (
+    Buffer.byteLength(
+      JSON.stringify({
+        protocolVersion: 1,
+        files,
+        ...(nextCursor ? { next: nextCursor } : {}),
+        truncated,
+      }),
+    ) <= INSTRUCTION_RESULT_BYTES
+  );
+}
+
+function trimSingleInstructionToFit(
+  name: string,
+  text: string,
+  truncated: boolean,
+): { name: string; text: string } {
+  if (instructionPageFits([{ name, text }], name, truncated)) {
+    return { name, text };
+  }
+  const chars = Array.from(
+    text.endsWith(INSTRUCTIONS_TRUNCATED)
+      ? text.slice(0, -INSTRUCTIONS_TRUNCATED.length)
+      : text,
+  );
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const cap = Math.ceil((low + high) / 2);
+    const candidate = {
+      name,
+      text: chars.slice(0, cap).join('') + INSTRUCTIONS_TRUNCATED,
+    };
+    if (instructionPageFits([candidate], name, truncated)) low = cap;
+    else high = cap - 1;
+  }
+  return {
+    name,
+    text: chars.slice(0, low).join('') + INSTRUCTIONS_TRUNCATED,
+  };
+}
+
+async function readRecursiveInstructions(
+  base: string,
+  after: string | undefined,
+): Promise<{
+  protocolVersion: 1;
+  files: Array<{ name: string; text: string }>;
+  next?: string;
+  truncated: boolean;
+}> {
+  const deadline = Date.now() + INSTRUCTION_WALK_DEADLINE_MS;
+  const candidates: string[] = [];
+  let scanned = 0;
+  let truncated = false;
+  let stop = false;
+  const queue = [{ relative: '.', depth: 0 }];
+  while (queue.length && !stop) {
+    const current = queue.shift()!;
+    const dirPath =
+      current.relative === '.' ? base : path.join(base, current.relative);
+    let dirents: Dirent[];
+    try {
+      if (current.relative !== '.') {
+        const stat = await fs.lstat(dirPath);
+        if (!stat.isDirectory() || (await fs.realpath(dirPath)) !== dirPath) {
+          continue;
+        }
+      }
+      const stream = await fs.opendir(dirPath);
+      dirents = [];
+      for await (const entry of stream) {
+        if (++scanned > INSTRUCTION_WALK_MAX_ENTRIES || Date.now() > deadline) {
+          truncated = true;
+          stop = true;
+          break;
+        }
+        dirents.push(entry);
+      }
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => compareLex(a.name, b.name));
+    for (const entry of dirents) {
+      if (Date.now() > deadline) {
+        truncated = true;
+        stop = true;
+        break;
+      }
+      if (entry.isDirectory()) {
+        if (isSkippedInstructionDir(entry.name)) continue;
+        const childRel =
+          current.relative === '.'
+            ? entry.name
+            : `${current.relative}/${entry.name}`;
+        try {
+          workspaceFilePath(childRel);
+        } catch {
+          continue;
+        }
+        if (current.depth >= INSTRUCTION_WALK_MAX_DEPTH) {
+          truncated = true;
+          continue;
+        }
+        queue.push({ relative: childRel, depth: current.depth + 1 });
+      } else if (
+        (entry.isFile() || entry.isSymbolicLink()) &&
+        INSTRUCTION_FILES.includes(entry.name)
+      ) {
+        const childRel =
+          current.relative === '.'
+            ? entry.name
+            : `${current.relative}/${entry.name}`;
+        try {
+          workspaceFilePath(childRel);
+        } catch {
+          continue;
+        }
+        if (candidates.length >= INSTRUCTION_WALK_MAX_CANDIDATES) {
+          truncated = true;
+          stop = true;
+          break;
+        }
+        candidates.push(childRel);
+      }
+    }
+  }
+  candidates.sort(compareLex);
+  const resolved = new Map<string, string>();
+  const canonicalCandidates = new Set<string>();
+  for (const rel of candidates) {
+    try {
+      const real = await fs.realpath(path.join(base, rel));
+      if (!isInsideBase(base, real)) continue;
+      resolved.set(rel, real);
+      if (real === path.resolve(base, rel)) canonicalCandidates.add(real);
+    } catch {
+      // Missing or broken symlink: skip.
+    }
+  }
+  const seenReal = new Set<string>();
+  const effective: Array<{ name: string; real: string }> = [];
+  for (const rel of candidates) {
+    const real = resolved.get(rel);
+    if (!real) continue;
+    const ownPath = path.resolve(base, rel);
+    if (real !== ownPath && canonicalCandidates.has(real)) continue;
+    if (seenReal.has(real)) continue;
+    seenReal.add(real);
+    effective.push({ name: rel, real });
+  }
+  const pageFiles: Array<{ name: string; text: string }> = [];
+  let nextCursor: string | undefined;
+  for (const entry of effective) {
+    if (after !== undefined && compareLex(entry.name, after) <= 0) continue;
+    const text = await readInstructionContent(entry.real);
+    if (text === undefined) continue;
+    const item = { name: entry.name, text };
+    if (instructionPageFits([...pageFiles, item], entry.name, truncated)) {
+      pageFiles.push(item);
+    } else if (pageFiles.length === 0) {
+      pageFiles.push(trimSingleInstructionToFit(entry.name, text, truncated));
+    } else {
+      nextCursor = pageFiles[pageFiles.length - 1]!.name;
+      break;
+    }
+  }
+  return {
+    protocolVersion: 1,
+    files: pageFiles,
+    ...(nextCursor ? { next: nextCursor } : {}),
+    truncated,
+  };
 }
 
 /**
@@ -344,6 +554,26 @@ export async function readWorkspaceFiles(
     }
   }
   if (request['operation'] === 'instructions') {
+    const recursive = request['recursive'];
+    if (recursive !== undefined && typeof recursive !== 'boolean') {
+      refuse('invalid_request');
+    }
+    const after = request['after'];
+    if (
+      after !== undefined &&
+      (recursive !== true ||
+        typeof after !== 'string' ||
+        after.length === 0 ||
+        after.length > 1024 ||
+        /[\\\p{Cc}\p{Cs}]/u.test(after))
+    ) {
+      refuse('invalid_request');
+    }
+    if (recursive === true) {
+      const page = await readRecursiveInstructions(base, after);
+      await verify();
+      return page;
+    }
     const files: Array<{ name: string; text: string }> = [];
     const seen = new Set<string>();
     for (const name of INSTRUCTION_FILES) {

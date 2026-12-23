@@ -28,7 +28,7 @@ import java.util.List;
 @RestController
 public final class InstructionOperatorController {
     private static final String BASE = "/internal/managed-workspaces/v1";
-    private static final int BODY_LIMIT = 160 * 1024;
+    private static final int BODY_LIMIT = 640 * 1024;
     private final ManagedInstructionStore store;
     private final ManagedAgentProperties properties;
     private final ServerProperties server;
@@ -86,7 +86,7 @@ public final class InstructionOperatorController {
     private <T> T read(HttpServletRequest request, Class<T> type) throws IOException {
         byte[] bytes = request.getInputStream().readNBytes(BODY_LIMIT + 1);
         if (bytes.length > BODY_LIMIT) {
-            throw new ManagedAgentException(413, "instructions_too_large", "The request body exceeds 160 KiB.");
+            throw new ManagedAgentException(413, "instructions_too_large", "The request body exceeds 640 KiB.");
         }
         try {
             T value = json.readValue(bytes, type);

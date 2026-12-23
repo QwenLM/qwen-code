@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionSet;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
@@ -9,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -62,10 +65,17 @@ public final class ExternalWorkspaceMaterializationStore {
         }
         // The operator's copy of the repository's files: this storage is
         // unreadable from here, so the import happens now or never.
-        String instructions = instructionFiles == null ? null : InstructionTexts.assemble(instructionFiles);
+        List<InstructionFile> normalized = instructionFiles == null
+                ? null : InstructionTexts.normalizeStrict(instructionFiles);
+        String instructions = normalized == null
+                ? null : InstructionTexts.assembleForDirectory(normalized, WorkspaceRelativePath.ROOT);
+        String instructionsFiles = normalized == null
+                ? null : InstructionTexts.toStorageJson(new InstructionSet(normalized, false));
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        String digest = instructions == null ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)
-                : ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId, instructions);
+        String digest = normalized == null
+                ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)
+                : ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId,
+                        instructionsFiles == null ? instructions : instructionsFiles);
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
@@ -131,11 +141,12 @@ public final class ExternalWorkspaceMaterializationStore {
                     displayName, ownerActorId, "ACTIVE", now);
             jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                     + " display_name, config_ref, policy_ref, materialization_receipt_key, state, workspace_kind, is_default, gmt_create, gmt_modified,"
-                    + " instructions_revision, instructions_source, instructions_text)"
-                    + " VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?, ?, ?, ?)", tenant,
+                    + " instructions_revision, instructions_source, instructions_text, instructions_files)"
+                    + " VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?, ?, ?, ?, ?)", tenant,
                     registeredAliasId, registeredAliasId, displayName, WorkspaceExecutionProfile.CONFIG_REF,
                     WorkspaceExecutionProfile.POLICY_REF, receiptKey, now, now, instructions == null ? null : 1L,
-                    instructions == null ? null : ManagedInstructionStore.SOURCE_IMPORTED, instructions);
+                    instructions == null ? null : ManagedInstructionStore.SOURCE_IMPORTED, instructions,
+                    instructionsFiles);
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                     + " VALUES (?, ?, ?, 'OWNER')", tenant, registeredAliasId, ownerActorId);
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
