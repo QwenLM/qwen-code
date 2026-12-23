@@ -472,7 +472,7 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 | `PreCompact`          | Before conversation compaction                                               | Trigger (`manual`, `auto`)                                       |
 | `PostCompact`         | After conversation compaction succeeds                                       | Trigger (`manual`, `auto`)                                       |
 | `Notification`        | When notifications are sent                                                  | Type (`permission_prompt`, `idle_prompt`, `auth_success`)        |
-| `PermissionRequest`   | When permission dialog is shown                                              | Tool id                                                          |
+| `PermissionRequest`   | When a tool call needs approval                                              | Tool id                                                          |
 | `PermissionDenied`    | When AUTO-mode classification denies a tool call                             | Tool id                                                          |
 | `TodoCreated`         | When a new todo item is created                                              | None (always fires)                                              |
 | `TodoCompleted`       | When a todo item is marked as completed                                      | None (always fires)                                              |
@@ -1443,7 +1443,14 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionRequest
 
-**Purpose**: Executed when permission dialogs are displayed to automate decisions or update permissions.
+**Purpose**: Executed when a tool call needs approval, to automate the decision or update permissions. In an interactive session the hook runs before the permission dialog is shown.
+
+One-shot runs (`qwen -p`) cannot show a dialog. The hook runs at the same point, also for calls inside subagents, and a call that no hook approves is declined. Subagents that run an external program, such as `codex`, handle their own tool calls, so the hook does not see those. This includes file edits that no allow rule covers, and writes inside a Shell command when rules allow the command but not the file tools. The hook cannot approve:
+
+- any call in AUTO mode, where a one-shot run declines what the classifier does not approve;
+- a call that a deny rule blocks;
+- a file edit in Plan mode, or a command that Plan mode does not recognize as read-only;
+- a tool that the run does not offer, such as Shell without an allow rule.
 
 **Event-specific fields**:
 

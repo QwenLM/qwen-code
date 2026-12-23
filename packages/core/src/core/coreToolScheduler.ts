@@ -4215,6 +4215,7 @@ export class CoreToolScheduler {
             pmCtx,
             denyMessage,
             requiresUserInteraction,
+            needsRuleOrHook,
           } = flowResult;
 
           // ---- L5: Final decision based on permission + ApprovalMode ----
@@ -4456,6 +4457,7 @@ export class CoreToolScheduler {
           let autoModeFallbackRequiresHuman = false;
           if (
             !requiresUserInteraction &&
+            !needsRuleOrHook &&
             !preToolUseAsk &&
             shouldRunAutoModeForCall(approvalMode, canonicalName)
           ) {
@@ -4698,7 +4700,7 @@ export class CoreToolScheduler {
               planShellRequiresConfirmation ? 'ask' : confirmationPermission,
               approvalMode,
               canonicalName,
-              requiresUserInteraction,
+              requiresUserInteraction || needsRuleOrHook,
             )
           ) {
             this.setToolCallOutcome(
@@ -4832,6 +4834,7 @@ export class CoreToolScheduler {
             // so tools whose own default is `ask` (edits) stay auto-approved.
             if (
               !requiresUserInteraction &&
+              !needsRuleOrHook &&
               !preToolUseAsk &&
               !pmForcedAsk &&
               !planShellRequiresConfirmation &&
@@ -4846,9 +4849,6 @@ export class CoreToolScheduler {
               continue;
             }
 
-            /**
-             * In non-interactive mode, automatically deny.
-             */
             const isNonInteractiveDeny =
               !this.config.isInteractive() &&
               !this.config.getExperimentalZedIntegration() &&
@@ -4869,37 +4869,6 @@ export class CoreToolScheduler {
                 portableApprovals.get(invocation),
                 toolParams,
               );
-            if (isNonInteractiveDeny && !portableAllow) {
-              const errorMessage =
-                planShellDecision.classification === 'unknown'
-                  ? planShellDecision.noApprovalMessage
-                  : modAsk
-                    ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
-                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
-              if (planShellDecision.classification === 'unknown') {
-                rejectPlanShell(errorMessage);
-                continue;
-              }
-              this.setStatusInternal(reqInfo.callId, 'error', {
-                ...createErrorResponse(
-                  reqInfo,
-                  new Error(errorMessage),
-                  ToolErrorType.EXECUTION_DENIED,
-                  'not_started',
-                ),
-                // No approval mode answers for a hook or Mod that asked a person.
-                ...(!preToolUseAsk && { approvalRequired: true as const }),
-              });
-              setToolSpanApproval(toolSpan, 'denied', 'policy');
-              setToolSpanFailure(
-                toolSpan,
-                TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
-                TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED,
-              );
-              this.finalizeToolSpan(reqInfo.callId);
-              continue;
-            }
-
             const preparedConfirmationDetails = confirmationDetails;
 
             // Fire PermissionRequest hook before showing the permission dialog.
@@ -4913,7 +4882,18 @@ export class CoreToolScheduler {
             const permissionRequestGrant = permissionRequestGrants.get(
               reqInfo.callId,
             );
-            if ((hooksEnabled && messageBus) || permissionRequestGrant) {
+            // Not in a one-shot AUTO run: the classifier stops judging there after
+            // a few blocks and never sees file writes, so a hook could approve
+            // what it blocked or would have blocked. Nor for a command that may
+            // write in a one-shot Plan run.
+            const hookMayDecide =
+              !isNonInteractiveDeny ||
+              (approvalMode !== ApprovalMode.AUTO &&
+                planShellDecision.classification !== 'unknown');
+            if (
+              hookMayDecide &&
+              ((hooksEnabled && messageBus) || permissionRequestGrant)
+            ) {
               const permissionMode = String(this.config.getApprovalMode());
               const hookResult: PermissionRequestHookResult =
                 permissionRequestGrant
@@ -5191,6 +5171,39 @@ export class CoreToolScheduler {
                 }
                 continue;
               }
+            }
+
+            // In non-interactive mode, deny what no hook approved.
+            if (isNonInteractiveDeny) {
+              const errorMessage =
+                planShellDecision.classification === 'unknown'
+                  ? planShellDecision.noApprovalMessage
+                  : modAsk
+                    ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
+                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+              if (planShellDecision.classification === 'unknown') {
+                rejectPlanShell(errorMessage);
+                continue;
+              }
+              this.setStatusInternal(reqInfo.callId, 'error', {
+                ...createErrorResponse(
+                  reqInfo,
+                  new Error(errorMessage),
+                  ToolErrorType.EXECUTION_DENIED,
+                  'not_started',
+                ),
+                // No approval mode answers for a hook or Mod that asked a person.
+                ...(!preToolUseAsk &&
+                  !needsRuleOrHook && { approvalRequired: true as const }),
+              });
+              setToolSpanApproval(toolSpan, 'denied', 'policy');
+              setToolSpanFailure(
+                toolSpan,
+                TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+                TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED,
+              );
+              this.finalizeToolSpan(reqInfo.callId);
+              continue;
             }
 
             // Background agents can't show interactive prompts.

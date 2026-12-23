@@ -38,6 +38,11 @@ import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 export type PermissionFlowPermission = PermissionDecision;
 
+interface UnattendedWriteRules {
+  /** Whether nothing but the unattended write limit refuses this command. */
+  refusesOnlyForWrite(ctx: PermissionCheckContext): Promise<boolean>;
+}
+
 export function createSessionPermissionManager(
   config: Config,
 ): PermissionManager {
@@ -59,7 +64,14 @@ export function createSessionPermissionManager(
       ? writes.findMatchingDenyRule(ctx)
       : undefined;
 
-  class UnattendedPermissionManager extends PermissionManager {
+  class UnattendedPermissionManager
+    extends PermissionManager
+    implements UnattendedWriteRules
+  {
+    async refusesOnlyForWrite(ctx: PermissionCheckContext): Promise<boolean> {
+      return !!deniedWrite(ctx) && (await super.evaluate(ctx)) !== 'deny';
+    }
+
     override hasRelevantRules(ctx: PermissionCheckContext): boolean {
       return super.hasRelevantRules(ctx) || !!deniedWrite(ctx);
     }
@@ -90,6 +102,7 @@ export function canUsePortableApproval(
   if (
     !approvedInput ||
     flow.pmForcedAsk ||
+    flow.needsRuleOrHook ||
     flow.requiresUserInteraction ||
     flow.finalPermission === 'deny' ||
     config.getDisableAllHooks()
@@ -139,6 +152,12 @@ export interface PermissionFlowResult {
   pmCtx: ReturnType<typeof buildPermissionCheckContext>;
   /** Whether automatic approval paths must be bypassed for this invocation. */
   requiresUserInteraction: boolean;
+  /**
+   * Whether only an allow rule or a PermissionRequest hook may approve this
+   * call. No approval mode may: a subagent can run in a more permissive one
+   * than the one-shot run that started it.
+   */
+  needsRuleOrHook?: boolean;
 }
 
 /**
@@ -174,8 +193,21 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  const { finalPermission, pmForcedAsk, pmExplicitAllow } =
-    await evaluatePermissionRules(pm, defaultPermission, pmCtx);
+  const {
+    finalPermission: ruled,
+    pmForcedAsk,
+    pmExplicitAllow,
+  } = await evaluatePermissionRules(pm, defaultPermission, pmCtx);
+  // The manager answers `deny` for a write inside a command, for callers that
+  // cannot ask a hook. Here a hook still can approve it, except in Plan mode.
+  const isUnattendedCommandWrite =
+    ruled === 'deny' &&
+    defaultPermission !== 'deny' &&
+    (await (
+      pm as Partial<UnattendedWriteRules> | undefined
+    )?.refusesOnlyForWrite?.(pmCtx)) === true &&
+    config.getApprovalMode() !== ApprovalMode.PLAN;
+  const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true;
   const effectivePermission =
@@ -194,14 +226,13 @@ export async function evaluatePermissionFlow(
   };
 
   // A one-shot run has nobody to approve a write. Decide here, where every
-  // agent's calls pass, because subagents can run in a more permissive mode
-  // than the session. Memory agents still get `allow` for their own folders.
+  // agent's calls pass. Memory agents still get `allow` for their own folders.
   if (
-    (effectivePermission === 'ask' || effectivePermission === 'default') &&
-    config.permissionsAllowOnly?.includes(toolName)
+    isUnattendedCommandWrite ||
+    ((effectivePermission === 'ask' || effectivePermission === 'default') &&
+      config.permissionsAllowOnly?.includes(toolName))
   ) {
-    result.finalPermission = 'deny';
-    result.denyMessage = `Tool "${toolName}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+    result.needsRuleOrHook = true;
   }
 
   // Add deny message if denied
