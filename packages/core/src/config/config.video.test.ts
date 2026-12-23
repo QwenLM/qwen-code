@@ -51,6 +51,9 @@ describe('Video tool availability', () => {
     const config = makeConfig({
       cwd,
       targetDir: cwd,
+      // AgentTool kicks off background refreshSubagents() -> setTools() calls
+      // during initialize(), racing this test's exact setTools() count assertions.
+      excludeTools: [ToolNames.AGENT],
       modelProvidersConfig: {
         openai: [
           {
@@ -79,16 +82,22 @@ describe('Video tool availability', () => {
       await config.setVideoModel('openai:studio-alias');
       expect(config.isVideoGenerationEnabled()).toBe(false);
       expect(registeredToolNames()).not.toContain(ToolNames.VIDEO_GEN);
+      expect(refresh).toHaveBeenCalledTimes(1);
       const detach = config
         .getVideoTaskManager()
         .setHost({ publish: vi.fn(), notify: vi.fn() });
-      await vi.waitFor(() =>
-        expect(registeredToolNames()).toContain(ToolNames.VIDEO_GEN),
+      await vi.waitFor(
+        () => {
+          expect(registeredToolNames()).toContain(ToolNames.VIDEO_GEN);
+          expect(refresh).toHaveBeenCalledTimes(2);
+        },
+        { timeout: 5_000 },
       );
       expect(config.isVideoGenerationEnabled()).toBe(true);
       expect(config.getVideoGenerationConfig()?.model).toBe('studio-alias');
       detach();
       expect(config.isVideoGenerationEnabled()).toBe(false);
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
       await config.setVideoModel(undefined);
       expect(config.isVideoGenerationEnabled()).toBe(false);
       expect(config.getImageGenerationConfig()?.model).toBe('qwen-image-2.0');
