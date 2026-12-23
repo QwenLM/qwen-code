@@ -637,11 +637,71 @@ export async function runTrackedGit(options: {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const gitPid =
-      typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+      typeof child.pid === 'number' && isValidPid(child.pid) ? child.pid : null;
+
+    const killGroup = () => {
+      if (gitPid === null) return;
+      try {
+        process.kill(-gitPid, 'SIGKILL');
+      } catch {
+        // Process group already gone or signal failed; waitForProcessGroupExit
+        // verifies whether any member is still live.
+      }
+    };
+
     let gitStart: string | null = null;
     if (gitPid !== null) {
+      // Once Git is spawned, never mark the step completed or remove its lease
+      // until the process group is proven exited.
+      tracker.markGitStillLive();
       gitStart = processStartTimeSync(gitPid);
-      tracker.setGitRunning(gitPid, gitStart);
+      try {
+        tracker.setGitRunning(gitPid, gitStart);
+      } catch (persistError) {
+        child.on('error', () => {});
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+        killGroup();
+        void (async () => {
+          try {
+            const exited = await waitForProcessGroupExit(
+              gitPid,
+              gitPid,
+              gitStart,
+              500,
+            );
+            if (!exited) {
+              reject(
+                makeError(
+                  'ssh_runtime_outcome_unknown',
+                  'Failed to persist Git step state and could not confirm the Git process group exited.',
+                ),
+              );
+              return;
+            }
+            try {
+              tracker.setGitExited();
+            } catch {
+              // The process group is proven exited; finally will attempt final
+              // completion and lease cleanup.
+            }
+            reject(
+              persistError instanceof Error
+                ? persistError
+                : new Error(String(persistError)),
+            );
+          } catch {
+            reject(
+              makeError(
+                'ssh_runtime_outcome_unknown',
+                'Failed to persist Git step state and could not confirm the Git process group exited.',
+              ),
+            );
+          }
+        })();
+        return;
+      }
     }
 
     const stdoutChunks: Buffer[] = [];
@@ -649,15 +709,6 @@ export async function runTrackedGit(options: {
     let totalBytes = 0;
     let settled = false;
     let failedReason: string | null = null;
-
-    const killGroup = () => {
-      if (gitPid === null) return;
-      try {
-        process.kill(-gitPid, 'SIGKILL');
-      } catch {
-        // Process group already gone.
-      }
-    };
 
     const settleWithGroupCheck = (
       errorMessage: string | null,
@@ -667,31 +718,35 @@ export async function runTrackedGit(options: {
       settled = true;
       clearTimeout(timer);
       void (async () => {
-        if (gitPid !== null) {
-          const exited = await waitForProcessGroupExit(
-            gitPid,
-            gitPid,
-            gitStart,
-            250,
-          );
-          if (!exited) {
-            tracker.markGitStillLive();
-            reject(
-              makeError(
-                'ssh_runtime_outcome_unknown',
-                'The Git process group is still running after its leader exited.',
-              ),
+        try {
+          if (gitPid !== null) {
+            const exited = await waitForProcessGroupExit(
+              gitPid,
+              gitPid,
+              gitStart,
+              250,
             );
-            return;
+            if (!exited) {
+              tracker.markGitStillLive();
+              reject(
+                makeError(
+                  'ssh_runtime_outcome_unknown',
+                  'The Git process group is still running after its leader exited.',
+                ),
+              );
+              return;
+            }
+            tracker.setGitExited();
+          } else {
+            tracker.setGitIdle();
           }
-          tracker.setGitExited();
-        } else {
-          tracker.setGitIdle();
-        }
-        if (errorMessage !== null) {
-          reject(makeError('worktree_git_failed', errorMessage));
-        } else {
-          resolve(stdoutText ?? '');
+          if (errorMessage !== null) {
+            reject(makeError('worktree_git_failed', errorMessage));
+          } else {
+            resolve(stdoutText ?? '');
+          }
+        } catch (error) {
+          reject(error);
         }
       })();
     };
@@ -863,6 +918,7 @@ export async function withWorktreeStepLease<T>(
       persistCurrent();
     },
     setGitExited() {
+      gitGroupStillLive = false;
       record = {
         ...record,
         gitState: 'exited',
