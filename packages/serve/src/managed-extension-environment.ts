@@ -39,17 +39,11 @@ const RESERVED_PASSTHROUGH_ENV_KEYS = new Set([
   'QWEN_DIR',
 ]);
 
-// Internal Qwen runtime/broker/harness/daemon namespaces that must never be
-// forwarded into managed extension children.
-const BLOCKED_PASSTHROUGH_ENV_PREFIXES = [
-  'QWEN_MANAGED_',
-  'QWEN_HOSTED_',
-  'QWEN_RUNTIME_',
-  'QWEN_SERVER_',
-  'QWEN_DAEMON_',
-  'QWEN_CODE_',
-  'QWEN_OAUTH_',
-] as const;
+// Qwen's own namespaces must never reach managed extension children. The whole
+// prefix is blocked rather than each sub-namespace because generated
+// custom-provider credentials (`QWEN_CUSTOM_API_KEY_<ENDPOINT>_<HASH>`) end in
+// a hash that the sensitive-suffix rule below cannot see.
+const BLOCKED_PASSTHROUGH_ENV_PREFIX = 'QWEN_';
 
 // Non-secret pass-through excludes credential-bearing and model-key variables.
 const SENSITIVE_PASSTHROUGH_ENV_SUFFIX =
@@ -73,11 +67,7 @@ export function isAllowedManagedExtensionPassthroughEnvKey(
   const upper = key.toUpperCase();
   if (RESERVED_PASSTHROUGH_ENV_KEYS.has(upper)) return false;
   if (isInternalSecretEnvVar(key) || isLoaderEnvKey(key)) return false;
-  if (
-    BLOCKED_PASSTHROUGH_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
-  ) {
-    return false;
-  }
+  if (upper.startsWith(BLOCKED_PASSTHROUGH_ENV_PREFIX)) return false;
   if (SENSITIVE_PASSTHROUGH_ENV_SUFFIX.test(upper)) return false;
   return true;
 }

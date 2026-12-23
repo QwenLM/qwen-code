@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, expect, it } from 'vitest';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import {
+  CUSTOM_API_KEY_ENV_PREFIX,
+  generateCustomEnvKey,
+} from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
 import {
   MAX_MANAGED_EXTENSION_PASSTHROUGH_ENV_KEYS,
   isAllowedManagedExtensionPassthroughEnvKey,
@@ -216,6 +221,7 @@ describe('opt-in non-secret passthroughEnv', () => {
     'QWEN_DAEMON_TOKEN',
     'QWEN_CODE_PRIVATE_ACP_CAPABILITY',
     'QWEN_OAUTH_TOKEN',
+    'QWEN_UPDATE_BASE_URL',
     'NODE_OPTIONS',
     'node_options',
     'npm_config_node_options',
@@ -237,6 +243,52 @@ describe('opt-in non-secret passthroughEnv', () => {
     'OTHER_EXTENSION_SECRET',
   ])('rejects invalid, reserved, loader, or sensitive key %j', (key) => {
     expect(isAllowedManagedExtensionPassthroughEnvKey(key)).toBe(false);
+  });
+
+  it('rejects generated custom-provider model credentials at startup and in the child environment', () => {
+    const credentialKey = generateCustomEnvKey(
+      AuthType.USE_OPENAI,
+      'https://api.example.com/v1',
+    );
+    // The 12-hex endpoint suffix is what hides this key from the
+    // sensitive-suffix rule, so pin the namespace the prefix rule relies on.
+    expect(credentialKey.startsWith(CUSTOM_API_KEY_ENV_PREFIX)).toBe(true);
+    const auxiliaryKey = `${credentialKey}_AUXILIARY`;
+
+    expect(isAllowedManagedExtensionPassthroughEnvKey(credentialKey)).toBe(
+      false,
+    );
+    expect(isAllowedManagedExtensionPassthroughEnvKey(auxiliaryKey)).toBe(
+      false,
+    );
+
+    expect(
+      parseManagedExtensionPassthroughEnv(['XDG_CONFIG_HOME', credentialKey]),
+    ).toBeUndefined();
+    expect(() =>
+      resolveManagedExtensionPassthroughEnv(['XDG_CONFIG_HOME'], auxiliaryKey),
+    ).toThrow(
+      'Managed Runtime worker passthrough environment allowlist is invalid.',
+    );
+
+    expect(
+      managedExtensionEnvironment(
+        {
+          PATH: '/bin',
+          XDG_CONFIG_HOME: '/etc/xdg',
+          [credentialKey]: 'sk-custom-provider',
+        },
+        '/workspace/session',
+        {},
+        { passthroughEnv: [credentialKey, auxiliaryKey, 'XDG_CONFIG_HOME'] },
+      ),
+    ).toEqual({
+      PATH: '/bin',
+      XDG_CONFIG_HOME: '/etc/xdg',
+      HOME: '/workspace/session',
+      USERPROFILE: '/workspace/session',
+      PYTHONDONTWRITEBYTECODE: '1',
+    });
   });
 
   it('parses and deduplicates valid passthrough lists and rejects malformed or oversized inputs', () => {
