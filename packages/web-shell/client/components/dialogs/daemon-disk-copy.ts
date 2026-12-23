@@ -591,6 +591,70 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     thresholdSummary: (warn, crit) => ltr(`< ${warn} / < ${crit}`),
     inodeNotReported: '—',
   },
+  ja: {
+    stripLowBytes: (free, extra) =>
+      `ディスク空き容量不足 · ${free} 空き${extraSuffix(extra)}`,
+    stripCriticalBytes: (free, extra) =>
+      `ディスクがほぼ満杯 · ${free} 空き${extraSuffix(extra)}`,
+    stripLowInodes: (free, extra) =>
+      `ディスク inode 不足 · ${free} 空き${extraSuffix(extra)}`,
+    stripCriticalInodes: (free, extra) =>
+      `ディスクの inode がほぼ枯渇 · ${free} 空き${extraSuffix(extra)}`,
+    stripDetail: ({ mount, bytes, inodes, extraCount }) =>
+      `${mount}: ${bytes}${inodes ? `; inode ${inodes}` : ''}${extraCount > 0 ? ` (+${extraCount} 件)` : ''}. セッションは引き続き利用できるので、容量を確保できます。`,
+    liveOnsetWarning: 'デーモンのディスク容量が少なくなっています。',
+    liveOnsetCritical: 'デーモンのディスク容量が極めて少なくなっています。',
+    mobileAlertLabel: ({ baseLabel, overload, diskLevel }) => {
+      const parts = [];
+      if (diskLevel === 'critical') parts.push('ディスクがほぼ満杯');
+      else if (diskLevel === 'warning') parts.push('ディスク空き容量不足');
+      if (overload) parts.push('システム過負荷');
+      return parts.length > 0
+        ? `${baseLabel} (${parts.join('、')})`
+        : baseLabel;
+    },
+    cardTitle: 'ディスク容量の診断',
+    levelWarning: '低',
+    levelCritical: '重大',
+    advisoryNote:
+      '警告のみ — 既存および新規のセッションは引き続き利用できるため、使用状況を確認し、ワークツリー、キャッシュ、ビルド成果物、ログを整理できます。',
+    copyAction: '診断情報をコピー',
+    copied: 'コピーしました',
+    mountsHeading: '監視対象のファイルシステム',
+    colMount: 'ファイルシステムとターゲット',
+    colSpace: '空き容量',
+    colInodes: '空き inode',
+    colThresholds: 'しきい値 (警告 / 重大)',
+    roleQwenHome: '~/.qwen',
+    roleWorkspace: 'ワークスペース',
+    roleTmpdir: '一時ディレクトリ',
+    reasonBytes: '空きバイト数不足',
+    reasonInodes: 'inode 不足',
+    reasonBoth: '空きバイト数と inode の不足',
+    runtimeLabel: 'ディスク容量',
+    runtimeDisabled: '無効',
+    runtimeSampling: 'サンプリング中…',
+    runtimeStalled: (lastReading) => `情報が古い (最終読み取り ${lastReading})`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: 'サンプリング時刻',
+        at: (iso) => iso,
+        pending: '未サンプリング',
+        partial: '部分サンプリング',
+        noReadingSince: (iso) => `${iso} 以降の新しい読み取りなし`,
+        lastAttempt: (iso) => `最終試行 ${iso}`,
+        lastComplete: (iso) => `前回の完全サンプリング: ${iso}`,
+      }),
+    mountLastReading: (iso) => `最終実測値 ${iso}`,
+    mountInodesLastReading: (iso) => `inode 最終読み取り ${iso}`,
+    runtimeHealthy: (minFree) => `正常 (最小 ${minFree} 空き)`,
+    runtimeLow: (free, extra) => `低 (${free} 空き${extraSuffix(extra)})`,
+    runtimeCritical: (free, extra) =>
+      `重大 (${free} 空き${extraSuffix(extra)})`,
+    freeOf: (free, total, pct) => `${free} / ${total} (${pct})`,
+    thresholdSummary: (warn, crit) => `< ${warn} / < ${crit}`,
+    inodeNotReported: '—',
+  },
 };
 
 export function getDaemonDiskCopy(language: WebShellLanguage): DaemonDiskCopy {
