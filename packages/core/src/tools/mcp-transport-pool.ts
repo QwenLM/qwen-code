@@ -530,9 +530,12 @@ export class McpTransportPool {
     owner: object,
     restore: RestoreConnection,
   ): void {
+    // createTransport launches the command over stdio even when tcp is set.
+    const transport =
+      cfg.command && !cfg.httpUrl && !cfg.url ? 'stdio' : mcpTransportOf(cfg);
     this.reconnects.add(
       connectionIdOf(serverName, cfg),
-      this.opts.entryOptions(mcpTransportOf(cfg)),
+      this.opts.entryOptions(transport),
       owner,
       restore,
     );

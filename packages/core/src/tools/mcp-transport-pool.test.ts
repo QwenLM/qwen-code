@@ -285,6 +285,23 @@ describe('McpTransportPool', () => {
     vi.restoreAllMocks();
   });
 
+  it('limits retries when a command with tcp exits after each start', async () => {
+    const pool = mkPool();
+    const cfg = { command: 'node', tcp: 'localhost:9000' } as MCPServerConfig;
+    const owner = {};
+    const restore = vi.fn(async () => true);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      pool.reconnectLater('srv', cfg, owner, restore);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(restore).toHaveBeenCalledTimes(attempt - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(restore).toHaveBeenCalledTimes(attempt);
+    }
+    pool.reconnectLater('srv', cfg, owner, restore);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(restore).toHaveBeenCalledTimes(3);
+  });
+
   it('declares MCP Events on a shared connection only while they are active', async () => {
     mockMcpSuccess();
     const cfg = new MCPServerConfig('node');
