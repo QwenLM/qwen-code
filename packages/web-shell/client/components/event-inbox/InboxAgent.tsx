@@ -29,6 +29,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
+import { InboxScheduler } from './InboxScheduler';
 
 function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
@@ -264,6 +265,7 @@ export function InboxAgent({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const [schedulerOpen, setSchedulerOpen] = useState(false);
   const actionIdPrefix = useId();
   const [model, setModel] = useState(() => resolveDefaultModelId(initial));
   const userSelectedModel = useRef(false);
@@ -612,7 +614,17 @@ export function InboxAgent({
             onUpdated={initial.setAutopilot}
           />
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
+        <InboxScheduler
+          client={client}
+          open={schedulerOpen}
+          onOpen={setSchedulerOpen}
+          onEvents={onClose}
+          events={result?.events}
+        />
+        <div
+          hidden={schedulerOpen}
+          className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]"
+        >
           <div
             ref={list}
             className="max-h-64 space-y-2 overflow-y-auto"
@@ -1249,17 +1261,17 @@ export function InboxAgent({
               );
             })()}
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p hidden={schedulerOpen} className="text-xs text-muted-foreground">
           {hasActionPlan
             ? t('eventInbox.agent.noticeCopilot')
             : t('eventInbox.agent.notice')}
         </p>
-        {failed && (
+        {!schedulerOpen && failed && (
           <p role="alert" className="text-xs text-destructive">
             {t('eventInbox.agent.failed')}
           </p>
         )}
-        {initial.models.length > 0 && (
+        {!schedulerOpen && initial.models.length > 0 && (
           <>
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-foreground"

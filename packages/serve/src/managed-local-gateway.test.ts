@@ -16,7 +16,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import {
   isAllowedLoopbackHost,
@@ -222,6 +222,8 @@ describe('managed-local pure gateway', () => {
     javaServer.closeAllConnections();
     await new Promise<void>((resolve) => javaServer.close(() => resolve()));
     await rm(rootDir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   function startGateway(
@@ -800,5 +802,46 @@ describe('managed-local pure gateway', () => {
     expect(raw).not.toContain(BROWSER_TOKEN);
     expect(raw).not.toContain(INTERNAL_SECRET);
     expect(raw).not.toContain(SIGNING_KEY);
+  });
+
+  it('disposes a cached image-proxy agent when the gateway closes', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubEnv('https_proxy', 'http://127.0.0.1:10809');
+    vi.stubEnv('http_proxy', '');
+    vi.stubEnv('no_proxy', '');
+    vi.stubEnv('NO_PROXY', '');
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let upstreamDispatcher: { destroy: () => Promise<void> } | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.startsWith('https://93.184.216.34/')) {
+        upstreamDispatcher = (
+          init as RequestInit & {
+            dispatcher?: { destroy: () => Promise<void> };
+          }
+        ).dispatcher;
+        return new Response(png, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return realFetch(input, init);
+    });
+    gateway = await startGateway();
+    const response = await authedFetch(
+      `/image-proxy?url=${encodeURIComponent('https://93.184.216.34/shot.png')}`,
+    );
+    expect(response.status).toBe(200);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+    expect(upstreamDispatcher).toBeDefined();
+    const destroySpy = vi.spyOn(upstreamDispatcher!, 'destroy');
+    await gateway.close();
+    expect(destroySpy).toHaveBeenCalled();
+    gateway = undefined;
   });
 });

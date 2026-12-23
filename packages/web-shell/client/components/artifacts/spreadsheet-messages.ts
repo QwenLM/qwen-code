@@ -50,6 +50,45 @@ export const SPREADSHEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'csv.sortColumn': (v) => `Sort by ${v?.['column'] ?? ''}`,
   'csv.tableRegion': (v) => `Table preview of ${v?.['name'] ?? ''}`,
 };
+export const SPREADSHEET_MESSAGES_JA: Record<string, MessageEntry> = {
+  'spreadsheet.inspectorLabel': 'セルの詳細',
+  'spreadsheet.formulaBarPlaceholder': 'セルを選択して値や数式を確認',
+  'spreadsheet.cellAddress': (v) => `セル ${v?.['address'] ?? ''}`,
+  'spreadsheet.formulaLabel': '数式',
+  'spreadsheet.valueLabel': '値',
+  'spreadsheet.emptyCell': '空のセル',
+  'spreadsheet.copyValue': '値をコピー',
+  'spreadsheet.copyFormula': '数式をコピー',
+  'spreadsheet.copied': 'コピーしました',
+  'spreadsheet.expandCell': 'セルを展開',
+  'spreadsheet.cellDetailTitle': (v) => `セル ${v?.['address'] ?? ''}`,
+  'spreadsheet.resizeColumn': (v) => `列のサイズ変更 ${v?.['column'] ?? ''}`,
+  'spreadsheet.clearSelection': '選択をクリア',
+  'csv.viewMode': '表示モード',
+  'csv.viewTable': 'テーブル',
+  'csv.viewSource': 'ソース',
+  'csv.firstRowHeader': 'ヘッダー行',
+  'csv.searchPlaceholder': '行を絞り込む…',
+  'csv.clearSearch': 'フィルターをクリア',
+  'csv.copyTable': '表をコピー',
+  'csv.rowCount': (v) => `${v?.['count'] ?? 0} 行`,
+  'csv.filteredRowCount': (v) =>
+    `${v?.['matched'] ?? 0} / ${`${v?.['total'] ?? 0} 行`}`,
+  'csv.noMatches': '現在のフィルターに一致する行はありません。',
+  'csv.empty': 'このファイルは空です。',
+  'csv.tooLarge':
+    'テーブルプレビューは 10 MiB までの CSV/TSV ファイルに対応しています。開くには元のファイルをダウンロードしてください。',
+  'csv.sourceTooLarge':
+    'ソースビューは 4 MiB までのファイルに対応しています。テーブルビューのままにするか、元のファイルをダウンロードしてください。',
+  'csv.truncatedCells': (v) =>
+    `プレビューの上限: ${v?.['cells'] ?? 0} セルまで。すべての内容は元のファイルをダウンロードしてください。`,
+  'csv.truncatedColumns': (v) =>
+    `プレビューの上限: ${v?.['columns'] ?? 0} 列に制限されています。すべての内容を表示するには元のファイルをダウンロードしてください。`,
+  'csv.truncatedRows': (v) =>
+    `プレビューの上限: ${v?.['rows'] ?? 0} 行。すべての内容を見るには元のファイルをダウンロードしてください。`,
+  'csv.sortColumn': (v) => `並べ替え基準 ${v?.['column'] ?? ''}`,
+  'csv.tableRegion': (v) => `テーブルプレビュー: ${v?.['name'] ?? ''}`,
+};
 
 export const SPREADSHEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'spreadsheet.inspectorLabel': '单元格详情',
