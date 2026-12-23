@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -154,24 +155,47 @@ function readyLink(pr: number) {
   };
 }
 
-function watch(pr: number) {
+function watch(pr: number, active: boolean): DaemonAutofixPrWatch {
   return {
     pr,
     repo: 'acme/widgets',
+    host: 'github.com',
     url: `https://github.com/acme/widgets/pull/${pr}`,
-    state: 'open',
-    phase: 'watching',
-    health: 'watching',
-    checkedRecently: true,
+    headRefName: `feat/${pr}`,
+    session: `sess-${pr}`,
+    preparedAt: null,
+    lastCheck: null,
+    lastRound: null,
+    stopped: null,
+    ended: null,
+    worktreeExists: true,
+    fix: null,
+    ...(active ? { health: 'watching' } : {}),
+    checkedRecently: active,
     pushes: 0,
     maxPushes: 5,
     needsHuman: [],
     headSha: HEAD,
-    watch: { every: 60, reply: false, resolve: false, task: 'task-72' },
+    watch: active
+      ? {
+          every: 60,
+          reply: false,
+          resolve: false,
+          instructions: '',
+          task: 'task-72',
+        }
+      : null,
   };
 }
 
-async function openCascadeDone(options: { watchedSibling?: boolean } = {}) {
+async function openCascadeDone(
+  options: {
+    watchedSibling?: boolean;
+    secondRoot?: string;
+    paused?: boolean;
+    strictUnavailable?: boolean;
+  } = {},
+) {
   actions.listScheduledTasks.mockResolvedValue([]);
   actions.listPrLinks.mockResolvedValue({
     partial: false,
@@ -187,16 +211,16 @@ async function openCascadeDone(options: { watchedSibling?: boolean } = {}) {
       },
     ],
   });
-  const lists = new Map([
-    [
-      '',
-      {
-        available: true,
-        root: '/repo',
-        watches: options.watchedSibling ? [watch(72)] : [],
-      },
-    ],
-  ]);
+  const watches =
+    options.watchedSibling || options.secondRoot
+      ? [watch(72, Boolean(options.watchedSibling))]
+      : [];
+  const lists = new Map([['', { available: true, root: '/repo', watches }]]);
+  const cwdByKey = new Map([['', '/repo']]);
+  if (options.secondRoot) {
+    lists.set('other', { available: true, root: options.secondRoot, watches });
+    cwdByKey.set('other', '/other');
+  }
   workspaceClient.workspaceJsonRequest.mockImplementation(
     async (_ws: string, route: string) => {
       if (route.includes('/merge-info')) {
@@ -225,8 +249,13 @@ async function openCascadeDone(options: { watchedSibling?: boolean } = {}) {
     },
   );
   const fleet = makeFleet();
+  if (options.paused) fleet.snapshot!.paused = true;
+  if (options.strictUnavailable) {
+    fleet.preferences.strict = true;
+    fleet.snapshot!.strictSupported = false;
+  }
   const ctx: AutofixPrContextValue = {
-    watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
+    watchIndex: indexAutofixPrWatches(lists, cwdByKey),
     lists,
     error: null,
     loaded: true,
@@ -249,15 +278,13 @@ async function openCascadeDone(options: { watchedSibling?: boolean } = {}) {
             onOpenSession={vi.fn()}
             onStartWatch={vi.fn()}
             defaultWorkspaceCwd="/repo"
-            workspaces={[
-              {
-                id: 'ws-main',
-                cwd: '/repo',
-                primary: true,
-                trusted: true,
-                kind: 'ordinary',
-              },
-            ]}
+            workspaces={Array.from(cwdByKey, ([key, cwd]) => ({
+              id: key || 'ws-main',
+              cwd,
+              primary: !key,
+              trusted: true,
+              kind: 'ordinary' as const,
+            }))}
             onError={vi.fn()}
           />
         </AutofixPrContext.Provider>
@@ -308,6 +335,48 @@ describe('AutofixPrWatchesDialog cascade follow-up', () => {
       document.body.querySelector('[data-testid="batch-merge-cascade-watch"]'),
     ).toBeNull();
   });
+
+  it.each([
+    ['/other', [71]],
+    ['/repo', [71, 72]],
+  ] as const)(
+    'respects clone ownership for a second checkout rooted at %s',
+    async (secondRoot, expected) => {
+      const { fleet } = await openCascadeDone({ secondRoot });
+      expect(
+        document.body.querySelector(
+          '[data-testid="batch-merge-cascade-sibling-72"]',
+        ),
+      ).not.toBeNull();
+      const button = document.body.querySelector(
+        '[data-testid="batch-merge-cascade-watch"]',
+      );
+      const label = button?.textContent;
+      await clickIn(document.body, 'batch-merge-cascade-watch');
+      expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
+      const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
+      expect(requests.map((request) => request.prNumber)).toEqual(expected);
+      expect(label).toContain(`(${expected.length})`);
+    },
+  );
+
+  it.each([{ paused: true }, { strictUnavailable: true }])(
+    'keeps refresh but offers no watch starts when the fleet cannot start: %o',
+    async (options) => {
+      const { fleet } = await openCascadeDone(options);
+      expect(
+        document.body.querySelector(
+          '[data-testid="batch-merge-cascade-refresh"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        document.body.querySelector(
+          '[data-testid="batch-merge-cascade-watch"]',
+        ),
+      ).toBeNull();
+      expect(fleet.startBatchWatch).not.toHaveBeenCalled();
+    },
+  );
 
   it('excludes an actively watched cascade sibling from the count and startBatchWatch payload', async () => {
     const { fleet } = await openCascadeDone({ watchedSibling: true });

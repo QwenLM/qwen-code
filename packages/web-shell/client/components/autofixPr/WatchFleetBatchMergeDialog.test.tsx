@@ -13,7 +13,10 @@ import type {
   BatchMergeClient,
   BatchMergeTarget,
 } from './watch-fleet-batch-merge';
-import type { ClassifiedFleetPr } from './watch-fleet-model';
+import {
+  classifyOpenPrFleet,
+  type ClassifiedFleetPr,
+} from './watch-fleet-model';
 import { WatchFleetBatchMergeDialog } from './WatchFleetBatchMergeDialog';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HEAD_1 = '1111111111111111111111111111111111111111';
@@ -73,6 +76,19 @@ function makeTarget(prNumber: number, headSha: string): BatchMergeTarget {
     workspaceCwd: '/repo',
     expectedHeadSha: headSha,
   };
+}
+function collisionTargets(...numbers: number[]): BatchMergeTarget[] {
+  const keys = numbers.map((n) => `github.com/acme/widgets#${n}`);
+  return numbers.map((n, index) => ({
+    ...makeTarget(n, index === 0 ? HEAD_1 : HEAD_2),
+    collision: {
+      collisionGroupId: keys.join(','),
+      collisionSize: keys.length,
+      sharedFiles: ['src/router.ts'],
+      sharedFileCount: 1,
+      siblingPrKeys: keys.filter((key) => key !== keys[index]),
+    },
+  }));
 }
 function makeInfo(
   prNumber: number,
@@ -617,6 +633,162 @@ describe('WatchFleetBatchMergeDialog', () => {
       document.body.querySelector('[data-testid="batch-merge-cascade-watch"]'),
     ).toBeNull();
   });
+  it.each([
+    ['same-head conflict', { mergeable: 'conflicting' }, true],
+    ['dirty base', { mergeStateStatus: 'DIRTY' }, true],
+    ['unrelated block', { mergeable: 'mergeable' }, false],
+    ['changed HEAD', { mergeable: 'conflicting', headSha: HEAD_1 }, false],
+    ['draft', { mergeable: 'conflicting', isDraft: true }, false],
+    [
+      'draft status',
+      { mergeable: 'conflicting', mergeStateStatus: 'DRAFT' },
+      false,
+    ],
+    ['unconfirmed HEAD', { mergeable: 'conflicting', headSha: '' }, false],
+    [
+      'failed verification',
+      {
+        mergeable: 'conflicting',
+        verification: {
+          headSha: HEAD_2,
+          status: 'failed',
+          updatedAt: '2026-12-23T00:00:00Z',
+        },
+      },
+      false,
+    ],
+  ] as const)(
+    'rechecks sibling attribution without sending requests after a fleet refresh: %s',
+    async (_case, activity, attributed) => {
+      const first = makeTarget(90, HEAD_1);
+      const second = makeTarget(91, HEAD_2);
+      first.collision = {
+        collisionGroupId: `${first.prKey},${second.prKey}`,
+        collisionSize: 2,
+        sharedFiles: ['src/router.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [second.prKey],
+      };
+      second.collision = { ...first.collision, siblingPrKeys: [first.prKey] };
+      const targets = [first, second];
+      const mergeClient: BatchMergeClient = {
+        getMergeInfo: vi.fn(async (target) =>
+          target === first
+            ? makeInfo(90, HEAD_1)
+            : makeInfo(91, HEAD_2, { mergeable: 'conflicting' }),
+        ),
+        merge: vi.fn(async (_target, opts) => ({
+          merged: true,
+          method: opts.method,
+          message: 'Merged',
+        })),
+        enableAutoMerge: vi.fn(),
+      };
+      mount({ targets, mergeClient });
+      await click('batch-merge-confirm');
+      await flush();
+      const cause = () =>
+        item(91)?.querySelector('[data-testid="batch-merge-cascade-cause-91"]')
+          ?.textContent;
+      expect(cause()).toContain('#90');
+
+      const [live] = classifyOpenPrFleet([
+        {
+          ...second,
+          activity: { headSha: HEAD_2, ...activity },
+          fleetItem: { prKey: second.prKey, state: 'blocked' },
+        },
+      ]);
+      expect(live?.bucket).toBe('needs_human');
+      rerender({
+        targets,
+        mergeClient,
+        liveClassifiedByKey: new Map([[second.prKey, live!]]),
+      });
+      await click('batch-merge-retry-failed');
+      await flush();
+      expect(itemStatus(90)).toBe('merged');
+      expect(itemStatus(91)).toBe('failed');
+      expect(mergeClient.getMergeInfo).toHaveBeenCalledTimes(2);
+      expect(mergeClient.merge).toHaveBeenCalledTimes(1);
+      expect(mergeClient.enableAutoMerge).not.toHaveBeenCalled();
+      if (attributed) {
+        expect(itemReason(91)).toBe('PR has merge conflicts');
+        expect(cause()).toContain('#90');
+      } else {
+        expect(cause()).toBeUndefined();
+      }
+    },
+  );
+  it('keeps the most recently merged sibling as the cause across retries', async () => {
+    const [third, second, first] = collisionTargets(3, 2, 1);
+    let thirdMerged = false;
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        target === first
+          ? makeInfo(1, HEAD_2, { mergeable: 'conflicting' })
+          : makeInfo(target.prNumber, target.expectedHeadSha!),
+      ),
+      merge: vi.fn(async (target, opts) => {
+        if (target.prNumber === 3 && !thirdMerged) {
+          throw new Error('timed out');
+        }
+        thirdMerged = true;
+        return {
+          merged: true,
+          method: opts.method,
+          sha: `merged-${target.prNumber}`,
+          message: 'Merged',
+        };
+      }),
+      enableAutoMerge: vi.fn(),
+    };
+    mount({ targets: [third!, second!, first!], mergeClient });
+    await click('batch-merge-confirm');
+    await flush();
+    const cause = () =>
+      item(1)?.querySelector('[data-testid="batch-merge-cascade-cause-1"]')
+        ?.textContent;
+    expect(cause()).toContain('#2');
+
+    await click('batch-merge-retry-failed');
+    await flush();
+    expect(cause()).toContain('#3');
+
+    await click('batch-merge-retry-failed');
+    await flush();
+    expect(cause()).toContain('#3');
+  });
+
+  it('still reports a closed failure but does not offer it as retryable', async () => {
+    const [open, closed] = collisionTargets(3, 1);
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        target === closed
+          ? makeInfo(1, HEAD_1, { state: 'closed' })
+          : makeInfo(target.prNumber, target.expectedHeadSha!),
+      ),
+      merge: vi.fn(async (target, opts) => ({
+        merged: true,
+        method: opts.method,
+        sha: `merged-${target.prNumber}`,
+        message: 'Merged',
+      })),
+      enableAutoMerge: vi.fn(),
+    };
+    mount({
+      targets: [open!, closed!],
+      mergeClient,
+    });
+    await click('batch-merge-confirm');
+    await flush();
+    expect(itemReason(1)).toContain('no longer open');
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-retry-failed"]'),
+    ).toBeNull();
+    expect(mergeClient.getMergeInfo).toHaveBeenCalledTimes(2);
+  });
+
   it('reports the shared-file overflow count in the post-merge cascade card', async () => {
     const sharedFiles = [
       'src/a.ts',

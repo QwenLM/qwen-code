@@ -440,6 +440,37 @@ describe('watch-fleet-merge-order', () => {
     ).toBe('a.ts, b.ts, c.ts (+2)');
   });
 
+  it('does not use files from a new group that excludes the merged PR', () => {
+    const original = makeGroup('before', [31, 32, 33], ['original.ts']);
+    const changed = makeGroup('after', [32, 33, 34], ['unrelated.ts']);
+    const { affectedSiblings } = findPostMergeAffectedSiblings(
+      [
+        {
+          target: makeTargetFromItem(
+            makeFleetPr(31, { collisionGroup: original }),
+          ),
+          status: 'merged',
+        },
+        {
+          target: makeTargetFromItem(
+            makeFleetPr(32, { collisionGroup: original }),
+          ),
+          status: 'failed',
+        },
+      ],
+      [32, 33, 34].map((n) => makeFleetPr(n, { collisionGroup: changed })),
+    );
+    expect(
+      affectedSiblings.map((sibling) => [
+        sibling.prNumber,
+        sibling.sharedFiles,
+      ]),
+    ).toEqual([
+      [32, ['original.ts']],
+      [33, ['original.ts']],
+    ]);
+  });
+
   it('falls back to merged collision files when an open group has no shared files', () => {
     const merged = makeFleetPr(965, {
       collisionGroup: makeGroup(

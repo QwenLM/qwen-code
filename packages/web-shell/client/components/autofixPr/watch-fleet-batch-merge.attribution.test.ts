@@ -385,6 +385,26 @@ describe('watch-fleet-batch-merge structured attribution', () => {
     expect(summary.results[0]?.affectedByMergedPrKey).toBe(prKey(1200));
   });
 
+  it('uses the live conflict signal rather than the shared needs_human message on retry', async () => {
+    const client = makeClient();
+    const reason = 'PR is no longer ready to merge (needs_human)';
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(1202), makeTarget(1203)],
+      client,
+      {
+        previouslyMergedTargets: [
+          withCollisionTarget(1200, [1200, 1202, 1203]),
+        ],
+        resolveBlockingReason: (target) =>
+          target.prNumber === 1202 ? { reason, signal: 'collision' } : reason,
+      },
+    );
+    expect(client.getMergeInfo).not.toHaveBeenCalled();
+    expect(summary.failed).toBe(2);
+    expect(summary.results[0]?.affectedByMergedPrKey).toBe(prKey(1200));
+    expect(summary.results[1]?.affectedByMergedPrKey).toBeUndefined();
+  });
+
   it('attributes pre-merge blocking failures when live state reports a conflict', async () => {
     let checks = 0;
     const client = makeClient();

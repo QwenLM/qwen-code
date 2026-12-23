@@ -1079,21 +1079,16 @@ export function AutofixPrWatchesDialog({
     },
     [lists, operable, sharedWatches, watchStateReadyFor],
   );
-  const isWatchableAffectedSibling = useCallback(
-    (item: ClassifiedFleetPr) =>
-      !locallyStartedPrKeys.has(canonicalKey(item.prKey)) &&
-      Boolean(hasReadableWatchState(item)),
-    [hasReadableWatchState, locallyStartedPrKeys],
-  );
   const batchTargets = useMemo(
     () =>
       selectBatchWatchTargets(classifiedFleet).filter((item) => {
         // Rows are deduplicated by clone before filtering. The PR-wide watch
         // index and the visible row need not pick the same independent clone.
         if ((cloneCounts.get(canonicalKey(item.prKey)) ?? 0) > 1) return false;
-        return isWatchableAffectedSibling(item);
+        if (locallyStartedPrKeys.has(canonicalKey(item.prKey))) return false;
+        return hasReadableWatchState(item);
       }),
-    [classifiedFleet, cloneCounts, isWatchableAffectedSibling],
+    [classifiedFleet, cloneCounts, hasReadableWatchState, locallyStartedPrKeys],
   );
 
   useEffect(() => {
@@ -1428,6 +1423,14 @@ export function AutofixPrWatchesDialog({
       setTasksReloadTick((n) => n + 1);
     },
   });
+  const cascadeWatchTargets =
+    batchMerge.dialogTargets &&
+    !batchMerge.disabled &&
+    !fleet.snapshot?.paused &&
+    (!fleet.preferences.strict ||
+      (fleet.directStartAvailable && fleet.snapshot?.strictSupported))
+      ? new Map(batchTargets.map((item) => [item.prKey, item]))
+      : null;
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1919,17 +1922,16 @@ export function AutofixPrWatchesDialog({
         client={client}
         liveClassifiedByKey={batchMerge.liveClassifiedByKey}
         onRefresh={batchMerge.refreshAfterMerge}
+        isWatchableSibling={(item) =>
+          cascadeWatchTargets?.has(item.prKey) ?? false
+        }
         onWatchAffectedPrs={(siblings) => {
-          const items = selectBatchWatchTargets(
-            siblings
-              .map((s) => batchMerge.liveClassifiedByKey.get(s.prKey))
-              .filter((x): x is ClassifiedFleetPr => Boolean(x)),
-          ).filter(isWatchableAffectedSibling);
-          if (items.length > 0)
-            return startBatch(items).then((sum) => recordStarted(sum, items));
-          return undefined;
+          const items = siblings
+            .map((sibling) => cascadeWatchTargets?.get(sibling.prKey))
+            .filter((item): item is ClassifiedFleetPr => Boolean(item));
+          if (!items.length) return undefined;
+          return startBatch(items).then((sum) => recordStarted(sum, items));
         }}
-        isWatchableSibling={isWatchableAffectedSibling}
         onClose={batchMerge.closeDialog}
       />
     </div>

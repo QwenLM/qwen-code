@@ -338,6 +338,30 @@ export function findPostMergeAffectedSiblings(
     });
   }
 
+  const resolveAffectedFiles = (
+    siblingKey: string,
+    fallbackCollision: BatchMergeCollisionInfo | undefined,
+    mergedKey: string,
+    mergedCollision: BatchMergeCollisionInfo | undefined,
+  ): { files: readonly string[]; total: number } => {
+    const openCollision = openCollisionByKey.get(siblingKey);
+    const openItem = openByKey.get(siblingKey);
+    const openIncludesMerged = Boolean(
+      openCollision &&
+        (openCollision.siblingPrKeys.includes(mergedKey) ||
+          (mergedCollision &&
+            openCollision.collisionGroupId ===
+              mergedCollision.collisionGroupId)),
+    );
+    if (openIncludesMerged) {
+      return resolveSharedFiles(
+        openItem?.collisionGroup?.sharedFiles,
+        fallbackCollision ?? openCollision,
+      );
+    }
+    return resolveSharedFiles(undefined, fallbackCollision ?? openCollision);
+  };
+
   const affectedMap = new Map<string, AffectedAccumulator>();
   const record = (
     siblingKey: string,
@@ -382,8 +406,10 @@ export function findPostMergeAffectedSiblings(
 
   for (const merged of mergedEntries) {
     for (const sibKey of merged.collision?.siblingPrKeys ?? []) {
-      const { files, total } = resolveSharedFiles(
-        openByKey.get(sibKey)?.collisionGroup?.sharedFiles,
+      const { files, total } = resolveAffectedFiles(
+        sibKey,
+        merged.collision,
+        merged.key,
         merged.collision,
       );
       record(sibKey, files, total);
@@ -397,9 +423,11 @@ export function findPostMergeAffectedSiblings(
           merged.collision,
         )
       ) {
-        const { files, total } = resolveSharedFiles(
-          openByKey.get(openKey)?.collisionGroup?.sharedFiles,
-          openCollision,
+        const { files, total } = resolveAffectedFiles(
+          openKey,
+          merged.collision ?? openCollision,
+          merged.key,
+          merged.collision,
         );
         record(openKey, files, total);
       }
@@ -418,9 +446,11 @@ export function findPostMergeAffectedSiblings(
           merged.collision,
         )
       ) {
-        const { files, total } = resolveSharedFiles(
-          openByKey.get(resultKey)?.collisionGroup?.sharedFiles,
+        const { files, total } = resolveAffectedFiles(
+          resultKey,
           result.target.collision ?? merged.collision,
+          merged.key,
+          merged.collision,
         );
         record(resultKey, files, total);
       }

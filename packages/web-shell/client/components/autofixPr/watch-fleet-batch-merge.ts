@@ -95,7 +95,9 @@ export interface RunWatchFleetBatchMergeOptions {
   /** Already-merged PRs from earlier attempts (retry) for sibling conflict attribution. */
   previouslyMergedTargets?: readonly BatchMergeTarget[];
   /** Re-checked before starting each item and before every write (merge / auto-merge). */
-  resolveBlockingReason?: (target: BatchMergeTarget) => string | undefined;
+  resolveBlockingReason?: (
+    target: BatchMergeTarget,
+  ) => string | ClassifiedMergeError | undefined;
   onItemUpdate?: (
     index: number,
     result: BatchMergeItemResult,
@@ -105,7 +107,8 @@ export interface RunWatchFleetBatchMergeOptions {
 
 export function getFleetPrBatchMergeBlockReason(
   item: ClassifiedFleetPr | undefined,
-): string | undefined {
+  expectedHeadSha: string | undefined,
+): string | ClassifiedMergeError | undefined {
   if (!item) return 'PR is no longer in the ready-to-merge list';
   if (item.prLinksUnconfirmed) {
     return 'PR links are still loading or failed to refresh; retry';
@@ -113,10 +116,22 @@ export function getFleetPrBatchMergeBlockReason(
   if (isFleetPrVerificationBlocked(item)) {
     return 'Sandboxed verification failed for the current HEAD';
   }
-  if (item.bucket !== 'ready_to_merge') {
-    return `PR is no longer ready to merge (${item.bucket})`;
+  const liveHead =
+    item.headSha ?? item.activity?.headSha ?? item.watchEntry?.watch.headSha;
+  const sameHead = matchesHexShaPrefix(expectedHeadSha, liveHead);
+  if (expectedHeadSha && liveHead && !sameHead) {
+    return 'HEAD SHA changed while the confirmation dialog was open';
   }
-  return undefined;
+  if (item.bucket === 'ready_to_merge') return undefined;
+  if (
+    item.hasConflict &&
+    sameHead &&
+    !item.activity?.isDraft &&
+    item.activity?.mergeStateStatus?.trim().toLowerCase() !== 'draft'
+  ) {
+    return { reason: 'PR has merge conflicts', signal: 'collision' };
+  }
+  return `PR is no longer ready to merge (${item.bucket})`;
 }
 
 export function isMergeableFleetPr(item: ClassifiedFleetPr): boolean {
@@ -172,7 +187,9 @@ export function selectFailedBatchMergeTargets(
   results: readonly BatchMergeItemResult[],
 ): BatchMergeTarget[] {
   return results
-    .filter((item) => item.status === 'failed')
+    .filter(
+      (item) => item.status === 'failed' && item.failureKind !== 'pr_closed',
+    )
     .map((item) => item.target);
 }
 
@@ -424,6 +441,14 @@ export async function runWatchFleetBatchMerge(
     });
   };
 
+  const failIfBlocked = (index: number, target: BatchMergeTarget) => {
+    const block = options.resolveBlockingReason?.(target);
+    if (!block) return false;
+    if (typeof block === 'string') fail(index, target, block);
+    else fail(index, target, block.reason, block.signal);
+    return true;
+  };
+
   let cancelled = false;
 
   for (let i = 0; i < targets.length; i += 1) {
@@ -448,11 +473,7 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
-    const initialBlockReason = options.resolveBlockingReason?.(target);
-    if (initialBlockReason) {
-      fail(i, target, initialBlockReason);
-      continue;
-    }
+    if (failIfBlocked(i, target)) continue;
 
     let info: DaemonSessionPrMergeInfo;
     try {
@@ -601,11 +622,7 @@ export async function runWatchFleetBatchMerge(
         );
         continue;
       }
-      const preAutoBlockReason = options.resolveBlockingReason?.(target);
-      if (preAutoBlockReason) {
-        fail(i, target, preAutoBlockReason);
-        continue;
-      }
+      if (failIfBlocked(i, target)) continue;
       if (info.autoMergeRequest !== null) {
         emit(i, {
           target,
@@ -646,11 +663,7 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
-    const preMergeBlockReason = options.resolveBlockingReason?.(target);
-    if (preMergeBlockReason) {
-      fail(i, target, preMergeBlockReason);
-      continue;
-    }
+    if (failIfBlocked(i, target)) continue;
 
     try {
       const mergedRes = await client.merge(
@@ -684,11 +697,7 @@ export async function runWatchFleetBatchMerge(
         isAutoMergeFallbackEligibleError(error)
       ) {
         const directFailure = classifyMergeError(error);
-        const fallbackBlockReason = options.resolveBlockingReason?.(target);
-        if (fallbackBlockReason) {
-          fail(i, target, fallbackBlockReason);
-          continue;
-        }
+        if (failIfBlocked(i, target)) continue;
         if (info.autoMergeRequest !== null) {
           emit(i, {
             target,

@@ -19,7 +19,6 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { matchesHexShaPrefix } from '../../utils/prAttention';
 import { DialogShell } from '../dialogs/DialogShell';
 import { Button } from '../ui/button';
 import {
@@ -140,6 +139,7 @@ export function WatchFleetBatchMergeDialog({
   const [watchDispatching, setWatchDispatching] = useState(false);
   const [phase, setPhase] = useState<DialogPhase>('confirm');
   const [results, setResults] = useState<BatchMergeItemResult[]>([]);
+  const mergedTargetsRef = useRef<BatchMergeTarget[]>([]);
 
   const mountedRef = useRef(true);
   const runningRef = useRef(false);
@@ -220,6 +220,7 @@ export function WatchFleetBatchMergeDialog({
     setWatchDispatching(false);
     setPhase('confirm');
     setResults([]);
+    mergedTargetsRef.current = [];
   }, [targets]);
 
   if (!targets || targets.length === 0) return null;
@@ -238,7 +239,10 @@ export function WatchFleetBatchMergeDialog({
     (item) => item.status === 'auto_merged',
   ).length;
   const failedTargets = selectFailedBatchMergeTargets(displayResults);
-  const failedCount = failedTargets.length;
+  const failedCount = displayResults.filter(
+    (item) => item.status === 'failed',
+  ).length;
+  const retryableCount = failedTargets.length;
   const didMutate = mergedCount > 0 || autoMergedCount > 0;
 
   const executeTargets = async (runTargets: readonly BatchMergeTarget[]) => {
@@ -250,6 +254,10 @@ export function WatchFleetBatchMergeDialog({
     const controller = new AbortController();
     abortRef.current = controller;
     setPhase('running');
+    const mergedTargets = new Map(
+      mergedTargetsRef.current.map((target) => [target.prKey, target]),
+    );
+    mergedTargetsRef.current = [...mergedTargets.values()];
 
     const indexByKey = new Map(
       orderedTargets.map((target, idx) => [target.prKey, idx]),
@@ -271,35 +279,32 @@ export function WatchFleetBatchMergeDialog({
     });
 
     try {
-      const previouslyMergedTargets = displayResults
-        .filter((item) => item.status === 'merged')
-        .map((item) => item.target);
       await runWatchFleetBatchMerge(runTargets, effectiveClient, {
         method,
         allowAutoMergeFallback,
         signal: controller.signal,
-        previouslyMergedTargets,
+        previouslyMergedTargets: mergedTargetsRef.current,
         resolveBlockingReason: (target) => {
           const liveMap = liveClassifiedRef.current;
           if (!liveMap) return undefined;
-          const item = liveMap.get(target.prKey);
-          const blockReason = getFleetPrBatchMergeBlockReason(item);
-          if (blockReason) return blockReason;
-          const liveHead =
-            item?.headSha ??
-            item?.activity?.headSha ??
-            item?.watchEntry?.watch.headSha;
-          if (
-            target.expectedHeadSha &&
-            liveHead &&
-            !matchesHexShaPrefix(target.expectedHeadSha, liveHead)
-          ) {
-            return 'HEAD SHA changed while the confirmation dialog was open';
-          }
-          return undefined;
+          return getFleetPrBatchMergeBlockReason(
+            liveMap.get(target.prKey),
+            target.expectedHeadSha,
+          );
         },
         onItemUpdate: (_index, updated) => {
           if (!mountedRef.current || runIdRef.current !== runId) return;
+          if (
+            updated.status === 'merged' &&
+            !mergedTargetsRef.current.some(
+              (target) => target.prKey === updated.target.prKey,
+            )
+          ) {
+            mergedTargetsRef.current = [
+              ...mergedTargetsRef.current,
+              updated.target,
+            ];
+          }
           const slot = indexByKey.get(updated.target.prKey);
           if (slot === undefined) return;
           setResults((prev) => {
@@ -662,7 +667,7 @@ export function WatchFleetBatchMergeDialog({
           )}
           {phase === 'done' && (
             <>
-              {failedCount > 0 && (
+              {retryableCount > 0 && (
                 <Button
                   type="button"
                   size="sm"
@@ -674,7 +679,7 @@ export function WatchFleetBatchMergeDialog({
                   <RotateCwIcon className="size-4" aria-hidden="true" />
                   <span>
                     {t('watchFleet.batchMerge.retryFailed', {
-                      count: failedCount,
+                      count: retryableCount,
                     })}
                   </span>
                 </Button>
