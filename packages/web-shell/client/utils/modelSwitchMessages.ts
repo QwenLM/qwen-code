@@ -78,8 +78,14 @@ export function isModelSwitchMessage(message: Message): boolean {
 }
 
 export interface HiddenModelSwitchScan {
+  /** Visible messages from the scanned slice, or `target` when provided. */
   readonly filtered: Message[] | undefined;
+  /** Number of hidden model-switch notices within the scanned slice. */
   readonly hiddenCount: number;
+  /**
+   * Absolute index into the full `messages` array of the last hidden notice in
+   * the scanned slice, or `-1` when `hiddenCount === 0`.
+   */
   readonly lastHiddenIndex: number;
 }
 
@@ -90,6 +96,9 @@ export interface HiddenModelSwitchScan {
  * is seen (so a clean slice allocates nothing) and is a new visible array
  * afterwards. With `target`, visible messages are appended directly into
  * `target`, which is also returned as `filtered`.
+ *
+ * `hiddenCount` and `filtered` are scoped to `[start, end)`. `lastHiddenIndex`
+ * is an absolute index into `messages` (or `-1` when `hiddenCount === 0`).
  */
 export function filterHiddenModelSwitchSlice(
   messages: readonly Message[],

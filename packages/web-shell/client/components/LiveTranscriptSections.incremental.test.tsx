@@ -460,6 +460,22 @@ describe('resolveDisplayMessages and buildDisplayMessages', () => {
       buildDisplayMessages(streamedAfterSwitch, null),
     );
 
+    // Visible-only append-tail preserves cached lastHiddenIndex.
+    const appendedVisibleOnly = [
+      ...streamedAfterSwitch,
+      userMsg('u-3', 'visible tail'),
+    ];
+    cache = resolveDisplayMessages(cache, appendedVisibleOnly, null, {
+      kind: 'append-tail',
+      previous: streamedAfterSwitch,
+      appendedStartIndex: streamedAfterSwitch.length,
+    });
+    expect(cache.displayMessages).toEqual(
+      buildDisplayMessages(appendedVisibleOnly, null),
+    );
+    expect(cache.hiddenCount).toBe(3);
+    expect(cache.lastHiddenIndex).toBe(5);
+
     // append-tail when recapMessage is active falls back cleanly to recompute anchorIndex clamping.
     const smallBase = [userMsg('u-1')];
     const clampedRecap = recap(5);
