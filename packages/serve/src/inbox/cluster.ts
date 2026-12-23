@@ -5,7 +5,11 @@
  */
 
 import { createHash } from 'node:crypto';
+import { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type { INBOX_AGENT_PR_SIGNALS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { TriageEvent } from './triage.js';
+
+export type InboxPrSignal = (typeof INBOX_AGENT_PR_SIGNALS)[number];
 
 export interface InboxPrEvidence {
   eventId: string;
@@ -14,14 +18,7 @@ export interface InboxPrEvidence {
   url?: string;
   role?: 'create' | 'review' | 'verify' | 'other';
   status: 'pending' | 'human' | 'clear';
-  signal?:
-    | 'conflict'
-    | 'failingCi'
-    | 'changesRequested'
-    | 'unresolvedThreads'
-    | 'behind'
-    | 'mergeReady'
-    | 'merged';
+  signal?: InboxPrSignal;
   watching?: boolean;
   failingChecks?: readonly string[];
 }
@@ -80,27 +77,15 @@ const ALWAYS_HUMAN_KINDS = new Set([
   'daemon_issue',
 ]);
 
-const KNOWN_EVENT_KINDS = new Set([
-  'permission_requested',
-  'question_asked',
-  'sub_session_failed',
-  'turn_errored',
-  'daemon_issue',
-  'pr_attention',
-  'sub_session_completed',
-  'turn_completed',
-  'pr_merged_cleanup',
-  'pr_ready_to_merge',
+const KNOWN_EVENT_KINDS = new Set<string>([
+  ...INBOX_AGENT_EVENT_KINDS,
   'background_running',
   'session_idle_resident',
 ]);
 
 const PR_PATH_SUFFIXES = ['/files', '/commits', '.diff', '.patch'] as const;
 
-const SIGNAL_PRIORITY: Record<
-  NonNullable<InboxPrEvidence['signal']>,
-  number
-> = {
+const SIGNAL_PRIORITY: Record<InboxPrSignal, number> = {
   mergeReady: 6,
   conflict: 5,
   failingCi: 4,

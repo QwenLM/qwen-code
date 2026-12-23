@@ -62,6 +62,56 @@ export const DAEMON_CLEANUP_MESSAGES_EN: Record<string, MessageEntry> = {
     'Automatic cleanup covers ephemeral agent-worktrees only, not session .qwen/worktrees.',
   'daemon.cleanup.worktreesShortcut': 'Clean up worktrees',
 };
+export const DAEMON_CLEANUP_MESSAGES_JA: Record<string, MessageEntry> = {
+  'daemon.cleanup.title': '自動クリーンアップ',
+  'daemon.cleanup.enabled': '自動クリーンアップ',
+  'daemon.cleanup.enabledOn': '有効',
+  'daemon.cleanup.enabledOff': '無効',
+  'daemon.cleanup.state': '状態',
+  'daemon.cleanup.stateRunning': '実行中',
+  'daemon.cleanup.stateIdle': 'アイドル',
+  'daemon.cleanup.interval': '間隔',
+  'daemon.cleanup.lastRun': '前回の実行',
+  'daemon.cleanup.neverRun': 'なし',
+  'daemon.cleanup.reason.scheduled': 'スケジュール済み',
+  'daemon.cleanup.reason.pressure': 'ディスク逼迫',
+  'daemon.cleanup.reason.manual': '手動',
+  'daemon.cleanup.lastRunValue': (v) =>
+    `${v?.['reason'] ?? ''} · ${v?.['finishedAt'] ?? ''}`,
+  'daemon.cleanup.removed': '削除済み',
+  'daemon.cleanup.reclaimed': '回収済み',
+  'daemon.cleanup.errors': 'エラー',
+  'daemon.cleanup.categories': 'クリーンアップするカテゴリ',
+  'daemon.cleanup.category.tool-results': 'ツール結果',
+  'daemon.cleanup.category.updates': '過去の更新バージョン',
+  'daemon.cleanup.category.agent-worktrees': '古いエージェントのワークツリー',
+  'daemon.cleanup.dryRun': '回収可能な容量をプレビュー (ドライラン)',
+  'daemon.cleanup.dryRunning': 'プレビュー中…',
+  'daemon.cleanup.run': 'クリーンアップを実行',
+  'daemon.cleanup.runBusy': 'クリーンアップ中…',
+  'daemon.cleanup.confirmTitle': 'クリーンアップの確認',
+  'daemon.cleanup.confirmBody':
+    '選択したキャッシュと古いワークツリーを完全に削除します。続行する前にドライランのプレビューを確認してください。',
+  'daemon.cleanup.confirmDryRun': (v) =>
+    `前回のドライランでの推定 ${v?.['bytes'] ?? ''} 回収可能、対象 ${v?.['removed'] ?? 0} 件。`,
+  'daemon.cleanup.confirmButton': 'クリーンアップの確認',
+  'daemon.cleanup.cancel': 'キャンセル',
+  'daemon.cleanup.previewTitle': 'ドライランのプレビュー',
+  'daemon.cleanup.resultTitle': 'クリーンアップ結果',
+  'daemon.cleanup.summary': (v) =>
+    `${v?.['removed'] ?? 0} 削除済み · ${v?.['bytes'] ?? ''} 回収済み · ${v?.['errors'] ?? 0} 件のエラー`,
+  'daemon.cleanup.skipped': (v) => `スキップ: ${v?.['reason'] ?? ''}`,
+  'daemon.cleanup.errorPermission':
+    'クリーンアップにはプライマリデーモンへの接続とその実行時認証情報が必要です。',
+  'daemon.cleanup.errorInProgress':
+    'クリーンアップ処理が既に実行中です。完了を待ってから再試行してください。',
+  'daemon.cleanup.errorGeneric': (v) =>
+    `クリーンアップに失敗しました: ${v?.['error'] ?? ''}`,
+  'daemon.cleanup.selectAtLeastOne': 'カテゴリを 1 つ以上選択してください。',
+  'daemon.cleanup.scopeNote':
+    '自動クリーンアップの対象は一時エージェント worktree のみで、セッションの .qwen/worktrees は対象外です。',
+  'daemon.cleanup.worktreesShortcut': 'ワークツリーをクリーンアップ',
+};
 
 export const DAEMON_CLEANUP_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.cleanup.title': '自动清理',

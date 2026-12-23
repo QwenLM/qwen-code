@@ -50,6 +50,59 @@ export const MANAGED_LIFECYCLE_MESSAGES_EN = {
   'managed.lifecycle.storageUnavailable':
     'Browser storage is unavailable. The operation could not be safely saved.',
 };
+export const MANAGED_LIFECYCLE_MESSAGES_JA = {
+  'managed.sessionActions': 'セッションアクション',
+  'managed.historyFilter': 'セッション履歴フィルター',
+  'managed.history.unarchived': 'セッション',
+  'managed.history.archived': 'アーカイブ済み',
+  'managed.exportHtml': 'HTML をエクスポート',
+  'managed.exportMarkdown': 'Markdown をエクスポート',
+  'managed.exportHtmlDescription':
+    'オフライン閲覧中です。スクリプトとリモート画像はブロックされています。',
+  'managed.exportMarkdownDescription':
+    '元のソースには HTML やリモート画像のリンクが含まれる場合があります。スクリプトとリモートリクエストをブロックするビューアーを使用してください。',
+  'managed.exportFailed':
+    'この会話をエクスポートできませんでした。アクセス権と接続を確認して、再試行してください。',
+  'managed.exporting': 'エクスポートを準備中…',
+  'managed.exportNotReady':
+    '会話履歴をまだ同期中です。しばらくしてから再試行してください。',
+  'managed.exportTooLarge':
+    'この会話はエクスポートの上限である 32 MiB を超えています。',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `次のサイズを超える出力 ${v?.limit ?? ''} には、ストリーミングダウンロードに対応したブラウザまたはホストが必要です。`,
+  'managed.exportChanged':
+    'エクスポートのスナップショットは利用できなくなりました。新しいエクスポートを開始してください。',
+  'managed.sessionState.active': 'アクティブ',
+  'managed.sessionState.closing': 'クローズ中',
+  'managed.sessionState.closed': 'クローズ済み · 読み取り専用',
+  'managed.sessionState.archived': 'アーカイブ済み · 読み取り専用',
+  'managed.sessionState.deleting': '削除中',
+  'managed.sessionState.deleted': '削除済み',
+  'managed.lifecycle.close': 'セッションを閉じる',
+  'managed.lifecycle.close_archive': '閉じてアーカイブ',
+  'managed.lifecycle.archive': 'アーカイブ',
+  'managed.lifecycle.unarchive': 'アーカイブから復元',
+  'managed.lifecycle.delete': 'セッションを削除',
+  'managed.lifecycle.submitting': '操作を送信中',
+  'managed.lifecycle.pending': '操作を受け付けました',
+  'managed.lifecycle.running': '処理中',
+  'managed.lifecycle.recovery_blocked': '復旧を待機中',
+  'managed.lifecycle.failed': '操作に失敗しました',
+  'managed.lifecycle.unconfirmed': '結果は未確認',
+  'managed.lifecycle.retry': '操作を再試行',
+  'managed.lifecycle.confirm': '動作を確認',
+  'managed.lifecycle.deleteDescription':
+    'このセッションを完全に削除しますか? 共有ワークスペースのファイルと他のセッションは保持されます。',
+  'managed.lifecycle.closeDescription':
+    'このセッションは読み取り専用になります。履歴の表示とエクスポートはできますが、会話を続けることはできません。共有 Workspace のファイルは保持されます。',
+  'managed.lifecycle.archiveIncomplete':
+    'セッションは閉じられていますが、アーカイブは完了していません。',
+  'managed.lifecycle.openTask': 'タスクを開く',
+  'managed.lifecycle.stopFirst':
+    '先に実行中のタスクを停止してから、もう一度お試しください。',
+  'managed.lifecycle.storageUnavailable':
+    'ブラウザのストレージが利用できません。操作を安全に保存できませんでした。',
+};
 
 export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
   'managed.sessionActions': '会话操作',

@@ -459,7 +459,9 @@ export function ManagedStandaloneApp({
               ? 'Подключение…'
               : language === 'ar'
                 ? 'جارٍ الاتصال…'
-                : 'Connecting…'}
+                : language === 'ja'
+                  ? '接続中…'
+                  : 'Connecting…'}
       </div>
     );
   }
