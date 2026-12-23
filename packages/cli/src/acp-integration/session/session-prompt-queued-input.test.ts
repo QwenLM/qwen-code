@@ -354,7 +354,7 @@ describe('Session', () => {
             },
           );
 
-          it('answers input taken as the response finished before it settles a Goal proposal', async () => {
+          it('answers input taken as the response finished and does not start the proposed Goal', async () => {
             let markStreaming!: () => void;
             const streaming = new Promise<void>((resolve) => {
               markStreaming = resolve;
