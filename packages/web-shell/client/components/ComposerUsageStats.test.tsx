@@ -174,6 +174,11 @@ describe('ComposerUsageStats', () => {
     expect(button.getAttribute('aria-label')?.match(/26 tok\/s/g)).toHaveLength(
       1,
     );
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      'Session avg 26 tok/s',
+    );
     expect(button.getAttribute('title')).toBe(
       '2 turns · 92% cached\nTotal 4.36M · Input 4.2M (cache 3.86M) · Output 160K\nSession avg 26 tok/s',
     );
@@ -202,8 +207,16 @@ describe('ComposerUsageStats', () => {
   it('localizes the compact token unit', async () => {
     const { container } = render({}, 'ru');
     await flush();
+    const primary = container.querySelector('button > span:first-child');
     const compact = container.querySelector('button span[dir="ltr"]');
+    expect(primary?.textContent).toBe('2 хода · Всего 4.36M ток');
     expect(compact?.textContent).toBe('#2 · 4.36M ток');
+
+    const ja = render({}, 'ja');
+    await flush();
+    expect(
+      ja.container.querySelector('button')?.getAttribute('aria-label'),
+    ).toContain('2 ターン · 累計 4.36M tok · キャッシュ 92% · 26tok/s');
   });
 
   it('omits zero turns while still showing recorded usage', async () => {
@@ -253,6 +266,9 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(container.textContent).not.toContain('tok/s');
     expect(container.textContent).toContain('2 turns');
+    expect(
+      container.querySelector('button')?.getAttribute('aria-describedby'),
+    ).toBeNull();
   });
 
   it('uses the generation-window rate from a daemon without full-request speed', async () => {
@@ -630,8 +646,17 @@ describe('ComposerUsageStats', () => {
       currentModel: 'qwen-plus',
     });
     await flush();
-    const title = container.querySelector('button')?.getAttribute('title');
+    const button = container.querySelector('button')!;
+    const title = button.getAttribute('title');
     expect(title).toContain('qwen-plus · Recent 1 main request');
     expect(title).not.toContain('cache 0');
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      'qwen-plus · Recent 1 main request',
+    );
+    expect(
+      button.getAttribute('aria-label')?.match(/120 tok\/s/g),
+    ).toHaveLength(1);
   });
 });

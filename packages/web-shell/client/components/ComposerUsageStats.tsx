@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
@@ -80,6 +80,7 @@ export function ComposerUsageStats({
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
+  const speedDescriptionId = useId();
   const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(null);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -213,8 +214,10 @@ export function ComposerUsageStats({
     cachePercent !== undefined
       ? t('tokenUsage.bar.cacheHit', { percent: cachePercent })
       : undefined;
+  const tokenUnit = t('tokenUsage.bar.tokenUnit');
   const tokensText = t('tokenUsage.bar.tokens', {
     count: formatCompact(totals.total),
+    unit: tokenUnit,
   });
 
   const reading = [turnsText, tokensText, cacheText, speedText]
@@ -250,6 +253,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
+        aria-describedby={speedTooltip ? speedDescriptionId : undefined}
         title={title}
       >
         <span className={styles.primary}>
@@ -258,11 +262,16 @@ export function ComposerUsageStats({
         <span className={styles.compact} dir="ltr" aria-hidden="true">
           {turnsText && `#${status.promptCount} · `}
           {formatCompact(totals.total)}
-          <span className={styles.unit}> {t('tokenUsage.bar.tokenUnit')}</span>
+          <span className={styles.unit}> {tokenUnit}</span>
         </span>
         {cacheText && <span className={styles.cache}> · {cacheText}</span>}
         {speedText && <span className={styles.speed}> · {speedText}</span>}
       </button>
+      {speedTooltip && (
+        <span id={speedDescriptionId} className={styles.srOnly}>
+          {speedTooltip}
+        </span>
+      )}
     </div>
   );
 }

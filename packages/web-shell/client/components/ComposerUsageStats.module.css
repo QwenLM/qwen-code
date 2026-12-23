@@ -1,4 +1,5 @@
 .bar {
+  position: relative;
   container-type: inline-size;
   display: flex;
   justify-content: center;
@@ -56,6 +57,18 @@
   display: none;
 }
 
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @container (width < 13em) {
   .unit {
     display: none;
@@ -78,7 +91,7 @@
   }
 }
 
-@container (width < 26em) {
+@container (width < 27em) {
   .speed {
     display: none;
   }

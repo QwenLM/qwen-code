@@ -38,17 +38,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function render(props: {
-  showResponseTokensPerSecond?: boolean;
-  hasActivePrompt?: boolean;
-  startedAt?: number;
-}): HTMLElement {
+function render(
+  props: {
+    showResponseTokensPerSecond?: boolean;
+    hasActivePrompt?: boolean;
+    startedAt?: number;
+  },
+  language: Parameters<typeof I18nProvider>[0]['language'] = 'en',
+): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={{}}>
           <StreamingStatus {...props} />
         </WebShellCustomizationProvider>
@@ -227,6 +230,17 @@ describe('StreamingStatus response speed', () => {
     });
     expect(metaText(container)).toContain('10 tok/s');
     expect(metaText(container)).not.toContain('10.0 tok/s');
+  });
+
+  it('localizes the streaming rate unit', () => {
+    vi.useFakeTimers();
+    stream('x'.repeat(80)); // 20 tokens over 0.5s => 40
+    const container = render({ showResponseTokensPerSecond: true }, 'ru');
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(metaText(container)).toContain('40 ток/с');
+    expect(metaText(container)).not.toContain('tok/s');
   });
 
   it('omits the rate when no assistant tokens have arrived', () => {
