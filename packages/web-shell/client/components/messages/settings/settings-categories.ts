@@ -212,6 +212,10 @@ export function buildSettingsPageCategories({
     type: 'local',
     localKey: 'readAloud',
   });
+  (uiGroup?.items ?? localItems).push({
+    type: 'local',
+    localKey: 'markdownSelectionActions',
+  });
   if (liveSetup?.supported) {
     const experimental = groups.find((group) => group.id === 'Experimental');
     if (experimental) {

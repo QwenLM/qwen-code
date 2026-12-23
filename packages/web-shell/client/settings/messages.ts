@@ -436,6 +436,20 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
   'settings.description.worktree.cleanArchived':
     'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
+  'settings.markdownSelectionActions.title': 'Markdown selection actions',
+  'settings.markdownSelectionActions.description':
+    'Customize the quick-action buttons shown when selecting text in Markdown previews.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Button label (e.g. Simplify)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Prompt prefix (e.g. Simplify this: )',
+  'settings.markdownSelectionActions.add': 'Add action',
+  'settings.markdownSelectionActions.moveUp': 'Move up',
+  'settings.markdownSelectionActions.moveDown': 'Move down',
+  'settings.markdownSelectionActions.remove': 'Remove action',
+  'settings.markdownSelectionActions.reset': 'Reset to defaults',
+  'settings.markdownSelectionActions.empty':
+    'No quick actions configured. Selection input remains available.',
 };
 export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.title': '外観',
@@ -1177,6 +1191,19 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
   'settings.option.tools.workflowSizeGuideline.unrestricted':
     '制限なし（指針を出さない）',
+  'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
+  'settings.markdownSelectionActions.description':
+    'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
+  'settings.markdownSelectionActions.labelPlaceholder': 'ボタン名（例: 要約）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'プロンプト接頭辞（例: 要約してください: ）',
+  'settings.markdownSelectionActions.add': 'アクションを追加',
+  'settings.markdownSelectionActions.moveUp': '上へ移動',
+  'settings.markdownSelectionActions.moveDown': '下へ移動',
+  'settings.markdownSelectionActions.remove': 'アクションを削除',
+  'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
+  'settings.markdownSelectionActions.empty':
+    'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -1859,6 +1886,19 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
   'settings.description.autofixPr.autoCompressContextRatio':
     '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
+  'settings.markdownSelectionActions.title': 'Markdown 划词快捷动作',
+  'settings.markdownSelectionActions.description':
+    '自定义在 Markdown 预览中选中文本时显示的快捷按钮。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按钮名称（如：精简）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前缀（如：精简这段内容：）',
+  'settings.markdownSelectionActions.add': '添加动作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除动作',
+  'settings.markdownSelectionActions.reset': '恢复默认',
+  'settings.markdownSelectionActions.empty':
+    '未配置快捷动作，仍可直接使用划词输入框。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -2615,6 +2655,21 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Порог авто-сжатия контекста',
   'settings.description.autofixPr.autoCompressContextRatio':
     'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
+  'settings.markdownSelectionActions.title':
+    'Действия для выделения в Markdown',
+  'settings.markdownSelectionActions.description':
+    'Настройте кнопки быстрых действий, отображаемые при выделении текста в предпросмотре Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Название кнопки (напр., Упростить)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Префикс запроса (напр., Упрости это: )',
+  'settings.markdownSelectionActions.add': 'Добавить действие',
+  'settings.markdownSelectionActions.moveUp': 'Переместить вверх',
+  'settings.markdownSelectionActions.moveDown': 'Переместить вниз',
+  'settings.markdownSelectionActions.remove': 'Удалить действие',
+  'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
+  'settings.markdownSelectionActions.empty':
+    'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -3271,4 +3326,18 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
   'settings.description.worktree.cleanArchived':
     'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
+  'settings.markdownSelectionActions.title': 'إجراءات تحديد Markdown',
+  'settings.markdownSelectionActions.description':
+    'خصّص أزرار الإجراءات السريعة التي تظهر عند تحديد النص في معاينات Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'تسمية الزر (مثلًا: تبسيط)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'بادئة الطلب (مثلًا: بسّط هذا: )',
+  'settings.markdownSelectionActions.add': 'إضافة إجراء',
+  'settings.markdownSelectionActions.moveUp': 'نقل لأعلى',
+  'settings.markdownSelectionActions.moveDown': 'نقل لأسفل',
+  'settings.markdownSelectionActions.remove': 'إزالة الإجراء',
+  'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
+  'settings.markdownSelectionActions.empty':
+    'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
 };
