@@ -56,7 +56,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-xBtblfRkt8BKE43HUjexc02lokU5QEFkp/qcwctAsCA=
+pnpmfileChecksum: sha256-vQFudEtNLT87tuc/4wiuhAAiiykUgUegOnafaJWuM94=
 
 importers:
 
@@ -2262,21 +2262,60 @@ importers:
         specifier: ^4.6.6
         version: 4.6.6
     devDependencies:
+      '@types/archiver':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@types/busboy':
+        specifier: ^1.5.4
+        version: 1.5.5
       '@types/command-exists':
         specifier: ^1.2.3
         version: 1.2.3
+      '@types/express':
+        specifier: ^5.0.3
+        version: 5.0.3
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
+      '@types/proper-lockfile':
+        specifier: ^4.1.4
+        version: 4.1.4
+      '@types/qrcode':
+        specifier: ^1.5.6
+        version: 1.5.6
+      '@types/qrcode-terminal':
+        specifier: ^0.12.2
+        version: 0.12.2
+      '@types/semver':
+        specifier: ^7.7.0
+        version: 7.7.1
+      '@types/supertest':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@types/ws':
+        specifier: ^8.5.0
+        version: 8.18.1
       '@types/yargs':
         specifier: ^17.0.32
         version: 17.0.33
+      '@types/yauzl':
+        specifier: ^2.9.1
+        version: 2.10.3
+      '@types/yazl':
+        specifier: ^3.3.0
+        version: 3.3.1
       ajv:
         specifier: ^8.17.1
         version: 8.20.0
       archiver:
         specifier: ^7.0.1
         version: 7.0.1
+      esbuild:
+        specifier: ^0.25.0
+        version: 0.25.12
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(supports-color@7.2.0)
       supertest:
         specifier: ^7.2.2
         version: 7.2.2(supports-color@7.2.0)
@@ -2685,6 +2724,25 @@ importers:
       vite:
         specifier: ^5.0.0
         version: 5.4.21(@types/node@20.19.1)(lightningcss@1.32.0)
+
+  packages/worker-gateway:
+    dependencies:
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: 20.19.1
+        version: 20.19.1
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
 packages:
 

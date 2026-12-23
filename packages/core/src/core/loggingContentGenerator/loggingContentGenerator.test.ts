@@ -1449,6 +1449,17 @@ describe('LoggingContentGenerator', () => {
     expect(loggedResponse().response_text).toBeUndefined();
   });
 
+  it.each([false, true])(
+    'does not serialize request_text without a telemetry SDK (stream: %s)',
+    async (stream) => {
+      vi.mocked(isTelemetrySdkInitialized).mockReturnValue(false);
+      await runWithLogPrompts(stream, true);
+
+      expect(logApiRequest).toHaveBeenCalledTimes(1);
+      expect(loggedRequest().request_text).toBeUndefined();
+    },
+  );
+
   it.each([
     [
       'keeps request_text and response_text in API telemetry when logPrompts is true',

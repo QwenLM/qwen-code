@@ -7,6 +7,7 @@
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 import {
   clampReasoningEffort,
+  reasoningModelName,
   type ReasoningEffort,
 } from './reasoning-effort.js';
 import type { ResolvedReasoning } from './reasoning-overrides.js';
@@ -39,7 +40,7 @@ function isNewerFlashAlias(model: string | undefined): boolean {
   const normalized = model?.toLowerCase() ?? '';
   return (
     (FLASH_MODELS.has(normalized) && normalized !== 'deepseek-v4-flash') ||
-    normalized.startsWith('deepseek-v4.1-flash')
+    reasoningModelName(normalized).startsWith('deepseek-v4.1-flash')
   );
 }
 
@@ -116,12 +117,13 @@ function getDeepSeekEndpoint(
 export function getBuiltinDeepSeekReasoning(
   config: Partial<ContentGeneratorConfig>,
 ): ResolvedReasoning | undefined {
-  const model = config.model?.toLowerCase() ?? '';
+  const raw = config.model?.toLowerCase() ?? '';
+  const model = reasoningModelName(raw);
   const endpoint = getDeepSeekEndpoint(config.baseUrl, model);
   if (
     config.authType !== AuthType.USE_OPENAI ||
     !endpoint ||
-    (!isDeepSeekV4Model(model) && !FLASH_MODELS.has(model))
+    (!isDeepSeekV4Model(model) && !FLASH_MODELS.has(raw))
   )
     return undefined;
   return {

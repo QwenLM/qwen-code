@@ -56,6 +56,7 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -2887,6 +2888,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceChanged': 'Source modified since published',
+  'turnOutputs.sourceMissing': 'Source file missing',
+  'turnOutputs.sourceUnavailable': 'Source file unavailable',
+  'turnOutputs.downloadCurrentSource': 'Download current source',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Download ${v?.name ?? ''} (workspace file modified since published)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Source file not found in the workspace: ${v.path}`
+      : 'Source file not found in the workspace',
   'sidebar.label': 'Workspace sidebar',
   'sidebar.home': 'Home',
   'sidebar.channelSettings': 'Settings',
@@ -6210,6 +6221,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...PORTABLE_SESSION_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
@@ -6277,6 +6289,7 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
   ar: 'العربية [ar]',
+  ja: '日本語 [ja]',
 };
 
 const Context = createContext<{
@@ -6323,6 +6336,15 @@ function isArabicTag(normalized: string): boolean {
   );
 }
 
+function isJapaneseTag(normalized: string): boolean {
+  return (
+    normalized === 'ja' ||
+    normalized.startsWith('ja-') ||
+    normalized === 'japanese' ||
+    normalized === '日本語'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -6339,6 +6361,9 @@ export function normalizeLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   return 'en';
 }
@@ -6375,6 +6400,9 @@ export function languageSettingToWebShellLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   if (
     normalized === 'en' ||

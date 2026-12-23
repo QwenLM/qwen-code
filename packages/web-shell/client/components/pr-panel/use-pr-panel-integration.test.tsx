@@ -20,6 +20,7 @@ import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   type DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -43,9 +44,11 @@ import {
   type UsePrPanelIntegrationOptions,
 } from './use-pr-panel-integration';
 import {
+  SAMPLE_HEAD_SHA,
   SAMPLE_PR_URL,
   makeSampleDecisionResponse,
   makeSampleDiscussionResponse,
+  makeSampleFileDiffResponse,
   makeSampleFilesPayload,
 } from '../../test/pr-panel-fixtures';
 
@@ -180,6 +183,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
         WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
         WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+        WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
       ],
       workspaces: [{ id: 'ws-1', cwd: '/repo/main' }],
     };
@@ -340,6 +344,11 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         if (route.includes('/decision')) return makeSampleDecisionResponse();
         if (route.includes('/discussion'))
           return makeSampleDiscussionResponse();
+        if (route.includes('/files/diff')) {
+          return makeSampleFileDiffResponse({
+            path: 'packages/web-shell/new-file.ts',
+          });
+        }
         if (route.includes('/comments')) {
           return {
             v: 1,
@@ -416,9 +425,49 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     expect(insertChatText).toHaveBeenLastCalledWith(
       `PR #108 — \`packages/web-shell/new-file.ts\` (+120 -0) — ${SAMPLE_PR_URL}\n\n`,
     );
+    fireEvent.click(screen.getAllByTestId('pr-panel-file-toggle')[0]!);
+    await waitFor(() =>
+      expect(screen.getByTestId('pr-panel-file-diff')).toBeTruthy(),
+    );
+    const diffCall = mockWorkspaceJsonRequest.mock.calls.find(
+      (c) =>
+        c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
+    );
+    expect(diffCall?.[1]).toContain('path=packages%2Fweb-shell%2Fnew-file.ts');
+    expect(diffCall?.[1]).toContain('repo=org%2Frepo');
+    expect(diffCall?.[1]).not.toContain('cwd=');
+    expect(diffCall?.[1]).not.toContain('sessionId=');
+    expect(diffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);
+
+    // Manual refresh collapses rows and arms refresh=1 on the next expand,
+    // while the diff request still carries the files-list headSha.
+    fireEvent.click(screen.getByTestId('pr-panel-refresh'));
+    await waitFor(() =>
+      expect(mockWorkspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId('pr-panel-file-toggle')).toHaveLength(3),
+    );
+    fireEvent.click(screen.getAllByTestId('pr-panel-file-toggle')[0]!);
+    await waitFor(() =>
+      expect(
+        mockWorkspaceJsonRequest.mock.calls.filter(
+          (c) =>
+            c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
+        ),
+      ).toHaveLength(2),
+    );
+    const refreshDiffCall = mockWorkspaceJsonRequest.mock.calls
+      .filter(
+        (c) =>
+          c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
+      )
+      .at(-1);
+    expect(refreshDiffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);
+    expect(refreshDiffCall?.[1]).toContain('refresh=1');
     unmount();
 
-    // Legacy fallback without discussion capability + tab icon states.
+    // Legacy fallback without discussion or file-diff capability + tab icon states.
     mockWorkspaceJsonRequest.mockReset();
     mockCapabilitiesRef.current = {
       features: [WORKSPACE_GITHUB_PR_DECISION_CAPABILITY],
@@ -432,6 +481,17 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       mockWorkspaceJsonRequest.mock.calls.filter(
         (c) =>
           c[2] === 'GET /workspaces/:workspace/github/prs/:number/discussion',
+      ),
+    ).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('pr-panel-tab-changes'));
+    await waitFor(() =>
+      expect(screen.getAllByTestId('pr-panel-file-row')).toHaveLength(3),
+    );
+    expect(screen.queryAllByTestId('pr-panel-file-toggle')).toHaveLength(0);
+    expect(
+      mockWorkspaceJsonRequest.mock.calls.filter(
+        (c) =>
+          c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
       ),
     ).toHaveLength(0);
     for (const s of ['open', 'draft', 'merged', 'closed', undefined] as const) {
@@ -536,5 +596,143 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       prState: 'open',
       workspaceCwd: '/repo/main',
     });
+  });
+
+  it('reveals and scrolls to PR comment links through PrPanelTabHost when Unresolved threads is selected, including repeated clicks', async () => {
+    const scrolledTestIds: Array<string | null> = [];
+    const scrollSpy = vi
+      .spyOn(Element.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: Element) {
+        scrolledTestIds.push(this.getAttribute('data-testid'));
+      });
+
+    try {
+      mockWorkspaceJsonRequest.mockImplementation(
+        async (_ws: string, _p: string, route: string) => {
+          if (route.includes('/decision')) return makeSampleDecisionResponse();
+          if (route.includes('/discussion')) {
+            return makeSampleDiscussionResponse({
+              comments: [
+                {
+                  id: 'IC_TARGET',
+                  kind: 'issue_comment',
+                  author: 'alice',
+                  createdAt: '2026-12-19T01:00:00Z',
+                  body: 'Target regular comment below the fold.',
+                  url: `${SAMPLE_PR_URL}#issuecomment-777`,
+                },
+              ],
+              reviewThreads: [
+                {
+                  id: 'RT_1',
+                  isResolved: false,
+                  isOutdated: false,
+                  path: 'src/panel.ts',
+                  line: 42,
+                  comments: [
+                    {
+                      id: 'RTC_1',
+                      author: 'bob',
+                      createdAt: '2026-12-19T01:05:00Z',
+                      body: 'Unresolved review thread comment.',
+                      url: `${SAMPLE_PR_URL}#discussion_r101`,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          throw new Error(route);
+        },
+      );
+
+      const { opts, getTabs } = makeOpts({ activeWorkspaceCwd: '/repo' });
+      const { result } = renderHook(() => usePrPanelIntegration<TestTab>(opts));
+      const currentPrTab = () => {
+        const tab = getTabs().find((t): t is PrPanelTabData => t.kind === 'pr');
+        if (!tab) throw new Error('PR tab not found');
+        return tab;
+      };
+
+      act(() => {
+        result.current.openPrLink?.({
+          prNumber: 108,
+          prUrl: SAMPLE_PR_URL,
+          repo: 'org/repo',
+          section: 'summary',
+        });
+      });
+
+      const { rerender } = render(
+        enTree(<PrPanelTabHost tab={currentPrTab()} />),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('pr-discussion-comment-IC_TARGET'),
+        ).toBeTruthy(),
+      );
+
+      // Select Unresolved threads, hiding the regular comment.
+      fireEvent.click(screen.getByTestId('pr-discussion-filter-unresolved'));
+      expect(
+        screen.queryByTestId('pr-discussion-comment-IC_TARGET'),
+      ).toBeNull();
+
+      // First click on the regular comment link clears filter, highlights, and scrolls.
+      act(() => {
+        result.current.openPrLink?.({
+          prNumber: 108,
+          prUrl: SAMPLE_PR_URL,
+          repo: 'org/repo',
+          fragment: 'issuecomment-777',
+        });
+      });
+      rerender(enTree(<PrPanelTabHost tab={currentPrTab()} />));
+
+      expect(
+        screen
+          .getByTestId('pr-discussion-filter-all')
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(
+        screen
+          .getByTestId('pr-discussion-comment-IC_TARGET')
+          .getAttribute('data-highlighted'),
+      ).toBe('true');
+      expect(scrolledTestIds).toEqual(['pr-discussion-comment-IC_TARGET']);
+
+      // Re-select Unresolved threads and click the exact same comment link again.
+      fireEvent.click(screen.getByTestId('pr-discussion-filter-unresolved'));
+      expect(
+        screen.queryByTestId('pr-discussion-comment-IC_TARGET'),
+      ).toBeNull();
+
+      act(() => {
+        result.current.openPrLink?.({
+          prNumber: 108,
+          prUrl: SAMPLE_PR_URL,
+          repo: 'org/repo',
+          fragment: 'issuecomment-777',
+        });
+      });
+      rerender(enTree(<PrPanelTabHost tab={currentPrTab()} />));
+
+      expect(
+        screen
+          .getByTestId('pr-discussion-filter-all')
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(
+        screen
+          .getByTestId('pr-discussion-comment-IC_TARGET')
+          .getAttribute('data-highlighted'),
+      ).toBe('true');
+      expect(scrolledTestIds).toEqual([
+        'pr-discussion-comment-IC_TARGET',
+        'pr-discussion-comment-IC_TARGET',
+      ]);
+    } finally {
+      scrollSpy.mockRestore();
+    }
   });
 });
