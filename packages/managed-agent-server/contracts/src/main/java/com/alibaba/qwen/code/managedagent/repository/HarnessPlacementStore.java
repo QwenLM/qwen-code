@@ -135,7 +135,10 @@ public interface HarnessPlacementStore {
      */
     public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot);
 
-    /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
+    /**
+     * Live claims that this instance and boot have not yet consumed by acquiring a writer, without those whose demand
+     * was withdrawn.
+     */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);
 
     /** Those of the given Sessions that {@link #holder} would report as pull-held and live. */
