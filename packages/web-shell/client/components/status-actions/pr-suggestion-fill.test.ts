@@ -305,6 +305,36 @@ describe('createPrSuggestionFillTracker', () => {
     expect(reloadedB.fill(editorB.editor, recordB2)).toBe(true);
     expect(editorB.getText()).toBe('Fix CI for B');
   });
+  it('accepts every suggestion kind in persisted fill records', () => {
+    for (const kind of [
+      'conflict',
+      'ci',
+      'verify',
+      'review',
+      'changes',
+      'behind',
+      'comment',
+      'handoff',
+      'all',
+      'analyze',
+      'deep',
+    ] as const) {
+      localStorage.clear();
+      const tracker = createPrSuggestionFillTracker();
+      const prompt = `Persisted ${kind} prompt`;
+      expect(
+        tracker.fill(createFakeEditor('').editor, {
+          ...analyzeRecord,
+          kind,
+          prompt,
+        }),
+      ).toBe(true);
+      const reloaded = createPrSuggestionFillTracker();
+      const editor = createFakeEditor(`Note\n${prompt}`);
+      expect(reloaded.fill(editor.editor, fixCiRecord)).toBe(true);
+      expect(editor.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+    }
+  });
   it('replaces via replaceTextRange while preserving user prefix and falls back to mode:replace when unavailable', () => {
     const tracker = createPrSuggestionFillTracker();
     const fake = createFakeEditor('Note for agent');

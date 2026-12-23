@@ -95,6 +95,13 @@ describe('pr-messages i18n catalog', () => {
         const starter = prActionTemplateStarter(messages, kind);
         expect(starter).toContain('%url%');
         expect(starter).not.toContain('https://github.com');
+        expect(
+          starter.endsWith(
+            kind === 'comment' || kind === 'analyze'
+              ? messages.read
+              : messages.push,
+          ),
+        ).toBe(true);
       }
       const handoffPrompt = prPrompt(
         messages,

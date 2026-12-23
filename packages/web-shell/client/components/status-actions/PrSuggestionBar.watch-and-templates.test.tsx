@@ -539,6 +539,46 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
+  it('renders template variables on fill-once without saving a template', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    const filled: string[] = [];
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'One-off %repo% #%pr%' }}
+          onFill={(p) => {
+            filled.push(p);
+            return true;
+          }}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-fill-once]',
+          )!
+          .click(),
+      );
+      expect(filled.at(-1)).toBe('One-off owner/repo #66');
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).toBeNull();
+    } finally {
+      stage.cleanup();
+    }
+  });
   it('asks for confirmation before switching PR watch delivery to template-mapped mode', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));

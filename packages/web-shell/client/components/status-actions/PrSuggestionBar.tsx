@@ -691,21 +691,25 @@ export function PrSuggestionBar({
       data-stale={stale ? 'true' : undefined}
       data-compact={isNarrow ? 'true' : undefined}
       className={cn(
-        'mb-1.5 flex min-w-0 flex-col gap-1 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1 text-xs text-muted-foreground transition-colors',
+        'mb-1.5 flex min-w-0 flex-col gap-1 rounded-lg border border-border/70 bg-muted/35 py-1 text-xs text-muted-foreground transition-colors',
+        isNarrow ? 'px-2' : 'px-2.5',
         stale && 'border-dashed opacity-85',
       )}
     >
       <div
         className={cn(
           'flex min-w-0 items-center justify-between gap-y-1',
-          isNarrow ? 'flex-nowrap gap-x-1.5' : 'flex-wrap gap-x-2',
+          isNarrow ? 'flex-nowrap gap-x-1' : 'flex-wrap gap-x-2',
         )}
       >
         {onInspect ? (
           <button
             type="button"
             data-web-shell-pr-suggestion-summary=""
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border-0 bg-transparent px-0.5 py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
+            className={cn(
+              'flex min-w-0 flex-1 cursor-pointer items-center overflow-hidden rounded-md border-0 bg-transparent py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]',
+              isNarrow ? 'gap-1 px-0' : 'gap-1.5 px-0.5',
+            )}
             aria-label={`PR #${prNumber}: ${reasonSummary} — ${inspectLabel}`}
             title={summaryTitle}
             onMouseDown={(event) => event.preventDefault()}
@@ -720,7 +724,10 @@ export function PrSuggestionBar({
           <div
             data-web-shell-pr-suggestion-summary=""
             title={stale ? text.bar.staleHint : reasonSummary}
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-0.5"
+            className={cn(
+              'flex min-w-0 flex-1 items-center overflow-hidden py-0.5',
+              isNarrow ? 'gap-1 px-0' : 'gap-1.5 px-0.5',
+            )}
           >
             {summaryContent}
           </div>
@@ -728,8 +735,8 @@ export function PrSuggestionBar({
 
         <div
           className={cn(
-            'ms-auto flex max-w-full shrink-0 items-center justify-end gap-1',
-            isNarrow ? 'flex-nowrap' : 'flex-wrap',
+            'ms-auto flex max-w-full shrink-0 items-center justify-end',
+            isNarrow ? 'flex-nowrap gap-0.5' : 'flex-wrap gap-1',
           )}
         >
           {stale && onRefresh && !foldRefreshInMenu && (
@@ -794,7 +801,10 @@ export function PrSuggestionBar({
                 data-direct-action={
                   isDirectBehindPrimary ? 'update-branch' : undefined
                 }
-                className="rounded-e-none border-e-0 font-medium text-foreground pointer-coarse:min-h-[44px]"
+                className={cn(
+                  'rounded-e-none border-e-0 font-medium text-foreground pointer-coarse:min-h-[44px]',
+                  isNarrow && 'px-1.5',
+                )}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();
