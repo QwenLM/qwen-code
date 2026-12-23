@@ -9,3 +9,4 @@ export const NEW_SESSION_POLICY_MESSAGES_ZH = {};
 export const NEW_SESSION_POLICY_MESSAGES_ZH_TW = {};
 export const NEW_SESSION_POLICY_MESSAGES_RU = {};
 export const NEW_SESSION_POLICY_MESSAGES_AR = {};
+export const NEW_SESSION_POLICY_MESSAGES_JA = {};

@@ -549,6 +549,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.fastModel': '高速モデル',
   'settings.label.modelFallbacks': 'モデルフォールバック',
   'settings.option.serve.newSessionModel.default': 'エージェントのデフォルト',
+  'settings.option.serve.newSessionModel.last-used': '前回使用したモデル',
+  'settings.option.serve.newSessionModel.inherit': '現在のセッションを引き継ぐ',
   'settings.option.serve.subSessionModel.default': 'エージェントのデフォルト',
   'settings.option.serve.subSessionModel.inherit': '親の現在のモデル',
   'settings.option.serve.newSessionModel.unavailable':
@@ -561,6 +563,42 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.serve.subSessionModel': 'サブセッションのモデル',
   'settings.description.serve.subSessionModel':
     '固定チャンネルを選択するか、確定した親モデルを継承します。明示的な選択が優先されます。',
+  'settings.label.serve.newSessionEffort': '新規セッションの推論強度',
+  'settings.description.serve.newSessionEffort':
+    '推論強度が明示的に指定されていない新しい Web Shell メインセッションに適用されます。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.newSessionEffort.default': 'モデルのデフォルト',
+  'settings.option.serve.newSessionEffort.last-used': '前回使用した設定',
+  'settings.option.serve.newSessionEffort.inherit':
+    '現在のセッションを引き継ぐ',
+  'settings.option.serve.newSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.newSessionEffort.balanced': 'バランス',
+  'settings.option.serve.newSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.newSessionEffort.none': 'オフ',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.newSessionEffort.max': '最大',
+  'settings.label.serve.subSessionEffort': 'サブセッションの推論強度',
+  'settings.description.serve.subSessionEffort':
+    '委任されたサブセッションのデフォルト推論強度を設定します。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.subSessionEffort.default':
+    'デフォルト（ローカルで自動継承）',
+  'settings.option.serve.subSessionEffort.model-default':
+    '対象モデルのデフォルト',
+  'settings.option.serve.subSessionEffort.inherit':
+    '親セッションの現在の強度を引き継ぐ',
+  'settings.option.serve.subSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.subSessionEffort.balanced': 'バランス',
+  'settings.option.serve.subSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.subSessionEffort.none': 'オフ',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.subSessionEffort.max': '最大',
   'settings.label.compactionModel': '圧縮モデル',
   'settings.label.videoModel': '動画モデル',
   'settings.description.videoModel':

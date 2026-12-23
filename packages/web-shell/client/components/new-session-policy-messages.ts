@@ -152,3 +152,25 @@ export const NEW_SESSION_POLICY_MESSAGES_AR: Record<string, MessageEntry> = {
   'newSessionPolicy.hint.effort.mode.balanced': 'متوازن',
   'newSessionPolicy.hint.effort.mode.highest': 'الأعلى',
 };
+
+export const NEW_SESSION_POLICY_MESSAGES_JA: Record<string, MessageEntry> = {
+  'newSessionPolicy.hint.model.workspace': 'ワークスペースのデフォルト',
+  'newSessionPolicy.hint.model.user': 'ユーザーのデフォルト',
+  'newSessionPolicy.hint.model.lastUsed': '前回使用したモデル',
+  'newSessionPolicy.hint.model.inherit': '現在のセッションを引き継ぐ',
+  'newSessionPolicy.hint.model.unavailableFallback':
+    '固定モデルは利用できません · デフォルトを使用',
+  'newSessionPolicy.hint.effort.value': (v) =>
+    `推論強度: ${v?.['effort'] ?? ''}`,
+  'newSessionPolicy.hint.effort.workspace': (v) =>
+    `ワークスペースの推論強度: ${v?.['effort'] ?? ''}`,
+  'newSessionPolicy.hint.effort.user': (v) =>
+    `ユーザーの推論強度: ${v?.['effort'] ?? ''}`,
+  'newSessionPolicy.hint.effort.lastUsed': (v) =>
+    `前回使用した推論強度: ${v?.['effort'] ?? ''}`,
+  'newSessionPolicy.hint.effort.inherit': (v) =>
+    `継承した推論強度: ${v?.['effort'] ?? ''}`,
+  'newSessionPolicy.hint.effort.mode.lowest': '最低',
+  'newSessionPolicy.hint.effort.mode.balanced': 'バランス',
+  'newSessionPolicy.hint.effort.mode.highest': '最高',
+};
