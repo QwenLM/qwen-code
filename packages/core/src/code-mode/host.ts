@@ -15,6 +15,7 @@ import {
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
 import {
+  CODE_MODE_MAX_FRAME_BYTES,
   CODE_MODE_MAX_MEDIA_BYTES,
   CODE_MODE_MAX_MEDIA_ITEMS,
   CODE_MODE_MAX_OUTPUT_CHARS,
@@ -28,6 +29,7 @@ import {
   type ExecuteMessage,
   type HostMessage,
   type ParentMessage,
+  type ToolCallMessage,
   type ToolResultMessage,
 } from './protocol.js';
 
@@ -36,8 +38,66 @@ const STACK_LIMIT_BYTES = 1024 * 1024;
 const MAX_LIVE_TIMERS = 1024;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
+interface PendingWrite {
+  message: HostMessage;
+  frame: Buffer;
+}
+
+let pendingWrites: PendingWrite[] = [];
+let flushScheduled = false;
+
+function flushWrites(): void {
+  flushScheduled = false;
+  if (pendingWrites.length === 0) return;
+  const entries = pendingWrites;
+  pendingWrites = [];
+  const frames: Buffer[] = [];
+  let calls: Array<{ message: ToolCallMessage; frame: Buffer }> = [];
+  let callBytes = 0;
+  const flushCalls = () => {
+    if (calls.length === 1) {
+      frames.push(calls[0]!.frame);
+    } else if (calls.length > 1) {
+      frames.push(
+        encodeFrame({
+          type: 'tool_call_batch',
+          calls: calls.map(({ message: { id, name, args } }) => ({
+            id,
+            name,
+            args,
+          })),
+        }),
+      );
+    }
+    calls = [];
+    callBytes = 0;
+  };
+  for (const entry of entries) {
+    if (entry.message.type === 'tool_call') {
+      if (callBytes + entry.frame.byteLength > CODE_MODE_MAX_FRAME_BYTES) {
+        flushCalls();
+      }
+      calls.push({ message: entry.message, frame: entry.frame });
+      callBytes += entry.frame.byteLength;
+    } else {
+      flushCalls();
+      frames.push(entry.frame);
+    }
+  }
+  flushCalls();
+  process.stdout.write(
+    frames.length === 1 ? frames[0]! : Buffer.concat(frames),
+  );
+}
+
 function write(message: HostMessage): void {
-  process.stdout.write(encodeFrame(message));
+  // Frames emitted during one synchronous guest turn travel as one atomic
+  // protocol frame so the scheduler sees them in the same batch.
+  const frame = encodeFrame(message);
+  pendingWrites.push({ message, frame });
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(flushWrites);
 }
 
 function errorMessage(value: unknown): string {
