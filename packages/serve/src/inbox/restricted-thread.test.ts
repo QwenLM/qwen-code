@@ -246,6 +246,47 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     },
   );
 
+  it.skipIf(!existsSync(bundle))(
+    'releases an undelivered creation intent after workspace visibility is revoked',
+    async () => {
+      let visible = true;
+      let hide = () => {};
+      const f = await fixture({
+        freshSessionAdmission: () => {
+          hide();
+          throw new TotalSessionLimitExceededError(1);
+        },
+      });
+      try {
+        const store = createInboxCaseStore({
+          file: join(f.stateDir, 'cases.json'),
+          visible: () => visible,
+          settingsRevision: () => 1,
+          canRedirect: () => false,
+        });
+        hide = () => {
+          visible = false;
+        };
+        await expect(
+          openRestrictedThread(f.options, f.request, store, {
+            create: 'a'.repeat(40),
+          }),
+        ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        expect(() => store.get(f.request.caseId)).toThrow();
+        visible = true;
+        expect(store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(store.journal(f.request.caseId).intents).toEqual([]);
+        expect(store.journal(f.request.caseId).feedback.at(-1)).toMatchObject({
+          outcome: 'not_delivered',
+        });
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
   it('refuses unsupported isolation, model overrides, ssh, untrusted, internal and project-local state paths before spawning', async () => {
     const f = await fixture();
     try {
