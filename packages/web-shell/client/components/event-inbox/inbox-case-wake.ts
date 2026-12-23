@@ -476,25 +476,87 @@ export function isCaseAtLeastAsNew(
   );
 }
 
+function evaluateSessionIdleWake(
+  workspaceId: string,
+  sessionId: string,
+  context: CaseWakeContext,
+): CaseWakeEvaluation {
+  if (context.getSessionStatus) {
+    const status = context.getSessionStatus(workspaceId, sessionId);
+    if (status === 'busy') return { awake: false };
+    if (status === 'idle') return { awake: true, reason: 'session_idle' };
+    if (status === 'missing') {
+      return { awake: true, reason: 'session_missing' };
+    }
+    return { awake: true, reason: 'session_unknown' };
+  }
+  if (context.isSessionBusy) {
+    return context.isSessionBusy(workspaceId, sessionId)
+      ? { awake: false }
+      : { awake: true, reason: 'session_idle' };
+  }
+  return { awake: true, reason: 'session_unknown' };
+}
+
+function evaluateIndependentWake(
+  entry: CaseWakeEntry,
+  context: CaseWakeContext,
+  now: number,
+): CaseWakeEvaluation {
+  switch (entry.condition.kind) {
+    case 'until':
+      return !Number.isFinite(entry.condition.until) ||
+        entry.condition.until <= now
+        ? { awake: true, reason: 'until_reached' }
+        : { awake: false };
+    case 'session_idle':
+      return evaluateSessionIdleWake(
+        entry.condition.workspaceId,
+        entry.condition.sessionId,
+        context,
+      );
+    default:
+      return { awake: false };
+  }
+}
+
 function evaluateCaseWakeUnsafe(
   item: DaemonInboxCase,
   entry: CaseWakeEntry,
   context: CaseWakeContext,
+  now: number,
 ): CaseWakeEvaluation {
   if (item.state !== 'awaiting_user') {
     return { awake: true, reason: 'state_changed' };
   }
   const currentVersions = getCaseEventVersions(item);
+  if (entry.condition.kind === 'case_updated') {
+    if (!Number.isFinite(entry.condition.updatedAt)) {
+      return { awake: true, reason: 'case_updated' };
+    }
+    if (item.updatedAt < entry.condition.updatedAt) {
+      return { awake: false };
+    }
+    if (item.updatedAt > entry.condition.updatedAt) {
+      return { awake: true, reason: 'case_updated' };
+    }
+    if (
+      entry.eventVersions !== undefined &&
+      !sameEventVersions(currentVersions, entry.eventVersions)
+    ) {
+      return { awake: true, reason: 'event_versions_changed' };
+    }
+    if (!sameEventVersions(currentVersions, entry.condition.eventVersions)) {
+      return { awake: true, reason: 'event_versions_changed' };
+    }
+    return { awake: false };
+  }
   if (
     entry.eventVersions !== undefined &&
     !sameEventVersions(currentVersions, entry.eventVersions)
   ) {
     return { awake: true, reason: 'event_versions_changed' };
   }
-  const now =
-    typeof context.now === 'number' && Number.isFinite(context.now)
-      ? context.now
-      : Date.now();
 
   switch (entry.condition.kind) {
     case 'until': {
@@ -514,44 +576,11 @@ function evaluateCaseWakeUnsafe(
       ) {
         return { awake: true, reason: 'session_missing' };
       }
-      if (context.getSessionStatus) {
-        const status = context.getSessionStatus(
-          entry.condition.workspaceId,
-          entry.condition.sessionId,
-        );
-        if (status === 'busy') return { awake: false };
-        if (status === 'idle') {
-          return { awake: true, reason: 'session_idle' };
-        }
-        if (status === 'missing') {
-          return { awake: true, reason: 'session_missing' };
-        }
-        return { awake: true, reason: 'session_unknown' };
-      }
-      if (context.isSessionBusy) {
-        return context.isSessionBusy(
-          entry.condition.workspaceId,
-          entry.condition.sessionId,
-        )
-          ? { awake: false }
-          : { awake: true, reason: 'session_idle' };
-      }
-      return { awake: true, reason: 'session_unknown' };
-    }
-    case 'case_updated': {
-      if (!Number.isFinite(entry.condition.updatedAt)) {
-        return { awake: true, reason: 'case_updated' };
-      }
-      if (item.updatedAt < entry.condition.updatedAt) {
-        return { awake: false };
-      }
-      if (item.updatedAt > entry.condition.updatedAt) {
-        return { awake: true, reason: 'case_updated' };
-      }
-      if (!sameEventVersions(currentVersions, entry.condition.eventVersions)) {
-        return { awake: true, reason: 'event_versions_changed' };
-      }
-      return { awake: false };
+      return evaluateSessionIdleWake(
+        entry.condition.workspaceId,
+        entry.condition.sessionId,
+        context,
+      );
     }
     default:
       return { awake: true, reason: 'state_changed' };
@@ -566,12 +595,17 @@ export function evaluateCaseWake(
   if (entry.workspaceId !== item.workspaceId || entry.caseId !== item.id) {
     return { awake: true, reason: 'revision_changed' };
   }
-  if (item.revision !== entry.revision) {
-    return item.revision < entry.revision
-      ? { awake: false }
-      : { awake: true, reason: 'revision_changed' };
+  const now =
+    typeof context.now === 'number' && Number.isFinite(context.now)
+      ? context.now
+      : Date.now();
+  if (item.revision < entry.revision) {
+    return evaluateIndependentWake(entry, context, now);
   }
-  return evaluateCaseWakeUnsafe(item, entry, context);
+  if (item.revision > entry.revision) {
+    return { awake: true, reason: 'revision_changed' };
+  }
+  return evaluateCaseWakeUnsafe(item, entry, context, now);
 }
 
 function latestCaseRevisions(

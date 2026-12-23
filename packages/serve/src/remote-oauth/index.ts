@@ -9,6 +9,8 @@ export {
   DEFAULT_DINGTALK_AUTH_BASE_URL,
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_WEB_BASE_URL,
+  DEFAULT_WECHAT_API_BASE_URL,
+  DEFAULT_WECHAT_AUTH_BASE_URL,
   DEFAULT_OAUTH_MAX_SESSIONS,
   DEFAULT_OAUTH_SESSION_IDLE_TTL_SECONDS,
   DEFAULT_OAUTH_SESSION_TTL_SECONDS,
@@ -86,5 +88,6 @@ export {
   type ResolvedOidcOAuthProvider,
   type ResolvedRemoteOAuthConfig,
   type ResolvedRemoteOAuthProvider,
+  type ResolvedWeChatOAuthProvider,
   type VerifiedOAuthIdentity,
 } from './types.js';

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.Sched
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -130,12 +131,12 @@ final class AutomationScheduleQueries {
 
     /** Live, enabled, unblocked definitions whose lease is free or expired. */
     static List<ScheduleRow> findArmed(JdbcTemplate jdbc, RowMapper<ScheduleRow> mapper,
-            String liveState, long now, int limit) {
+            String liveState, int limit) {
         return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns() + " FROM ma_schedule"
                         + " WHERE state = ? AND is_enabled = TRUE"
                         + " AND blocked_reason IS NULL"
-                        + " AND (lease_until IS NULL OR lease_until < ?)"
+                        + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
                         + " ORDER BY gmt_modified, schedule_id LIMIT ?", mapper,
-                liveState, now, limit);
+                liveState, limit);
     }
 }
