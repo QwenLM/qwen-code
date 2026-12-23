@@ -4766,6 +4766,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     `預算剩餘 ${v?.remaining ?? 0}，預留 ${v?.reserve ?? 0}`,
   'channelEvents.openTarget': (v) => `在 GitHub 上開啟 ${v?.target ?? ''}`,
   'channelEvents.openSession': '開啟會話',
+  'channelEvents.copySenderId': '複製發信人 ID',
+  'channelEvents.senderIdCopied': '已複製發信人 ID',
   'trajectory.title': '軌跡',
   'trajectory.description': '檢視時間和 token',
   'trajectory.empty': '這個會話還沒有記錄。',
