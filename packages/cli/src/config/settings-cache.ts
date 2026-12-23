@@ -215,8 +215,9 @@ export function loadSettingsCached(
     ? loadSettings(key, {
         consumeCorruptionEnvVars: true,
         skipLoadEnvironment: true,
+        preserveInvalidWorkspaceSettings: true,
       })
-    : loadSettings(key);
+    : loadSettings(key, { preserveInvalidWorkspaceSettings: true });
 
   if (preLoadSigs) {
     try {

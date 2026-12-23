@@ -316,10 +316,12 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Independent AbortController — pressing Ctrl+C on the current turn
     // should NOT kill a long-running monitor the user intentionally started.
     const entryAc = new AbortController();
+    const cwd = this.params.directory || this.config.getTargetDir();
 
     const registration: MonitorTaskRegistration = {
       monitorId,
       command,
+      ...(cwd ? { cwd } : {}),
       description,
       status: 'running',
       startTime: Date.now(),
@@ -348,7 +350,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     try {
       if (!sandboxed)
         child = spawn(executable, [...argsPrefix, command], {
-          cwd: this.params.directory || this.config.getTargetDir(),
+          cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
           env: {

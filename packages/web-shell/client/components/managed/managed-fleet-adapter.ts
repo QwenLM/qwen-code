@@ -89,6 +89,7 @@ export interface ManagedFleetTaskBreakdown {
   readonly automationRuns: number;
   readonly channelDeliveries: number;
   readonly other: number;
+  readonly hasMore: boolean;
   readonly items: readonly ManagedFleetTaskPreview[];
 }
 
@@ -198,6 +199,7 @@ export const EMPTY_MANAGED_TASK_BREAKDOWN: ManagedFleetTaskBreakdown = {
   automationRuns: 0,
   channelDeliveries: 0,
   other: 0,
+  hasMore: false,
   items: [],
 };
 
@@ -319,8 +321,10 @@ export function normalizeManagedPendingActions(
 export function summarizeManagedTasks(
   page: ManagedTaskPage | undefined,
 ): ManagedFleetTaskBreakdown {
-  if (!page || (page.data.length === 0 && !page.activeChildCount)) {
-    return EMPTY_MANAGED_TASK_BREAKDOWN;
+  if (!page) return EMPTY_MANAGED_TASK_BREAKDOWN;
+  const hasMore = page.hasMore === true || Boolean(page.nextCursor);
+  if (page.data.length === 0 && !page.activeChildCount) {
+    return { ...EMPTY_MANAGED_TASK_BREAKDOWN, hasMore };
   }
 
   let activeChildAgents = 0;
@@ -407,6 +411,7 @@ export function summarizeManagedTasks(
     automationRuns: activeAutomationRuns,
     channelDeliveries: activeChannelDeliveries,
     other: activeOther,
+    hasMore,
     items: previews.slice(0, 6),
   };
 }
@@ -765,9 +770,9 @@ export function matchesManagedFleetFilter(
         item.status === 'error'
       );
     case 'error':
-      return item.status === 'error' || item.tasks.failedCount > 0;
+      return item.status === 'error';
     case 'running':
-      return item.status === 'running' || item.tasks.activeTotal > 0;
+      return item.status === 'running';
     case 'background':
       return item.tasks.activeTotal > 0;
     case 'prAttention':
@@ -778,6 +783,7 @@ export function matchesManagedFleetFilter(
       return (
         item.status === 'idle' &&
         !item.tasksUnknown &&
+        !item.tasks.hasMore &&
         item.tasks.activeTotal === 0 &&
         item.tasks.failedCount === 0
       );

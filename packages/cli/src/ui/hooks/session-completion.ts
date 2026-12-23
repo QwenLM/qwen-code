@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { SessionListItem } from '@qwen-code/qwen-code-core';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,

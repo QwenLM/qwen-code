@@ -12,6 +12,7 @@ import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import {
   readCachedSubscriptionCatalog,
   synchronizeSubscriptionThinkingStrength,
+  type SubscriptionModelCatalog,
   type SubscriptionModelMetadata,
   type SubscriptionScene,
   type SubscriptionSceneCatalog,
@@ -198,6 +199,14 @@ export function modelRegistryKey(id: string, baseUrl?: string): string {
   return baseUrl ? `${id}\0${baseUrl}` : id;
 }
 
+export interface ModelRegistryOptions {
+  /**
+   * Pre-read subscription catalog snapshot. Pass `null` when a caller already
+   * checked disk and found no valid cache, to avoid re-reading.
+   */
+  cachedSubscriptionCatalog?: Partial<SubscriptionModelCatalog> | null;
+}
+
 /**
  * Central registry for managing model configurations.
  * Models are organized by authType.
@@ -230,12 +239,16 @@ export class ModelRegistry {
   constructor(
     modelProvidersConfig?: ModelProvidersConfig,
     providerProtocolConfig?: ProviderProtocolConfig,
+    options?: ModelRegistryOptions,
   ) {
     validateModelProvidersConfig(modelProvidersConfig, providerProtocolConfig);
     this.modelsByAuthType = new Map();
     this.providerProtocolConfig = providerProtocolConfig ?? {};
     this.modelProvidersConfig = modelProvidersConfig;
-    const cached = readCachedSubscriptionCatalog();
+    const cached =
+      options?.cachedSubscriptionCatalog !== undefined
+        ? options.cachedSubscriptionCatalog
+        : readCachedSubscriptionCatalog();
     this.subscriptionModels = cached?.models;
     this.subscriptionMetadata = cached?.modelMetadata;
     this.subscriptionScenes = cached?.scenes;
@@ -373,7 +386,7 @@ export class ModelRegistry {
     // keeps it out of every selector built from this list; `getModel` still
     // resolves it so naming it as a chat model fails with a clear error.
     return Array.from(models.values())
-      .filter((model) => !model.realtimeOnly)
+      .filter((model) => !model.videoOnly && !model.realtimeOnly)
       .map((model) => ({
         id: model.id,
         label: model.name,
@@ -382,7 +395,8 @@ export class ModelRegistry {
         authType: model.authType,
         isVision: model.capabilities?.vision ?? false,
         contextWindowSize:
-          model.generationConfig.contextWindowSize ?? tokenLimit(model.id),
+          model.generationConfig.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
         // `modalities` is auto-filled in `resolveModelConfig`, so it is
         // always defined on `ResolvedModelConfig` — no fallback needed here.
         modalities: model.generationConfig.modalities,
@@ -462,6 +476,7 @@ export class ModelRegistry {
       (model) =>
         !model.imageOnly &&
         !model.voiceOnly &&
+        !model.videoOnly &&
         !model.realtimeOnly &&
         model.subscriptionChatModel !== false,
     );
@@ -514,6 +529,7 @@ export class ModelRegistry {
       config.voiceOnly,
       config.visionOnly,
       config.imageOnly,
+      config.videoOnly,
       config.realtimeOnly,
     ].filter(Boolean).length;
     if (selectorOnlyCount > 1) {
@@ -580,12 +596,26 @@ export class ModelRegistry {
   }
 
   private registerSubscriptionModels(): void {
+    const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
+    if (
+      !this.subscriptionModels?.length &&
+      !this.subscriptionScenes &&
+      !(Array.isArray(saved) && saved.length > 0)
+    ) {
+      this.modelsByAuthType.delete(AuthType.QWEN_SUBSCRIPTION);
+      return;
+    }
     const metadataById = new Map(
       this.subscriptionMetadata?.map((entry) => [entry.id, entry]),
     );
+    const defaults = new Map<
+      string,
+      SubscriptionModelMetadata['defaultEffort']
+    >();
     const configs = new Map<string, ModelConfig>();
     for (const id of this.subscriptionModels ?? []) {
       const metadata = metadataById.get(id);
+      if (metadata?.thinkingStrength) defaults.set(id, metadata.defaultEffort);
       configs.set(id, {
         id,
         name: metadata?.name,
@@ -606,6 +636,7 @@ export class ModelRegistry {
       'compaction',
       'vision',
       'image',
+      'video',
       'voice',
     ] as const) {
       for (const model of this.subscriptionScenes?.[scene] ?? []) {
@@ -623,7 +654,6 @@ export class ModelRegistry {
             id: model.id,
             name: model.display_name,
             description: model.description,
-            thinkingStrength: model.thinking_strength,
             baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
             subscriptionChatModel: false,
             subscriptionScenes: [],
@@ -640,19 +670,28 @@ export class ModelRegistry {
         config.subscriptionScenes = scenes;
         config.name ??= model.display_name;
         config.description ??= model.description;
-        config.thinkingStrength ??= model.thinking_strength;
+        if (!config.thinkingStrength && model.thinking_strength) {
+          config.thinkingStrength = model.thinking_strength;
+          defaults.set(model.id, model.default_effort);
+        }
         if (scene === 'image') config.supportsImageGeneration = true;
       }
     }
     for (const config of configs.values()) {
       if (config.thinkingStrength?.length) {
         const efforts = config.thinkingStrength.map(({ level }) => level);
+        const preferred = defaults.get(config.id);
         config.capabilities = {
           reasoning: {
             thinking: true,
             disableField: 'enable_thinking',
             efforts,
-            defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0],
+            defaultEffort:
+              preferred && efforts.includes(preferred)
+                ? preferred
+                : efforts.includes('medium')
+                  ? 'medium'
+                  : efforts[0],
           },
         };
       }
@@ -667,7 +706,6 @@ export class ModelRegistry {
         if (scene === 'fast') config.fastOnly = true;
       }
     }
-    const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
     if (Array.isArray(saved)) {
       for (const model of saved) {
         const discovered = configs.get(model.id);
@@ -731,11 +769,17 @@ export class ModelRegistry {
     const reloaded = new ModelRegistry(
       modelProvidersConfig,
       providerProtocolConfig ?? this.providerProtocolConfig,
+      {
+        cachedSubscriptionCatalog: {
+          models: this.subscriptionModels,
+          modelMetadata: this.subscriptionMetadata,
+          scenes: this.subscriptionScenes,
+        },
+      },
     );
     this.modelsByAuthType = reloaded.modelsByAuthType;
     this.providerProtocolConfig = reloaded.providerProtocolConfig;
     this.modelProvidersConfig = reloaded.modelProvidersConfig;
-    this.registerSubscriptionModels();
   }
 
   /** The raw providers config this registry was last built from. */

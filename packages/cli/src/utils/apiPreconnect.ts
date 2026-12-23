@@ -15,14 +15,14 @@
  * ensuring the warmed TCP+TLS connection is reused by subsequent API calls.
  */
 
+import { getAllProviderBaseUrls } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
-  createDebugLogger,
   detectRuntime,
-  getAllProviderBaseUrls,
   getOrCreateSharedDispatcher,
   preloadRuntimeFetchModule,
   redactProxyCredentials,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
 import { loadUndici } from './load-undici.js';
 
 const debugLogger = createDebugLogger('PRECONNECT');

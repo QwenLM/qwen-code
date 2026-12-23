@@ -1449,6 +1449,17 @@ describe('LoggingContentGenerator', () => {
     expect(loggedResponse().response_text).toBeUndefined();
   });
 
+  it.each([false, true])(
+    'does not serialize request_text without a telemetry SDK (stream: %s)',
+    async (stream) => {
+      vi.mocked(isTelemetrySdkInitialized).mockReturnValue(false);
+      await runWithLogPrompts(stream, true);
+
+      expect(logApiRequest).toHaveBeenCalledTimes(1);
+      expect(loggedRequest().request_text).toBeUndefined();
+    },
+  );
+
   it.each([
     [
       'keeps request_text and response_text in API telemetry when logPrompts is true',
@@ -1901,7 +1912,7 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
   });
 
-  it('times TTFT from the first request dispatch, not from before the request is built', async () => {
+  it('times TTFT from the latest request dispatch before stream open', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1935,17 +1946,17 @@ describe('LoggingContentGenerator', () => {
 
       expect(loggedResponse()).toMatchObject({
         duration_ms: 1600,
-        ttft_ms: 800,
+        ttft_ms: 750,
         generation_ms: 500,
         first_visible_offset_ms: 1000,
       });
       const spanRecord = llmSpan();
       expect(spanRecord.endMetadata).toMatchObject({
-        ttftMs: 800,
-        requestBuildMs: 200,
+        ttftMs: 750,
+        requestBuildMs: 250,
         durationMs: 1600,
       });
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.8);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.75);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();

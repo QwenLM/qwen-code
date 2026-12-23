@@ -80,6 +80,10 @@ public class ManagedSessionDiagnosticsService {
             result.set("rollup", ManagedSessionUsageRollup.modelRollup(
                     sessions, records, lineage, tenantId, actorId, session, read));
         }
+        Long promptCount = records.countSessionTurns(tenantId, sessionId);
+        if (promptCount != null) {
+            result.put("promptCount", promptCount);
+        }
         return result;
     }
 

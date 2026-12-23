@@ -71,12 +71,18 @@
 `HostedEventIngest` 实例内），从而保证早于 `POST /session/:id/events/push` 产生
 的增量或推送器重建期间的未确认增量均按序保留：
 
-- 每次合并后的文本块在背压等待结束后读取最新 `authority.committedSequence`
+- 每次合并后的增量块在背压等待结束后读取最新 `authority.committedSequence`
   （且不低于已确认的 `journalCursor`）作为锚点，写入
-  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`，
-  并将 `messageId` 记入 `streamedMessageIds`。
-- 每条消息的首个文本块触发 `onFirstDelta`（调用 `#19963` 的 `wake()` 立即推送）；
-  后续续写块沿用 `250ms` 周期批量推送。
+  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, kind, text, byteLength }`
+  （其中 `kind` 为 `'text' | 'thought'`），并在 `kind === 'text'` 时将
+  `messageId` 记入 `streamedMessageIds`（避免仅流式推送思考流时误跳过可见文本的
+  `_meta.reconcileAssistantText` 对账）。
+- 每条消息的首个思考块与首个可见正文块均会触发 `onFirstDelta`（调用 `#19963` 的
+  `wake()` 立即推送），确保思考流与正文的首字延迟均即时响应；后续续写块在不混拼
+  `'thought'` 与 `'text'` 的前提下按[合并窗口](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)
+  合并，每个合并后的块也会唤醒一次推送。
+  当控制面未协商 `ephemeralTextDeltas` 或缓冲进入 `abandoned` 状态时，思考增量直
+  接跳过，不写入封闭 Schema 的持久化 `message.delta`。
 - 未确认字节数上限为 `64 KiB`（`EPHEMERAL_DELTA_BUFFER_MAX_BYTES`，对齐
   `qwen.managed-agent.events.batch-max-bytes = 65536`）；达到上限时 `append()`
   最多等待 `30s`（`EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS`）。当推送器因不可重
@@ -103,7 +109,7 @@
   "data": {
     "sessionId": "sess_...",
     "update": {
-      "sessionUpdate": "agent_message_chunk",
+      "sessionUpdate": "agent_message_chunk | agent_thought_chunk",
       "content": { "type": "text", "text": " world" }
     }
   }

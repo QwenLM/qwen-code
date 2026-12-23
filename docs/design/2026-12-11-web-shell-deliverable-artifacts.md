@@ -60,7 +60,7 @@ In Managed Agent message projection (`managed-session-messages.ts`), `accepted` 
 
 `WebShellArtifactsProvider` exposes:
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` (`turnId` and `turnIds` are optional public host-provider filter parameters reserved for per-turn queries; built-in hooks currently query session-wide)
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>` (`turnId` and `turnIds` are optional public host-provider filter parameters reserved for per-turn queries; built-in hooks currently query session-wide). `truncated` is optional and is currently consumed by `use-managed-deliverables.ts` / `ManagedDeliverablePanel` to render the partial-list notice (so a host that never sets it reports every capped list as complete); `useSessionArtifacts` currently ignores `truncated` and `ArtifactsListPanel` does not render a truncation notice yet.
 - optional `readArtifactContent?(artifact, { sessionId?, signal? })`
 - optional `subscribe?(sessionId, onChange)`
 
@@ -94,7 +94,7 @@ Graceful degradation rules:
 
 ## Constraints & Risks
 
-- **Server compatibility**: Older Managed Agent servers without `#19889` return 404/405 on `/deliverables/query`; `use-managed-deliverables.ts` must treat unsupported endpoints as an empty deliverable list rather than surfacing a session error banner.
+- **Server compatibility**: Older Managed Agent servers without `#19889` return 404/405/501 on `/deliverables/query`; `use-managed-deliverables.ts` must treat unsupported endpoints as an empty deliverable list rather than surfacing a session error banner.
 - **Daemon non-regression**: No changes to daemon connection, catch-up, `restoredSnapshot`, `artifactsVersion`, or legacy `toolCallId` attribution paths.
 - **XSS / unsafe URL schemes**: All Managed deliverable URLs are restricted to `http:` and `https:` via `URL` parsing before rendering or opening.
 
