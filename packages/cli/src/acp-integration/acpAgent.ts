@@ -8494,6 +8494,12 @@ class QwenAgent implements Agent {
     settingsCwd: string,
     strict = false,
   ): void {
+    // The live manager holds the scopes' rules merged, without provenance:
+    // removing the raw rule would also drop a copy another scope still
+    // provides. Diff only the layer that changed, and for each removal check
+    // the target session's remaining effective rules — its workspace can
+    // differ from the one this request came from.
+    const effectiveRulesByWorkspace = new Map<string, PermissionRuleSet>();
     for (const ruleType of PERMISSION_RULE_TYPES) {
       const oldRules = new Set(before[ruleType]);
       const newRules = new Set(after[ruleType]);
@@ -8503,13 +8509,13 @@ class QwenAgent implements Agent {
       if (removed.length === 0 && added.length === 0) continue;
 
       for (const session of this.sessions.values()) {
+        const sessionWorkspace = sessionWorkspaceRoot(session.getConfig());
         if (settingScope === SettingScope.Workspace) {
           // A workspace-scoped write only applies to sessions bound to the
           // workspace it landed in. `settingsCwd` is the requesting session's
           // stable workspace root; skip sessions in other workspaces so a
           // worktree's grant/deny doesn't fan out to every live session with
           // no record in their own settings files.
-          const sessionWorkspace = sessionWorkspaceRoot(session.getConfig());
           if (
             canonicalWorkspacePath(sessionWorkspace) !==
             canonicalWorkspacePath(settingsCwd)
@@ -8523,8 +8529,20 @@ class QwenAgent implements Agent {
         // one session must not abort syncing the rest (settings are already
         // persisted, so the in-memory sync is best-effort).
         try {
-          for (const rule of removed) {
-            pm.removePersistentRule(rule, ruleType);
+          if (removed.length > 0) {
+            const workspaceKey = canonicalWorkspacePath(sessionWorkspace);
+            let effective = effectiveRulesByWorkspace.get(workspaceKey);
+            if (!effective) {
+              effective = readPermissionRuleSet(
+                loadRequestSettings(sessionWorkspace).merged,
+              );
+              effectiveRulesByWorkspace.set(workspaceKey, effective);
+            }
+            for (const rule of removed) {
+              if (!effective[ruleType].includes(rule)) {
+                pm.removePersistentRule(rule, ruleType);
+              }
+            }
           }
           for (const rule of added) {
             pm.addPersistentRule(rule, ruleType);
@@ -11931,11 +11949,16 @@ class QwenAgent implements Agent {
           }
           switch (kind) {
             case 'permissions': {
-              // The live manager holds the scopes' rules merged, without
-              // provenance, so diff the effective set: a rule another scope
-              // still provides must never be removed. The workspace filter
-              // stays on the apply.
-              const before = readPermissionRuleSet(this.settings.merged);
+              // Diff the layer being edited: another scope in this process, or
+              // another workspace's settings, can carry the same rule. The
+              // live sync compares each target's remaining effective rules.
+              const scope =
+                params['scope'] === 'user'
+                  ? SettingScope.User
+                  : SettingScope.Workspace;
+              const before = readPermissionRuleSet(
+                this.settings.forScope(scope).settings,
+              );
               if (
                 !this.settings.reloadScopesFromDiskAtomically([
                   SettingScope.User,
@@ -11946,13 +11969,9 @@ class QwenAgent implements Agent {
                   'The permission rules could not be reloaded for a workspace change.',
                 );
               }
-              const scope =
-                params['scope'] === 'user'
-                  ? SettingScope.User
-                  : SettingScope.Workspace;
               this.syncLivePermissionManagers(
                 before,
-                readPermissionRuleSet(this.settings.merged),
+                readPermissionRuleSet(this.settings.forScope(scope).settings),
                 scope,
                 changeCwd,
                 true,
@@ -16605,13 +16624,16 @@ class QwenAgent implements Agent {
 
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
         const settings = this.loadPermissionSettings(settingsCwd);
-        const before = readPermissionRuleSet(settings.merged);
         const settingScope =
           scope === 'workspace' ? SettingScope.Workspace : SettingScope.User;
         const scopeSettings =
           scope === 'workspace'
             ? settings.workspace.settings
             : settings.user.settings;
+        // Diff the layer being edited: the merged view also contains the
+        // requesting workspace's own rules, which can hide a user-scope
+        // change from every other workspace's live session.
+        const before = readPermissionRuleSet(scopeSettings);
         const existingRules = readPermissionRuleSet(scopeSettings)[ruleType];
         let rules: string[];
         try {
@@ -16630,7 +16652,7 @@ class QwenAgent implements Agent {
         // "after" state from the same instance instead of reloading from disk
         // (avoids redundant I/O and a concurrency window where another handler
         // could mutate settings between the two loads).
-        const after = readPermissionRuleSet(settings.merged);
+        const after = readPermissionRuleSet(scopeSettings);
         this.syncLivePermissionManagers(
           before,
           after,
