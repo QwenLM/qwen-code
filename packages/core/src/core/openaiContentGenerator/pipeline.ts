@@ -66,6 +66,7 @@ import { InvalidStreamError } from '../invalid-stream-error.js';
 import { logProtocolTagSanitized } from '../../telemetry/loggers.js';
 import { ProtocolTagSanitizedEvent } from '../../telemetry/types.js';
 import { getErrorMessage, getErrorStatus } from '../../utils/errors.js';
+import { resolveApiErrorRequestId } from '../../utils/errorParsing.js';
 import { getRateLimitErrorDetails } from '../../utils/rateLimit.js';
 import {
   retryContext,
@@ -603,6 +604,30 @@ function flushTrailingThinkingTag(
   return { response, sanitizedTagName };
 }
 
+function attachStreamRequestId(
+  error: unknown,
+  fallbackRequestId: string | undefined,
+): void {
+  if (
+    !fallbackRequestId ||
+    !error ||
+    typeof error !== 'object' ||
+    resolveApiErrorRequestId(error) !== undefined
+  ) {
+    return;
+  }
+  try {
+    Object.defineProperty(error, 'request_id', {
+      value: fallbackRequestId,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // Non-extensible or frozen error object — leave unchanged.
+  }
+}
+
 /**
  * Thrown when the HTTP 200 response to a streaming request has a content-type
  * incompatible with SSE (e.g. `text/html` from a gateway block page). Carries
@@ -831,6 +856,7 @@ export class ContentGenerationPipeline {
         const parentSignal = request.config?.abortSignal;
         const perRequestAc = createChildAbortController(parentSignal);
         let stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>;
+        let streamRequestId: string | undefined;
         try {
           // Stage 1: Create OpenAI stream. Wrapped in try so a network /
           // DNS / proxy error during the SDK call still cleans up the
@@ -868,6 +894,12 @@ export class ContentGenerationPipeline {
               }
             ).withResponse();
             stream = data;
+            const resolvedRequestId =
+              request_id?.trim() ||
+              httpResponse.headers.get('x-request-id')?.trim() ||
+              httpResponse.headers.get('x-dashscope-request-id')?.trim() ||
+              null;
+            streamRequestId = resolvedRequestId ?? undefined;
             reportOpenRouterResponseAttributes(
               telemetryAttempt,
               isOpenRouterHostname(this.contentGeneratorConfig),
@@ -903,7 +935,7 @@ export class ContentGenerationPipeline {
                 contentType,
                 httpResponse.status,
                 bodyPrefix,
-                request_id,
+                resolvedRequestId,
               );
             }
           } else {
@@ -948,6 +980,7 @@ export class ContentGenerationPipeline {
           openaiRequest,
           userPromptId,
           telemetryAttempt,
+          streamRequestId,
         );
         async function* drainThenCleanup(): AsyncGenerator<GenerateContentResponse> {
           try {
@@ -976,6 +1009,7 @@ export class ContentGenerationPipeline {
     openaiRequest: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     telemetryAttempt: GenAiAttemptHandle | undefined,
+    streamRequestId?: string,
   ): AsyncGenerator<GenerateContentResponse> {
     // State for handling chunk merging.
     // pendingFinishResponse holds a finish chunk waiting to be merged with
@@ -1001,6 +1035,7 @@ export class ContentGenerationPipeline {
     // would only strand the model's decided tool call into another prose
     // continuation.
     let contentYielded = request.continuationInFlight === true;
+    let firstChunkId: string | undefined;
     let pendingFinishProtocolTagSanitized:
       | NonNullable<RequestContext['protocolTagSanitized']>
       | undefined;
@@ -1059,6 +1094,13 @@ export class ContentGenerationPipeline {
         this.contentGeneratorConfig,
       );
       for await (const chunk of stream) {
+        if (
+          firstChunkId === undefined &&
+          typeof chunk.id === 'string' &&
+          chunk.id.trim()
+        ) {
+          firstChunkId = chunk.id.trim();
+        }
         reportOpenAiChunk(telemetryAttempt, chunk);
         if (!routingProviderReported) {
           const provider = openRouterPayloadProvider(chunk);
@@ -1253,6 +1295,9 @@ export class ContentGenerationPipeline {
         yield pendingFinishResponse;
       }
     } catch (error) {
+      const fallbackRequestId = streamRequestId ?? firstChunkId;
+      attachStreamRequestId(error, fallbackRequestId);
+
       // Omni delivery-cache hygiene for mid-stream failures: DashScope
       // reports dead oss:// media after the 200 OK — either as an
       // error_finish SSE chunk (surfaced as StreamContentError above) or as
@@ -1401,6 +1446,7 @@ export class ContentGenerationPipeline {
               }),
           },
         );
+        attachStreamRequestId(timeoutError, fallbackRequestId);
         throw redactProxyError(timeoutError);
       }
 
@@ -1410,10 +1456,12 @@ export class ContentGenerationPipeline {
       ) {
         context.pendingThinkingTagCandidate = undefined;
         context.pendingUntrustedResponseParts = undefined;
-        throw new InvalidStreamError(
+        const leakError = new InvalidStreamError(
           'Model response leaked thinking tags.',
           'PROTOCOL_TAG_LEAK',
         );
+        attachStreamRequestId(leakError, fallbackRequestId);
+        throw leakError;
       }
 
       // Use shared error handling logic

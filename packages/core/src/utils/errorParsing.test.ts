@@ -640,6 +640,44 @@ describe('parseAndFormatApiError', () => {
       );
     });
 
+    it('resolves x-dashscope-request-id from response headers when x-request-id is absent', () => {
+      const dashscopeId = 'ds-req-9f8e7d6c-1234-5678-9abc-def012345678';
+      const directHeaderError = Object.assign(
+        new Error('Malformed Qwen4 tool call: text outside a parameter'),
+        {
+          status: 400,
+          headers: new Headers({ 'x-dashscope-request-id': dashscopeId }),
+        },
+      );
+      const nestedHeaderError = Object.assign(new Error(BODYLESS), {
+        status: 400,
+        response: {
+          headers: { 'X-DashScope-Request-Id': dashscopeId },
+        },
+      });
+
+      expect(parseAndFormatApiError(directHeaderError)).toBe(
+        `[API Error: Malformed Qwen4 tool call: text outside a parameter (request_id: ${dashscopeId})]`,
+      );
+      expect(parseAndFormatApiError(nestedHeaderError)).toBe(
+        `[API Error: ${BODYLESS} (request_id: ${dashscopeId})]`,
+      );
+    });
+
+    it('prefers x-request-id over x-dashscope-request-id when both headers are present', () => {
+      const error = Object.assign(new Error(BODYLESS), {
+        status: 400,
+        headers: new Headers({
+          'x-request-id': REQUEST_ID,
+          'x-dashscope-request-id': 'ds-secondary-id',
+        }),
+      });
+
+      expect(parseAndFormatApiError(error)).toBe(
+        `[API Error: ${BODYLESS} (request_id: ${REQUEST_ID})]`,
+      );
+    });
+
     it('bounds an over-long provider-supplied request id', () => {
       // Positionally distinct input so the assertion pins HOW the id is
       // bounded (first 128 chars), not merely THAT something bounded it.

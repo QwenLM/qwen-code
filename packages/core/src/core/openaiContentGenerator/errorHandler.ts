@@ -188,7 +188,10 @@ export class EnhancedErrorHandler implements ErrorHandler {
     context: RequestContext,
   ): ApiErrorDiagnostics {
     const details = getRateLimitErrorDetails(error);
-    const requestId = this.getRequestId(error) ?? details.requestId;
+    const requestId =
+      this.getRequestId(error) ??
+      resolveApiErrorRequestId(error) ??
+      details.requestId;
     const statusCode = getErrorStatus(error);
     return {
       model: context.model,

@@ -5501,6 +5501,97 @@ describe('ContentGenerationPipeline', () => {
       expect(results.length).toBeGreaterThan(0);
     });
 
+    describe('mid-stream request_id propagation', () => {
+      it('attaches x-dashscope-request-id from response headers when a stream fails mid-flight', async () => {
+        const dashscopeId = 'ds-stream-req-1234';
+        const midStreamError = new Error(
+          'Malformed Qwen4 tool call: text outside a parameter',
+        );
+        serveWithResponse(
+          httpResponse({
+            'content-type': 'text/event-stream',
+            'x-dashscope-request-id': dashscopeId,
+          }),
+          null,
+          streamOf(chunkOf({ content: 'partial' }), midStreamError),
+        );
+        convertEveryChunkTo(new GenerateContentResponse());
+
+        const { error } = await settle(
+          await pipeline.executeStream(userRequest(), 'test-id'),
+        );
+
+        expect(error).toBe(midStreamError);
+        expect((error as { request_id?: string }).request_id).toBe(dashscopeId);
+      });
+
+      it('falls back to the first SSE chunk id when response headers carry no request id', async () => {
+        const midStreamError = new Error('upstream stream terminated');
+        const chunkWithId = {
+          ...chunkOf({ content: 'partial' }),
+          id: 'chatcmpl-fallback-999',
+        };
+        serveWithResponse(
+          httpResponse({ 'content-type': 'text/event-stream' }),
+          null,
+          streamOf(chunkWithId, midStreamError),
+        );
+        convertEveryChunkTo(new GenerateContentResponse());
+
+        const { error } = await settle(
+          await pipeline.executeStream(userRequest(), 'test-id'),
+        );
+
+        expect(error).toBe(midStreamError);
+        expect((error as { request_id?: string }).request_id).toBe(
+          'chatcmpl-fallback-999',
+        );
+      });
+
+      it('does not overwrite a request_id already carried by the thrown error', async () => {
+        const midStreamError = Object.assign(new Error('stream error'), {
+          request_id: 'err-specific-id',
+        });
+        serveWithResponse(
+          httpResponse({
+            'content-type': 'text/event-stream',
+            'x-request-id': 'hdr-outer-id',
+          }),
+          'hdr-outer-id',
+          streamOf(midStreamError),
+        );
+
+        const { error } = await settle(
+          await pipeline.executeStream(userRequest(), 'test-id'),
+        );
+
+        expect(error).toBe(midStreamError);
+        expect((error as { request_id?: string }).request_id).toBe(
+          'err-specific-id',
+        );
+      });
+
+      it('attaches stream request_id to StreamContentError on error_finish chunks', async () => {
+        serveWithResponse(
+          httpResponse({
+            'content-type': 'text/event-stream',
+            'x-dashscope-request-id': 'ds-error-finish-id',
+          }),
+          null,
+          streamOf(chunkOf({ content: 'Throttling: TPM' }, 'error_finish')),
+        );
+
+        const { error } = await settle(
+          await pipeline.executeStream(userRequest(), 'test-id'),
+        );
+
+        expect(error).toBeInstanceOf(StreamContentError);
+        expect((error as { request_id?: string }).request_id).toBe(
+          'ds-error-finish-id',
+        );
+      });
+    });
+
     describe('OpenRouter routing attributes (streaming)', () => {
       /** Streams `chunks` from an OpenRouter-configured pipeline. */
       const streamFromOpenRouter = async (...chunks: unknown[]) => {

@@ -136,6 +136,7 @@ function getRateLimitMessage(authType?: AuthType): string {
 const API_ERROR_PREFIX = '[API Error: ';
 
 const REQUEST_ID_HEADER = 'x-request-id';
+const DASHSCOPE_REQUEST_ID_HEADER = 'x-dashscope-request-id';
 
 /**
  * Upper bound on a provider-supplied request id. Real ids are UUIDs; the bound
@@ -187,6 +188,8 @@ function readRequestIdCandidate(error: object): string | undefined {
     nonBlank(record.requestId) ??
     nonBlank(getHeaderValue(error, REQUEST_ID_HEADER)) ??
     nonBlank(getHeaderValue(record.response, REQUEST_ID_HEADER)) ??
+    nonBlank(getHeaderValue(error, DASHSCOPE_REQUEST_ID_HEADER)) ??
+    nonBlank(getHeaderValue(record.response, DASHSCOPE_REQUEST_ID_HEADER)) ??
     nonBlank(record.requestID) ??
     nonBlank(record.request_id) ??
     nonBlank(record.response_id) ??
