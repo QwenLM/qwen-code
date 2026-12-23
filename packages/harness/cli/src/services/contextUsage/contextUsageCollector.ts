@@ -126,18 +126,6 @@ export function calculateContextPercentage(
   return Math.min(100, Math.round((tokens / contextWindowTokens) * 1_000) / 10);
 }
 
-function getToolSchemas(
-  config: Config,
-  cachedParentToolSchemas?: readonly ModelStreamTool[],
-): readonly ModelStreamTool[] {
-  return (
-    cachedParentToolSchemas ??
-    buildModelStreamTools(
-      config.getToolRegistry().getFunctionDeclarations(),
-    )
-  );
-}
-
 function getSkillDetails(config: Config): ContextUsageSkillDetail[] {
   const skills = config.getSkillManager?.()?.getDisplayableSkills?.() ?? [];
   return skills
@@ -222,10 +210,12 @@ export async function collectContextUsage(
       estimateRequestBlockTokens(block),
     0,
   );
-  const toolSchemas = getToolSchemas(
-    config,
-    input.requestSnapshot?.toolSchemas ?? input.cachedParentToolSchemas,
-  );
+  const toolSchemas =
+    input.requestSnapshot?.toolSchemas ??
+    input.cachedParentToolSchemas ??
+    buildModelStreamTools(
+      config.getToolRegistry().getFunctionDeclarations(model),
+    );
   let toolSchemaTokens =
     toolSchemas.length > 0 ? roughEstimate(toolSchemas) : 0;
   let skillDetails = getSkillDetails(config);

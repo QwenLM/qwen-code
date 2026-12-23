@@ -14,6 +14,7 @@ import { createPermissionModuleStub } from '../../test-utils/permissionPrompt.js
 import {
   SessionEndReason,
   SessionStartSource,
+  SkillManager,
   refreshSessionRegistryEntry,
   uiTelemetryService,
 } from '@qwen-code/core';
@@ -76,6 +77,7 @@ describe('newCommand', () => {
             setSessionId: vi.fn(),
             resetOutputStyleForNewSession: vi.fn().mockResolvedValue(undefined),
             getGoalManager: vi.fn().mockReturnValue({ clearGoal: vi.fn() }),
+            getSkillManager: vi.fn().mockReturnValue(new SkillManager()),
             getModel: vi.fn().mockReturnValue('test-model'),
             permission,
             resetPlanSession: vi.fn(),
@@ -103,6 +105,31 @@ describe('newCommand', () => {
     expect(newCommand.name).toBe('new');
     expect(newCommand.altNames).toBeUndefined();
     expect(newCommand.omitInputFromTranscript).toBe(true);
+  });
+
+  it('clears invoked and conditional skills without dropping a child agent body', async () => {
+    const skills = mockContext.services.agentContext!.config.getSkillManager();
+    skills.addSkills([
+      {
+        name: 'review',
+        description: 'Review',
+        location: '/skills/review/SKILL.md',
+        skillRoot: '/skills/review',
+        body: 'Review',
+        paths: ['src/**'],
+      },
+    ]);
+    expect(skills.activateConditionalSkillsForPaths(['src/a.ts'])).toEqual([
+      'review',
+    ]);
+    skills.activateSkill('review', 'previous');
+    skills.activateSkill('review', 'child body', 'child');
+
+    await newCommand.action!(mockContext, '');
+
+    expect(skills.getRenderedBody('review')).toBeUndefined();
+    expect(skills.getModelVisibleSkills()).toEqual([]);
+    expect(skills.getRenderedBody('review', 'child')).toBe('child body');
   });
 
   it('should reset the session and fire new-specific hook triggers', async () => {
