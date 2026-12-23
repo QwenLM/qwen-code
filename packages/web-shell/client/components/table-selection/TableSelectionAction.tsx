@@ -28,7 +28,7 @@ export interface TableComposer {
   > | null>;
   enabled: boolean;
   isCurrent: () => boolean;
-  reveal?: () => void;
+  reveal?: (focus: () => void) => void;
 }
 
 const TableComposerContext = createContext<TableComposer | undefined>(
@@ -95,27 +95,26 @@ export function TableSelectionAction({
       selection.messageRow;
     return { ...selection, ...file, messageRow };
   };
-  const add = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const add = (snapshot: TableSelection) => {
     const editor = target.editor.current;
     if (
-      event.currentTarget.closest('[hidden], [inert]') ||
       !target.isCurrent() ||
       !editor ||
       editor.isShellMode() ||
       /^\s*[!/]/.test(editor.getText())
-    ) {
-      setBlocked(true);
+    )
       return;
-    }
-    const snapshot = resolveSelection(event.currentTarget);
     editor.addTags([selectionTag(snapshot, language)], { placement: 'top' });
-    target.reveal?.();
     const focus = () => {
       if (target.isCurrent() && target.editor.current === editor)
         editor.focus();
     };
-    if (onAdded) onAdded(focus);
-    else requestAnimationFrame(focus);
+    return () => {
+      if (!target.isCurrent() || target.editor.current !== editor) return;
+      target.reveal?.(focus);
+      if (onAdded) onAdded(focus);
+      else requestAnimationFrame(focus);
+    };
   };
   return (
     <>
@@ -124,7 +123,12 @@ export function TableSelectionAction({
         variant="outline"
         size="sm"
         className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
-        onClick={add}
+        onClick={({ currentTarget }) => {
+          if (currentTarget.closest('[hidden], [inert]')) return;
+          const reveal = add(resolveSelection(currentTarget));
+          if (reveal) reveal();
+          else setBlocked(true);
+        }}
         onBlur={() => setBlocked(false)}
       >
         <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
@@ -141,6 +145,7 @@ export function TableSelectionAction({
               file?.version ?? selection.version,
               inlineMessageRow ?? selection.messageRow,
               selection.filtered,
+              selection.previewTruncated,
               selection.search,
               selection.sort,
               selection.filters,
@@ -149,6 +154,7 @@ export function TableSelectionAction({
             ])}
             resolveSelection={resolveSelection}
             isCurrent={target.isCurrent}
+            onAdd={add}
           />
         )}
       {blocked && (

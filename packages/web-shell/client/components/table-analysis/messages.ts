@@ -9,6 +9,10 @@ import type { WebShellLanguage } from '../../i18n-language';
 export const chartMessages = {
   en: {
     chart: 'Chart',
+    select: 'Select a point to inspect its source row.',
+    details: 'Source row',
+    add: 'Add point to draft',
+    single: 'A second column is required to add a point.',
     selection: 'Selection',
     filtered: 'Filtered rows',
     bar: 'Bar',
@@ -28,6 +32,10 @@ export const chartMessages = {
   },
   'zh-CN': {
     chart: '图表',
+    select: '选择数据点，查看对应源行。',
+    details: '源行详情',
+    add: '将数据点加入草稿',
+    single: '至少需要两列才能将数据点加入草稿。',
     selection: '选区',
     filtered: '筛选结果',
     bar: '柱状图',
@@ -47,6 +55,10 @@ export const chartMessages = {
   },
   'zh-TW': {
     chart: '圖表',
+    select: '選取資料點以查看來源列。',
+    details: '來源列詳情',
+    add: '將資料點加入草稿',
+    single: '至少需要兩欄才能將資料點加入草稿。',
     selection: '選取範圍',
     filtered: '篩選結果',
     bar: '直條圖',
@@ -66,6 +78,10 @@ export const chartMessages = {
   },
   ru: {
     chart: 'Диаграмма',
+    select: 'Выберите точку, чтобы увидеть исходную строку.',
+    details: 'Исходная строка',
+    add: 'Добавить точку в черновик',
+    single: 'Для добавления точки нужны два столбца.',
     selection: 'Выделение',
     filtered: 'После фильтра',
     bar: 'Столбцы',
@@ -85,6 +101,10 @@ export const chartMessages = {
   },
   ar: {
     chart: 'رسم بياني',
+    select: 'اختر نقطة لعرض صف المصدر.',
+    details: 'تفاصيل صف المصدر',
+    add: 'إضافة النقطة إلى المسودة',
+    single: 'يلزم عمود ثانٍ لإضافة النقطة.',
     selection: 'التحديد',
     filtered: 'الصفوف المصفاة',
     bar: 'أعمدة',
@@ -104,6 +124,10 @@ export const chartMessages = {
   },
   ja: {
     chart: 'グラフ',
+    select: 'データ点を選択して元の行を確認します。',
+    details: '元の行の詳細',
+    add: 'データ点を下書きに追加',
+    single: 'データ点の追加には 2 列が必要です。',
     selection: '選択範囲',
     filtered: '絞り込み結果',
     bar: '棒グラフ',

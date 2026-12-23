@@ -103,6 +103,347 @@ function choose(select: HTMLSelectElement, value: string) {
   });
 }
 
+describe('chart point', () => {
+  const point = (index: number) =>
+    dialog()!.querySelector<HTMLButtonElement>(
+      `[data-web-shell-chart-point="${index}"]`,
+    )!;
+  const details = () =>
+    dialog()!.querySelector('[data-web-shell-chart-point-details]');
+  const add = () =>
+    dialog()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-chart-point-add]',
+    );
+  const clickMark = (index: number) =>
+    act(() => {
+      dialog()!
+        .querySelector(`svg [data-selection-index="${index}"]`)!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+  it('projects exactly two columns from a sorted, filtered zero without rereading or disclosing other fields', async () => {
+    const value = vi.fn(selection.value);
+    const sample = {
+      ...selection,
+      value,
+      filtered: true,
+      search: 'East',
+      filters: ['C: in 1 values'],
+      version: 'v2',
+      sort: 'E asc',
+      previewTruncated: true,
+    };
+    await render(<TableSelectionAction selection={sample} />);
+    await open();
+    expect(details()).toBeNull();
+    expect(
+      dialog()!.querySelector('[data-web-shell-table-chart-trigger]'),
+    ).toBeNull();
+    clickMark(2);
+    expect(point(2).getAttribute('aria-pressed')).toBe('true');
+    expect(details()!.textContent).toContain('C2');
+    expect(details()!.textContent).toContain('A2');
+    expect(
+      Array.from(details()!.querySelectorAll('dd'), (el) => el.textContent),
+    ).toEqual(['East', '0', '1']);
+    expect(draft).not.toHaveBeenCalled();
+    await act(async () => add()!.click());
+    expect(draft).toHaveBeenCalledOnce();
+    const [[tag], opts] = draft.mock.calls[0]!;
+    expect(opts).toEqual({ placement: 'top' });
+    expect(tag.kind).toBe('table-selection');
+    expect(tag.value).toContain('C2, A2');
+    expect(tag.serialized).not.toContain('Delta');
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      scope: 'filtered',
+      source: 'CSV',
+      path: 'orders.csv',
+      version: 'v2',
+      previewTruncated: true,
+      search: 'East',
+      filters: ['C: in 1 values'],
+      sort: 'E asc',
+      rowCount: 1,
+      columnCount: 2,
+      columns: [
+        { column: 'C', name: 'Team' },
+        { column: 'A', name: 'Value' },
+      ],
+      rows: [{ row: 2, values: ['East', '0'] }],
+    });
+    expect(value).toHaveBeenCalledTimes(12);
+    expect(dialog()).toBeNull();
+  });
+
+  it('skips gaps with arrow keys, separates focus from selection, and clears on either axis change', async () => {
+    await render();
+    await open();
+    clickMark(1);
+    const [dimension, measure] = dialog()!.querySelectorAll('select');
+    choose(measure!, '4');
+    expect(details()).toBeNull();
+    expect(point(1).disabled).toBe(true);
+    expect(point(0).tabIndex).toBe(0);
+    expect(
+      dialog()!.querySelectorAll('[data-web-shell-chart-point][tabindex="0"]'),
+    ).toHaveLength(1);
+    act(() => point(1).click());
+    expect(details()).toBeNull();
+    act(() => {
+      point(0).focus();
+      point(0).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(point(2));
+    expect(details()).toBeNull();
+    act(() => point(2).click());
+    expect(details()!.querySelector('[role=status]')!.textContent).toContain(
+      'E2',
+    );
+    choose(dimension!, '0');
+    expect(details()).toBeNull();
+    expect(draft).not.toHaveBeenCalled();
+    clickMark(2);
+    expect(details()!.querySelector('[role=status]')!.textContent).toMatch(
+      /A2.*E2/,
+    );
+    await act(async () => add()!.click());
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      address: 'A2, E2',
+      columns: [
+        { column: 'A', name: 'Value' },
+        { column: 'E', name: 'Delta' },
+      ],
+      rows: [{ row: 2, values: ['0', '1'] }],
+    });
+    expect(tag.serialized).not.toContain('Team');
+  });
+
+  it('keeps equivalent samples but invalidates same-size replacements and never resurrects an old point', async () => {
+    await render();
+    await open();
+    clickMark(1);
+    await render(<TableSelectionAction selection={{ ...selection }} />);
+    expect(details()!.textContent).toContain('A6');
+    for (const change of [
+      { sourceRow: () => 99 },
+      { heading: () => 'Changed' },
+      { value: () => '5' },
+    ]) {
+      await render(
+        <TableSelectionAction selection={{ ...selection, ...change }} />,
+      );
+      expect(details()).toBeNull();
+      await render();
+      expect(add()).toBeNull();
+      clickMark(1);
+    }
+    target = { ...target, scope: 'another' };
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    expect(add()).toBeNull();
+  });
+
+  it('drops the old point when only the preview truncation flag changes', async () => {
+    await render();
+    await open();
+    clickMark(2);
+    await render(
+      <TableSelectionAction
+        selection={{ ...selection, previewTruncated: true }}
+      />,
+    );
+    expect(dialog()).toBeNull();
+    await open();
+    expect(add()).toBeNull();
+    expect(dialog()!.textContent).toContain('File preview truncated');
+  });
+
+  it('distinguishes an empty dimension from a literal dash without substituting the draft value', async () => {
+    await render(
+      <TableSelectionAction
+        selection={{
+          ...selection,
+          value: (_, c) => (c === 2 ? '' : c === 0 ? '5' : '—'),
+        }}
+      />,
+    );
+    await open();
+    clickMark(0);
+    expect(details()!.querySelector('[role=status]')!.textContent).toContain(
+      '(blank)',
+    );
+    expect(
+      Array.from(details()!.querySelectorAll('dd'), (cell) => cell.textContent),
+    ).toEqual(['(blank)', '5', '—']);
+    await act(async () => add()!.click());
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))).rows,
+    ).toEqual([{ row: 7, values: ['', '5'] }]);
+  });
+
+  it('passes the original editor guard through drawer close', async () => {
+    const reveal = vi.fn();
+    target.reveal = reveal;
+    await render(
+      <TableSelectionAction selection={selection} onAdded={vi.fn()} />,
+    );
+    await open();
+    clickMark(0);
+    await act(async () => add()!.click());
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    const [focus] = reveal.mock.calls[0]!;
+    const original = target.editor.current!;
+    focus();
+    expect(original.focus).toHaveBeenCalledOnce();
+    target.editor.current = { ...original, focus: vi.fn() };
+    focus();
+    expect(original.focus).toHaveBeenCalledOnce();
+    expect(target.editor.current.focus).not.toHaveBeenCalled();
+  });
+
+  it.each(['editor', 'owner', 'visibility'])(
+    'cancels delayed handoff on %s loss while closing',
+    async (lost) => {
+      const reveal = vi.fn(),
+        onAdded = vi.fn();
+      let current = true;
+      target.isCurrent = () => current;
+      target.reveal = reveal;
+      await render(
+        <TableSelectionAction selection={selection} onAdded={onAdded} />,
+      );
+      await open();
+      clickMark(1);
+      const closed = vi.fn();
+      dialog()!.addEventListener('focusScope.autoFocusOnUnmount', closed);
+      act(() => add()!.click());
+      expect(draft).toHaveBeenCalledOnce();
+      expect(closed).not.toHaveBeenCalled();
+      if (lost === 'editor') target.editor.current = null;
+      if (lost === 'owner') current = false;
+      if (lost === 'visibility') host.hidden = true;
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      expect(reveal).not.toHaveBeenCalled();
+      expect(onAdded).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the original message and escaped raw text, handing focus back only after close', async () => {
+    const onAdded = vi.fn();
+    const raw = '!@team <b>`$';
+    await render(
+      <div data-message-row-key="row-7">
+        <TableSelectionAction
+          selection={{
+            ...selection,
+            source: 'Markdown',
+            value: (i, c) => (c === 2 ? raw : selection.value(i, c)),
+          }}
+          onAdded={onAdded}
+        />
+      </div>,
+    );
+    await open();
+    clickMark(1);
+    expect(details()!.querySelector('b')).toBeNull();
+    await act(async () => {
+      add()!.click();
+    });
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(tag.serialized).not.toMatch(/[@<>`!$]/);
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      messageRow: 'row-7',
+      rowBasis: 'original body, 1-based',
+      rows: [{ row: 6, values: [raw, '-2'] }],
+    });
+    await vi.waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+    expect(dialog()).toBeNull();
+    const editor = target.editor.current!;
+    target.editor.current = null;
+    onAdded.mock.calls[0]![0]();
+    expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it.each([' /clear', ' !pwd', 'shell', 'missing', 'stale', 'hidden'])(
+    'rejects %s at activation',
+    async (mode) => {
+      let current = true;
+      target.isCurrent = () => current;
+      await render();
+      await open();
+      clickMark(0);
+      const editor = target.editor.current!;
+      editor.isShellMode = () => mode === 'shell';
+      editor.getText = () => mode;
+      if (mode === 'missing') target.editor.current = null;
+      current = mode !== 'stale';
+      await act(async () => {
+        if (mode === 'hidden') host.hidden = true;
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(editor.focus).not.toHaveBeenCalled();
+      if (current && !host.hidden)
+        expect(details()!.textContent).toContain('Switch to a message draft');
+    },
+  );
+
+  it('does not invent a dimension for a single-column filter or inspect beyond 20 columns', async () => {
+    await render(
+      <TableSelectionAction
+        selection={{ ...selection, filtered: true, columns: [0] }}
+      />,
+    );
+    await open();
+    clickMark(2);
+    expect(details()!.textContent).toContain('A2');
+    expect(add()).toBeNull();
+    await render(
+      <TableSelectionAction
+        selection={{
+          ...selection,
+          columns: Array.from({ length: 21 }, (_, i) => i),
+          value: (_, c) => (c === 20 ? 'private' : '1'),
+        }}
+      />,
+    );
+    await open();
+    clickMark(0);
+    expect(details()!.querySelectorAll('dd')).toHaveLength(20);
+    expect(details()!.textContent).not.toContain('private');
+  });
+
+  it('checks a shadow host synchronously before the portaled action can escape a hidden pane', async () => {
+    const outer = document.createElement('div');
+    document.body.append(outer);
+    outer.attachShadow({ mode: 'open' }).append(host);
+    try {
+      await render();
+      await open();
+      clickMark(1);
+      await act(async () => {
+        outer.setAttribute('inert', '');
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+    } finally {
+      outer.remove();
+    }
+  });
+});
+
 describe('table chart', () => {
   it('reads only on demand, keeps duplicate labels and uses a real zero baseline', async () => {
     const value = vi.fn(selection.value);
