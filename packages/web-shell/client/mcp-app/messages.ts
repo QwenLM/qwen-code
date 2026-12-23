@@ -31,6 +31,10 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
     `Download started: ${name}`,
   'mcpApp.generatedUi.effect.refused': 'Not copied or downloaded.',
   'mcpApp.generatedUi.effect.copy': 'Copy',
+  'mcpApp.generatedUi.modelUnavailable':
+    'The model service is unavailable. Try again later.',
+  'mcpApp.generatedUi.previousResult':
+    'The model service is unavailable. Showing the previous result.',
   'mcpApp.generatedUi.unavailable':
     'Interactive views are off for this session, so only the summary is shown.',
   'mcpApp.generatedUi.replaced': 'A newer version replaced this view.',
@@ -92,6 +96,10 @@ export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
   'mcpApp.generatedUi.effect.refused':
     'コピーまたはダウンロードされていません。',
   'mcpApp.generatedUi.effect.copy': 'コピー',
+  'mcpApp.generatedUi.modelUnavailable':
+    'モデルサービスを利用できません。しばらくしてからもう一度お試しください。',
+  'mcpApp.generatedUi.previousResult':
+    'モデルサービスを利用できないため、前回の結果を表示しています。',
   'mcpApp.generatedUi.unavailable':
     'このセッションではインタラクティブビューが無効になっているため、概要のみが表示されます。',
   'mcpApp.generatedUi.replaced':
@@ -154,6 +162,9 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
     `已开始下载：${name}`,
   'mcpApp.generatedUi.effect.refused': '未复制或下载。',
   'mcpApp.generatedUi.effect.copy': '复制',
+  'mcpApp.generatedUi.modelUnavailable': '模型服务暂时不可用，请稍后再试。',
+  'mcpApp.generatedUi.previousResult':
+    '模型服务暂时不可用，当前显示上次的结果。',
   'mcpApp.generatedUi.unavailable': '此会话未开启交互视图，仅显示摘要。',
   'mcpApp.generatedUi.replaced': '此视图已被新版本取代。',
   'mcpApp.generatedUi.goToNewer': '前往新版本',
@@ -208,6 +219,10 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
     `Загрузка началась: ${name}`,
   'mcpApp.generatedUi.effect.refused': 'Не скопировано и не загружено.',
   'mcpApp.generatedUi.effect.copy': 'Копировать',
+  'mcpApp.generatedUi.modelUnavailable':
+    'Сервис модели недоступен. Повторите попытку позже.',
+  'mcpApp.generatedUi.previousResult':
+    'Сервис модели недоступен. Показан предыдущий результат.',
   'mcpApp.generatedUi.unavailable':
     'Интерактивные виды для этой сессии выключены, поэтому показана только сводка.',
   'mcpApp.generatedUi.replaced': 'Этот вид заменён более новой версией.',
@@ -249,6 +264,10 @@ export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
   'mcpApp.generatedUi.openElsewhere': 'مفتوح بالفعل في مكان آخر.',
   'mcpApp.generatedUi.reopenNotice':
     'تبدأ إعادة الفتح من المحتوى الأصلي وتتجاهل التفاعلات السابقة. تحقق من الجلسة الأصلية أولاً: لن يتم سحب التحليلات المرسلة بالفعل أو إعادة إرسالها تلقائياً.',
+  'mcpApp.generatedUi.modelUnavailable':
+    'خدمة النموذج غير متاحة. حاول مرة أخرى لاحقًا.',
+  'mcpApp.generatedUi.previousResult':
+    'خدمة النموذج غير متاحة. يتم عرض النتيجة السابقة.',
   'mcpApp.generatedUi.unavailable':
     'طرق العرض التفاعلية معطلة لهذه الجلسة، لذا يتم عرض الملخص فقط.',
   'mcpApp.generatedUi.title': 'عرض تفاعلي',

@@ -6277,6 +6277,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.openElsewhere': '已在另一處開啟。',
   'mcpApp.generatedUi.reopenNotice':
     '重新開啟將從原始內容開始，此前互動不會恢復。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
+  'mcpApp.generatedUi.modelUnavailable': '模型服務暫時無法使用，請稍後再試。',
+  'mcpApp.generatedUi.previousResult':
+    '模型服務暫時無法使用，目前顯示上次的結果。',
   'mcpApp.generatedUi.unavailable': '此會話未開啟互動檢視，僅顯示摘要。',
   'mcpApp.generatedUi.replaced': '此檢視已被新版本取代。',
   'mcpApp.generatedUi.goToNewer': '前往新版本',
