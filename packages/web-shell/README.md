@@ -915,6 +915,14 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
 
+### 钩子统计
+
+嵌入宿主可通过 `showHookStatisticsManageButton` 控制每轮对话的「钩子统计」弹窗底部是否显示「管理 Hooks」。该按钮默认显示。
+
+```tsx
+<WebShellWithProviders showHookStatisticsManageButton={false} />
+```
+
 ### 方向键历史寻回
 
 用户可在 **设置 → 界面** 中关闭**用上下键寻回历史消息**。浏览器会保存选择，默认开启。
@@ -1272,6 +1280,10 @@ mount 成功则使用宿主内容；省略、返回 `null`/`undefined` 或同步
 上半区注入模型详情。宿主控制名称、图标、价格等内容，并自行决定是否提供
 hover。Web Shell 保留搜索、选择、禁用状态、原生选中/禁用标记以及卡片下半区的思考强度控制。该配置同时适用于
 主输入框、分屏、侧边任务和托管会话的输入框选择器。
+
+原生 Web Shell 的「模型管理」按钮位于可滚动列表下方，点击后打开当前工作区的「设置 → 模型」。
+嵌入宿主传入 `modelPicker.onManageModels` 即可显示该按钮并自行决定点击行为，省略时隐藏。
+点击会关闭选择器并保留当前模型。回调接收当前输入框的 `WebShellModelPickerContext`，其中不含临时的 `overlayContainer`。
 
 ```ts
 import type { WebShellModelPickerOptions } from '@qwen-code/web-shell';

@@ -38,6 +38,7 @@ import { ExitWorktreeTool } from './exit-worktree.js';
 import { GlobTool } from './glob.js';
 import { GrepTool } from './grep.js';
 import { ImageGenTool } from './image-gen.js';
+import { VideoGenTool } from './video-gen.js';
 import { ListAgentsTool } from './list-agents.js';
 import { LoopWakeupTool } from './loop-wakeup.js';
 import { LSTool } from './ls.js';
@@ -190,6 +191,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
   ['image_gen', (c) => new ImageGenTool(c)],
+  ['video_gen', (c) => new VideoGenTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],
   ['update_goal', (c) => new UpdateGoalTool(c)],

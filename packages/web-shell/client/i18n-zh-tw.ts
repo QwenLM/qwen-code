@@ -50,6 +50,7 @@ import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 
 type MessageValue =
   | string
@@ -830,6 +831,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.record_artifact': '記錄產物',
   'toolName.record_source': '記錄來源',
   'toolName.report_findings': '上報評審發現',
+  'toolName.video_gen': '生成影片',
   'toolName.image_gen': '生成圖片',
   'toolName.omni_downsample_image': '降取樣影像',
   'toolName.omni_downscale_video': '降取樣影片',
@@ -1403,6 +1405,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.inFlight': '處理程序中斷',
   'restartRecovery.daemonShutdown': 'Daemon 重新啟動',
   'restartRecovery.interrupted': '已中斷',
+  'restartRecovery.circuitBroken':
+    '連續異常崩潰已觸發熔斷，自動續跑已暫停；請人工確認後再繼續或忽略。',
   'restartRecovery.cancellationNeedsConversation': '請開啟會話確認這次取消。',
   'restartRecovery.notContinuable': '此任務已不再等待恢復。',
   'restartRecovery.failed': '無法繼續',
@@ -4262,6 +4266,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.unavailable': '模型列表暫不可用，將使用守護程序預設模型。',
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
@@ -5134,6 +5139,21 @@ export const ZH_TW: Record<string, MessageValue> = {
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',
+  'tasks.video': '影片',
+  'tasks.lastFrame': '尾幀',
+  'tasks.submitting': '提交中',
+  'tasks.submission_unknown': '未啟動背景追蹤，請向供應商確認任務狀態',
+  'tasks.queued': '已排隊',
+  'tasks.downloading': '下載中',
+  'tasks.partial': '部分完成',
+  'tasks.download_failed': '下載失敗',
+  'tasks.publishing': '正在登錄檔案',
+  'tasks.unavailable': '無法使用',
+  'tasks.pending': '等待中',
+  'tasks.saved': '已儲存',
+  'tasks.registered': '已登錄',
+  'tasks.retryDownloadFailed': '下載重試失敗',
+  'tasks.retryDownload': '重試下載',
   'tasks.refreshStale': '任務狀態可能已過期，正在重連...',
   'tasks.cancelFailed': '取消任務失敗',
   'tasks.alreadyStopped': '任務已停止',
@@ -6255,7 +6275,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'browserNotifications.requesting': '等待你的授權…',
   'browserNotifications.error': '無法啟用或顯示通知，請檢查瀏覽器及系統設定。',
   'browserNotifications.temporary': '設定僅在當前頁面有效。',
-  'mcpApp.generatedUi.reset': '重新開啟並重置',
+  'mcpApp.generatedUi.reset': '重置檢視',
   'mcpApp.generatedUi.reopen': '重新開啟互動檢視',
   'mcpApp.generatedUi.openElsewhere': '已在另一處開啟。',
   'mcpApp.generatedUi.reopenNotice':
@@ -7793,6 +7813,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
