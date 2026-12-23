@@ -416,6 +416,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   `${QWEN_METHOD_NS}session/agent_trace`,
   `${QWEN_METHOD_NS}session/attachments`,
   `${QWEN_METHOD_NS}session/tasks/cancel`,
+  `${QWEN_METHOD_NS}session/tasks/retry_download`,
   `${QWEN_METHOD_NS}session/tasks/workflow_action`,
   `${QWEN_METHOD_NS}session/lsp`,
   `${QWEN_METHOD_NS}session/saved_workflow`,
@@ -4555,6 +4556,32 @@ export class AcpDispatcher {
               source,
             );
             this.replyConn(conn, id, result as unknown);
+          });
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/tasks/retry_download`: {
+          const sessionId = String(params['sessionId'] ?? '');
+          await this.withMutableOwned(conn, sessionId, id, async () => {
+            const taskId = params['taskId'];
+            if (
+              typeof taskId !== 'string' ||
+              !taskId ||
+              !this.isWorkspaceTrusted() ||
+              !this.bridge.retryVideoDownload
+            ) {
+              this.replyConn(conn, id, { retried: false });
+              return;
+            }
+            this.replyConn(
+              conn,
+              id,
+              await this.bridge.retryVideoDownload(
+                sessionId,
+                taskId,
+                this.sessionCtx(conn, sessionId, loopback),
+              ),
+            );
           });
           return;
         }

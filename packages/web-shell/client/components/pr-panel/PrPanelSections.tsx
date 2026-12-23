@@ -480,6 +480,7 @@ interface PrPanelChangesFileListProps {
   refreshServerDiffOnFirstExpand?: boolean;
   onInitialDiffRefreshConsumed?: () => void;
   fetchFileDiff?: PrFileDiffFetcher;
+  onHeadMismatch?: () => void;
   onRefreshPr?: () => void;
   onAddToChatText?: (text: string) => void;
   fmtFile: (prNumber: number, file: DaemonGitHubPullRequestFile) => string;
@@ -494,6 +495,7 @@ function PrPanelChangesFileList({
   refreshServerDiffOnFirstExpand = false,
   onInitialDiffRefreshConsumed,
   fetchFileDiff,
+  onHeadMismatch,
   onRefreshPr,
   onAddToChatText,
   fmtFile,
@@ -512,6 +514,8 @@ function PrPanelChangesFileList({
   const pendingServerRefreshRef = useRef(refreshServerDiffOnFirstExpand);
   const onInitialDiffRefreshConsumedRef = useRef(onInitialDiffRefreshConsumed);
   onInitialDiffRefreshConsumedRef.current = onInitialDiffRefreshConsumed;
+  const onHeadMismatchRef = useRef(onHeadMismatch);
+  onHeadMismatchRef.current = onHeadMismatch;
   const genRef = useRef(0);
   const fetchFileDiffRef = useRef(fetchFileDiff);
   fetchFileDiffRef.current = fetchFileDiff;
@@ -574,6 +578,7 @@ function PrPanelChangesFileList({
               });
               return next;
             });
+            onHeadMismatchRef.current?.();
             return;
           }
           setDiffByPath((prev) => {
@@ -606,6 +611,9 @@ function PrPanelChangesFileList({
             });
             return next;
           });
+          if (headMismatch) {
+            onHeadMismatchRef.current?.();
+          }
         });
     },
     [filesHeadSha],
@@ -785,6 +793,7 @@ export function PrPanelChangesSection({
   onFileFilterChange,
   onRetry,
   onRefreshPr,
+  onDiffHeadMismatch,
   fetchFileDiff,
   onAddToChatText,
   formatFileAddToChat,
@@ -799,6 +808,7 @@ export function PrPanelChangesSection({
   onFileFilterChange: (value: string) => void;
   onRetry: () => void;
   onRefreshPr?: () => void;
+  onDiffHeadMismatch?: () => void;
   fetchFileDiff?: PrFileDiffFetcher;
   onAddToChatText?: (text: string) => void;
   formatFileAddToChat?: (
@@ -980,6 +990,7 @@ export function PrPanelChangesSection({
                 refreshServerDiffOnFirstExpand={refreshServerDiffOnFirstExpand}
                 onInitialDiffRefreshConsumed={onInitialDiffRefreshConsumed}
                 fetchFileDiff={fetchFileDiff}
+                onHeadMismatch={onDiffHeadMismatch}
                 onRefreshPr={onRefreshPr}
                 onAddToChatText={onAddToChatText}
                 fmtFile={fmtFile}
