@@ -18,7 +18,7 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
-import { redactMcpServerError } from './mcp-status.js';
+import { redactMcpServerError, removeMCPServerStatus } from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -176,6 +176,12 @@ export class McpTransportPool {
    */
   getBudget(): WorkspaceMcpBudget | undefined {
     return this.opts.budget;
+  }
+
+  cleanupCancelledAcquire(serverName: string): void {
+    if (this.hasNameSibling(serverName)) return;
+    this.opts.budget?.release(serverName);
+    removeMCPServerStatus(serverName);
   }
 
   /**

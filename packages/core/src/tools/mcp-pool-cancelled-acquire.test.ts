@@ -12,6 +12,7 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
+  getAllMCPServerStatuses,
   getMCPServerStatus,
   MCPServerStatus,
   removeMCPServerStatus,
@@ -209,6 +210,42 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       expect(openConnections()).toBe(1);
     });
 
+    it('cancels a queued enable when a later disconnect wins', async () => {
+      const session = openSession('a', {
+        srv: target('target'),
+        sibling: target('sibling'),
+      });
+      session.config.setExcludedMcpServers(['srv']);
+      const finish = holdNextConnect();
+      const discovery = session.registry.discoverMcpTools();
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+      session.config.setExcludedMcpServers([]);
+      const enabled = session.registry.discoverToolsForServer('srv');
+      await session.registry.disconnectServer('srv');
+      finish();
+      await Promise.all([discovery, enabled]);
+
+      expect(connect).toHaveBeenCalledOnce();
+      expect(session.hasTool()).toBe(false);
+    });
+
+    it('keeps a disconnected replacement in runtime config', async () => {
+      const session = openSession();
+      const finish = holdNextConnect();
+      const first = session.add(target('old'));
+      first.catch(() => undefined);
+      const replacement = target('new');
+
+      await session.add(replacement);
+      await session.registry.disconnectServer('srv');
+      finish();
+      await expect(first).rejects.toThrow(/cancelled/);
+
+      expect(session.server()).toEqual(replacement);
+      expect(session.hasTool()).toBe(false);
+    });
+
     it('lets two adds of the same server succeed', async () => {
       const session = openSession();
       const finish = holdNextConnect();
@@ -235,5 +272,37 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     expect([a.hasTool(), b.hasTool()]).toEqual([false, true]);
     expect([connect.mock.calls.length, openConnections()]).toEqual([1, 1]);
     expect(isConnected()).toBe(true);
+  });
+
+  it('keeps the shared reservation and status when a pending session stops', async () => {
+    const [a, b] = [openSession('a'), openSession('b')];
+    const finish = holdNextConnect();
+    const server = stdio('shared');
+    const first = a.add(server);
+    first.catch(() => undefined);
+    const surviving = b.add(server);
+
+    await a.manager.stop();
+    finish();
+    await Promise.all([expect(first).rejects.toThrow(/cancelled/), surviving]);
+
+    expect(a.server()).toBeUndefined();
+    expect([a.hasTool(), b.hasTool()]).toEqual([false, true]);
+    expect(openConnections()).toBe(1);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    expect(isConnected()).toBe(true);
+  });
+
+  it('clears status when the only HTTP add is cancelled', async () => {
+    const session = openSession();
+    const finish = holdNextConnect();
+    const add = session.add(http('target'));
+    add.catch(() => undefined);
+
+    await session.registry.disconnectServer('srv');
+    finish();
+    await expect(add).rejects.toThrow(/cancelled/);
+
+    expect(getAllMCPServerStatuses().has('srv')).toBe(false);
   });
 });

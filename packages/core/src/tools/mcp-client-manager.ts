@@ -1491,13 +1491,16 @@ export class McpClientManager {
       // A running pass does not return to a server whose attempt was cancelled.
       const missed =
         this.discoveryInFlight && !this.poolAttempts.has(serverName);
-      await this.discoverAllMcpToolsViaPool(cliConfig);
-      if (missed) {
-        await this.restorePooledConnection(serverName).catch((err) =>
+      const discovery = this.discoverAllMcpToolsViaPool(cliConfig);
+      if (missed || this.poolRestores.has(serverName)) {
+        const restore = this.restorePooledConnection(serverName).catch((err) =>
           debugLogger.error(
             `Pool acquire failed for ${serverName}: ${redactMcpServerError(serverName, getErrorMessage(err))}`,
           ),
         );
+        await Promise.all([discovery, restore]);
+      } else {
+        await discovery;
       }
       if (
         reconnect &&
@@ -3544,6 +3547,9 @@ export class McpClientManager {
     };
 
     // Reuse a matching pooled connection or connected first-party SDK binding.
+    const pool = isSdkMcpServerConfig(config) ? undefined : this.pool;
+    // Give each pooled add its own overlay even if callers reuse a config.
+    const runtimeOverlay = pool ? { ...config } : config;
     const newConnId = connectionIdOf(name, config);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
@@ -3581,7 +3587,7 @@ export class McpClientManager {
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
       existingConn?.updateConfig(config);
-      this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
+      this.cliConfig.addRuntimeMcpServer(name, runtimeOverlay, { firstParty });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
@@ -3679,12 +3685,15 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
+    this.cliConfig.addRuntimeMcpServer(name, runtimeOverlay, { firstParty });
+    const runtimeConfig = pool
+      ? this.cliConfig.getRuntimeMcpServers?.()[name]
+      : undefined;
 
     // Acquire the transport
     let toolCount = 0;
     try {
-      if (this.pool && !isSdkMcpServerConfig(config)) {
+      if (pool) {
         // Pool mode: acquire through the shared pool
         const conn = await this.connectPooled(name, config, signal);
         if (!conn) throw new Error('MCP connection attempt was cancelled.');
@@ -3717,6 +3726,19 @@ export class McpClientManager {
         toolCount = this.toolRegistry.getToolsByServer(name).length;
       }
     } catch (err) {
+      if (pool && signal.aborted) {
+        if (
+          runtimeConfig &&
+          this.cliConfig.getRuntimeMcpServers?.()[name] === runtimeConfig
+        ) {
+          this.cliConfig.removeRuntimeMcpServer(name);
+          if (!budget) this.releaseSlotName(name);
+          pool.cleanupCancelledAcquire(name);
+        }
+        throw new McpServerSpawnFailedError(name, {
+          stderr: getErrorMessage(err),
+        });
+      }
       // The server was removed, or a newer attempt owns this name by now.
       if (
         signal.aborted &&
