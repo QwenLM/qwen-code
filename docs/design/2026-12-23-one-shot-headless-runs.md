@@ -48,7 +48,8 @@ What changes for a one-shot run without a mode and without rules:
 | File edits, `read_file` outside the workspace                        | declined           | declined |
 | Tools of an MCP server marked as trusted                             | classifier decides | runs     |
 | Tools of other MCP servers, `web_fetch`, `web_search`, `cron_create` | classifier decides | declined |
-| Starting a subagent, loading a skill that is only text               | classifier decides | runs     |
+| Starting an in-process subagent, loading a text-only skill           | classifier decides | runs     |
+| Starting a subagent with an external executor                        | classifier decides | declined |
 | Loading a skill with hooks or `allowedTools`                         | classifier decides | declined |
 | A skill named in the prompt (`qwen -p "/name"`)                      | loads              | loads    |
 
@@ -77,7 +78,7 @@ In Ask Permissions, Auto-Edit and Plan, Shell and Monitor join the list of tools
 | Untrusted folder, or safe mode             | hidden, as today         | as today                   | as today                           |
 | Tool execution sandbox on                  | none: every command asks | as today                   | as today                           |
 
-"Unprompted read" is defined under [What runs without approval](#what-runs-without-approval). "Declined" means that no [hook](#approval-by-a-hook) approved the call either. A declined call returns the existing message, which tells the model that the run cannot ask and that repeating the call will not help. The decision is made where the calls of subagents pass as well.
+"Unprompted read" is defined under [What runs without approval](#what-runs-without-approval). "Declined" means that no [hook](#approval-by-a-hook) approved the call either. A declined call returns the existing message, which tells the model that the run cannot ask and that repeating the call will not help. Qwen makes this decision for the run and its in-process subagents alike.
 
 A rule is no longer needed to bring the tools back, so a narrow rule such as `Shell(npm test)` no longer changes how other commands are decided. In Ask Permissions and Plan, a write inside a command still needs rules for the file tools as well, as today: `Shell(touch *)` alone does not release `touch x.txt`.
 
@@ -87,11 +88,12 @@ An untrusted folder and safe mode keep hiding both tools, because Git settings i
 
 These rules apply to one-shot runs only.
 
-- **Subagents.** Starting one needs no approval, because by itself it does nothing: each of its calls is decided like the run's own. For that to hold, a subagent works in the run's own mode. The mode that its definition names does not apply, and neither does today's switch from Ask Permissions to Auto-Edit, also when an allow rule covers `Agent`. Today a `web_fetch` that the run may not call goes through one level down.
+- **Subagents.** Only in-process subagents whose tool calls Qwen checks individually can start without approval. They inherit the run's mode even when a rule allows `Agent`. The mode named in the definition and today's switch from Ask Permissions to Auto-Edit no longer apply. Today a `web_fetch` that the run may not call goes through one level down.
+- **External executors.** Keep the usual `Agent` approval decision before starting an external process or sending it a task. For example, `codex` uses the run's mode to select a sandbox and handles its own tool calls. Qwen cannot check those calls individually.
 - **Skills.** Loading a skill needs no approval if it has neither hooks nor `allowedTools`. It is then only text and at most a choice of model. A name that resolves to a custom command or an MCP prompt instead of a skill still needs approval.
 - **Auto-Edit** approves file edits only. Today it also approves every other call whose prompt is purely informational: `read_file` outside the workspace, web fetches and searches, skills with `allowedTools`, scheduled tasks. Those calls now need a rule, as in Ask Permissions. Interactive sessions and stream-JSON input keep today's Auto-Edit.
 
-In Auto the classifier no longer sees the start of a subagent or of a text-only skill. It still decides about the calls that follow.
+In Auto the classifier still reviews the launch of an external executor. For in-process subagents and text-only skills it reviews subsequent calls that need approval and skips the launch.
 
 ### Auto, when it was chosen
 
@@ -107,7 +109,7 @@ Cost: while the classifier is unreachable, each call that needs it waits for its
 
 ### Approval by a hook
 
-In a one-shot run, a `PermissionRequest` hook is asked wherever an interactive session would show a prompt: after the rules, the mode and, in Auto, the classifier, and also for calls inside subagents. If no hook approves, the call is declined. Today such a call is declined before the hook is asked, although this hook is the documented way to approve calls automatically. It can deny a call, change its input and add rules, as in an interactive session.
+In a one-shot run, a `PermissionRequest` hook is asked wherever an interactive session would show a prompt: after the rules, the mode and, in Auto, the classifier, including calls by in-process subagents. If no hook approves, the call is declined. Today such a call is declined before the hook is asked, although this hook is the documented way to approve calls automatically. It can deny a call, change its input and add rules, as in an interactive session.
 
 A hook cannot approve:
 
@@ -252,7 +254,7 @@ Each item is one pull request.
 4. Print every reply in text output.
 5. Wait for background Shell commands.
 6. Ask the `PermissionRequest` hook in one-shot runs.
-7. In one-shot runs, keep subagents in the run's mode, start subagents and text-only skills without approval, and limit Auto-Edit to file edits.
+7. In one-shot runs, let in-process subagents inherit the run's mode and start without approval. Keep launch approval for external executors, allow text-only skills and limit Auto-Edit to file edits.
 8. Start one-shot runs in Ask Permissions and show Shell in them.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, and judge every call on its own.
 10. Show Monitor, also in YOLO, and wait for it.
@@ -279,11 +281,12 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 - `tools.approvalMode` in the repository's settings decides the mode of `qwen -p`, also over the user's settings, and `--approval-mode` overrides it.
 - In a trusted folder, `qwen -p` starts a server from the repository's `.mcp.json` or `.qwen/settings.json` that nobody approved. Its tools are declined in Ask Permissions without a rule. A rejected server does not start, also after its entry changed. In an untrusted folder none starts, and an interactive session still asks first. The repository's hooks follow the same pattern.
 - In a trusted folder, with the tool execution sandbox off, `qwen -p` without rules runs `pwd`, `git status` and `cat README.md` in every mode. It declines `node -p 42` and `cat ../secret.txt` in every mode except Auto and YOLO, and the model can go on afterwards.
-- In a one-shot run in Ask Permissions, a subagent and a text-only skill start without a rule. Inside the subagent `pwd` runs, while `web_fetch`, `node -p 42` and a file edit are declined, also when its definition names `yolo` or a rule allows `Agent`. A skill with `allowedTools` or hooks is declined.
+- In a one-shot run in Ask Permissions, an in-process subagent and a text-only skill start without a rule or hook. Inside the subagent `pwd` runs, while `web_fetch`, `node -p 42` and a file edit are declined, also when its definition names `yolo` or a rule allows `Agent`. A skill with `allowedTools` or hooks is declined.
+- With `codex` installed in a trusted workspace and no rules or hooks, Ask Permissions declines the `Agent` call before spawning `codex`. In Auto the process starts only if the classifier approves the launch.
 - `qwen -p --approval-mode auto-edit` edits a file in the workspace, and declines `web_fetch` and `read_file` outside the workspace. An interactive session in Auto-Edit behaves as before.
 - In Auto, `node -p 42` runs when the classifier approves it. When the classifier blocks it or is unavailable, that call is declined and the run continues.
 - In a one-shot run in Auto without rules, a file edit in the workspace runs without a classifier call. `touch x.txt`, `read_file` and `write_file` outside the workspace run when the classifier approves them and are declined when it blocks them, and its request names the path. After 25 blocked calls in a row the next call still reaches the classifier. An interactive session in Auto still asks for outside reads and writes, and still turns to the user after three blocks in a row.
-- With a `PermissionRequest` hook that approves everything, `qwen -p` in Ask Permissions runs `node -p 42` and `touch x.txt` and creates a file with `write_file`, also inside a subagent. Without the hook `touch x.txt` is declined, also with the rule `Shell(touch *)`. In Auto the same hook approves a call that the classifier could not judge, but not one that it blocked, and not `git commit --amend`. A hook without a decision changes nothing, and neither does a `PreToolUse` hook that answers `allow`.
+- With a `PermissionRequest` hook that approves everything, `qwen -p` in Ask Permissions runs `node -p 42` and `touch x.txt` and creates a file with `write_file`, also inside an in-process subagent. Without the hook `touch x.txt` is declined, also with the rule `Shell(touch *)`. In Auto the same hook approves a call that the classifier could not judge, but not one that it blocked, and not `git commit --amend`. A hook without a decision changes nothing, and neither does a `PreToolUse` hook that answers `allow`.
 - Outside reads ask through absolute, relative, home, linked, wildcard, redirected and option-carried paths, for Shell and Monitor, also next to an allowed command. Examples: `du ..`, `grep -nf../x a`, `grep --exclude-from=../x -r a .`, `git diff ../x a`, `cat ~root/x`, `ls -RL`.
 - `git remote show origin`, `printenv` and `cat <<< "$TOKEN"` ask.
 - `ls 2>/dev/null` runs; `ls > out.txt`, `git 2>/dev/null push`, `git < /dev/null push` and `cat 2>/dev/null ../secret.txt` ask.
