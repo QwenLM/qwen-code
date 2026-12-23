@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -29,6 +30,11 @@ import {
   registerWorkspaceGitHubPrViewedRoutes,
   type WorkspaceGitHubPrViewedRouteDeps,
 } from './workspace-github-pr-viewed.js';
+import {
+  singleFileFilesResult,
+  viewedFilesResult,
+  VIEWED_TEST_HEAD_SHA,
+} from './workspace-github-pr-viewed.test-helper.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 vi.mock(
@@ -42,7 +48,7 @@ vi.mock(
 );
 
 const fetchGitHubPullRequestFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
-const HEAD_SHA = 'a'.repeat(40);
+const HEAD_SHA = VIEWED_TEST_HEAD_SHA;
 const OTHER_SHA = 'b'.repeat(40);
 
 function makeRuntime(
@@ -82,6 +88,10 @@ function makeApp(overrides?: {
     >[1]['fetchViewedFiles']
   >;
   viewedFilesEnrichmentBudgetMs?: number;
+  cacheTtlMs?: number;
+  filesCacheTtlMs?: number;
+  filesStaleTtlMs?: number;
+  now?: () => number;
 }) {
   const app = express();
   app.use(express.json());
@@ -107,6 +117,10 @@ function makeApp(overrides?: {
     mutate,
     fetchViewedFiles: overrides?.fetchViewedFiles,
     viewedFilesEnrichmentBudgetMs: overrides?.viewedFilesEnrichmentBudgetMs,
+    cacheTtlMs: overrides?.cacheTtlMs,
+    filesCacheTtlMs: overrides?.filesCacheTtlMs,
+    filesStaleTtlMs: overrides?.filesStaleTtlMs,
+    now: overrides?.now,
     isAllowedHost: overrides?.deps?.isAllowedHost,
     onViewedFilesResolved: (entry) => {
       prNodeIdCache.set(
@@ -136,7 +150,13 @@ function makeApp(overrides?: {
     ...overrides?.deps,
   });
 
-  return { app, prNodeIdCache, mutateCalls, workspaceRegistry };
+  return {
+    app,
+    prNodeIdCache,
+    mutateCalls,
+    workspaceRegistry,
+    invalidatePrFiles,
+  };
 }
 
 describe('workspace GitHub PR viewed files routes', () => {
@@ -258,20 +278,13 @@ describe('workspace GitHub PR viewed files routes', () => {
   });
 
   it('does not let a superseded generation viewed lookup overwrite a newer PR node id', async () => {
-    const filesFor = (prUrl: string): FetchGitHubPullRequestFilesResult => ({
-      kind: 'ok',
-      files: {
-        files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
-        hiddenCount: 0,
-        additions: 2,
-        deletions: 0,
-        headSha: HEAD_SHA,
-        prUrl,
-      },
-    });
     fetchGitHubPullRequestFilesMock
-      .mockResolvedValueOnce(filesFor('https://github.com/org/a/pull/42'))
-      .mockResolvedValueOnce(filesFor('https://github.com/org/b/pull/42'));
+      .mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/a/pull/42'),
+      )
+      .mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/b/pull/42'),
+      );
     let resolveOldViewed!: (v: FetchGitHubPullRequestViewedFilesResult) => void;
     const fetchViewedFiles = vi
       .fn()
@@ -281,16 +294,9 @@ describe('workspace GitHub PR viewed files routes', () => {
             resolveOldViewed = resolve;
           }),
       )
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        snapshot: {
-          prNodeId: 'PR_kwDOB',
-          url: 'https://github.com/org/b/pull/42',
-          headSha: HEAD_SHA,
-          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
-          truncated: false,
-        },
-      });
+      .mockResolvedValueOnce(
+        viewedFilesResult('PR_kwDOB', 'https://github.com/org/b/pull/42'),
+      );
     const setFileViewedState = vi.fn().mockResolvedValue({
       kind: 'ok',
       path: 'src/a.ts',
@@ -324,16 +330,9 @@ describe('workspace GitHub PR viewed files routes', () => {
     expect(fresh.status).toBe(200);
     expect(fresh.body.prNodeId).toBe('PR_kwDOB');
 
-    resolveOldViewed({
-      kind: 'ok',
-      snapshot: {
-        prNodeId: 'PR_kwDOA',
-        url: 'https://github.com/org/a/pull/42',
-        headSha: HEAD_SHA,
-        files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
-        truncated: false,
-      },
-    });
+    resolveOldViewed(
+      viewedFilesResult('PR_kwDOA', 'https://github.com/org/a/pull/42'),
+    );
     await oldPromise;
 
     const postRes = await request(app)
@@ -351,6 +350,112 @@ describe('workspace GitHub PR viewed files routes', () => {
         env: {},
       },
     );
+  });
+
+  it('keeps the newer node id when a stale SWR background viewed lookup resolves after remote change and invalidation', async () => {
+    const repoDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-swr-race-')),
+    );
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repoDir });
+      execFileSync(
+        'git',
+        ['remote', 'add', 'origin', 'https://github.com/org/a.git'],
+        { cwd: repoDir },
+      );
+      fetchGitHubPullRequestFilesMock.mockImplementation(async () => {
+        const remote = execFileSync('git', ['remote', 'get-url', 'origin'], {
+          cwd: repoDir,
+          encoding: 'utf8',
+        }).trim();
+        const match = /github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(remote);
+        return singleFileFilesResult(
+          `https://github.com/${match![1]}/${match![2]}/pull/42`,
+        );
+      });
+      let clock = 10_000;
+      let releaseOldViewed!: (
+        v: FetchGitHubPullRequestViewedFilesResult,
+      ) => void;
+      const fetchViewedFiles = vi
+        .fn()
+        .mockResolvedValueOnce(
+          viewedFilesResult('PR_kwDOA1', 'https://github.com/org/a/pull/42'),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<FetchGitHubPullRequestViewedFilesResult>((resolve) => {
+              releaseOldViewed = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(
+          viewedFilesResult('PR_kwDOB1', 'https://github.com/org/b/pull/42'),
+        );
+      const setFileViewedState = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        path: 'src/a.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_kwDOB1',
+      });
+      const resolvePullRequestUrl = vi.fn();
+      const { app, invalidatePrFiles } = makeApp({
+        runtimes: [makeRuntime('primary', repoDir, true)],
+        fetchViewedFiles,
+        deps: { setFileViewedState, resolvePullRequestUrl },
+        cacheTtlMs: 30_000,
+        filesCacheTtlMs: 30_000,
+        filesStaleTtlMs: 300_000,
+        now: () => clock,
+      });
+
+      const warm = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(warm.status).toBe(200);
+      expect(warm.body.prNodeId).toBe('PR_kwDOA1');
+      clock = 45_000;
+      const stale = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(stale.status).toBe(200);
+      expect(stale.body.prNodeId).toBe('PR_kwDOA1');
+      await vi.waitFor(() => expect(fetchViewedFiles).toHaveBeenCalledTimes(2));
+
+      execFileSync(
+        'git',
+        ['remote', 'set-url', 'origin', 'https://github.com/org/b.git'],
+        { cwd: repoDir },
+      );
+      invalidatePrFiles(repoDir, 42);
+      const fresh = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.prNodeId).toBe('PR_kwDOB1');
+
+      releaseOldViewed(
+        viewedFilesResult('PR_kwDOA1', 'https://github.com/org/a/pull/42'),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      const post = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({ path: 'src/a.ts', viewed: true });
+      expect(post.status).toBe(200);
+      expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+      expect(setFileViewedState).toHaveBeenCalledWith(
+        'https://github.com/org/b/pull/42',
+        repoDir,
+        {
+          path: 'src/a.ts',
+          viewed: true,
+          prNodeId: 'PR_kwDOB1',
+          env: {},
+        },
+      );
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 
   it('degrades GET /files gracefully to viewedStateStatus=unavailable on viewed-state failure or headSha mismatch', async () => {

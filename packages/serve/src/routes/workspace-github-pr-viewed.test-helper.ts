@@ -1,0 +1,42 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { FetchGitHubPullRequestFilesResult } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { FetchGitHubPullRequestViewedFilesResult } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
+
+export const VIEWED_TEST_HEAD_SHA = 'a'.repeat(40);
+
+export function singleFileFilesResult(
+  prUrl: string,
+): FetchGitHubPullRequestFilesResult {
+  return {
+    kind: 'ok',
+    files: {
+      files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
+      hiddenCount: 0,
+      additions: 2,
+      deletions: 0,
+      headSha: VIEWED_TEST_HEAD_SHA,
+      prUrl,
+    },
+  };
+}
+
+export function viewedFilesResult(
+  prNodeId: string,
+  url: string,
+): FetchGitHubPullRequestViewedFilesResult {
+  return {
+    kind: 'ok',
+    snapshot: {
+      prNodeId,
+      url,
+      headSha: VIEWED_TEST_HEAD_SHA,
+      files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+      truncated: false,
+    },
+  };
+}
