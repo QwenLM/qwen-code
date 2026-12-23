@@ -406,10 +406,15 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
         isSessionBusy: () => false,
       }),
     ).toEqual({ awake: true, reason: 'session_idle' });
-    // Missing context lookup fails open (wakes safely).
+    expect(
+      evaluateCaseWake(item, idleEntry, {
+        getSessionStatus: () => undefined,
+      }),
+    ).toEqual({ awake: true, reason: 'session_unknown' });
+    // Missing context lookup fails open (wakes safely) without discarding the reminder.
     expect(evaluateCaseWake(item, idleEntry, {})).toEqual({
       awake: true,
-      reason: 'session_missing',
+      reason: 'session_unknown',
     });
     // Disappeared or changed sessionId on the case wakes immediately.
     expect(
@@ -565,12 +570,12 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     );
     const wakeMap = readCaseWakeMap();
 
-    // Missing sessions wake fail-open but must not delete the reminder.
-    const missing = partitionSnoozedCases([item], wakeMap, {
-      getSessionStatus: () => 'missing',
+    // Unknown/unloaded session data wakes fail-open but keeps the reminder.
+    const unknown = partitionSnoozedCases([item], wakeMap, {
+      getSessionStatus: () => 'unknown',
     });
-    expect(missing.active).toEqual([item]);
-    expect(missing.resolvedWakes).toEqual([]);
+    expect(unknown.active).toEqual([item]);
+    expect(unknown.resolvedWakes).toEqual([]);
 
     const idle = partitionSnoozedCases([item], wakeMap, {
       getSessionStatus: () => 'idle',
@@ -596,6 +601,32 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
       getSessionStatus: () => 'idle',
     });
     clearResolvedCaseWakes(current.resolvedWakes);
+    expect(readCaseWakeMap()[key]).toBeUndefined();
+    expect(
+      partitionSnoozedCases([item], readCaseWakeMap(), {
+        getSessionStatus: () => 'busy',
+      }).active,
+    ).toEqual([item]);
+  });
+
+  it('clears a session-idle reminder confirmed missing so a later busy session cannot re-hide it', () => {
+    const item = makeCase({ id: 'missing-case' });
+    const key = caseWakeKey(item.workspaceId, item.id);
+    setCaseWake(
+      item,
+      {
+        kind: 'session_idle',
+        sessionId: item.sessionId!,
+        workspaceId: item.workspaceId,
+      },
+      10_000,
+    );
+    const missing = partitionSnoozedCases([item], readCaseWakeMap(), {
+      getSessionStatus: () => 'missing',
+    });
+    expect(missing.active).toEqual([item]);
+    expect(missing.resolvedWakes).toHaveLength(1);
+    clearResolvedCaseWakes(missing.resolvedWakes);
     expect(readCaseWakeMap()[key]).toBeUndefined();
     expect(
       partitionSnoozedCases([item], readCaseWakeMap(), {

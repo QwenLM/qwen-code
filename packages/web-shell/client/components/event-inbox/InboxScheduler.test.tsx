@@ -17,6 +17,13 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  getCaseEventVersions,
+  partitionSnoozedCases,
+  readCaseWakeMap,
+} from './inbox-case-wake';
 
 afterEach(cleanup);
 const settings: Sdk.DaemonInboxAgentSettings = {
@@ -893,5 +900,58 @@ describe('InboxScheduler', () => {
     await openCase('PR maintenance');
     expect(await screen.findByRole('button', { name: 'Reject' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
+
+  it('binds a reminder set from a stale detail to the latest snapshot revision', async () => {
+    const oldCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const newCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-stale');
+    clearCaseWake('alpha', 'wake-stale');
+    const snapshot = { cases: [oldCase], available: true, refresh: vi.fn() };
+    const { client, getInboxCase } = makeClient([oldCase], {
+      [oldCase.id]: { case: oldCase, history: [] },
+    });
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const renderTree = (cases: Sdk.DaemonInboxCase[]) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={{ ...snapshot, cases }}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderTree([oldCase]));
+    await openCase('Stale detail wake case');
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    await screen.findByTestId('inbox-case-wake-toggle');
+
+    rerender(renderTree([newCase]));
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    expect(entry.eventVersions).toEqual(getCaseEventVersions(newCase));
+    const partitioned = partitionSnoozedCases([newCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    clearCaseWake('alpha', 'wake-stale');
   });
 });

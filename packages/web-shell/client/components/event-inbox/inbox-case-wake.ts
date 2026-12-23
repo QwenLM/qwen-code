@@ -41,6 +41,7 @@ export type CaseWakeReason =
   | 'until_reached'
   | 'session_idle'
   | 'session_missing'
+  | 'session_unknown'
   | 'case_updated';
 
 export interface CaseWakeEvaluation {
@@ -48,7 +49,7 @@ export interface CaseWakeEvaluation {
   reason?: CaseWakeReason;
 }
 
-export type CaseWakeSessionStatus = 'busy' | 'idle' | 'missing';
+export type CaseWakeSessionStatus = 'busy' | 'idle' | 'missing' | 'unknown';
 
 export interface CaseWakeContext {
   now?: number;
@@ -502,7 +503,10 @@ export function evaluateCaseWake(
         if (status === 'idle') {
           return { awake: true, reason: 'session_idle' };
         }
-        return { awake: true, reason: 'session_missing' };
+        if (status === 'missing') {
+          return { awake: true, reason: 'session_missing' };
+        }
+        return { awake: true, reason: 'session_unknown' };
       }
       if (context.isSessionBusy) {
         return context.isSessionBusy(
@@ -512,7 +516,7 @@ export function evaluateCaseWake(
           ? { awake: false }
           : { awake: true, reason: 'session_idle' };
       }
-      return { awake: true, reason: 'session_missing' };
+      return { awake: true, reason: 'session_unknown' };
     }
     case 'case_updated': {
       if (
@@ -629,7 +633,7 @@ export function partitionSnoozedCases(
     const evaluation = evaluateCaseWake(item, entry, context);
     if (evaluation.awake) {
       active.push(item);
-      if (evaluation.reason !== 'session_missing') {
+      if (evaluation.reason !== 'session_unknown') {
         resolvedWakes.push(entry);
       }
     } else {

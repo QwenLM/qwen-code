@@ -235,6 +235,30 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const wakeItem = useMemo(() => {
+    if (!item) return undefined;
+    let latest = item;
+    const consider = (candidate: DaemonInboxCase) => {
+      if (
+        candidate.workspaceId !== item.workspaceId ||
+        candidate.id !== item.id
+      ) {
+        return;
+      }
+      if (
+        candidate.revision > latest.revision ||
+        (candidate.revision === latest.revision &&
+          candidate.updatedAt >= latest.updatedAt)
+      ) {
+        latest = candidate;
+      }
+    };
+    for (const candidate of decisions?.cases ?? []) consider(candidate);
+    if (!useSnapshotDecisions) {
+      for (const candidate of page?.items ?? []) consider(candidate);
+    }
+    return latest;
+  }, [decisions?.cases, item, page?.items, useSnapshotDecisions]);
   const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
     const raw = useSnapshotDecisions
       ? (decisions?.cases ?? [])
@@ -285,16 +309,20 @@ export function InboxScheduler({
     [allGroups, item],
   );
   const activeWakeEntry = useMemo(() => {
-    if (!item) return undefined;
-    const key = caseWakeKey(item.workspaceId, item.id);
+    if (!wakeItem) return undefined;
+    const key = caseWakeKey(wakeItem.workspaceId, wakeItem.id);
     const entry = Object.hasOwn(wakeMap, key) ? wakeMap[key] : undefined;
     if (!entry) return undefined;
-    return evaluateCaseWake(item, entry, wakeContext).awake ? undefined : entry;
-  }, [item, wakeContext, wakeMap]);
+    return evaluateCaseWake(wakeItem, entry, wakeContext).awake
+      ? undefined
+      : entry;
+  }, [wakeContext, wakeItem, wakeMap]);
   const selectedSessionBusy = Boolean(
-    item?.sessionId &&
-      wakeContext?.getSessionStatus?.(item.workspaceId, item.sessionId) ===
-        'busy',
+    wakeItem?.sessionId &&
+      wakeContext?.getSessionStatus?.(
+        wakeItem.workspaceId,
+        wakeItem.sessionId,
+      ) === 'busy',
   );
 
   useEffect(() => {
@@ -708,11 +736,13 @@ export function InboxScheduler({
         </p>
       )}
       <InboxCaseWakePicker
-        item={detail.case}
+        item={wakeItem ?? detail.case}
         entry={activeWakeEntry}
         sessionBusy={selectedSessionBusy}
-        onSet={(condition) => setCaseWake(detail.case, condition)}
-        onClear={() => clearCaseWake(detail.case.workspaceId, detail.case.id)}
+        onSet={(condition) => setCaseWake(wakeItem ?? detail.case, condition)}
+        onClear={() =>
+          clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
+        }
       />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
