@@ -358,6 +358,31 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
       expect(fenced['execution']).toBe('exec-prep-fenced');
       expect(fenced['lease']).toBeNull();
 
+      // A second stop-proof for the same fenced step must accept the persisted
+      // `pid: 0` sentinel and return the same fenced proof instead of treating
+      // the record as unreadable.
+      const fencedAgain = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: prepStep,
+      });
+      expect(fencedAgain['stopped']).toBe(true);
+      expect(fencedAgain['reason']).toBe('fenced');
+      expect(fencedAgain['worktreeId']).toBe(plan.worktreeId);
+      expect(fencedAgain['operationId']).toBe(plan.worktreeId);
+      expect(fencedAgain['generation']).toBe(1);
+      expect(fencedAgain['execution']).toBe('exec-prep-fenced');
+      expect(fencedAgain['bootId']).toBe(fenced['bootId']);
+      expect(fencedAgain['lease']).toMatchObject({
+        state: 'fenced',
+        pid: 0,
+        worktreeId: plan.worktreeId,
+        operationId: plan.worktreeId,
+        generation: 1,
+        execution: 'exec-prep-fenced',
+      });
+
       await expect(
         executeSshBootstrap({
           ...baseRequest,
@@ -499,13 +524,17 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
       expect(rebooted['stopped']).toBe(true);
       expect(rebooted['reason']).toBe('host-rebooted');
 
-      // Out-of-range int32 PIDs/PGIDs (e.g. 2**32 which libuv truncates to 0
-      // and would probe the caller's own process group) must be rejected as
-      // unreadable rather than passed to process.kill.
+      // Zero, negative, and out-of-range int32 PIDs/PGIDs (e.g. gitPgid: 0
+      // where kill(-0, 0) would probe the caller's own process group, or
+      // 2**32 which libuv truncates to 0) must be rejected as unreadable
+      // rather than passed to process.kill.
       for (const badRecord of [
         { pid: 2 ** 32, gitPgid: null },
         { pid: 99999999, gitPgid: 2 ** 32 },
         { pid: 2 ** 32 - 1, gitPgid: null },
+        { pid: 99999999, gitPgid: 0 },
+        { pid: 99999999, gitPgid: -1 },
+        { pid: -1, gitPgid: null },
       ]) {
         const overflowStep = {
           operationId: 'op_pid_overflow_01',
@@ -529,7 +558,7 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
             pid: badRecord.pid,
             bootId: currentBoot,
             processStart: null,
-            gitState: badRecord.gitPgid ? 'running' : 'idle',
+            gitState: badRecord.gitPgid !== null ? 'running' : 'idle',
             gitPid: badRecord.gitPgid,
             gitPgid: badRecord.gitPgid,
             gitStart: null,
