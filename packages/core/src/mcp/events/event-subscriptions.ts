@@ -28,7 +28,7 @@ export const UNREAD_NOTICE_INTERVAL_MS = 60_000;
 /**
  * How long a subscription waits for its session to take up a server's new
  * connection. In a daemon the pool reports the connection before the session
- * holds it.
+ * holds it, and another session's connection to the same server may be first.
  */
 export const CONNECTION_ATTACH_WAIT_MS = 30_000;
 const CONNECTION_ATTACH_RECHECK_MS = 500;
@@ -79,7 +79,8 @@ interface Subscription {
   /** Continues the loop that a full buffer paused. */
   resume?: () => void;
   changes: number;
-  lostEventsSupport?: boolean;
+  /** Unread events stay readable after the subscription ends. */
+  keepUnread?: boolean;
   /** When the server reported a connection that this session does not hold. */
   attachWaitSince?: number;
   wake?: () => void;
@@ -175,7 +176,12 @@ export class McpEventSubscriptions {
     }
     if (request.timeoutMs !== undefined) {
       subscription.deadline = setTimeout(
-        () => this.end(subscription, 'The subscription reached its deadline.'),
+        () =>
+          this.end(
+            subscription,
+            'The subscription reached its deadline.',
+            true,
+          ),
         Math.min(request.timeoutMs, MAX_SUBSCRIPTION_TIMEOUT_MS),
       );
       subscription.deadline.unref?.();
@@ -275,7 +281,11 @@ export class McpEventSubscriptions {
             }
           }
           if (signal.aborted) return;
-          return this.end(subscription, 'The server ended the subscription.');
+          return this.end(
+            subscription,
+            'The server ended the subscription.',
+            true,
+          );
         } catch (error) {
           if (signal.aborted) return;
           if (!isConnectionClosed(error)) throw error;
@@ -297,7 +307,7 @@ export class McpEventSubscriptions {
       // The SDK error message can contain server text. An automatic turn
       // should receive only a local reason.
       const kind = error instanceof EventsError ? ` (${error.kind})` : '';
-      this.end(subscription, `MCP event subscription failed${kind}.`);
+      this.end(subscription, `MCP event subscription failed${kind}.`, true);
     } finally {
       stop();
     }
@@ -315,9 +325,12 @@ export class McpEventSubscriptions {
     if (connection && connection.connectionId !== connectionId) {
       return 'The MCP server changed. A new approval is required.';
     }
+    // Statuses are shared by server name, so CONNECTED may be about another
+    // session's connection.
+    const attached = connection?.connected;
     const checkingAttachment =
       status === undefined && subscription.attachWaitSince !== undefined;
-    if (connection || (status && status !== MCPServerStatus.CONNECTED)) {
+    if (attached || (status && status !== MCPServerStatus.CONNECTED)) {
       subscription.attachWaitSince = undefined;
     } else if (status === MCPServerStatus.CONNECTED) {
       subscription.attachWaitSince ??= Date.now();
@@ -327,11 +340,11 @@ export class McpEventSubscriptions {
       Date.now() - subscription.attachWaitSince >= CONNECTION_ATTACH_WAIT_MS;
     if (
       ((status === MCPServerStatus.CONNECTED || checkingAttachment) &&
-        connection &&
+        attached &&
         !connection.client.supported) ||
       attachTimedOut
     ) {
-      subscription.lostEventsSupport = true;
+      subscription.keepUnread = true;
       return `MCP server "${server}" reconnected without events.`;
     }
     return undefined;
@@ -471,7 +484,12 @@ export class McpEventSubscriptions {
   }
 
   /** Ends a running subscription with a final notification. */
-  private end(subscription: Subscription, reason: string): void {
+  private end(
+    subscription: Subscription,
+    reason: string,
+    keepUnread = false,
+  ): void {
+    subscription.keepUnread ||= keepUnread;
     this.host.monitors.fail(subscription.id, reason);
     subscription.abort.abort();
   }
@@ -482,7 +500,7 @@ export class McpEventSubscriptions {
     const task = this.host.monitors.get(subscription.id);
     if (
       task &&
-      (task.status === 'completed' || subscription.lostEventsSupport) &&
+      (task.status === 'completed' || subscription.keepUnread) &&
       subscription.unread.length
     ) {
       const { request, unread, gap } = subscription;

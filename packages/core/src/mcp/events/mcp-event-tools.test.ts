@@ -141,7 +141,12 @@ describe('MCP event tools', () => {
   beforeEach(() => {
     tracker = fakeEvents();
     session = fakeConfig(
-      new Map([['tracker', { client: tracker.client, connectionId: 'a' }]]),
+      new Map([
+        [
+          'tracker',
+          { client: tracker.client, connectionId: 'a', connected: true },
+        ],
+      ]),
     );
   });
 
@@ -263,8 +268,14 @@ describe('MCP event tools', () => {
       unsupported.events.supported = false;
       session = fakeConfig(
         new Map([
-          ['tracker', { client: tracker.client, connectionId: 'a' }],
-          ['legacy', { client: unsupported.client, connectionId: 'b' }],
+          [
+            'tracker',
+            { client: tracker.client, connectionId: 'a', connected: true },
+          ],
+          [
+            'legacy',
+            { client: unsupported.client, connectionId: 'b', connected: true },
+          ],
         ]),
       );
 
@@ -341,7 +352,11 @@ describe('MCP event tools', () => {
         .getMcpClientManager()
         .getEventsClients();
       const replacement = fakeEvents();
-      clients.set('tracker', { client: replacement.client, connectionId: 'b' });
+      clients.set('tracker', {
+        client: replacement.client,
+        connectionId: 'b',
+        connected: true,
+      });
 
       const result = await invocation.execute(never);
       expect(result.error?.message).toContain('changed');
