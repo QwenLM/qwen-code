@@ -490,7 +490,7 @@ export function PrPanelView({
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
-  const filesFetchInFlightRef = useRef(0);
+  const activeFilesFetchGenRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
   const filesStateRef = useRef<FilesLoadState>(filesState);
   filesStateRef.current = filesState;
@@ -578,7 +578,9 @@ export function PrPanelView({
           filesGenRef.current += 1;
           filesHeadShaRef.current = null;
           activeFilesHeadShaRef.current = '';
+          activeFilesFetchGenRef.current = null;
           clearPendingViewedMutations();
+          filesStateRef.current = { kind: 'idle' };
           setFilesState({ kind: 'idle' });
         }
         setDecisionResponse(data);
@@ -673,7 +675,7 @@ export function PrPanelView({
   const loadFiles = useCallback(async () => {
     const gen = ++filesGenRef.current;
     filesHeadShaRef.current = null;
-    filesFetchInFlightRef.current += 1;
+    activeFilesFetchGenRef.current = gen;
     const commitFilesState = (next: FilesLoadState) => {
       filesStateRef.current = next;
       setFilesState(next);
@@ -837,10 +839,9 @@ export function PrPanelView({
         detail: cliUnavailable ? null : daemonErrorMessage(err),
       });
     } finally {
-      filesFetchInFlightRef.current = Math.max(
-        0,
-        filesFetchInFlightRef.current - 1,
-      );
+      if (activeFilesFetchGenRef.current === gen) {
+        activeFilesFetchGenRef.current = null;
+      }
     }
   }, [
     workspaceCwd,
@@ -875,8 +876,10 @@ export function PrPanelView({
     setDiscussionError(null);
     setFilesState({ kind: 'idle' });
     activeFilesHeadShaRef.current = '';
+    activeFilesFetchGenRef.current = null;
     clearPendingViewedMutations();
     lastKnownViewedByHeadRef.current = null;
+    filesStateRef.current = { kind: 'idle' };
     setFileFilterQuery('');
     setFeedback(null);
     setConfirmCloseOpen(false);
@@ -973,12 +976,12 @@ export function PrPanelView({
         const latest = filesStateRef.current;
         if (
           latest.kind === 'ready' &&
-          filesFetchInFlightRef.current === 0 &&
+          activeFilesFetchGenRef.current === null &&
           (headSha === '' || latest.data.headSha === headSha)
         ) {
           applyFileStateOnly(result.viewedState, result.prNodeId);
         } else if (
-          filesFetchInFlightRef.current > 0 ||
+          activeFilesFetchGenRef.current !== null ||
           latest.kind !== 'ready'
         ) {
           deferredViewedOutcomesRef.current.set(file.path, {
@@ -993,12 +996,12 @@ export function PrPanelView({
         const latest = filesStateRef.current;
         if (
           latest.kind === 'ready' &&
-          filesFetchInFlightRef.current === 0 &&
+          activeFilesFetchGenRef.current === null &&
           (headSha === '' || latest.data.headSha === headSha)
         ) {
           applyFileStateOnly(previousState);
         } else if (
-          filesFetchInFlightRef.current > 0 ||
+          activeFilesFetchGenRef.current !== null ||
           latest.kind !== 'ready'
         ) {
           deferredViewedOutcomesRef.current.set(file.path, {
@@ -1151,6 +1154,8 @@ export function PrPanelView({
     } else if (filesState.kind !== 'idle') {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
+      activeFilesFetchGenRef.current = null;
+      filesStateRef.current = { kind: 'idle' };
       setFilesState({ kind: 'idle' });
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
