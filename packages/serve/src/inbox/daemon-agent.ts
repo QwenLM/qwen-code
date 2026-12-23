@@ -7,7 +7,10 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
-import { inboxAgentSettingsSchema } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import {
+  inboxAgentSettingsSchema,
+  type InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
@@ -28,7 +31,11 @@ import {
   type InboxCase,
   type InboxCaseStore,
 } from './case-store.js';
-import { inboxRoutes, type InboxModelConfig } from './conversation-model.js';
+import {
+  inboxRoutes,
+  type InboxModelConfig,
+  type InboxModelRoute,
+} from './conversation-model.js';
 import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
@@ -66,10 +73,21 @@ interface DaemonAgentDeps
   auditFilePath: string;
   isClosing(): boolean;
   adapters?: InboxAgentAdapters;
+  boot?: {
+    settings: InboxAgentSettings;
+    routes: readonly InboxModelRoute[];
+  };
 }
 
 export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const { registry, executor, inbox, auditFilePath } = deps;
+  let boot = deps.boot;
+  if (boot) {
+    deps = { ...deps, boot: undefined };
+    queueMicrotask(() => {
+      boot = undefined;
+    });
+  }
   let adapters: InboxAgentAdapters = deps.adapters ?? {};
   const primary = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const gates = {
@@ -95,7 +113,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           trusted(rt.workspaceId) &&
           registry.getByWorkspaceId(rt.workspaceId) === rt,
       );
-  const models = () => inboxRoutes(deps.config());
+  const models = () => (boot ? [...boot.routes] : inboxRoutes(deps.config()));
   const service = createInboxAgentSettingsService(() => {
     const routes = models();
     const active = workspaces();
@@ -111,7 +129,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         )
         .digest('hex'),
     };
-  });
+  }, boot?.settings);
   let runner: ReturnType<typeof startInboxAgentRunner> | undefined;
   let failure: string | undefined;
   registerInboxAgentSettingsRoutes(app, {

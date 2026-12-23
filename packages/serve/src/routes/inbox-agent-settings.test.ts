@@ -69,6 +69,19 @@ function fixture(remote = false) {
   };
 }
 
+it('serves a boot snapshot synchronously and reloads settings afterwards', async () => {
+  fs.writeFileSync(file, JSON.stringify({ serve: { inboxAgent: enabled } }), {
+    mode: 0o600,
+  });
+  const service = createInboxAgentSettingsService(
+    () => ({ workspaceIds: ['a'], modelServiceIds: ['m', 'x'] }),
+    { ...enabled, instructions: 'boot' },
+  );
+  expect(service.current().settings.instructions).toBe('boot');
+  await Promise.resolve();
+  expect(service.current().settings.instructions).toBe('$HOME');
+});
+
 it.each(['get', 'patch'] as const)(
   'gates %s before storage access',
   async (method) => {
