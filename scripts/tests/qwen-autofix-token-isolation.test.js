@@ -64,6 +64,9 @@ describe('qwen-autofix.yml agent credential isolation', () => {
       const stageStep = job.steps.find((s) => s.id === 'stage');
       expect(stageStep, `${jobName} stage step must exist`).toBeDefined();
       expect(stageStep.run).toContain(
+        'rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"',
+      );
+      expect(stageStep.run).toContain(
         'cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"',
       );
       expect(stageStep.run).toContain(
@@ -129,11 +132,18 @@ describe('qwen-autofix.yml agent credential isolation', () => {
         '/usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null',
       );
       expect(step.run).toContain(
-        'bash "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"',
+        '/bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"',
       );
     }
 
     const repairStep = reviewAddressJob.steps.find((s) => s.id === 'repair');
+    expect(repairStep.env?.RUNNER_TEMP).toBe('${{ runner.temp }}');
+    expect(repairStep.env?.TRUSTED_PATH).toBe(
+      '${{ steps.stage.outputs.trusted_path }}',
+    );
+    expect(repairStep.run).toContain(
+      'PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}"',
+    );
     for (const key of [
       'BASH_ENV',
       'SHELLOPTS',

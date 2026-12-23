@@ -744,6 +744,7 @@ jobs:
           cp .github/scripts/check-autofix-contracts.sh "${RUNNER_TEMP}/check-autofix-contracts.sh"
           cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
           cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
+          rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"
           mkdir -p "${RUNNER_TEMP}/autofix-openai-proxy"
           cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"
           cp .github/scripts/ci/run-with-openai-proxy.sh "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"
@@ -1099,7 +1100,7 @@ jobs:
           /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/decision.json" "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          bash "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
             node .qwen/skills/autofix/scripts/run-agent.mjs \
             --mode assess-candidates \
             --workdir "${WORKDIR}"
@@ -1285,7 +1286,7 @@ jobs:
           /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          bash "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
             node .qwen/skills/autofix/scripts/run-agent.mjs \
             --mode develop-issue \
             --issue "${ISSUE}" \
@@ -3851,6 +3852,7 @@ jobs:
           cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
           cp .github/scripts/run-autofix-review-verification.sh "${RUNNER_TEMP}/run-autofix-review-verification.sh"
           cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
+          rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"
           mkdir -p "${RUNNER_TEMP}/autofix-openai-proxy"
           cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"
           cp .github/scripts/ci/run-with-openai-proxy.sh "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"
@@ -5346,7 +5348,7 @@ jobs:
           # ../SKILL.md to the trusted staged SKILL, never the PR branch's.
           # Self-review CLI by absolute path: the host's qwen wrapper is
           # not on PATH inside the sandbox.
-          bash "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
             node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
@@ -5494,6 +5496,8 @@ jobs:
           LD_PRELOAD: ''
           LD_AUDIT: ''
           LD_LIBRARY_PATH: ''
+          RUNNER_TEMP: '${{ runner.temp }}'
+          TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
           QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
@@ -5650,7 +5654,8 @@ jobs:
           mkdir -p .qwen "${QWEN_HOME}"
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           git config core.hooksPath .husky
-          bash "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+          PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}" \
+            /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
             node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
