@@ -915,6 +915,15 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
 
+嵌入宿主可以隐藏工作区详情里的 Hooks 按钮，并保留其他概览项。
+
+```tsx
+<WebShellWithProviders sidebar={{ workspaceOverview: { showHooks: false } }} />
+```
+
+使用自定义 `workspaceOverview.items` 时，`showHooks: false` 会从列表中移除
+`'hooks'`。该选项只影响工作区详情入口。
+
 ### 方向键历史寻回
 
 用户可在 **设置 → 界面** 中关闭**用上下键寻回历史消息**。浏览器会保存选择，默认开启。

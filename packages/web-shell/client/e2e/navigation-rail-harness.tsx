@@ -43,6 +43,9 @@ function Harness() {
                 : {
                     hideProjectHeader: params.has('hide-workspace-ui'),
                     showSessionSourceSwitch: !params.has('hide-source-switch'),
+                    workspaceOverview: params.has('hide-workspace-hooks')
+                      ? { showHooks: false }
+                      : undefined,
                     branding: params.has('hide-branding')
                       ? false
                       : params.has('hide-compact-branding')
