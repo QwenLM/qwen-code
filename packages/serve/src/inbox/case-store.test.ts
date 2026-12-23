@@ -193,6 +193,16 @@ it('allows cancelling a held case that has no decision', () => {
     store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
   ).toBe('cancelled');
 });
+it('rejects cancel with a foreign decision id', () => {
+  const p = propose();
+  expect(() =>
+    store.decide(p.id, {
+      revision: p.revision,
+      decisionId: 'foreign',
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+});
 it('keeps retry blocked while delivery is unconfirmed', () => {
   const p = dispatch();
   store = open();
