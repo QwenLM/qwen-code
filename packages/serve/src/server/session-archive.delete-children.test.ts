@@ -32,17 +32,17 @@ function sessionPath(
   );
 }
 
-function writeSessionFile(
-  workspaceDir: string,
+function writeTranscriptFile(
+  filePath: string,
+  defaultCwd: string,
   sessionId: string,
   options: {
-    state?: 'active' | 'archived';
     parentSessionId?: string;
     prompt?: string;
+    cwd?: string;
   } = {},
 ): string {
-  const { state = 'active', parentSessionId, prompt = 'hello' } = options;
-  const filePath = sessionPath(workspaceDir, sessionId, state);
+  const { parentSessionId, prompt = 'hello', cwd = defaultCwd } = options;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const lines: string[] = [];
   if (parentSessionId) {
@@ -54,7 +54,7 @@ function writeSessionFile(
         timestamp: '2026-12-22T00:00:00.000Z',
         type: 'system',
         subtype: 'parent_session',
-        cwd: workspaceDir,
+        cwd,
         version: '0.31.0',
         systemPayload: { parentSessionId },
       }),
@@ -67,13 +67,32 @@ function writeSessionFile(
       sessionId,
       timestamp: '2026-12-22T00:00:01.000Z',
       type: 'user',
-      cwd: workspaceDir,
+      cwd,
       version: '0.31.0',
       message: { role: 'user', parts: [{ text: prompt }] },
     }),
   );
   fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
   return filePath;
+}
+
+function writeSessionFile(
+  workspaceDir: string,
+  sessionId: string,
+  options: {
+    state?: 'active' | 'archived';
+    parentSessionId?: string;
+    prompt?: string;
+    cwd?: string;
+  } = {},
+): string {
+  const { state = 'active', ...rest } = options;
+  return writeTranscriptFile(
+    sessionPath(workspaceDir, sessionId, state),
+    workspaceDir,
+    sessionId,
+    rest,
+  );
 }
 
 describe('deleteDaemonSessions includeChildren', () => {
@@ -381,6 +400,9 @@ describe('deleteDaemonSessions includeChildren', () => {
         foreignChildId,
         {
           parentSessionId: parentId,
+          // Spoof cwd to the source workspace so the containment guard, not
+          // the project-ownership filter, is what keeps this transcript safe.
+          cwd: workspaceDir,
         },
       );
       const primaryArchiveDir = path.dirname(
@@ -407,6 +429,46 @@ describe('deleteDaemonSessions includeChildren', () => {
       expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
     } finally {
       fs.rmSync(foreignWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a symlinked archived chats directory whose path shares the project directory prefix', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440070';
+    const siblingChildId = '550e8400-e29b-41d4-a716-446655440071';
+    const chatsDir = path.dirname(sessionPath(workspaceDir, parentId));
+    const projectDir = path.dirname(chatsDir);
+    const siblingDir = `${projectDir}-evil`;
+    try {
+      writeSessionFile(workspaceDir, parentId);
+      const siblingChildPath = writeTranscriptFile(
+        path.join(siblingDir, `${siblingChildId}.jsonl`),
+        workspaceDir,
+        siblingChildId,
+        { parentSessionId: parentId, cwd: workspaceDir },
+      );
+      const primaryArchiveDir = path.dirname(
+        sessionPath(workspaceDir, parentId, 'archived'),
+      );
+      fs.rmSync(primaryArchiveDir, { recursive: true, force: true });
+      fs.symlinkSync(siblingDir, primaryArchiveDir, 'dir');
+
+      const result = await deleteDaemonSessions({
+        sessionIds: [parentId],
+        service: new SessionService(workspaceDir),
+        bridge: {
+          closeSession: vi.fn().mockResolvedValue(undefined),
+          deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        includeChildren: true,
+      });
+
+      expect(result.removed).toEqual([parentId]);
+      expect(result.errors).toEqual([]);
+      expect(fs.existsSync(siblingChildPath)).toBe(true);
+      expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
+    } finally {
+      fs.rmSync(siblingDir, { recursive: true, force: true });
     }
   });
 });
