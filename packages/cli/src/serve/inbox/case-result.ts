@@ -27,6 +27,8 @@ export interface InboxPrSnapshot {
   /** Versions covered by the refresh, including events arriving mid-turn. */
   coveredRefs: InboxCase['eventRefs'];
   facts: readonly InboxFact[];
+  /** Independently confirmed closed PR snapshot awaiting manual settlement. */
+  closed?: true;
 }
 
 export function inspectCaseResult(

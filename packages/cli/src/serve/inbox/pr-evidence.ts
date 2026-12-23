@@ -12,7 +12,10 @@ import type { InboxPrEvidence } from './cluster.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxEvent } from './events.js';
 import type { InboxFact } from './policy.js';
-import { readInboxPullRequest } from './pr-evidence-github.js';
+import {
+  readInboxPullRequest,
+  readInboxPullRequestState,
+} from './pr-evidence-github.js';
 import { inspectPrSources } from './pr-evidence-runtime.js';
 import { RESTRICTED_READONLY_PLAYBOOK_ID } from './readonly-diagnosis.js';
 import { computePrEventId } from './runtime-adapter.js';
@@ -85,6 +88,39 @@ export function createInboxPrEvidence(deps: Dependencies) {
     }
     return undefined;
   }
+  function archiveReviewAllowed(c: InboxCase) {
+    let verified = false;
+    try {
+      verified = !!store.journal(c.id).verified;
+    } catch {
+      return false;
+    }
+    if (!verified) return false;
+    return (
+      c.state === 'pending' ||
+      c.state === 'analyzing' ||
+      ((c.state === 'ready' || c.state === 'dispatching') &&
+        c.decision?.action === 'archive_session')
+    );
+  }
+  function prIdentity(c: InboxCase) {
+    try {
+      const parsed = JSON.parse(c.correlationKey) as unknown;
+      if (!Array.isArray(parsed) || parsed.length !== 4) return;
+      const [workspaceId, kind, repository, number] = parsed;
+      if (
+        workspaceId !== c.workspaceId ||
+        kind !== 'pr' ||
+        typeof repository !== 'string' ||
+        !Number.isSafeInteger(number) ||
+        number <= 0
+      )
+        return;
+      return { repository, number: number as number };
+    } catch {
+      return;
+    }
+  }
   function observation(event: InboxEvent) {
     const { workspaceId, sessionId, id, version } = event;
     if (
@@ -155,9 +191,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
       return;
     const rows = [];
     const resultPhase = c.state === 'running' || c.state === 'verifying';
-    const archiveReview =
-      c.state === 'pending' && !!store.journal(c.id).verified;
-    const allowReady = resultPhase || archiveReview;
+    const allowReady = resultPhase || archiveReviewAllowed(c);
     for (const ref of refs) {
       const found = events.filter((e) => e.id === ref.id);
       const event = found[0];
@@ -250,23 +284,11 @@ export function createInboxPrEvidence(deps: Dependencies) {
       store.get(id).case.revision !== c.revision
     )
       return false;
-    const rows = bindings(c);
-    if (!rows) return false;
-    const {
-      source: { repository, pr: number },
-      sessionId: developer,
-      pr,
-    } = rows[0]!;
     const journal = store.journal(id);
     const last = journal.intents.at(-1);
     const resultPhase = c.state === 'running' || c.state === 'verifying';
-    const archiveReview = c.state === 'pending' && !!journal.verified;
     const tracking = resultPhase;
     const receipt = tracking ? last?.receipt : undefined;
-    const mergedMode =
-      resultPhase &&
-      rows.length > 0 &&
-      rows.every((r) => r.fact.event.kind === 'pr_merged_cleanup');
     if (
       tracking &&
       (!receipt?.turnId ||
@@ -301,6 +323,107 @@ export function createInboxPrEvidence(deps: Dependencies) {
     };
     const promptId = completedPrompt();
     if (tracking && !promptId) return false;
+    const targets = journal.intents.flatMap((i) => i.threads ?? []);
+    const refs = c.eventRefs;
+    const events = inbox.current();
+    const refsGone =
+      refs.length > 0 &&
+      refs.every((ref) => !events.some((event) => event.id === ref.id));
+    if (resultPhase && receipt && promptId && refsGone && last && sessionId) {
+      const identity = prIdentity(c);
+      if (!identity) return false;
+      const stage = phase(c);
+      const key = JSON.stringify([
+        c.correlationKey,
+        stage,
+        true,
+        receipt.turnId,
+        refs.map((r) => [r.id, r.version]),
+      ]);
+      if ((nextRead.get(key) ?? 0) > Date.now()) return false;
+      const start = Date.now();
+      if (nextRead.size >= 60) return false;
+      nextRead.set(key, start + 300000);
+      const remote = await readInboxPullRequestState(
+        rt,
+        identity.repository,
+        identity.number,
+        signal,
+      );
+      if (remote?.state !== 'CLOSED') return false;
+      const turnId = receipt.turnId;
+      if (!turnId) return false;
+      const view = await inspectPrSources(
+        deps,
+        rt,
+        { url: remote.url, number: remote.number },
+        sessionId,
+        sessionId,
+        { turnId, promptId },
+      );
+      if (!view || view.runtime !== rt) return false;
+      const snapshot: InboxPrSnapshot = {
+        workspaceId,
+        repository: identity.repository,
+        number: identity.number,
+        head: remote.head,
+        checksHead: remote.head,
+        checks: 'pending',
+        conflict: false,
+        behind: false,
+        changesRequested: false,
+        threads: [...new Set(targets)].map((id) => ({
+          id,
+          resolved: false,
+        })),
+        complete: true,
+        coveredRefs: c.eventRefs,
+        facts: [],
+        closed: true,
+      };
+      const refsJson = JSON.stringify(refs);
+      const closedCurrent = () => {
+        if (
+          signal.aborted ||
+          runtime(workspaceId) !== rt ||
+          service.current().revision !== revision
+        )
+          return false;
+        const live = store.get(id).case;
+        if (
+          phase(live) !== stage ||
+          live.sessionId !== sessionId ||
+          live.correlationKey !== c.correlationKey ||
+          JSON.stringify(live.eventRefs) !== refsJson ||
+          !['running', 'verifying'].includes(live.state) ||
+          store.journal(id).intents.at(-1)?.receipt?.id !== receipt.id
+        )
+          return false;
+        return completedPrompt() === promptId && view.current();
+      };
+      samples.set(id, {
+        expires: start + 30000,
+        phase: stage,
+        snapshot,
+        receipt,
+        current: () =>
+          Date.now() >= start && Date.now() - start < 30000 && closedCurrent(),
+        targetCurrent: () => false,
+      });
+      return true;
+    }
+    const rows = bindings(c);
+    if (!rows) return false;
+    const {
+      source: { repository, pr: number },
+      sessionId: developer,
+      pr,
+    } = rows[0]!;
+    const archiveReview = archiveReviewAllowed(c);
+    const mergedMode =
+      resultPhase &&
+      rows.length > 0 &&
+      rows.every((r) => r.fact.event.kind === 'pr_merged_cleanup');
     const created =
       !!sessionId &&
       journal.intents.some(
@@ -345,7 +468,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
       )
         return false;
     }
-    const refs = JSON.stringify(c.eventRefs);
+    const refsJson = JSON.stringify(c.eventRefs);
     const current = () => {
       if (
         signal.aborted ||
@@ -358,7 +481,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
         phase(live) !== stage ||
         live.sessionId !== sessionId ||
         live.correlationKey !== c.correlationKey ||
-        JSON.stringify(live.eventRefs) !== refs
+        JSON.stringify(live.eventRefs) !== refsJson
       )
         return false;
       if (
@@ -374,7 +497,6 @@ export function createInboxPrEvidence(deps: Dependencies) {
     const start = Date.now();
     if (nextRead.size >= 60 || (nextRead.get(key) ?? 0) > start) return false;
     nextRead.set(key, start + 300000);
-    const targets = journal.intents.flatMap((i) => i.threads ?? []);
     const mergedHead = mergedMode
       ? (rows[0]!.pr.activity?.headSha ?? last?.head ?? '')
       : undefined;

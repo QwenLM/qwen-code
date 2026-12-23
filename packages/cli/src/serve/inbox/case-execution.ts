@@ -265,7 +265,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const journal = store.journal(c.id);
     const snapshot = deps.snapshot(c);
     check(snapshot);
-    const archiveReview = c.state === 'pending' && !!journal.verified;
+    const archiveReview =
+      !!journal.verified &&
+      (c.state === 'pending' ||
+        c.state === 'analyzing' ||
+        ((c.state === 'ready' || c.state === 'dispatching') &&
+          c.decision?.action === 'archive_session'));
     const result = inspectCaseResult(
       c,
       snapshot,
@@ -403,7 +408,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         facts: snapshot.facts,
         prSignals: result.evidence.signals,
         eligible,
-        archiveReview: c.state === 'pending' && !!journal.verified,
+        archiveReview:
+          !!journal.verified &&
+          (c.state === 'pending' ||
+            c.state === 'analyzing' ||
+            ((c.state === 'ready' || c.state === 'dispatching') &&
+              c.decision?.action === 'archive_session')),
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         target:
@@ -851,6 +861,59 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const isReadOnlyDiagnosis =
       action === 'dispatch_playbook' &&
       intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID;
+    const verifiedReadOnlyProof = async () => {
+      const proof = await restricted?.lookup(c.workspaceId, key);
+      if (!proof) return;
+      let verified: ReturnType<typeof validateProof>;
+      try {
+        verified = validateProof(c, intent, proof);
+      } catch {
+        return;
+      }
+      const activeReceipt = intent.receipt;
+      if (!activeReceipt) return;
+      if (
+        verified.id !== activeReceipt.id ||
+        verified.sessionId !== activeReceipt.sessionId ||
+        verified.turnId !== activeReceipt.turnId ||
+        !verified.turnId ||
+        !proof.promptId
+      )
+        return;
+      return {
+        proof: {
+          sessionId: verified.sessionId,
+          promptId: proof.promptId,
+          turnId: verified.turnId,
+        },
+        head: intent.head ?? snapshot.head,
+      };
+    };
+    if (isReadOnlyDiagnosis && snapshot.closed === true) {
+      if (
+        snapshot.facts.length !== 0 ||
+        JSON.stringify([
+          c.workspaceId,
+          'pr',
+          snapshot.repository,
+          snapshot.number,
+        ]) !== c.correlationKey
+      )
+        return;
+      const verified = await verifiedReadOnlyProof();
+      if (!verified) return;
+      const latest = deps.snapshot(c);
+      if (
+        !latest ||
+        latest.closed !== true ||
+        latest.head !== snapshot.head ||
+        latest.repository !== snapshot.repository ||
+        latest.number !== snapshot.number
+      )
+        return;
+      hold(c, 'pr_closed_before_verification');
+      return;
+    }
     const merged =
       snapshot.facts.length > 0 &&
       snapshot.facts.every((fact) => fact.event.kind === 'pr_merged_cleanup');
@@ -875,28 +938,10 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       | undefined;
     let readOnlyHead: string | undefined;
     if (isReadOnlyDiagnosis) {
-      const proof = await restricted?.lookup(c.workspaceId, key);
-      if (!proof) return;
-      let verified: ReturnType<typeof validateProof>;
-      try {
-        verified = validateProof(c, intent, proof);
-      } catch {
-        return;
-      }
-      if (
-        verified.id !== intent.receipt.id ||
-        verified.sessionId !== intent.receipt.sessionId ||
-        verified.turnId !== intent.receipt.turnId ||
-        !verified.turnId ||
-        !proof.promptId
-      )
-        return;
-      readOnlyProof = {
-        sessionId: verified.sessionId,
-        promptId: proof.promptId,
-        turnId: verified.turnId,
-      };
-      readOnlyHead = intent.head ?? snapshot.head;
+      const verified = await verifiedReadOnlyProof();
+      if (!verified) return;
+      readOnlyProof = verified.proof;
+      readOnlyHead = verified.head;
     }
     if (isReadOnlyDiagnosis && merged) {
       if (!result.current || !readOnlyProof) return;
