@@ -3620,6 +3620,37 @@ describe('WorkspaceFileSystem - deleteFile', () => {
     await expect(fsp.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('checks the recorded identity after a save holding the path lock', async () => {
+    await teardown(h);
+    const pathLocks = new PathMutexRegistry();
+    h = await makeHarness({ pathLocks });
+    const target = path.join(h.workspace, 'keep.txt');
+    await fsp.writeFile(target, 'original');
+    const { dev, ino, ctimeNs } = await fsp.lstat(target, { bigint: true });
+    let proceed!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      proceed = resolve;
+    });
+    const lock = vi.spyOn(pathLocks, 'runExclusive');
+    const save = pathLocks.runExclusive(target, async () => {
+      await waiting;
+      await fsp.writeFile(target, 'user save');
+    });
+    const deletion = h.fs.deleteFileIfUnchanged!('keep.txt', {
+      dev: String(dev),
+      ino: String(ino),
+      ctime: String(ctimeNs),
+    });
+    try {
+      await vi.waitFor(() => expect(lock).toHaveBeenCalledTimes(2));
+    } finally {
+      proceed();
+      await save;
+      await expect(deletion).rejects.toMatchObject({ kind: 'hash_mismatch' });
+    }
+    expect(await fsp.readFile(target, 'utf8')).toBe('user save');
+  });
+
   it.each(['lock acquisition', 'metadata read'])(
     'refuses a parent replaced after %s without deleting either file',
     async (phase) => {

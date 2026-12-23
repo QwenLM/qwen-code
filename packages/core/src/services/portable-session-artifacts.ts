@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { posix } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { resolveBuiltinToolName, ToolNames } from '../tools/tool-names.js';
 import { isTerminalImageDisplay, type ToolArtifact } from '../tools/tools.js';
 import type { ChatRecord } from './chatRecordingService.js';
@@ -119,6 +119,9 @@ export function portableArtifactJournal(
 type Notice = { title: string; artifactId: string; reason: string };
 
 function pathKey(value: string, cwd: string): string {
+  if (/^(?:[a-z]:[\\/]|\\\\)/i.test(cwd)) {
+    return win32.relative(cwd, win32.resolve(cwd, value)).replaceAll('\\', '/');
+  }
   const base = posix.resolve('/', cwd.replaceAll('\\', '/'));
   return posix.relative(base, posix.resolve(base, value.replaceAll('\\', '/')));
 }
@@ -126,6 +129,14 @@ function pathKey(value: string, cwd: string): string {
 function portableToolName(name: string): string {
   return resolveBuiltinToolName(name) ?? name.toLowerCase();
 }
+
+const WORKSPACE_PATH_FIELDS = new Map<string, string>([
+  [ToolNames.EDIT, 'file_path'],
+  [ToolNames.WRITE_FILE, 'file_path'],
+  [ToolNames.DISPLAY_IMAGE, 'file_path'],
+  [ToolNames.NOTEBOOK_EDIT, 'notebook_path'],
+  [ToolNames.RECORD_ARTIFACT, 'workspacePath'],
+]);
 
 export class PortableArtifactReferences {
   private readonly byKey = new Map<string, Notice>();
@@ -135,8 +146,7 @@ export class PortableArtifactReferences {
   constructor(
     artifacts: PersistedSessionArtifact[],
     private readonly sourceSessionId: string,
-    private readonly skippedReasons?: ReadonlyMap<string, string>,
-    private readonly restored?: PortableSessionTarget['restoredArtifacts'],
+    private readonly target?: PortableSessionTarget,
   ) {
     const append = (
       index: Map<string, Notice[]>,
@@ -152,7 +162,7 @@ export class PortableArtifactReferences {
       const notice = {
         title,
         artifactId,
-        reason: skippedReasons?.get(artifactId) ?? 'excluded',
+        reason: target?.skippedReasons?.get(artifactId) ?? 'excluded',
       };
       const key = sessionArtifactIdentityKey(artifact);
       if (key) this.byKey.set(key, notice);
@@ -173,7 +183,7 @@ export class PortableArtifactReferences {
   hasRestoredTurn(id: string) {
     return this.byTurn
       .get(id)
-      ?.some((item) => this.restored?.has(item.artifactId));
+      ?.some((item) => this.target?.restoredArtifacts?.has(item.artifactId));
   }
 
   omittedForPrompt(record: ChatRecord) {
@@ -194,7 +204,7 @@ export class PortableArtifactReferences {
           omitted.set(artifactId, {
             title,
             artifactId,
-            reason: this.skippedReasons?.get(artifactId) ?? reason,
+            reason: this.target?.skippedReasons?.get(artifactId) ?? reason,
           });
         }
       }
@@ -206,7 +216,7 @@ export class PortableArtifactReferences {
       this.byTurn.delete(id);
     }
     return [...omitted.values()].filter(
-      (item) => !this.restored?.has(item.artifactId),
+      (item) => !this.target?.restoredArtifacts?.has(item.artifactId),
     );
   }
 
@@ -234,7 +244,7 @@ export class PortableArtifactReferences {
                 : undefined;
           if (!artifactId) continue;
           const reason =
-            this.skippedReasons?.get(artifactId) ??
+            this.target?.skippedReasons?.get(artifactId) ??
             (typeof status === 'string' ? status : 'excluded');
           notices.set(artifactId, { title: item.title, artifactId, reason });
         }
@@ -242,7 +252,7 @@ export class PortableArtifactReferences {
     }
     return [...notices.values()].map(
       ({ title, artifactId, reason }): ToolArtifact => {
-        const restored = this.restored?.get(artifactId);
+        const restored = this.target?.restoredArtifacts?.get(artifactId);
         if (restored) {
           const {
             kind,
@@ -272,50 +282,55 @@ export class PortableArtifactReferences {
     );
   }
 
-  private workspacePath(callId?: string) {
-    const artifacts = callId && this.byCall.get(callId);
-    if (!artifacts || artifacts.length !== 1) return undefined;
-    return this.restored?.get(artifacts[0]!.artifactId)?.workspacePath;
-  }
-
   toolArguments(
     fields: Record<string, unknown>,
     cwd: string,
     name: string,
     callId?: string,
-  ) {
-    const next = this.toolFields(fields, cwd, name);
-    const path = this.workspacePath(callId);
+    exportedArtifactId?: unknown,
+  ): { args: Record<string, unknown>; artifactId?: string } {
+    const args = this.toolFields(fields, cwd, name);
     const tool = portableToolName(name);
-    if (path) {
-      if (
-        tool === ToolNames.EDIT ||
-        tool === ToolNames.WRITE_FILE ||
-        tool === ToolNames.DISPLAY_IMAGE
-      )
-        next['file_path'] = path;
-      if (tool === ToolNames.NOTEBOOK_EDIT) next['notebook_path'] = path;
-      if (tool === ToolNames.RECORD_ARTIFACT) next['workspacePath'] = path;
-    }
     if (tool === ToolNames.TOOL_CALL) {
-      const target = fields['name'];
-      const args = fields['arguments'];
+      const nestedTool = fields['name'];
+      const nestedArgs = fields['arguments'];
       if (
-        typeof target === 'string' &&
-        portableToolName(target) !== ToolNames.TOOL_CALL &&
-        args &&
-        typeof args === 'object' &&
-        !Array.isArray(args)
+        typeof nestedTool === 'string' &&
+        portableToolName(nestedTool) !== ToolNames.TOOL_CALL &&
+        nestedArgs &&
+        typeof nestedArgs === 'object' &&
+        !Array.isArray(nestedArgs)
       ) {
-        next['arguments'] = this.toolArguments(
-          args as Record<string, unknown>,
+        const nested = this.toolArguments(
+          nestedArgs as Record<string, unknown>,
           cwd,
-          target,
+          nestedTool,
           callId,
+          exportedArtifactId,
         );
+        args['arguments'] = nested.args;
+        return { args, artifactId: nested.artifactId };
       }
     }
-    return next;
+    const field = WORKSPACE_PATH_FIELDS.get(tool);
+    if (!field || !callId) return { args };
+    const value = fields[field];
+    const artifactId =
+      typeof value === 'string'
+        ? this.byKey.get('workspace:' + pathKey(value, cwd))?.artifactId
+        : typeof exportedArtifactId === 'string'
+          ? exportedArtifactId
+          : undefined;
+    if (
+      !artifactId ||
+      !this.byCall.get(callId)?.some((item) => item.artifactId === artifactId)
+    ) {
+      return { args };
+    }
+    const restored = this.target?.restoredArtifacts?.get(artifactId);
+    if (restored?.workspacePath) args[field] = restored.workspacePath;
+    // Preserve the association on export without putting a path in model args.
+    return this.target ? { args } : { args, artifactId };
   }
 
   // A replayed file reference can point at an unrelated file in the destination.

@@ -444,6 +444,12 @@ export async function importSession(
       }
       const record: ImportRecord = {
         input,
+        created: existing?.created?.filter(
+          (entry) =>
+            'relativePath' in entry &&
+            !entry.content &&
+            entry.relativePath === 'imports/' + existing.state.sessionId,
+        ),
         state: {
           operationId,
           sessionId: existing?.state.sessionId,
@@ -495,7 +501,7 @@ export async function importSession(
               reclaimPolicy: 'local',
             });
             try {
-              record.created = [];
+              record.created ??= [];
               const save = () => recordOperation(journal, record);
               if (bundle.files.size) await save();
               const restoredArtifacts = await restoreFiles(
