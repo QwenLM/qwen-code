@@ -3493,6 +3493,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
      * remembered `scope: 'workspace'` language for later Managed channels.
      */
     workspaceOverrideRemoved?: boolean;
+    /** Refresh project instructions without changing the UI locale. */
+    outputOnly?: boolean;
   }): Promise<{
     language: string;
     sessions: number;

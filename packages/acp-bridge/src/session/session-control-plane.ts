@@ -7088,6 +7088,7 @@ export function createSessionControlPlane(
       language: string;
       syncOutputLanguage: boolean;
       scope?: 'workspace';
+      outputOnly?: boolean;
     },
   ): Promise<{ language: string; sessions: number; failed: number }> => {
     const response = statusCache.withChannelContextMutation(info, () =>
@@ -7097,6 +7098,7 @@ export function createSessionControlPlane(
             language: params.language,
             syncOutputLanguage: params.syncOutputLanguage,
             ...(params.scope ? { scope: params.scope } : {}),
+            ...(params.outputOnly ? { outputOnly: true } : {}),
           }),
           getChannelClosedReject(info),
         ),
@@ -16136,7 +16138,7 @@ export function createSessionControlPlane(
     },
 
     async setUserLanguage(params) {
-      if (executionEngines) {
+      if (executionEngines && !params.outputOnly) {
         // A user write cannot clear a persisted workspace language override.
         const workspaceOverride =
           params.scope !== 'workspace' &&
