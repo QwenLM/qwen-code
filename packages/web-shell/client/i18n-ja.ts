@@ -3290,6 +3290,20 @@ ${v.url}`
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'マネージド worktree はクリーンな場合に自動的に削除されます。未コミットの変更がある worktree はディスク上に残ります。',
+        'sidebar.deleteConfirmIncludeChildren': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+          `未選択の子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '子セッションも削除（検出未完了）',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件がまだアクティブです。このセッションを削除すると子セッションは実行を続けますが、結果は返せなくなります。`,
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+          `アクティブまたは保護された子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件はスキップされます。`,
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          '現在このタブで開いているセッションが含まれており、削除すると閉じられます。',
+        'sidebar.deleteChildrenSkippedNotice': (v) =>
+          `親セッションを削除しました。アクティブまたは保護された子セッション ${v?.count ?? 0} 件をスキップしました。`,
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 件のクライアント`,
   'sidebar.running': '実行中',

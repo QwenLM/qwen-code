@@ -2259,7 +2259,9 @@ export function registerSessionRoutes(
       });
       return undefined;
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   };
 
   const parseResolveConflicts = (
@@ -2276,19 +2278,29 @@ export function registerSessionRoutes(
     return undefined;
   };
 
-  const parseRequireIdle = (
+  const parseOptionalBooleanBody = (
     req: Request,
     res: Response,
+    field: 'requireIdle' | 'includeChildren',
   ): boolean | undefined => {
-    const value: unknown = safeBody(req)['requireIdle'];
+    const value: unknown = safeBody(req)[field];
     if (value === undefined) return false;
     if (typeof value === 'boolean') return value;
     res.status(400).json({
-      error: '`requireIdle` must be a boolean',
+      error: `\`${field}\` must be a boolean`,
       code: 'invalid_request',
     });
     return undefined;
   };
+
+  const parseRequireIdle = (req: Request, res: Response): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'requireIdle');
+
+  const parseIncludeChildren = (
+    req: Request,
+    res: Response,
+  ): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'includeChildren');
 
   const serializeSessionErrors = (
     errors: Array<{ sessionId: string; error: unknown }>,
@@ -2350,6 +2362,7 @@ export function registerSessionRoutes(
     route: string,
     sessionIds: string[],
     requireIdle = false,
+    includeChildren = false,
   ) => {
     const run = async (
       runtime: WorkspaceRuntime,
@@ -2372,6 +2385,8 @@ export function registerSessionRoutes(
               coordinator: archiveCoordinator,
               coordinatorLockHeld,
               requireIdle,
+              includeChildren,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
               isClaimWorkspaceActive: (cwd) =>
@@ -7829,6 +7844,8 @@ export function registerSessionRoutes(
     if (uniqueIds === undefined) return;
     const requireIdle = parseRequireIdle(req, res);
     if (requireIdle === undefined) return;
+    const includeChildren = parseIncludeChildren(req, res);
+    if (includeChildren === undefined) return;
     if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
     try {
       const operation = await deleteSessions(
@@ -7837,6 +7854,7 @@ export function registerSessionRoutes(
         'POST /sessions/delete',
         uniqueIds,
         requireIdle,
+        includeChildren,
       );
       if (!operation) return;
       const result = operation.internal
@@ -7925,6 +7943,8 @@ export function registerSessionRoutes(
       if (uniqueIds === undefined) return;
       const requireIdle = parseRequireIdle(req, res);
       if (requireIdle === undefined) return;
+      const includeChildren = parseIncludeChildren(req, res);
+      if (includeChildren === undefined) return;
       if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
       try {
         const operation = await deleteSessions(
@@ -7933,6 +7953,7 @@ export function registerSessionRoutes(
           route,
           uniqueIds,
           requireIdle,
+          includeChildren,
         );
         if (!operation) return;
         const result = operation.internal
