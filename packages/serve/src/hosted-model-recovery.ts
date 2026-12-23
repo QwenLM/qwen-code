@@ -5,6 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { Content } from '@google/genai';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { hasImagePayloadReferences } from '@qwen-code/qwen-code-core/services/image-payload-references.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
@@ -42,6 +43,29 @@ export interface HostedModelRequest {
   requestDigest: string;
 }
 
+/** How far past the last shared entry the next one is looked for. */
+const SHARED_ENTRY_WINDOW = 8;
+
+/**
+ * The form a prepared request is saved in. Its contents repeat nearly all of
+ * its history, so an entry equal to one of the history is saved as the index
+ * of that entry.
+ */
+function savedPreparedRequest(prepared: LlmPreparedRequest) {
+  const { history, request } = prepared;
+  let next = 0;
+  const contents = request.contents.map((content): Content | number => {
+    const end = Math.min(next + SHARED_ENTRY_WINDOW, history.length);
+    for (let index = next; index < end; index++)
+      if (isDeepStrictEqual(history[index], content)) {
+        next = index + 1;
+        return index;
+      }
+    return content;
+  });
+  return { ...prepared, request: { ...request, contents } };
+}
+
 export function createHostedModelRequest(
   session: ManagedSession,
   promptId: string,
@@ -68,7 +92,7 @@ export function createHostedModelRequest(
     workspaceContext: workspaceContext ?? null,
     prepared,
     requestDigest: createHash('sha256')
-      .update(JSON.stringify(prepared))
+      .update(JSON.stringify(savedPreparedRequest(prepared)))
       .digest('hex'),
   };
 }
@@ -77,7 +101,12 @@ export async function publishHostedModelRequest(
   session: ManagedSession,
   request: HostedModelRequest,
 ): Promise<ManagedSessionDurableRef | undefined> {
-  const bytes = Buffer.from(JSON.stringify(request));
+  const bytes = Buffer.from(
+    JSON.stringify({
+      ...request,
+      prepared: savedPreparedRequest(request.prepared),
+    }),
+  );
   if (bytes.length > HOSTED_MODEL_REQUEST_BYTES) return undefined;
   return session.resources.publish(
     'hosted-model-request',
@@ -173,6 +202,11 @@ async function readHostedModelRequest(
       createHash('sha256').update(JSON.stringify(saved.prepared)).digest('hex')
   )
     throw new Error('Invalid saved model request.');
+  const savedContents: Array<Content | number> =
+    saved.prepared.request.contents;
+  saved.prepared.request.contents = savedContents.map((content) =>
+    typeof content === 'number' ? saved.prepared.history[content]! : content,
+  );
   for (const id of [
     saved.messageId,
     saved.sourceBootId,
