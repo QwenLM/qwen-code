@@ -1032,10 +1032,11 @@ export function buildScheduledTaskWebhookPrompt(input: {
   const eventLine = input.eventType
     ? `Event type: ${sanitizeInlineText(input.eventType, 100)}`
     : 'Event type: (unspecified)';
-  const escapedPayload = `${eventLine}\n${input.payloadPreview || '{}'}`.replace(
-    /<\/external_webhook_payload>/gi,
-    '<\\/external_webhook_payload>',
-  );
+  const escapedPayload =
+    `${eventLine}\n${input.payloadPreview || '{}'}`.replace(
+      /<\/external_webhook_payload>/gi,
+      '<\\/external_webhook_payload>',
+    );
   return [
     `[Webhook Triggered Scheduled Task ${input.taskId}${title}]`,
     `Delivery ID: ${input.deliveryId}`,

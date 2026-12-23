@@ -623,16 +623,13 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
 
   it('rejects a mismatched persistent session workspace and throttles pre-auth IP floods', async () => {
     const { app, primaryBridgeHarness } = buildApp();
-    const task = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Workspace mismatch task',
-        cron: '0 9 * * *',
-        prompt: 'Check.',
-        recurring: true,
-        sessionMode: 'persistent',
-      });
+    const task = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Workspace mismatch task',
+      cron: '0 9 * * *',
+      prompt: 'Check.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
     expect(task.status).toBe(201);
     const wh = await request(app)
       .put(`/scheduled-tasks/${task.body.id}/webhook`)
