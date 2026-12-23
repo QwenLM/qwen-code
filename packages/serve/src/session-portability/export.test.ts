@@ -53,7 +53,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function setup() {
+async function setup(registeredContent?: Buffer | string) {
   const primary = await workspace(root, 'primary');
   const selected = await workspace(
     root,
@@ -61,7 +61,18 @@ async function setup() {
     false,
     path.join(root, 'other-runtime'),
   );
-  const original = history(sessionId, selected.workspaceCwd, title, report);
+  let original = history(sessionId, selected.workspaceCwd, title, report);
+  if (registeredContent !== undefined) {
+    const metadata = {
+      [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
+        .update(registeredContent)
+        .digest('hex'),
+    };
+    original = original.replace(
+      '"revision":1',
+      '"revision":1,"metadata":' + JSON.stringify(metadata),
+    );
+  }
   const transcript =
     createWorkspaceRuntimeSessionService(selected).getSessionTranscriptPath(
       sessionId,
@@ -251,9 +262,10 @@ describe('workspace session history export', () => {
   });
 
   it('exports verified workspace bytes and a local webpage only from the selected runtime', async () => {
-    const { selected, original, transcript, query, download } = await setup();
     const bytes = Buffer.alloc(300_000, 1);
     bytes[bytes.length - 1] = 255;
+    const { selected, original, transcript, query, download } =
+      await setup(bytes);
     await writeFile(path.join(selected.workspaceCwd, report), bytes);
     const html = '<p>本月销售</p>';
     const snapshot = await saveArtifactSnapshot(
@@ -391,42 +403,81 @@ describe('workspace session history export', () => {
     expect(records[0]).toMatchObject({ message: { parts: [{ text: title }] } });
   });
 
-  it('reads only a matching live registration after the host allows the file', async () => {
-    const { deps, selected, original, query, download } = await setup();
-    const canExportArtifact = vi.fn(async () => true);
-    deps.policy = {
-      redactHistory: async ({ jsonl }) => jsonl,
-      canExportArtifact,
-    };
-    const { registeredArtifacts } = preparePortableSession(original, sessionId);
+  it('skips a size-only registration even if the live list has observed a digest', async () => {
+    const { selected, transcript, original, query, download } = await setup();
+    const bytes = 'report';
+    const legacy = original.replace(
+      '"revision":1',
+      '"revision":1,"sizeBytes":6',
+    );
+    await writeFile(transcript, legacy);
+    await writeFile(path.join(selected.workspaceCwd, report), bytes);
+    const { registeredArtifacts } = preparePortableSession(legacy, sessionId);
     vi.spyOn(selected.bridge, 'getSessionSummary').mockReturnValue(
       idleSummary(selected.workspaceCwd),
     );
     selected.bridge.getCommittedSessionArtifacts = async () =>
-      registeredArtifacts.map((a) => ({
-        ...a,
+      registeredArtifacts.map((artifact) => ({
+        ...artifact,
         retention: 'restorable' as const,
+        metadata: {
+          [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
+            .update(bytes)
+            .digest('hex'),
+        },
       }));
-    await writeFile(
-      path.join(selected.workspaceCwd, report),
-      'registered file',
-    );
     const { body } = await download()
       .query({ ...query, includeArtifacts: true })
       .responseType('arraybuffer')
       .expect(200);
-    expect(
-      (
-        await unpack(body, ['artifacts/workspace/' + report])
-      ).files[0]!.toString(),
-    ).toBe('registered file');
-    expect(canExportArtifact).toHaveBeenCalledWith({
-      workspaceId: selected.workspaceId,
-      sessionId,
-      artifactId: registeredArtifacts[0]!.id,
-      relativePath: report,
+    expect((await unpack(body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'unsupported' }],
     });
   });
+
+  it.each(['restored', 'refreshed'] as const)(
+    'includes matching workspace bytes after the live artifact is %s',
+    async (state) => {
+      const bytes = 'registered file';
+      const { deps, selected, original, query, download } = await setup(bytes);
+      const canExportArtifact = vi.fn(async () => true);
+      deps.policy = {
+        redactHistory: async ({ jsonl }) => jsonl,
+        canExportArtifact,
+      };
+      const { registeredArtifacts } = preparePortableSession(
+        original,
+        sessionId,
+      );
+      vi.spyOn(selected.bridge, 'getSessionSummary').mockReturnValue(
+        idleSummary(selected.workspaceCwd),
+      );
+      selected.bridge.getCommittedSessionArtifacts = async () =>
+        registeredArtifacts.map((artifact) => ({
+          ...artifact,
+          retention: 'restorable' as const,
+          status: state === 'restored' ? 'changed' : 'available',
+          updatedAt:
+            state === 'restored'
+              ? artifact.updatedAt
+              : new Date(Date.parse(artifact.updatedAt) + 1_000).toISOString(),
+        }));
+      await writeFile(path.join(selected.workspaceCwd, report), bytes);
+      const { body } = await download()
+        .query({ ...query, includeArtifacts: true })
+        .responseType('arraybuffer')
+        .expect(200);
+      const { files } = await unpack(body, ['artifacts/workspace/' + report]);
+      expect(files[0]!.toString()).toBe(bytes);
+      expect(canExportArtifact).toHaveBeenCalledWith({
+        workspaceId: selected.workspaceId,
+        sessionId,
+        artifactId: registeredArtifacts[0]!.id,
+        relativePath: report,
+      });
+    },
+  );
 
   it('keeps an incomplete inventory marked partial after redaction', async () => {
     const { deps, transcript, selected, query, download } = await setup();
@@ -457,12 +508,10 @@ describe('workspace session history export', () => {
   });
 
   it('closes the staged file when a consumer cancels the ZIP mid-entry', async () => {
-    const { selected } = await setup();
+    const bytes = Buffer.alloc(1024 * 1024);
+    const { selected } = await setup(bytes);
     const stage = await mkdtemp(path.join(root, 'stage-'));
-    await writeFile(
-      path.join(selected.workspaceCwd, report),
-      Buffer.alloc(1024 * 1024),
-    );
+    await writeFile(path.join(selected.workspaceCwd, report), bytes);
     const opened = vi.spyOn(fs, 'createReadStream');
     const stream = await exportHistory(
       { runtime: selected, assertCurrent: () => {} },
