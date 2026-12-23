@@ -574,7 +574,10 @@ export function sendBridgeError(
     res.status(409).json({
       error: err.message,
       code:
-        err.reason === 'target_exists' || err.reason === 'subagent_conflict'
+        err.reason === 'target_exists' ||
+        err.reason === 'subagent_conflict' ||
+        err.reason === 'worktree_conflict' ||
+        err.reason === 'worktree_occupied'
           ? 'session_move_conflict'
           : 'session_move_unsupported',
       reason: err.reason,

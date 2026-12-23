@@ -34,6 +34,13 @@ import {
   SessionNotFoundError,
 } from '../acp-session-bridge.js';
 import {
+  finalizeWorktreeSessionMove,
+  preflightWorktreeSessionMove,
+  rollbackWorktreeSessionMove,
+  stageWorktreeSessionMove,
+  type WorktreeMoveFinalResult,
+} from './session-move-worktree.js';
+import {
   LOG_LINE_UNSAFE_RE,
   writeStderrLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
@@ -53,7 +60,10 @@ import {
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
 import {
   releaseDetachedSnapshotAnchorIfUnused,
@@ -1440,13 +1450,25 @@ export async function moveDaemonSession(params: {
   sessionId: string;
   source: SessionService;
   target: SessionService;
+  sourceRuntime?: WorkspaceRuntime;
+  targetRuntime?: WorkspaceRuntime;
   bridge: Pick<
     AcpSessionBridge,
     'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
   >;
   assertCanMutate: () => void;
-}): Promise<void> {
-  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  onWarning?: (message: string) => void;
+}): Promise<WorktreeMoveFinalResult> {
+  const {
+    sessionId,
+    source,
+    target,
+    sourceRuntime,
+    targetRuntime,
+    bridge,
+    assertCanMutate,
+    onWarning,
+  } = params;
   const projectRoot = source.getProjectRoot();
   const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
     if (
@@ -1479,7 +1501,17 @@ export async function moveDaemonSession(params: {
   } catch (error) {
     if (!isSessionNotFoundError(error)) throw error;
   }
-  await source.assertSessionMoveSupported(persistedSessionId, target);
+  const initialWorktreePlan = await preflightWorktreeSessionMove({
+    sessionId,
+    persistedSessionId,
+    source,
+    target,
+    sourceRuntime,
+    targetRuntime,
+  });
+  await source.assertSessionMoveSupported(persistedSessionId, target, {
+    allowWorktree: initialWorktreePlan.kind !== 'none',
+  });
   await assertNoAttachments();
   assertCanMutate();
   try {
@@ -1495,6 +1527,7 @@ export async function moveDaemonSession(params: {
       throw error;
     }
   }
+  let finalResult: WorktreeMoveFinalResult = {};
   const mutation = await runWithDaemonWriterLease({
     action: 'move',
     sessionId: persistedSessionId,
@@ -1507,17 +1540,52 @@ export async function moveDaemonSession(params: {
         return tasks;
       });
       await assertNoAttachments();
-      await source.moveSessionToProject(persistedSessionId, target, {
-        assertStorageUnchanged: assertOwnedAndUnchanged,
-        assertCanMutate,
-        assertCleanupOwned,
+      const worktreePlan = await preflightWorktreeSessionMove({
+        sessionId,
+        persistedSessionId,
+        source,
+        target,
+        sourceRuntime,
+        targetRuntime,
       });
-      return { value: undefined, mutationApplied: true };
+      const staged = await stageWorktreeSessionMove({
+        sessionId,
+        persistedSessionId,
+        plan: worktreePlan,
+      });
+      let moved = false;
+      try {
+        await source.moveSessionToProject(persistedSessionId, target, {
+          assertStorageUnchanged: assertOwnedAndUnchanged,
+          assertCanMutate,
+          assertCleanupOwned,
+          allowWorktree: staged.allowWorktree,
+          ...(staged.targetCwd !== undefined
+            ? { targetCwd: staged.targetCwd }
+            : {}),
+          ...(staged.targetWorktreeSession !== undefined
+            ? { targetWorktreeSession: staged.targetWorktreeSession }
+            : {}),
+        });
+        moved = true;
+      } finally {
+        if (!moved) {
+          await rollbackWorktreeSessionMove(staged);
+        }
+      }
+      finalResult = await finalizeWorktreeSessionMove({
+        staged,
+        persistedSessionId,
+        target,
+        onWarning,
+      });
+      return { value: finalResult, mutationApplied: true };
     },
     mutationAppliedAfterError: async () => false,
     afterMutationApplied: async () => {},
   });
   if (mutation.error !== undefined) throw mutation.error;
+  return finalResult;
 }
 
 export async function unarchiveDaemonSessions(params: {

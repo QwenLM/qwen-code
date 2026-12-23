@@ -1528,11 +1528,24 @@ export interface DaemonStatusReport {
   };
 }
 
+/** Worktree disposition reported by `POST /session/:id/move` when moving a worktree session. */
+export type DaemonSessionMoveWorktreeOutcome =
+  | 'migrated'
+  | 'detached_cleaned_source'
+  | 'detached_kept_source'
+  | 'detached_missing_source';
+
 /** Result of `POST /session/:id/move`. */
 export interface DaemonSessionMoveResult {
   sessionId: string;
   /** The target workspace, which now owns the session. */
   workspaceCwd: string;
+  /** Present when a worktree session was migrated into a new target worktree. */
+  worktree?: DaemonWorktreeInfo;
+  /** Present when the moved session had a worktree binding. */
+  worktreeOutcome?: DaemonSessionMoveWorktreeOutcome;
+  /** Source worktree directory kept on disk because it held uncommitted changes or exclusive commits. */
+  preservedWorktreePath?: string;
 }
 
 /** Branch metadata returned when a session is created with a new branch. */

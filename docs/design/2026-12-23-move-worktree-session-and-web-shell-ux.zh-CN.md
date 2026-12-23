@@ -1,0 +1,105 @@
+# Worktree 会话跨 Workspace 搬迁与 Web Shell 搬迁体验增强
+
+[English](2026-12-23-move-worktree-session-and-web-shell-ux.md) | [简体中文](2026-12-23-move-worktree-session-and-web-shell-ux.zh-CN.md)
+
+状态：accepted
+
+## 背景与问题
+
+既有 `session_move_v1`（见 [2026-11-30-move-session-between-workspaces.zh-CN.md](2026-11-30-move-session-between-workspaces.zh-CN.md)）会拒绝所有存在 `<sessionId>.worktree.json` 的会话，Web Shell 也会对全部 worktree 绑定会话隐藏「移动到 workspace…」菜单项。在以 Git worktree 隔离为主的工作流下，几乎所有代码仓会话都绑定了 worktree，导致用户在实际使用中根本看不到搬迁入口——即便是在同一仓库的多个本地 checkout（linked worktree 或独立克隆）之间也无法搬迁。
+
+同时，Web Shell 现有的搬迁体验在多 workspace 场景下存在三处明显缺口：
+
+1. `MoveSessionDialog` 是平铺按钮列表，workspace 较多时缺少搜索过滤框。
+2. 侧栏多选模式支持批量置顶、归档、删除，但不支持批量搬迁。
+3. Sessions Overview（总览页的桌面端行操作、桌面端批量栏、移动端操作抽屉与移动端批量抽屉）完全没有搬迁入口。
+
+## 目标
+
+- 通过 `POST /session/:id/move` 支持搬迁空闲的 worktree 会话，由新增 capability `session_move_worktree_v1` 声明。
+- **同仓库 workspace 之间**（包括共享 `--git-common-dir` 的 linked checkout，以及同一仓库的独立 clone）：在目标 workspace 下新建受管 worktree，完整迁移分支（无冲突时）、独占提交、staged/unstaged 改动、文件删改为目录的变更以及 untracked 文件，将会话绑定到新 worktree，并在目标会话发布成功后清理源 worktree。
+- **跨不同仓库**（或目标不是 Git 仓库，或源 worktree 已删除/不存在）：退化为仅搬迁对话历史，会话落在**目标 workspace 根目录**（`cwd = target.projectRoot`）且不携带 `.worktree.json`。若源 worktree 干净且无未合入提交则自动清理；若存在未提交改动或独占提交，则仅移除 session marker、保留源目录不动，并在响应中返回 `worktreeOutcome: 'detached_kept_source'` 与 `preservedWorktreePath`。
+- **Web Shell 体验增强**：
+  - 当 daemon 广播 `session_move_worktree_v1` 时，对 worktree 会话放开「移动到 workspace…」。
+  - 为 `MoveSessionDialog` 增加目标 workspace 搜索过滤框，并同时支持单会话与批量模式。
+  - 在侧栏多选底部操作栏新增批量「移动」按钮。
+  - 在 Sessions Overview 的桌面端与移动端补齐单会话与批量搬迁入口。
+
+## 非目标
+
+- 搬迁忙碌中、已归档、managed 引擎、虚拟 subagent、Channel 来源、绑定定时任务或带有源 workspace 上传附件的会话。
+- 在独立克隆的目标仓库中覆盖已存在的同名冲突分支。
+- 跨不同仓库搬迁时静默丢弃未提交改动或未合并提交。
+- Managed 模式等价实现（`session_move_worktree_v1` 标记为 `NO_MANAGED_EQUIVALENT`）。
+
+## 设计方案
+
+### 1. 能力声明
+
+- 在 `DAEMON_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`，通过 `SERVE_CAPABILITY_REGISTRY` 自动广播）、`DAEMON_CHAT_CAPABILITY_MAP`（`packages/web-shell/client/daemon/chat-capabilities.ts`）和 `CAPABILITY_PARITY`（`NO_MANAGED_EQUIVALENT`）中新增 `session_move_worktree_v1`。
+- 连接未广播 `session_move_worktree_v1` 的旧版 daemon 时，Web Shell 继续对 worktree 会话隐藏搬迁入口，保证前后端兼容。
+
+### 2. Core 存储层支持（`packages/core`）
+
+- 扩展 `SessionMoveErrorReason`，新增 `'worktree_conflict'` 与 `'worktree_occupied'`。
+- 为 `SessionService.moveSessionToProject` 和 `assertSessionMoveSupported` 增加可选参数：
+  - `allowWorktree?: boolean`（默认 `false`，保持现有调用方拒绝行为不变）；
+  - `targetCwd?: string`（默认 `target.projectRoot`，同仓库搬迁时写入目标 worktree 路径）；
+  - `targetWorktreeSession?: WorktreeSession | null`（非空时在目标端原子写入新的 `<sessionId>.worktree.json`；为 `null` 或省略且 `allowWorktree: true` 时，不在目标端写 worktree sidecar，并在目标发布成功后删除源端 `<sessionId>.worktree.json`）。
+
+### 3. Daemon worktree 搬迁协调（`packages/cli/src/serve/server/session-move-worktree.ts`）
+
+当 `moveDaemonSession` 读到合法的 `<sessionId>.worktree.json` 时：
+
+1. **源 worktree 已删除或磁盘不存在**（`sidecar.worktreeRemoved !== undefined` 或 `worktreePath` 不存在）：
+   - 仅搬迁对话到目标 workspace 根目录（`targetCwd = target.projectRoot`、`targetWorktreeSession = null`），返回 `worktreeOutcome: 'detached_missing_source'`。
+2. **活跃源 worktree**：
+   - 检查 worktree session marker（`readWorktreeSessionMarkerStrict`）：若被其他会话占用，拒绝并返回 `worktree_occupied`（`409`）。
+   - 通过 `getRegisteredWorktreeBranch` 获取真实分支与 `headCommit`，并检查是否存在未解决合并冲突（`git ls-files -u`）：若存在 unmerged index，拒绝并返回 `worktree_conflict`（`409`）。
+   - 判定源 worktree 与目标 workspace 的仓库关系：
+     - `shared_common_dir`：两者 `git rev-parse --git-common-dir` 的 realpath 相同。
+     - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。
+     - `different_repo`：目标不是 Git 仓库或属于不同仓库。
+   - **同仓库（`shared_common_dir`）**：
+     - 在目标 workspace 的 `worktree.root` 下分配不冲突的 slug（优先复用 `sidecar.slug`，冲突时追加数字后缀）。
+     - 基于 `headCommit` 以 `detached: true` + `carryDirtyState: true` + `dirtyStateSource: sourceWorktreeReal` 创建目标 worktree；若失败则源端毫发无损。
+     - 在目标 worktree 写入独占 session marker。
+     - 构造新的 `WorktreeSession` sidecar（`slug`、`worktreePath`、`worktreeBranch`、`originalCwd` 为目标仓顶层目录、`workspaceCwd` 为目标 workspace 根目录、`originalBranch`、`originalHeadCommit`、`worktreeBase`）。
+     - 调用 `source.moveSessionToProject(..., { allowWorktree: true, targetCwd: targetWorktreePath, targetWorktreeSession })` 原子发布目标会话与 sidecar。
+     - 若 `sourceBranch` 非空：先将源 worktree detach 释放分支引用，核验 `refs/heads/<sourceBranch>` 仍指向 `headCommit`，再用 `git symbolic-ref HEAD refs/heads/<sourceBranch>` 原子挂到目标 worktree，完全保留工作区与暂存区。
+     - 尽力移除源 worktree 目录（不删已迁移分支），返回 `worktree` 与 `worktreeOutcome: 'migrated'`。
+   - **同仓库（`separate_clone`）**：
+     - 在目标仓库执行 `git fetch --no-tags <sourceWorktreeReal> HEAD`，把 `headCommit` 与全部独占提交拉入目标对象库。
+     - 目标分支选择：当 `sourceBranch` 非空且目标仓不存在同名分支时创建并挂载该分支；否则保持 detached HEAD（绝不覆盖目标仓已有同名分支）。
+     - 在目标 workspace 创建 detached worktree，通过 `git diff --cached --binary HEAD`（`git apply --index`）与 `git diff --binary`（`git apply`）分别保真迁入暂存区与工作区改动，同时处理文件删改为目录以及受限路径内的 untracked 文件复制；若需命名分支则通过 `git branch` + `git symbolic-ref` 挂载。
+     - 写 marker、发布目标会话与 sidecar、尽力清理源 worktree 目录（不强删非托管用户分支），返回 `worktree` 与 `worktreeOutcome: 'migrated'`。
+   - **跨不同仓库（`different_repo`）**：
+     - 仅搬迁对话到目标 workspace 根目录（`targetCwd = target.projectRoot`、`targetWorktreeSession = null`）。
+     - 检查源 worktree 是否存在未提交改动（`hasWorktreeChanges`）或相对 `worktreeBase ?? originalHeadCommit` 的未合并提交（`hasUnmergedWorktreeCommits`）。
+     - 源 worktree 干净：尽力移除源 worktree，返回 `worktreeOutcome: 'detached_cleaned_source'`。
+     - 源 worktree 有改动或独占提交（或状态无法确认）：仅移除 session marker、完整保留源目录，返回 `worktreeOutcome: 'detached_kept_source'` 与 `preservedWorktreePath`。
+   - **失败回滚**：若会话发布失败，自动清理新建的目标 worktree（及独立克隆中新建的目标分支），保证源会话和源 worktree 完好无损。
+
+### 4. Web Shell 体验增强（`packages/web-shell`）
+
+- 抽离共享函数 `packages/web-shell/client/utils/session-move-targets.ts`，供 `WebShellSidebar` 与 `SessionOverviewPanel` 复用。
+- 增强 `MoveSessionDialog`：
+  - 顶部新增搜索输入框，按 workspace 显示名或路径实时过滤；
+  - 支持单会话与批量会话标题/计数提示、跳过数量说明（例如已在目标 workspace 的会话）以及 worktree 搬迁行为说明。
+- 侧栏（`WebShellSidebar`）：
+  - 在 `session_move_worktree_v1` 开启时对 worktree 会话放开「移动到 workspace…」；
+  - 在多选底部栏新增批量「移动」按钮，串行执行搬迁、保留失败项、刷新受影响的源与目标 workspace，若当前会话被移走则自动切换并重载。
+- 总览页（`SessionOverviewPanel`、`OverviewMobileList`、`OverviewMobileBatchBar`）：
+  - 桌面端行操作与移动端行操作抽屉补齐单会话「移动到 workspace…」；
+  - 桌面端批量栏与移动端批量抽屉补齐批量「移动到 workspace…」；
+  - 搬迁后刷新总览数据与涉及 workspace 缓存，如当前会话被移走则同步切换。
+
+## 验收标准
+
+1. 在共享 `.git` 的两个 workspace（如 linked checkout）之间搬迁 worktree 会话时，分支、独占提交、staged/unstaged 改动和 untracked 文件完整迁入目标新 worktree，并清理源 worktree。
+2. 在同一仓库的两个独立克隆之间搬迁 worktree 会话时，拉取提交并迁入无冲突分支、staged/unstaged 改动和 untracked 文件。
+3. 搬迁 worktree 会话到不同仓库（或非 Git 目录）时，会话落在目标根目录；源 worktree 干净时自动清理，有改动或独占提交时保留目录并回报 `preservedWorktreePath`。
+4. 源 worktree 已删除的会话可平滑搬迁并落在目标 workspace 根目录。
+5. 源 worktree 处于合并冲突或被其他会话占用时返回 `409` 且不改动两端状态；中途失败时完整回滚新建的目标 worktree。
+6. `MoveSessionDialog` 支持按名称或路径筛选；侧栏多选支持批量搬迁；Sessions Overview 在桌面端与移动端均支持单会话和批量搬迁。
+7. 全部语言包补齐新增 i18n key，单元测试、构建与类型检查通过。

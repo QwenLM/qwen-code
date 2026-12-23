@@ -1,0 +1,108 @@
+# Move Worktree Sessions Across Workspaces & Web Shell Move UX
+
+[English](2026-12-23-move-worktree-session-and-web-shell-ux.md) | [简体中文](2026-12-23-move-worktree-session-and-web-shell-ux.zh-CN.md)
+
+Status: accepted
+
+## Problem
+
+`session_move_v1` (see [2026-11-30-move-session-between-workspaces.md](2026-11-30-move-session-between-workspaces.md)) rejects any session with a `<sessionId>.worktree.json` sidecar and hides the Web Shell "Move to workspace…" menu entry for all worktree-bound sessions. In Git-heavy workflows where almost every session runs in a managed worktree, users effectively cannot move sessions between workspaces—including between sibling checkouts of the same repository (e.g. linked worktrees or separate clones).
+
+In addition, the Web Shell move UX has three friction points for multi-workspace users:
+
+1. `MoveSessionDialog` renders a flat list of buttons with no search/filter input.
+2. Sidebar multi-select supports bulk pin, archive, and delete, but not bulk move.
+3. Sessions Overview (desktop table actions, desktop bulk bar, mobile action sheet, and mobile batch sheet) has no move entry.
+
+## Goals
+
+- Support moving idle worktree-bound sessions across registered, trusted, non-SSH, non-live workspaces via `POST /session/:id/move`, advertised by a new capability feature `session_move_worktree_v1`.
+- **Same-repository workspaces** (either sharing `--git-common-dir` or separate clones of the same repository): create a new managed worktree under the target workspace, carry the session's branch (when safe), exclusive commits, staged/unstaged tracked changes, deleted-to-directory replacements, and untracked files, rebind the session to the new worktree, and remove the source worktree once the target is published.
+- **Different repositories** (or non-Git target, or source worktree already removed/missing): fall back to moving the conversation history only, landing the session at the target workspace root (`cwd = target.projectRoot`) with no `.worktree.json`. If the source worktree is clean and has no unmerged commits, remove it; if it holds uncommitted changes or exclusive commits, strip the session marker and keep the directory intact while reporting `worktreeOutcome: 'detached_kept_source'` and `preservedWorktreePath`.
+- **Web Shell UX**:
+  - Enable "Move to workspace…" for worktree sessions when the daemon advertises `session_move_worktree_v1`.
+  - Add a workspace filter input to `MoveSessionDialog` and support both single-session and bulk move modes.
+  - Add bulk move to the sidebar multi-select footer.
+  - Add single-session and bulk move to Sessions Overview (desktop and mobile).
+
+## Non-goals
+
+- Moving busy sessions, archived sessions, managed-engine sessions, virtual subagents, channel sessions, sessions with scheduled tasks, or sessions with source-workspace uploaded attachments.
+- Overwriting an existing conflicting branch in a separate-clone target repository.
+- Silently discarding uncommitted changes or unmerged commits on cross-repository moves.
+- Managed-mode equivalence (`session_move_worktree_v1` is `NO_MANAGED_EQUIVALENT`).
+
+## Design
+
+### 1. Capability advertisement
+
+- Add `session_move_worktree_v1` to `DAEMON_CAPABILITY_REGISTRY` (`packages/sdk-typescript/src/daemon/capabilities.ts`, automatically advertised via `SERVE_CAPABILITY_REGISTRY`), `DAEMON_CHAT_CAPABILITY_MAP` (`packages/web-shell/client/daemon/chat-capabilities.ts`), and `CAPABILITY_PARITY` (`NO_MANAGED_EQUIVALENT`).
+- Web Shell keeps hiding "Move to workspace…" for worktree sessions when connected to an older daemon that advertises `session_move_v1` without `session_move_worktree_v1`.
+
+### 2. Core storage support (`packages/core`)
+
+- Extend `SessionMoveErrorReason` with `'worktree_conflict'` and `'worktree_occupied'`.
+- Extend `SessionService.moveSessionToProject` and `assertSessionMoveSupported` with optional parameters:
+  - `allowWorktree?: boolean` (default `false`, preserving existing callers' refusal behavior).
+  - `targetCwd?: string` (defaults to `target.projectRoot`; used to write the new worktree path into the first transcript record).
+  - `targetWorktreeSession?: WorktreeSession | null` (when non-null, writes `<sessionId>.worktree.json` at the target before source cleanup; when `null` or omitted with `allowWorktree`, omits the worktree sidecar at target and removes any source `<sessionId>.worktree.json` after target publication).
+
+### 3. Daemon worktree relocation (`packages/cli/src/serve/server/session-move-worktree.ts`)
+
+When `moveDaemonSession` finds a valid `<sessionId>.worktree.json`:
+
+1. **Removed or missing source worktree** (`sidecar.worktreeRemoved !== undefined` or `worktreePath` does not exist):
+   - Move conversation only to target workspace root (`targetCwd = target.projectRoot`, `targetWorktreeSession = null`).
+   - Return `worktreeOutcome: 'detached_missing_source'`.
+2. **Active source worktree**:
+   - Inspect the worktree marker (`readWorktreeSessionMarkerStrict`). If another session owns it, refuse with `worktree_occupied` (`409`).
+   - Verify the checkout is registered and readable (`getRegisteredWorktreeBranch`), and check for an unmerged index (`git ls-files -u`). If unmerged, refuse with `worktree_conflict` (`409`).
+   - Classify the repository relationship between source worktree and target workspace:
+     - `shared_common_dir`: resolved `git rev-parse --git-common-dir` realpaths match.
+     - `separate_clone`: both are Git repos with different common dirs, and either their root commits (`rev-list --max-parents=0 HEAD`) intersect or (when shallow) their normalized `origin` remote URLs match.
+     - `different_repo`: target is not a Git repo or belongs to a different repository.
+   - **Same repo (`shared_common_dir`)**:
+     - Allocate a non-colliding slug under the target workspace's `worktree.root` (preferring `sidecar.slug`, appending a numeric suffix if occupied).
+     - Create the target worktree detached at `headCommit` with `carryDirtyState: true` and `dirtyStateSource: sourceWorktreeReal`. If this fails, source is untouched.
+     - Write the exclusive session marker in the target worktree.
+     - Build the new `WorktreeSession` sidecar (`slug`, `worktreePath`, `worktreeBranch`, `originalCwd` = target repo top-level, `workspaceCwd` = target workspace cwd, `originalBranch` = target checkout branch, `originalHeadCommit` = target checkout HEAD, `worktreeBase` = preserved base or `headCommit`).
+     - Move transcript & sidecars via `source.moveSessionToProject(..., { allowWorktree: true, targetCwd: targetWorktreePath, targetWorktreeSession })`.
+     - If `sourceBranch` is non-empty: detach the source worktree first, verify `refs/heads/<sourceBranch>` still points to `headCommit`, and atomically attach the target worktree via `git symbolic-ref HEAD refs/heads/<sourceBranch>`.
+     - Best-effort remove the source worktree directory without deleting the migrated branch.
+     - Return `worktree` summary and `worktreeOutcome: 'migrated'`.
+   - **Same repo (`separate_clone`)**:
+     - Fetch `HEAD` from `sourceWorktreeReal` into the target repository (`git fetch --no-tags <sourceWorktreeReal> HEAD`) so `headCommit` and all exclusive commits exist in the target object store.
+     - Pick the target branch: use `sourceBranch` when non-empty and not already present in the target repo; otherwise stay detached (never overwrite an existing conflicting branch in target).
+     - Create the target worktree at `headCommit` (detached), then carry tracked staged/unstaged changes (`git diff --cached --binary HEAD` → `git apply --index`, `git diff --binary` → `git apply`), deleted-to-directory removals, and contained untracked file copies. If creating a target branch, attach it via `git branch <name> <headCommit>` + `git symbolic-ref HEAD refs/heads/<name>`.
+     - Write marker, move transcript & sidecars, and best-effort remove the source worktree checkout (keeping any non-managed source branch safe).
+     - Return `worktree` summary and `worktreeOutcome: 'migrated'`.
+   - **Different repo (`different_repo`)**:
+     - Move conversation only to target workspace root (`targetCwd = target.projectRoot`, `targetWorktreeSession = null`).
+     - Check whether the source worktree has uncommitted changes (`hasWorktreeChanges`) or unmerged commits beyond `worktreeBase ?? originalHeadCommit` (`hasUnmergedWorktreeCommits`).
+     - If clean: best-effort remove the source worktree and return `worktreeOutcome: 'detached_cleaned_source'`.
+     - If dirty or ahead (or check indeterminate): remove only the source worktree session marker, keep the directory intact, and return `worktreeOutcome: 'detached_kept_source'` with `preservedWorktreePath`.
+   - **Rollback**: If session publication fails after creating the target worktree, remove the newly created target worktree (and any newly created target branch in `separate_clone`) so the source session and source worktree remain intact.
+
+### 4. Web Shell UX (`packages/web-shell`)
+
+- Extract shared target-resolution helpers in `packages/web-shell/client/utils/session-move-targets.ts` used by both `WebShellSidebar` and `SessionOverviewPanel`.
+- Enhance `MoveSessionDialog`:
+  - Add a search input to filter target workspaces by label or path.
+  - Support single-session and multi-session titles/summaries, optional skipped-count notice (for sessions already in the selected workspace or non-movable), and an optional worktree behavior hint.
+- Sidebar (`WebShellSidebar`):
+  - Allow worktree sessions in `getMoveTargets` when `session_move_worktree_v1` is advertised.
+  - Add a bulk "Move" button in the multi-select action bar that opens `MoveSessionDialog` for movable selected sessions, executes moves, keeps failed items selected, refreshes affected workspaces, and switches workspace if the active session moved.
+- Sessions Overview (`SessionOverviewPanel`, `OverviewMobileList`, `OverviewMobileBatchBar`):
+  - Add single-session "Move to workspace…" action in desktop row actions and mobile row action sheet.
+  - Add bulk "Move to workspace…" action in desktop selection toolbar and mobile batch action sheet.
+  - Refresh overview data and affected workspaces after move, and notify navigation when the current session moved.
+
+## Acceptance Criteria
+
+1. Moving a worktree session between two workspaces sharing `.git` (e.g. linked checkouts) migrates branch, exclusive commits, staged/unstaged edits, and untracked files into a new worktree under the target workspace and removes the source worktree.
+2. Moving a worktree session between two separate clones of the same repository fetches commits and migrates branch (when non-conflicting), staged/unstaged edits, and untracked files into a new target worktree.
+3. Moving a worktree session to a different repository (or non-Git workspace) lands the session at the target workspace root; a clean source worktree is removed, while a dirty or ahead source worktree is preserved with `preservedWorktreePath` reported.
+4. Moving a worktree session whose worktree was already removed lands cleanly at the target workspace root.
+5. An unmerged index or foreign worktree marker returns `409` and leaves both workspaces untouched; a failed move rolls back any newly created target worktree.
+6. `MoveSessionDialog` filters workspaces by name or path; sidebar multi-select supports bulk move; Sessions Overview supports single and bulk move on both desktop and mobile.
+7. All i18n catalogs include the new keys and pass unit tests, build, and typecheck.

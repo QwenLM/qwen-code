@@ -2848,6 +2848,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
+  'sidebar.moveToWorkspace': 'نقل إلى مساحة عمل…',
+  'sidebar.moveToWorkspaceHint':
+    'تستمر المحادثة في مساحة العمل المختارة وتعمل أدواتها هناك، وتغادر مجموعات مساحة العمل الحالية.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'تنقل جلسات worktree الفرع والتغييرات المحلية عند مشاركة نفس مستودع Git؛ وبين المستودعات المختلفة تنتقل المحادثة فقط ويُحتفظ بـ worktree المصدر إذا احتوى على تغييرات.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'تصفية مساحات العمل…',
+  'sidebar.moveToWorkspaceNoMatches': 'لا توجد مساحات عمل مطابقة',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `نقل ${v?.['count'] ?? 0} جلسات إلى مساحة عمل…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `سيتم تخطي ${v?.['count'] ?? 0} جلسات محددة لأنها قيد التشغيل أو لا يمكن نقلها.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `تم نقل المحادثة فقط؛ تم الاحتفاظ بـ worktree المصدر الذي يحتوي على تغييرات محلية في ${v?.['path'] ?? ''}.`,
+  'sidebar.bulkMove': 'نقل',
+  'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
+  'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `نقل ${v?.['count'] ?? 0} جلسات محددة إلى مساحة عمل أخرى`,
   'sidebar.groupFilter': 'مجموعة الجلسات',
   'sidebar.groupAll': 'الكل',
   'sidebar.groupPinned': 'المثبتة',

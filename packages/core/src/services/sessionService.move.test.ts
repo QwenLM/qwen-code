@@ -782,4 +782,106 @@ describe('SessionService.moveSessionToProject', () => {
       source.assertSessionMoveStorageCompatible('not-a-session', target),
     ).toThrow(expect.objectContaining({ reason: 'not_found' }));
   });
+
+  it('moves a worktree session with a replacement worktree sidecar and target worktree cwd when allowWorktree is true', async () => {
+    const sourceWorktreeCwd = path.join(
+      sourceRoot,
+      '.qwen',
+      'worktrees',
+      'src-slug',
+    );
+    const targetWorktreeCwd = path.join(
+      targetRoot,
+      '.qwen',
+      'worktrees',
+      'dst-slug',
+    );
+    mkdirSync(sourceWorktreeCwd, { recursive: true });
+    mkdirSync(targetWorktreeCwd, { recursive: true });
+    const sourcePath = writeTranscript();
+    const lines = readFileSync(sourcePath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    lines[0] = { ...lines[0], cwd: sourceWorktreeCwd };
+    writeFileSync(
+      sourcePath,
+      `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`,
+    );
+    const sourceSidecarPath = source.getWorktreeSessionPath(SESSION_ID);
+    writeFileSync(
+      sourceSidecarPath,
+      JSON.stringify({
+        slug: 'src-slug',
+        worktreePath: sourceWorktreeCwd,
+        worktreeBranch: 'feat/move-me',
+        originalCwd: sourceRoot,
+        workspaceCwd: sourceRoot,
+        originalBranch: 'main',
+        originalHeadCommit: '1111111111111111111111111111111111111111',
+      }),
+    );
+    const replacementSidecar = {
+      slug: 'dst-slug',
+      worktreePath: targetWorktreeCwd,
+      worktreeBranch: 'feat/move-me',
+      originalCwd: targetRoot,
+      workspaceCwd: targetRoot,
+      originalBranch: 'main',
+      originalHeadCommit: '2222222222222222222222222222222222222222',
+    };
+
+    await source.assertSessionMoveSupported(SESSION_ID, target, {
+      allowWorktree: true,
+    });
+    await source.moveSessionToProject(SESSION_ID, target, {
+      allowWorktree: true,
+      targetCwd: targetWorktreeCwd,
+      targetWorktreeSession: replacementSidecar,
+    });
+
+    expect(existsSync(sourceSidecarPath)).toBe(false);
+    const targetSidecarPath = target.getWorktreeSessionPath(SESSION_ID);
+    expect(JSON.parse(readFileSync(targetSidecarPath, 'utf8'))).toEqual(
+      replacementSidecar,
+    );
+    const movedFirst = JSON.parse(
+      readFileSync(target.getSessionTranscriptPath(SESSION_ID), 'utf8').split(
+        '\n',
+      )[0]!,
+    ) as { cwd: string };
+    expect(movedFirst.cwd).toBe(targetWorktreeCwd);
+    await expect(listedIds(target)).resolves.toEqual([SESSION_ID]);
+  });
+
+  it('drops the worktree sidecar and lands at target root when allowWorktree is true with targetWorktreeSession null', async () => {
+    writeTranscript();
+    const sourceSidecarPath = source.getWorktreeSessionPath(SESSION_ID);
+    writeFileSync(
+      sourceSidecarPath,
+      JSON.stringify({
+        slug: 'src-slug',
+        worktreePath: path.join(sourceRoot, '.qwen', 'worktrees', 'src-slug'),
+        worktreeBranch: '',
+        originalCwd: sourceRoot,
+        originalBranch: 'main',
+        originalHeadCommit: '1111111111111111111111111111111111111111',
+      }),
+    );
+
+    await source.moveSessionToProject(SESSION_ID, target, {
+      allowWorktree: true,
+      targetWorktreeSession: null,
+    });
+
+    expect(existsSync(sourceSidecarPath)).toBe(false);
+    expect(existsSync(target.getWorktreeSessionPath(SESSION_ID))).toBe(false);
+    const movedFirst = JSON.parse(
+      readFileSync(target.getSessionTranscriptPath(SESSION_ID), 'utf8').split(
+        '\n',
+      )[0]!,
+    ) as { cwd: string };
+    expect(movedFirst.cwd).toBe(targetRoot);
+    await expect(listedIds(target)).resolves.toEqual([SESSION_ID]);
+  });
 });

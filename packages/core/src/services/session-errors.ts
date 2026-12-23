@@ -29,6 +29,8 @@ export type SessionMoveRefusal =
   | 'not_found'
   | 'archived'
   | 'worktree'
+  | 'worktree_conflict'
+  | 'worktree_occupied'
   | 'managed'
   | 'channel'
   | 'artifact_snapshot'

@@ -42,6 +42,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CornerDownRightIcon,
+  FolderSymlinkIcon,
   GitPullRequestIcon,
   InfoIcon,
   PowerOffIcon,
@@ -67,6 +68,8 @@ import { SessionPrBadge } from './SessionPrBadge';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { buildSplitUrl, MAX_SPLIT_PANES } from '../utils/splitUrl';
 import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
+import { MoveSessionDialog } from './dialogs/MoveSessionDialog';
+import { useOverviewSessionMove } from './overview/use-overview-session-move';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
@@ -330,6 +333,10 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionMoveEnabled = Boolean(
+    connection.capabilities?.features?.includes('session_move_v1') &&
+      typeof workspace.client.moveSession === 'function',
+  );
   const sessionPrCapabilityFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
   const workspaceQualifiedRestCoreEnabled =
@@ -1946,6 +1953,35 @@ function SessionOverviewPanelInner({
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
+  const {
+    moveTarget,
+    moveSubmitting,
+    moveError,
+    canMoveCard,
+    isMoveCardRunning,
+    requestMoveCards,
+    submitMove,
+    closeMoveDialog,
+  } = useOverviewSessionMove({
+    sessionMoveEnabled,
+    features: connection.capabilities?.features,
+    registeredWorkspaces,
+    lockedWorkspaceCwd: workspaceCwd,
+    primaryCwd,
+    batchBusy,
+    sessionByIdentity,
+    cardHasLiveWork,
+    isCurrentCard,
+    moveSession: workspace.client.moveSession.bind(workspace.client),
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    reloadData,
+    setRowSelection,
+    setActionError,
+    onOpenSession,
+    panelRef,
+    t,
+  });
+
   const sortByTime = useMemo<'asc' | 'desc' | undefined>(() => {
     const timeSort = sorting.find((entry) => entry.id === 'updatedAt');
     if (!timeSort) return undefined;
@@ -2652,6 +2688,33 @@ function SessionOverviewPanelInner({
                   <DownloadIcon className="size-4" />
                 </Button>
               )}
+              {canMoveCard(card) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className={cx(
+                    'shrink-0 text-muted-foreground hover:text-foreground',
+                    iconBtnSizeClass,
+                  )}
+                  disabled={
+                    batchBusy ||
+                    busy ||
+                    moveSubmitting ||
+                    isMoveCardRunning(card)
+                  }
+                  onClick={() => requestMoveCards([card])}
+                  aria-label={t('sidebar.moveToWorkspace')}
+                  title={
+                    isMoveCardRunning(card)
+                      ? t('sidebar.moveRunningDisabled')
+                      : t('sidebar.moveToWorkspace')
+                  }
+                  data-web-shell-overview-row-move=""
+                >
+                  <FolderSymlinkIcon className="size-4" />
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -2711,6 +2774,10 @@ function SessionOverviewPanelInner({
       canCancelCard,
       canDeleteCard,
       canExportCard,
+      canMoveCard,
+      isMoveCardRunning,
+      moveSubmitting,
+      requestMoveCards,
       canExportSessions,
       canExportWorkspaceSessions,
       canReleaseCard,
@@ -2838,6 +2905,9 @@ function SessionOverviewPanelInner({
     selectedCount > 0 && selectedCards.every(canDeleteCard);
   const cancellableSelectedCards = selectedCards.filter(canCancelCard);
   const releasableSelectedCards = selectedCards.filter(canReleaseCard);
+  const movableSelectedCards = selectedCards.filter(
+    (card) => !isMoveCardRunning(card) && canMoveCard(card),
+  );
   const splitIds = selectedCards.map((card) => card.sessionId);
   const mobileSelectionAllowed =
     useMobileList &&
@@ -3361,6 +3431,8 @@ function SessionOverviewPanelInner({
                         canReleaseCard={canReleaseCard}
                         canRenameCard={canRenameCard}
                         canExportCard={canExportCard}
+                        canMoveCard={canMoveCard}
+                        isMoveCardRunning={isMoveCardRunning}
                         onOpenSession={openSession}
                         onToggleGroupExpanded={toggleGroupExpanded}
                         onEnterGroupSelection={
@@ -3370,6 +3442,7 @@ function SessionOverviewPanelInner({
                         onStartRename={startRename}
                         onStartBindPr={startBindPr}
                         onExport={handleExport}
+                        onRequestMove={(card) => requestMoveCards([card])}
                         onRequestControl={(mutation, card) =>
                           setControlTarget({ mutation, cards: [card] })
                         }
@@ -3500,6 +3573,29 @@ function SessionOverviewPanelInner({
                           >
                             {t('sessionsOverview.bulkArchive')}
                           </Button>
+                          {sessionMoveEnabled && !workspaceCwd && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={
+                                movableSelectedCards.length === 0 ||
+                                batchBusy ||
+                                moveSubmitting
+                              }
+                              onClick={() => requestMoveCards(selectedCards)}
+                              title={
+                                movableSelectedCards.length > 0
+                                  ? t('sessionsOverview.bulkMoveHint', {
+                                      count: movableSelectedCards.length,
+                                    })
+                                  : t('sessionsOverview.actionUnavailable')
+                              }
+                              data-web-shell-overview-bulk-move=""
+                            >
+                              {t('sidebar.bulkMove')}
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="sm"
@@ -3565,9 +3661,10 @@ function SessionOverviewPanelInner({
                   {mobileSelection.activeSelectionMode && (
                     <OverviewMobileBatchBar
                       selectedCount={selectedCount}
-                      batchBusy={batchBusy}
+                      batchBusy={batchBusy || moveSubmitting}
                       cancellableCount={cancellableSelectedCards.length}
                       releasableCount={releasableSelectedCards.length}
+                      movableCount={movableSelectedCards.length}
                       canArchive={canArchiveSelection}
                       canDelete={canDeleteSelection}
                       canOpen={canOpenSelection}
@@ -3583,6 +3680,11 @@ function SessionOverviewPanelInner({
                           mutation: 'release',
                           cards: releasableSelectedCards,
                         })
+                      }
+                      onMove={
+                        sessionMoveEnabled && !workspaceCwd
+                          ? () => requestMoveCards(selectedCards)
+                          : undefined
                       }
                       onArchive={() => setArchiveTarget(selectedCards)}
                       onDelete={() => setDeleteTarget(selectedCards)}
@@ -3751,6 +3853,23 @@ function SessionOverviewPanelInner({
           error={bindPrError}
           onSubmit={submitBindPr}
           onClose={() => setBindPrTarget(null)}
+        />
+      )}
+      {moveTarget && (
+        <MoveSessionDialog
+          targets={moveTarget.targets}
+          busy={moveSubmitting}
+          error={moveError}
+          sessionCount={moveTarget.cards.length}
+          skippedCount={moveTarget.skippedCount}
+          hasWorktreeSession={moveTarget.cards.some((card) =>
+            Boolean(
+              sessionByIdentity.get(getSessionIdentity(card))?.worktree ??
+                card.worktree,
+            ),
+          )}
+          onSubmit={(targetCwd) => void submitMove(targetCwd)}
+          onClose={closeMoveDialog}
         />
       )}
     </div>

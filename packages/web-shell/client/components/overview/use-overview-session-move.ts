@@ -1,0 +1,316 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
+import type { RowSelectionState } from '@tanstack/react-table';
+import type {
+  DaemonSessionMoveResult,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import {
+  getBulkMoveTargets,
+  getMoveTargetsForSession,
+  type SessionMoveTarget,
+} from '../../utils/session-move-targets';
+import { requestToast } from '../ToastHost';
+import {
+  getSessionIdentity,
+  openSessionContext,
+  type SessionCard,
+} from './overview-model';
+
+export interface OverviewMoveTargetState {
+  readonly cards: SessionCard[];
+  readonly skippedCount: number;
+  readonly targets: SessionMoveTarget[];
+}
+
+export interface UseOverviewSessionMoveOptions {
+  readonly sessionMoveEnabled: boolean;
+  readonly features?: readonly string[];
+  readonly registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
+  readonly lockedWorkspaceCwd?: string;
+  readonly primaryCwd?: string;
+  readonly batchBusy: boolean;
+  readonly sessionByIdentity: ReadonlyMap<string, DaemonSessionSummary>;
+  readonly cardHasLiveWork: (card: SessionCard) => boolean;
+  readonly isCurrentCard: (card: SessionCard) => boolean;
+  readonly moveSession: (
+    sessionId: string,
+    options: { targetCwd: string; workspaceCwd?: string },
+  ) => Promise<DaemonSessionMoveResult>;
+  readonly refreshWorkspace: (cwd: string) => void;
+  readonly reloadData: () => Promise<unknown>;
+  readonly setRowSelection: Dispatch<SetStateAction<RowSelectionState>>;
+  readonly setActionError: (error: string | null) => void;
+  readonly onOpenSession: (sessionId: string, workspaceCwd?: string) => void;
+  readonly panelRef: RefObject<HTMLElement | null>;
+  readonly t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
+  const {
+    sessionMoveEnabled,
+    features,
+    registeredWorkspaces,
+    lockedWorkspaceCwd,
+    primaryCwd,
+    batchBusy,
+    sessionByIdentity,
+    cardHasLiveWork,
+    isCurrentCard,
+    moveSession,
+    refreshWorkspace,
+    reloadData,
+    setRowSelection,
+    setActionError,
+    onOpenSession,
+    panelRef,
+    t,
+  } = options;
+
+  const [moveTarget, setMoveTarget] = useState<OverviewMoveTargetState | null>(
+    null,
+  );
+  const [moveSubmitting, setMoveSubmitting] = useState(false);
+  const [moveError, setMoveError] = useState<string | undefined>();
+
+  const isMoveCardRunning = useCallback(
+    (card: SessionCard) =>
+      cardHasLiveWork(card) ||
+      (card.status !== 'idle' && card.status !== 'error'),
+    [cardHasLiveWork],
+  );
+
+  const toMovableSession = useCallback(
+    (card: SessionCard) => {
+      const session = sessionByIdentity.get(getSessionIdentity(card));
+      return {
+        sessionId: card.sessionId,
+        workspaceCwd: card.workspaceCwd || primaryCwd,
+        isArchived: session?.isArchived,
+        worktree: session?.worktree ?? card.worktree,
+        sourceType:
+          session?.sourceType ??
+          (openSessionContext(card) ? 'standalone' : undefined),
+      };
+    },
+    [primaryCwd, sessionByIdentity],
+  );
+
+  const getMoveTargetsForCard = useCallback(
+    (card: SessionCard) => {
+      if (!sessionMoveEnabled || lockedWorkspaceCwd) return [];
+      return getMoveTargetsForSession(toMovableSession(card), {
+        features,
+        workspaces: registeredWorkspaces,
+        lockedWorkspaceCwd,
+        fallbackWorkspaceCwd: primaryCwd,
+      });
+    },
+    [
+      features,
+      lockedWorkspaceCwd,
+      primaryCwd,
+      registeredWorkspaces,
+      sessionMoveEnabled,
+      toMovableSession,
+    ],
+  );
+
+  const canMoveCard = useCallback(
+    (card: SessionCard) => getMoveTargetsForCard(card).length > 0,
+    [getMoveTargetsForCard],
+  );
+
+  const requestMoveCards = useCallback(
+    (cardsToMove: SessionCard[]) => {
+      if (
+        moveSubmitting ||
+        batchBusy ||
+        !sessionMoveEnabled ||
+        lockedWorkspaceCwd
+      ) {
+        return;
+      }
+      const eligible = cardsToMove.filter(
+        (card) => !isMoveCardRunning(card) && canMoveCard(card),
+      );
+      if (eligible.length === 0) return;
+      const bulkTargets = getBulkMoveTargets(eligible.map(toMovableSession), {
+        features,
+        workspaces: registeredWorkspaces,
+        lockedWorkspaceCwd,
+        fallbackWorkspaceCwd: primaryCwd,
+      });
+      if (bulkTargets.targets.length === 0) return;
+      setMoveError(undefined);
+      setMoveTarget({
+        cards: eligible,
+        skippedCount: Math.max(0, cardsToMove.length - eligible.length),
+        targets: bulkTargets.targets,
+      });
+    },
+    [
+      batchBusy,
+      canMoveCard,
+      features,
+      isMoveCardRunning,
+      lockedWorkspaceCwd,
+      moveSubmitting,
+      primaryCwd,
+      registeredWorkspaces,
+      sessionMoveEnabled,
+      toMovableSession,
+    ],
+  );
+
+  const submitMove = useCallback(
+    async (targetCwd: string) => {
+      if (!moveTarget || moveSubmitting || batchBusy) return;
+      const target = moveTarget;
+      setMoveSubmitting(true);
+      setMoveError(undefined);
+      setActionError(null);
+      const affectedCwds = new Set<string>([targetCwd]);
+      const movedIdentities = new Set<string>();
+      const preservedPaths: string[] = [];
+      let movedCount = 0;
+      let failedCount = 0;
+      let firstError: string | undefined;
+      let movedCurrent: { sessionId: string; workspaceCwd: string } | null =
+        null;
+
+      try {
+        for (const card of target.cards) {
+          const identity = getSessionIdentity(card);
+          const sourceCwd = card.workspaceCwd || primaryCwd;
+          if (sourceCwd === targetCwd) {
+            movedIdentities.add(identity);
+            continue;
+          }
+          try {
+            const result = await moveSession(card.sessionId, {
+              targetCwd,
+              ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+            });
+            movedCount += 1;
+            movedIdentities.add(identity);
+            if (sourceCwd) affectedCwds.add(sourceCwd);
+            if (result.preservedWorktreePath) {
+              preservedPaths.push(result.preservedWorktreePath);
+            }
+            if (isCurrentCard(card)) {
+              movedCurrent = {
+                sessionId: card.sessionId,
+                workspaceCwd: result.workspaceCwd,
+              };
+            }
+          } catch (err) {
+            failedCount += 1;
+            if (!firstError) {
+              const body = (err as { body?: { code?: unknown } } | null)?.body;
+              firstError =
+                body?.code === 'session_busy'
+                  ? t('sidebar.moveRunningDisabled')
+                  : err instanceof Error && err.message
+                    ? err.message
+                    : t('sidebar.moveToWorkspaceFailed');
+            }
+          }
+        }
+      } finally {
+        setMoveSubmitting(false);
+        for (const cwd of affectedCwds) {
+          refreshWorkspace(cwd);
+        }
+        await reloadData();
+      }
+
+      if (movedIdentities.size > 0) {
+        setRowSelection((previous) => {
+          const next = { ...previous };
+          for (const identity of movedIdentities) delete next[identity];
+          return next;
+        });
+      }
+      if (preservedPaths.length > 0) {
+        const root = panelRef.current?.closest('[data-web-shell-root]');
+        requestToast(
+          'warning',
+          t('sidebar.moveToWorkspacePreservedWorktree', {
+            path: preservedPaths[0]!,
+          }),
+          root,
+        );
+      }
+      if (movedCurrent) {
+        onOpenSession(movedCurrent.sessionId, movedCurrent.workspaceCwd);
+      }
+      if (failedCount > 0) {
+        const remainingCards = target.cards.filter(
+          (card) => !movedIdentities.has(getSessionIdentity(card)),
+        );
+        const message =
+          movedCount > 0
+            ? `${t('sidebar.moveToWorkspaceBulkPartialFailed', {
+                moved: movedCount,
+                failed: failedCount,
+              })}${firstError ? ` ${firstError}` : ''}`
+            : (firstError ?? t('sidebar.moveToWorkspaceFailed'));
+        setMoveError(message);
+        setMoveTarget(
+          remainingCards.length > 0
+            ? { ...target, cards: remainingCards }
+            : null,
+        );
+        return;
+      }
+      setMoveTarget(null);
+      setMoveError(undefined);
+    },
+    [
+      batchBusy,
+      isCurrentCard,
+      moveSession,
+      moveSubmitting,
+      moveTarget,
+      onOpenSession,
+      panelRef,
+      primaryCwd,
+      refreshWorkspace,
+      reloadData,
+      setActionError,
+      setRowSelection,
+      t,
+    ],
+  );
+
+  const closeMoveDialog = useCallback(() => {
+    if (!moveSubmitting) {
+      setMoveTarget(null);
+      setMoveError(undefined);
+    }
+  }, [moveSubmitting]);
+
+  return {
+    moveTarget,
+    moveSubmitting,
+    moveError,
+    canMoveCard,
+    isMoveCardRunning,
+    requestMoveCards,
+    submitMove,
+    closeMoveDialog,
+  };
+}

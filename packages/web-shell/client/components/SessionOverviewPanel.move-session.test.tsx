@@ -1,0 +1,273 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonCapabilities,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../i18n';
+import { WebShellPortalRootContext } from '../portalRoot';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+if (!globalThis.PointerEvent) {
+  globalThis.PointerEvent = MouseEvent as typeof PointerEvent;
+}
+if (!Element.prototype.hasPointerCapture) {
+  Element.prototype.hasPointerCapture = () => false;
+}
+if (!window.matchMedia) {
+  window.matchMedia = () =>
+    ({
+      matches: true,
+      media: '',
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList;
+}
+
+const sessionCatalogController = vi.hoisted(() => ({
+  refreshWorkspace: vi.fn(),
+  renamed: vi.fn(),
+}));
+
+let connectionState: {
+  sessionId?: string;
+  capabilities?: DaemonCapabilities;
+  workspaceCwd?: string;
+};
+let sessionsState: {
+  sessions: DaemonSessionSummary[];
+  loading: boolean;
+};
+
+const sessionsReload = vi.fn(async () => sessionsState.sessions);
+const moveSession = vi.fn(
+  async (sessionId: string, opts: { targetCwd: string }) => ({
+    sessionId,
+    workspaceCwd: opts.targetCwd,
+  }),
+);
+const workspaceClient = {
+  listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  workspaceByCwd: vi.fn(() => ({
+    listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  })),
+  archiveSessionsData: vi.fn(),
+  deleteSessionsData: vi.fn(),
+  listStandaloneSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  renameStandaloneSession: vi.fn(),
+  exportStandaloneSession: vi.fn(),
+  archiveStandaloneSessions: vi.fn(),
+  deleteStandaloneSessions: vi.fn(),
+  detachSession: vi.fn(),
+  updateSessionMetadata: vi.fn(),
+  moveSession,
+};
+const workspaceActions = {
+  deleteSession: vi.fn(),
+  archiveSession: vi.fn(),
+  renameSession: vi.fn(),
+  bindSessionPr: vi.fn(),
+  exportSession: vi.fn(),
+  restoreWorktreeSession: vi.fn(),
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => connectionState,
+  useActions: () => workspaceActions,
+  useStatusReport: () => ({
+    report: undefined,
+    reload: vi.fn(async () => undefined),
+  }),
+  useWorkspace: () => ({
+    client: workspaceClient,
+    actions: workspaceActions,
+    capabilities: connectionState.capabilities,
+    workspaceCwd: connectionState.workspaceCwd,
+  }),
+}));
+
+vi.mock('../hooks/useScopedSessions', () => ({
+  useScopedSessions: () => ({ ...sessionsState, reload: sessionsReload }),
+}));
+
+vi.mock('../session-catalog/workspace-session-live-state', () => ({
+  useWorkspaceSessionLiveState: () => new Map(),
+}));
+
+vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../session-catalog/session-catalog-hooks')
+  >()),
+  useSessionCatalogController: () => sessionCatalogController,
+}));
+
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => () => false,
+}));
+
+const { SessionOverviewPanel } = await import('./SessionOverviewPanel');
+
+describe('SessionOverviewPanel session move', () => {
+  let container: HTMLDivElement;
+  let portalRoot: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    connectionState = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: [
+          'session_archive',
+          'session_move_v1',
+          'session_move_worktree_v1',
+          'workspace_qualified_rest_core',
+        ],
+        workspaceCwd: '/repo/a',
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+          { id: 'ws-b', cwd: '/repo/b', primary: false, trusted: true },
+        ],
+      },
+    };
+    sessionsState = {
+      loading: false,
+      sessions: [
+        {
+          sessionId: 'wt-1',
+          displayName: 'Worktree Session',
+          workspaceCwd: '/repo/a',
+          updatedAt: '2026-12-23T01:00:00Z',
+          worktree: {
+            slug: 'feat-wt',
+            path: '/repo/a/.qwen/worktrees/feat-wt',
+            branch: 'feat/wt',
+          },
+        },
+        {
+          sessionId: 's-2',
+          displayName: 'Plain Session',
+          workspaceCwd: '/repo/a',
+          updatedAt: '2026-12-23T00:30:00Z',
+        },
+      ],
+    };
+    container = document.createElement('div');
+    portalRoot = document.createElement('div');
+    document.body.appendChild(container);
+    document.body.appendChild(portalRoot);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalRoot.remove();
+  });
+
+  async function renderPanel() {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionOverviewPanel onOpenSession={vi.fn()} />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+  }
+
+  it('moves a worktree session from the desktop row action button', async () => {
+    await renderPanel();
+
+    const moveButtons = container.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-overview-row-move]',
+    );
+    expect(moveButtons.length).toBe(2);
+
+    await act(async () => {
+      moveButtons[0]!.click();
+      await Promise.resolve();
+    });
+
+    const targetBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/repo/b'));
+    expect(targetBtn).toBeDefined();
+
+    await act(async () => {
+      targetBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(moveSession).toHaveBeenCalledWith('wt-1', {
+      targetCwd: '/repo/b',
+      workspaceCwd: '/repo/a',
+    });
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/repo/a',
+    );
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/repo/b',
+    );
+  });
+
+  it('moves multiple selected sessions from the desktop bulk toolbar', async () => {
+    await renderPanel();
+
+    const rowCheckboxes = [
+      ...container.querySelectorAll<HTMLElement>('tbody [role="checkbox"]'),
+    ];
+    expect(rowCheckboxes.length).toBe(2);
+    await act(async () => {
+      rowCheckboxes[0]!.click();
+      rowCheckboxes[1]!.click();
+      await Promise.resolve();
+    });
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-bulk-move]',
+    );
+    expect(bulkMoveBtn).not.toBeNull();
+    expect(bulkMoveBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      bulkMoveBtn!.click();
+      await Promise.resolve();
+    });
+
+    const targetBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/repo/b'));
+    expect(targetBtn).toBeDefined();
+
+    await act(async () => {
+      targetBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(moveSession).toHaveBeenCalledTimes(2);
+    expect(moveSession).toHaveBeenCalledWith('wt-1', {
+      targetCwd: '/repo/b',
+      workspaceCwd: '/repo/a',
+    });
+    expect(moveSession).toHaveBeenCalledWith('s-2', {
+      targetCwd: '/repo/b',
+      workspaceCwd: '/repo/a',
+    });
+  });
+});

@@ -3959,25 +3959,41 @@ export function registerSessionRoutes(
         assertSourceOpen?.();
         assertTargetOpen?.();
       };
-      await runWithSessionListInvalidation(target, ['active'], () =>
-        runWithSessionListInvalidation(source, ['active'], () =>
-          archiveCoordinator.runExclusiveMany([sessionId], () =>
-            runWithWorkspaceRuntimeStorage(source, () =>
-              moveDaemonSession({
-                sessionId,
-                source: createWorkspaceRuntimeSessionService(source, {
+      const moveResult = await runWithSessionListInvalidation(
+        target,
+        ['active'],
+        () =>
+          runWithSessionListInvalidation(source, ['active'], () =>
+            archiveCoordinator.runExclusiveMany([sessionId], () =>
+              runWithWorkspaceRuntimeStorage(source, () =>
+                moveDaemonSession({
+                  sessionId,
+                  source: createWorkspaceRuntimeSessionService(source, {
+                    onWarning: logSessionArchiveWarning,
+                  }),
+                  target: createWorkspaceRuntimeSessionService(target),
+                  sourceRuntime: source,
+                  targetRuntime: target,
+                  bridge: source.bridge,
+                  assertCanMutate,
                   onWarning: logSessionArchiveWarning,
                 }),
-                target: createWorkspaceRuntimeSessionService(target),
-                bridge: source.bridge,
-                assertCanMutate,
-              }),
+              ),
             ),
           ),
-        ),
       );
       clearBranchSessionEntry(sessionId);
-      res.status(200).json({ sessionId, workspaceCwd: target.workspaceCwd });
+      res.status(200).json({
+        sessionId,
+        workspaceCwd: target.workspaceCwd,
+        ...(moveResult.worktree ? { worktree: moveResult.worktree } : {}),
+        ...(moveResult.worktreeOutcome
+          ? { worktreeOutcome: moveResult.worktreeOutcome }
+          : {}),
+        ...(moveResult.preservedWorktreePath
+          ? { preservedWorktreePath: moveResult.preservedWorktreePath }
+          : {}),
+      });
     } catch (err) {
       if (!res.headersSent) {
         sendBridgeError(res, err, { route, sessionId });

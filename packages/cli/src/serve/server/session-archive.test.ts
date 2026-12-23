@@ -558,7 +558,7 @@ it('refuses to move a session when an in-flight task binding commits after close
         { source: 'rest' },
       );
 
-      let moving: Promise<void> | undefined;
+      let moving: Promise<unknown> | undefined;
       try {
         await Promise.race([publishing, binding]);
         expect(await readCronTasks(sourceCwd)).toEqual([]);
