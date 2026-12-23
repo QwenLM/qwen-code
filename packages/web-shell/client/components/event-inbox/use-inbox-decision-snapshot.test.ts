@@ -821,6 +821,125 @@ describe('useInboxDecisionSnapshot', () => {
     first.resolve({ items: [] });
   });
 
+  it('does not resurrect a case when a deferred detail arrives after a failed refresh', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...initial, state: 'deferred' as const, revision: 2 };
+    const failed = Promise.withResolvers<DaemonInboxCasePage>();
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, initial);
+    });
+    await act(async () => {
+      failed.reject(Object.assign(new Error('unavailable'), { status: 503 }));
+    });
+    expect(result.current).toMatchObject({ reason: 'failed' });
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      confirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+  });
+
+  it('blocks a stale list when a deferred detail was recorded before a failed refresh', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...initial, state: 'deferred' as const, revision: 2 };
+    const failed = Promise.withResolvers<DaemonInboxCasePage>();
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+    });
+    await act(async () => {
+      failed.reject(Object.assign(new Error('unavailable'), { status: 503 }));
+    });
+    expect(result.current).toMatchObject({
+      cases: [sibling],
+      reason: 'failed',
+    });
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      confirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(4);
+  });
+
+  it('lets a newer awaiting detail re-enter after a deferred detail and failed refresh', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 1);
+    const sibling = item('b', 1);
+    const deferred = { ...initial, state: 'deferred' as const, revision: 2 };
+    const reentered = item('a', 3);
+    const failed = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce({ items: [initial, sibling] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => {
+      result.current.refresh();
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, initial);
+    });
+    await act(async () => {
+      failed.reject(Object.assign(new Error('unavailable'), { status: 503 }));
+    });
+    await act(async () => {
+      syncInboxDecisionCase(client, deferred);
+      syncInboxDecisionCase(client, reentered);
+    });
+    expect(result.current.cases).toEqual([sibling, reentered]);
+    await act(async () => {
+      result.current.refresh();
+    });
+    expect(result.current.cases).toEqual([reentered, sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
   it('preserves a detail sync that arrives after a failed refresh through the retry', async () => {
     const { client, listInboxCases } = setup();
     const initial = item('a', 1);

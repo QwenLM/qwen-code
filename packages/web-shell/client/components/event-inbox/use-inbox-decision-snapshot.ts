@@ -377,7 +377,7 @@ class DecisionStore {
         this.detailRemovals.delete(identity);
       }
     }
-    if (this.request && this.syncChanges) {
+    if (this.syncChanges) {
       const recorded = this.syncChanges.get(identity);
       if (!recorded || isCaseAtLeastAsNew(item, recorded)) {
         this.syncChanges.set(identity, item);
