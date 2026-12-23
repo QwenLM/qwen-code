@@ -7,6 +7,68 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '视频服务额度已用完或余额不足，请检查剩余额度和账单。',
+  'Reopen this session to resume tracking.': '请重新打开此会话以继续跟踪任务。',
+  'Reopen this session to resume downloading.': '请重新打开此会话以继续下载。',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '视频状态响应无效。请检查基础地址和视频协议，然后重新打开此会话以继续。',
+  'Video task {{taskId}} completed.': '视频任务 {{taskId}} 已完成。',
+  'Video task {{taskId}} partially completed.':
+    '视频任务 {{taskId}} 已部分完成。',
+  'Video task {{taskId}} failed.': '视频任务 {{taskId}} 失败。',
+  'Browse files with /artifacts.': '使用 /artifacts 查看文件。',
+  'Video file': '视频文件',
+  'Last frame': '尾帧',
+  'No failed video download to retry.': '没有可重试的失败视频下载任务。',
+  'Video download retry started.': '已开始重新下载视频。',
+  'Could not retry the video download.': '无法重新下载视频。',
+  'No background tasks.': '暂无后台任务。',
+  'Background tasks ({{count}} total)': '后台任务（共 {{count}} 个）',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    '提示：在空白输入框按 ↓ 选中底部的后台任务，再按 Enter 查看详情和实时进度。',
+  videos: '视频',
+  'text to video': '文生视频',
+  'frames to video': '首尾帧生视频',
+  'reference to video': '参考生视频',
+  'video editing': '视频编辑',
+  'video extension': '视频续写',
+  submitting: '正在提交',
+  submission_unknown: '提交结果未知',
+  queued: '排队中',
+  running: '运行中',
+  downloading: '下载中',
+  download_failed: '下载失败',
+  publishing: '正在发布',
+  partial: '部分完成',
+  completed: '已完成',
+  failed: '失败',
+  unavailable: '不可用',
+  paused: '已暂停',
+  pending: '等待中',
+  saved: '已保存',
+  registered: '已登记',
+  '1 task done': '1 个任务已完成',
+  '{{count}} tasks done': '{{count}} 个任务已完成',
+  'Video generation failed or was canceled.': '视频生成失败或已取消。',
+  'Remote video task is no longer available.': '远程视频任务已不可用。',
+  'Video saved. Last frame unavailable.': '视频已保存，尾帧不可用。',
+  'Last frame saved. Video unavailable.': '尾帧已保存，视频不可用。',
+  'Some generated files could not be downloaded.': '部分生成文件下载失败。',
+  'Video task tracking paused. Reopen this session to retry.':
+    '视频任务跟踪已暂停，请重新打开此会话以重试。',
+  'Restore the original video route and credentials to resume.':
+    '请恢复原视频服务配置和凭据以继续。',
+  'Restore video service authorization to resume.':
+    '请恢复视频服务授权以继续。',
+  'Status temporarily unavailable. Retrying.': '暂时无法获取状态，正在重试。',
+  'File saved. Reopen this session to retry artifact registration.':
+    '文件已保存，请重新打开此会话以重新登记产物。',
+  'Saved output is missing or has changed.': '已保存的文件丢失或已变更。',
+  'File saved. Retrying artifact registration.':
+    '文件已保存，正在重新登记产物。',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '提交结果未知，未收到服务商的任务 ID。后台跟踪未启动，请先向服务商确认，避免重复提交。',
   Usage: '用量',
   Account: '账号',
   'Subscription plan': '套餐类型',

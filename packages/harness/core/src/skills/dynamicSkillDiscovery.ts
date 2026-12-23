@@ -19,6 +19,7 @@ import { CONFIG_DIR } from '../utils/paths.js';
 import { discoverSkillDirsForPaths } from './discoverSkillDirs.js';
 import { loadSkillsFromDir } from '@qwen-code/resource';
 import type { SkillManager } from './skillManager.js';
+import { isSafeDirectorySkillScope } from './skill-presentation.js';
 
 type DynamicSkillManager = Pick<
   SkillManager,
@@ -93,14 +94,24 @@ export async function discoverAndRegisterDynamicSkills({
     if (skills.length === 0) continue;
 
     const ancestorDir = path.dirname(path.dirname(dir));
-    const relativeAncestor = path.relative(cwd, ancestorDir);
-    const ancestorDepth = relativeAncestor.split(path.sep).filter(Boolean).length;
+    const scopeParts = path
+      .relative(cwd, ancestorDir)
+      .split(path.sep)
+      .filter(Boolean);
+    const directoryScope = scopeParts.join('/');
+    if (!isSafeDirectorySkillScope(directoryScope)) continue;
     const source =
       path.basename(path.dirname(dir)) === CONFIG_DIR
         ? 'configured'
         : 'legacy-agents';
 
-    skillManager.addDynamicSkills(dir, skills, { ancestorDepth, source });
+    skillManager.addDynamicSkills(
+      dir,
+      skills.map((skill) =>
+        directoryScope ? { ...skill, directoryScope } : skill,
+      ),
+      { ancestorDepth: scopeParts.length, source },
+    );
     registeredAny = true;
   }
 

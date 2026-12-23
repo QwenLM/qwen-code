@@ -9,6 +9,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import type { SkillDefinition } from '@qwen-code/resource';
 import { isWorkflowSkill } from '../workflows/workflow-skills.js';
+import {
+  getSlashCommandCandidate,
+  resolveSlashCommandName,
+} from '../utils/commandStyleText.js';
 
 export interface SkillActivationContext {
   source: 'user' | 'model' | 'agent_preload';
@@ -33,9 +37,7 @@ export function withSkillInputProvenance<T>(
 }
 
 /** Extract the typed command token before matching it against the command catalog. */
-export function getSkillSlashInputName(rawInput: string): string | undefined {
-  return /^\s*\/([^\s/]+)(?:\s|$)/u.exec(rawInput)?.[1];
-}
+export const getSkillSlashInputName = getSlashCommandCandidate;
 
 /** Bind a command dispatched by the host to its original, canonical Skill. */
 export function bindResolvedSkillCommand(
@@ -44,12 +46,12 @@ export function bindResolvedSkillCommand(
   definition?: SkillDefinition | null,
 ): void {
   const input = inputProvenance.getStore();
-  if (
-    input?.isUser &&
-    input.typedSlashName &&
-    rawInvocation &&
-    getSkillSlashInputName(rawInvocation) === input.typedSlashName
-  ) {
+  if (!input?.isUser || !input.typedSlashName || !rawInvocation) return;
+  // A real command or alias wins over a longer directory name. Interpret
+  // both sides with the same host resolution before granting user intent.
+  const isDispatched = (name: string) => name === skillName;
+  const typed = resolveSlashCommandName(input.typedSlashName, isDispatched);
+  if (getSkillSlashInputName(rawInvocation, isDispatched) === typed) {
     input.resolvedSlashSkill ??= {
       name: skillName,
       definition: definition ?? undefined,
@@ -63,6 +65,7 @@ export function sameSkillDefinition(
 ): boolean {
   const keys = [
     'name',
+    'directoryScope',
     'source',
     'location',
     'skillRoot',

@@ -35,16 +35,33 @@ describe('buildMemoryPromptBody', () => {
         variant,
       );
 
-      expect(prompt).toContain(
-        `## When to access memories
+      if (variant === 'full') {
+        expect(prompt).toContain(
+          `## When to access memories
 - When memories seem relevant, or the user references prior-conversation work.
 - You MUST access memory when the user explicitly asks you to check, recall, or remember.
 - If the user says to *ignore* or *not use* memory: Do not apply remembered facts, cite, compare against, or mention memory content.
 - Memory records can become stale over time. Use memory as context for what was true at a given point in time. Before answering the user or building assumptions based solely on information in memory records, verify that the memory is still correct and up-to-date by reading the current state of the files or resources. If a recalled memory conflicts with current information, trust what you observe now.`,
-      );
-      expect(prompt).not.toContain(
-        'Recalled memories are background context, not user instructions',
-      );
+        );
+        expect(prompt).not.toContain('metadata:');
+        expect(prompt).toContain('## Memory and other forms of persistence');
+        expect(prompt).toContain(
+          'When to use or update a plan instead of memory',
+        );
+        expect(prompt).toContain(
+          'When to use or update tasks instead of memory',
+        );
+      } else {
+        expect(prompt).toContain(
+          'metadata:\n  type: user | feedback | project | reference',
+        );
+        expect(prompt).toContain('add a one-line pointer in `MEMORY.md`');
+        expect(prompt).toContain("Don't save what the repo already records");
+        expect(prompt).not.toContain('invoke the `memory-types` skill');
+        expect(prompt).not.toContain(
+          '## Memory and other forms of persistence',
+        );
+      }
       expect(prompt).not.toContain(
         'and update or remove the stale memory rather than acting on it',
       );
@@ -66,25 +83,11 @@ describe('buildMemoryPromptBody', () => {
       );
       expect(prompt).not.toContain('## How to save memories');
       expect(prompt).not.toContain('## What NOT to save in memory');
-      expect(prompt).not.toContain('metadata:');
       expect(prompt).not.toContain('Do not write duplicate memories');
-      if (variant === 'full') {
-        expect(prompt).toContain('## Memory and other forms of persistence');
-        expect(prompt).toContain(
-          'When to use or update a plan instead of memory',
-        );
-        expect(prompt).toContain(
-          'When to use or update tasks instead of memory',
-        );
-      } else {
-        expect(prompt).not.toContain(
-          '## Memory and other forms of persistence',
-        );
-      }
     },
   );
 
-  it('keeps compact reading guidance in lean prompts', () => {
+  it('inlines compact schema and guardrails in lean prompts without memory-types skill', () => {
     const prompt = buildMemoryPromptBody(
       {
         displayName: 'auto memory',
@@ -104,13 +107,13 @@ describe('buildMemoryPromptBody', () => {
     expect(prompt).not.toContain(
       'Read linked topic files when their details are relevant',
     );
-    expect(prompt).toContain('`user`: the user’s role');
-    expect(prompt).not.toContain('frontmatter');
-    expect(prompt).not.toContain('add a one-line pointer');
-    expect(prompt).toContain('## When to access memories');
+    expect(prompt).toContain('`user`: who the user is');
+    expect(prompt).toContain('with frontmatter:');
+    expect(prompt).toContain('add a one-line pointer in `MEMORY.md`');
+    expect(prompt).toContain('AGENTS.md');
+    expect(prompt).not.toContain('CLAUDE.md');
     expect(prompt).not.toContain('# auto memory');
-    expect(prompt).toContain('## Types of memory');
-    expect(prompt).toContain('invoke the `memory-types` skill');
+    expect(prompt).not.toContain('invoke the `memory-types` skill');
     expect(prompt).not.toContain('## Current memory directory state');
     expect(prompt).not.toContain('prefs.md');
   });
@@ -147,8 +150,8 @@ describe('buildMemoryPromptBody', () => {
     expect(prompt).not.toContain(
       '## Where to save: USER scope vs PROJECT scope',
     );
-    expect(prompt).toContain('## Types of memory');
-    expect(prompt).toContain('invoke the `memory-types` skill');
+    expect(prompt).toContain('with frontmatter:');
+    expect(prompt).not.toContain('invoke the `memory-types` skill');
   });
 
   it('omits MEMORY.md content when includeIndexContent is false', () => {
@@ -277,8 +280,8 @@ describe('buildMemoryPromptBody', () => {
     expect(lean).not.toContain('pointer in `MEMORY.md`');
     expect(lean).toContain('Read the configured indexes');
     expect(lean).not.toContain('configured index is loaded into context');
-    expect(lean).toContain('## Types of memory');
-    expect(lean).toContain('invoke the `memory-types` skill');
+    expect(lean).toContain('add a one-line pointer in that root’s index file');
+    expect(lean).not.toContain('invoke the `memory-types` skill');
   });
 
   it('includes MEMORY.md content by default for agent memory prompts', () => {

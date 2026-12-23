@@ -471,6 +471,8 @@ pruning 都另行处理。
 
 prepared request 新增可选 boolean `allowPersistentRetry`，记录主模型或 fallback 的重试资格。重发还需当前 unattended-retry 显式开启；不持久化凭据，也不为 fallback 开启无限重试。TS 和 Java reader 接受旧六字段 prepared 及新七字段形状，校验 boolean 类型并拒绝未知字段。旧快照没有主模型资格证据，继续使用有限重试。这修改的是尚未合入的 G3 嵌套 codec，不证明与本 PR 早期修订兼容，也不放宽已发布 G2 的 reader-floor 门禁。
 
+一份 prepared request 中有两份对话：`history` 用于恢复会话状态，`request.contents` 是模型实际收到的内容。后者由前者加工而来，几乎总是重复前者的条目，因此在保存格式中，`contents` 里与 `history` 某一条相等的条目会换成该条目的序号，不同的条目仍完整保存。request digest 覆盖保存后的格式，reader 校验 digest 之后再还原完整内容。reader 也接受不含序号的已存请求。Java Store 只检查 `contents` 是数组。这次改动之前的 Harness 会把带序号的请求当作无效内容拒绝，因此在滚动更新期间，它无法恢复由新版 Harness 保存请求的 Turn。
+
 包含外部化图片引用的 history 依赖内存 payload 表，该表不在持久快照中。普通在线请求保留原有图片重新附加行为，但 capture callback 将该快照标记为不支持。冷 reader 和直接 prepared 重发也会在推理前拒绝旧的不安全图片引用快照。主模型已完成且最终回答已提交时仍可只补终态；这不代表恢复图片历史。
 
 审批 continuation 按 acquire 相同的路径安全映射校验 prepare key 和 Runtime Session 引用，原始 prompt 身份仍保留。短 cleanup ID 不变；较长组合 ID 使用 digest，保证 owed 和 confirmed 事件均满足 stable-ID 字节上限。历史 owed 保留原 payload 身份与 descriptor，仅在确认事件或命令 ID 超限时缩短该 ID。descriptor 继续指向原 prompt、binding 和 generation。
