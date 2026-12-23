@@ -178,10 +178,10 @@ export class McpTransportPool {
     return this.opts.budget;
   }
 
-  cleanupCancelledAcquire(serverName: string): void {
+  cleanupCancelledAcquire(serverName: string, clearStatus: boolean): void {
     if (this.hasNameSibling(serverName)) return;
     this.opts.budget?.release(serverName);
-    removeMCPServerStatus(serverName);
+    if (clearStatus) removeMCPServerStatus(serverName);
   }
 
   /**

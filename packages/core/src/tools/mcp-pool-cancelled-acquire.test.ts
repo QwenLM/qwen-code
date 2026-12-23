@@ -210,6 +210,22 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       expect(openConnections()).toBe(1);
     });
 
+    it('keeps the runtime config when a pending add is disabled', async () => {
+      const session = openSession();
+      const server = target('target');
+      const finish = holdNextConnect();
+      const add = session.add(server);
+      add.catch(() => undefined);
+
+      await session.registry.disableMcpServer('srv');
+      finish();
+      await expect(add).rejects.toThrow(/cancelled/);
+
+      expect(session.server()).toEqual(server);
+      expect(session.config.isMcpServerDisabled('srv')).toBe(true);
+      expect(session.hasTool()).toBe(false);
+    });
+
     it('keeps runtime config when a pending add is disabled and re-enabled', async () => {
       const session = openSession();
       const server = target('target');
@@ -351,6 +367,49 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
 
     expect(session.server()).toEqual(server);
     expect(session.hasTool()).toBe(false);
+  });
+
+  it('keeps runtime config while discovery waits for another server to restore', async () => {
+    const session = openSession('a', { sibling: http('sibling') });
+    const server = http('target');
+    const finishAdd = holdNextConnect();
+    const add = session.add(server);
+    add.catch(() => undefined);
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+    await session.registry.disconnectServer('srv');
+    const finishRestore = holdNextConnect();
+    const restore = session.manager.restorePooledConnection('sibling');
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+
+    const enabled = session.registry.discoverToolsForServer('srv');
+    finishAdd();
+    await expect(add).rejects.toThrow(/cancelled/);
+    finishRestore();
+    await Promise.all([restore, enabled]);
+
+    expect(session.server()).toEqual(server);
+    expect(session.hasTool()).toBe(true);
+  });
+
+  it('releases the reservation when a disabled pending add fails', async () => {
+    const session = openSession();
+    const server = stdio('target');
+    let failConnect!: (error: Error) => void;
+    connect.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (failConnect = reject)),
+    );
+    const add = session.add(server);
+    add.catch(() => undefined);
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+    await session.registry.disableMcpServer('srv');
+    failConnect(new Error('connection failed'));
+    await expect(add).rejects.toThrow(/cancelled/);
+
+    expect(session.server()).toEqual(server);
+    expect(session.hasTool()).toBe(false);
+    expect(budget.getReservedSlots()).toEqual([]);
   });
 
   it('clears status when the only HTTP add is cancelled', async () => {

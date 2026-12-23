@@ -827,6 +827,8 @@ export class ToolRegistry {
    * @param serverName The name of the server to disable.
    */
   async disableMcpServer(serverName: string): Promise<void> {
+    this.mcpClientManager.retainRuntimeMcpServerConfig(serverName);
+
     // Remove tools from registry
     this.removeMcpToolsByServer(serverName);
 

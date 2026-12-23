@@ -70,6 +70,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
   let mockManager: {
     addRuntimeMcpServer: ReturnType<typeof vi.fn>;
     removeRuntimeMcpServer: ReturnType<typeof vi.fn>;
+    retainRuntimeMcpServerConfig: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
@@ -88,6 +89,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     mockManager = {
       addRuntimeMcpServer: vi.fn(),
       removeRuntimeMcpServer: vi.fn(),
+      retainRuntimeMcpServerConfig: vi.fn(),
     };
 
     vi.mocked(AgentSideConnection).mockImplementation((factory: unknown) => {
@@ -124,6 +126,8 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getApprovalMode: vi.fn().mockReturnValue('default'),
       getBareMode: vi.fn().mockReturnValue(false),
       isSafeMode: vi.fn().mockReturnValue(false),
+      isMcpServerDisabled: vi.fn().mockReturnValue(false),
+      getExcludedMcpServers: vi.fn().mockReturnValue([]),
       setExcludedMcpServers: vi.fn(),
       setAllowedMcpServers: vi.fn(),
       setPendingMcpServers: vi.fn(),
@@ -860,10 +864,12 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const cliServer = { command: 'cli-server' };
     let excluded: string[] = [];
     const disableMcpServer = vi.fn().mockResolvedValue(undefined);
+    const discoverToolsForServer = vi.fn();
     const discoveryManager = {
       discoverAllMcpToolsIncremental: vi.fn().mockResolvedValue(undefined),
       getDiscoveryState: vi.fn().mockReturnValue(MCPDiscoveryState.COMPLETED),
       getServerStatus: vi.fn().mockReturnValue(MCPServerStatus.DISCONNECTED),
+      retainRuntimeMcpServerConfig: vi.fn(),
     };
     const discoveryConfig = {
       storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
@@ -883,6 +889,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getToolRegistry: vi.fn().mockReturnValue({
         getMcpClientManager: vi.fn().mockReturnValue(discoveryManager),
         disableMcpServer,
+        discoverToolsForServer,
       }),
       getTargetDir: vi.fn().mockReturnValue('/work/project'),
       getWorkingDir: vi.fn().mockReturnValue('/work/project'),
@@ -1004,8 +1011,29 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       ['aone'],
     );
 
+    vi.mocked(mockConfig.getMcpServers).mockReturnValue({ aone: server });
+    Object.assign(mockConfig.getToolRegistry()!, {
+      discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
+    });
+    let finishDiscovery!: () => void;
+    discoverToolsForServer.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishDiscovery = resolve)),
+    );
+    const enable = agent.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+      {
+        serverName: 'aone',
+        action: 'enable',
+      },
+    );
+    await vi.waitFor(() => expect(discoverToolsForServer).toHaveBeenCalled());
+    const retained = [...mockManager.retainRuntimeMcpServerConfig.mock.calls];
+    finishDiscovery();
+    await expect(enable).resolves.toMatchObject({ ok: true });
+
     mockConnectionState.resolve();
     await agentPromise;
+    expect(retained).toEqual([['aone']]);
   });
 
   it('approves a gated MCP server and discovers its tools', async () => {

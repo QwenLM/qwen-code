@@ -1491,6 +1491,13 @@ export class McpClientManager {
       return;
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
+      if (
+        this.runtimeAddRollbackConfigs.has(serverName) &&
+        !cliConfig.isMcpServerDisabled(serverName) &&
+        !cliConfig.isMcpServerPendingApproval?.(serverName)
+      ) {
+        this.retainRuntimeMcpServerConfig(serverName);
+      }
       const previous = this.pooledConnections.get(serverName);
       // A running pass does not return to a server whose attempt was cancelled.
       const missed =
@@ -2075,7 +2082,7 @@ export class McpClientManager {
     let attempts = this.poolAttempts.get(name);
     if (!attempts) {
       // A newer attempt can reuse the cancelled add's runtime config.
-      this.runtimeAddRollbackConfigs.delete(name);
+      this.retainRuntimeMcpServerConfig(name);
       attempts = new AbortController();
       this.poolAttempts.set(name, attempts);
     }
@@ -2273,6 +2280,11 @@ export class McpClientManager {
     this.lastRefusedTransports.clear();
     this.pendingRefusalNames.clear();
     this.warnArmed = true;
+  }
+
+  /** Keeps a pending runtime add's configuration if its connection is cancelled. */
+  retainRuntimeMcpServerConfig(serverName: string): void {
+    this.runtimeAddRollbackConfigs.delete(serverName);
   }
 
   /**
@@ -3736,12 +3748,18 @@ export class McpClientManager {
       if (pool && signal.aborted) {
         if (
           runtimeConfig &&
-          this.runtimeAddRollbackConfigs.get(name) === runtimeConfig &&
           this.cliConfig.getRuntimeMcpServers?.()[name] === runtimeConfig
         ) {
-          this.cliConfig.removeRuntimeMcpServer(name);
-          if (!budget) this.releaseSlotName(name);
-          pool.cleanupCancelledAcquire(name);
+          const removeConfig =
+            this.runtimeAddRollbackConfigs.get(name) === runtimeConfig;
+          if (removeConfig) {
+            this.cliConfig.removeRuntimeMcpServer(name);
+            if (!budget) this.releaseSlotName(name);
+          }
+          pool.cleanupCancelledAcquire(
+            name,
+            removeConfig || this.cliConfig.isMcpServerDisabled(name),
+          );
         }
         throw new McpServerSpawnFailedError(name, {
           stderr: getErrorMessage(err),
