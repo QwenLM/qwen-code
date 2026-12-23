@@ -1401,19 +1401,6 @@ export const ZH: Messages = {
   'artifact.selectionActionGoDeeperPrefix': '进一步展开说明：',
   'artifact.selectionActionRephrase': '换种说法',
   'artifact.selectionActionRephrasePrefix': '重新表述这段内容：',
-  'settings.markdownSelectionActions.title': 'Markdown 划词快捷动作',
-  'settings.markdownSelectionActions.description':
-    '自定义在 Markdown 预览中选中文本时显示的快捷按钮。',
-  'settings.markdownSelectionActions.labelPlaceholder': '按钮名称（如：精简）',
-  'settings.markdownSelectionActions.prefixPlaceholder':
-    '提示前缀（如：精简这段内容：）',
-  'settings.markdownSelectionActions.add': '添加动作',
-  'settings.markdownSelectionActions.moveUp': '上移',
-  'settings.markdownSelectionActions.moveDown': '下移',
-  'settings.markdownSelectionActions.remove': '移除动作',
-  'settings.markdownSelectionActions.reset': '恢复默认',
-  'settings.markdownSelectionActions.empty':
-    '未配置快捷动作，仍可直接使用划词输入框。',
   'assistant.dissatisfied': '不满意',
   'assistant.satisfied': '满意',
   'agentMessage.status.failed': '失败',

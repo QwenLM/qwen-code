@@ -2797,20 +2797,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'artifact.selectionActionGoDeeperPrefix': 'Go deeper on this: ',
         'artifact.selectionActionRephrase': 'Rephrase',
         'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
-        'settings.markdownSelectionActions.title': 'Markdown selection actions',
-        'settings.markdownSelectionActions.description':
-          'Customize the quick-action buttons shown when selecting text in Markdown previews.',
-        'settings.markdownSelectionActions.labelPlaceholder':
-          'Button label (e.g. Simplify)',
-        'settings.markdownSelectionActions.prefixPlaceholder':
-          'Prompt prefix (e.g. Simplify this: )',
-        'settings.markdownSelectionActions.add': 'Add action',
-        'settings.markdownSelectionActions.moveUp': 'Move up',
-        'settings.markdownSelectionActions.moveDown': 'Move down',
-        'settings.markdownSelectionActions.remove': 'Remove action',
-        'settings.markdownSelectionActions.reset': 'Reset to defaults',
-        'settings.markdownSelectionActions.empty':
-          'No quick actions configured. Selection input remains available.',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',

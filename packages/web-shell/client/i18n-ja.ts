@@ -1388,19 +1388,6 @@ ${v.url}`
     'この部分についてさらに詳しく説明してください: ',
   'artifact.selectionActionRephrase': '言い換え',
   'artifact.selectionActionRephrasePrefix': 'この部分を言い換えてください: ',
-  'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
-  'settings.markdownSelectionActions.description':
-    'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
-  'settings.markdownSelectionActions.labelPlaceholder': 'ボタン名（例: 要約）',
-  'settings.markdownSelectionActions.prefixPlaceholder':
-    'プロンプト接頭辞（例: 要約してください: ）',
-  'settings.markdownSelectionActions.add': 'アクションを追加',
-  'settings.markdownSelectionActions.moveUp': '上へ移動',
-  'settings.markdownSelectionActions.moveDown': '下へ移動',
-  'settings.markdownSelectionActions.remove': 'アクションを削除',
-  'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
-  'settings.markdownSelectionActions.empty':
-    'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
   'assistant.dissatisfied': '未達成',
   'assistant.satisfied': '充足',
   'agentMessage.status.failed': '失敗',

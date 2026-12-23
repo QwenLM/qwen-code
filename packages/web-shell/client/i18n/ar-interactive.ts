@@ -1082,20 +1082,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.selectionActionGoDeeperPrefix': 'تعمّق أكثر في هذا: ',
   'artifact.selectionActionRephrase': 'إعادة صياغة',
   'artifact.selectionActionRephrasePrefix': 'أعد صياغة هذا: ',
-  'settings.markdownSelectionActions.title': 'إجراءات تحديد Markdown',
-  'settings.markdownSelectionActions.description':
-    'خصّص أزرار الإجراءات السريعة التي تظهر عند تحديد النص في معاينات Markdown.',
-  'settings.markdownSelectionActions.labelPlaceholder':
-    'تسمية الزر (مثلًا: تبسيط)',
-  'settings.markdownSelectionActions.prefixPlaceholder':
-    'بادئة الطلب (مثلًا: بسّط هذا: )',
-  'settings.markdownSelectionActions.add': 'إضافة إجراء',
-  'settings.markdownSelectionActions.moveUp': 'نقل لأعلى',
-  'settings.markdownSelectionActions.moveDown': 'نقل لأسفل',
-  'settings.markdownSelectionActions.remove': 'إزالة الإجراء',
-  'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
-  'settings.markdownSelectionActions.empty':
-    'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
   'at.category.extensions': 'الامتدادات',
   'at.category.extensions.description': 'الإشارة إلى الامتدادات النشطة',
   'at.category.files': 'الملفات',

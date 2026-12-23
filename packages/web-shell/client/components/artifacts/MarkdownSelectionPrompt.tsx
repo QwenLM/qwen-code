@@ -667,9 +667,9 @@ export function MarkdownSelectionMenu({
         workspacePath,
         notes: [entry],
       });
+      insertContext(formatted);
       removeMarkdownAnnotation(docKey, entry.id);
       if (activeNoteId === entry.id) setActiveNoteId(null);
-      insertContext(formatted);
     },
     [activeNoteId, docKey, insertContext, workspacePath],
   );
@@ -680,9 +680,9 @@ export function MarkdownSelectionMenu({
       workspacePath,
       notes,
     });
+    insertContext(formatted);
     clearMarkdownAnnotations(docKey);
     setActiveNoteId(null);
-    insertContext(formatted);
   }, [docKey, insertContext, notes, workspacePath]);
 
   return (

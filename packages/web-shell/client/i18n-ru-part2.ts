@@ -247,21 +247,6 @@ export const RU_PART2: Record<
   'artifact.selectionActionGoDeeperPrefix': 'Раскрой подробнее: ',
   'artifact.selectionActionRephrase': 'Перефразировать',
   'artifact.selectionActionRephrasePrefix': 'Перефразируй это: ',
-  'settings.markdownSelectionActions.title':
-    'Действия для выделения в Markdown',
-  'settings.markdownSelectionActions.description':
-    'Настройте кнопки быстрых действий, отображаемые при выделении текста в предпросмотре Markdown.',
-  'settings.markdownSelectionActions.labelPlaceholder':
-    'Название кнопки (напр., Упростить)',
-  'settings.markdownSelectionActions.prefixPlaceholder':
-    'Префикс запроса (напр., Упрости это: )',
-  'settings.markdownSelectionActions.add': 'Добавить действие',
-  'settings.markdownSelectionActions.moveUp': 'Переместить вверх',
-  'settings.markdownSelectionActions.moveDown': 'Переместить вниз',
-  'settings.markdownSelectionActions.remove': 'Удалить действие',
-  'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
-  'settings.markdownSelectionActions.empty':
-    'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
   'assistant.dissatisfied': 'Не удовлетворён',
   'assistant.satisfied': 'Удовлетворён',
   'agentMessage.status.failed': 'Ошибка',
