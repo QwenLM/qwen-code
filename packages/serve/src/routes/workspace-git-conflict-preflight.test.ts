@@ -422,6 +422,13 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
       fs.mkdirSync(archived, { recursive: true });
       fs.renameSync(transcript, path.join(archived, path.basename(transcript)));
       expect((await request(app).get(plainUrl)).status).toBe(400);
+      fs.copyFileSync(
+        path.join(archived, path.basename(transcript)),
+        transcript,
+      );
+      const conflictRes = await request(app).get(plainUrl);
+      expect(conflictRes.status).toBe(400);
+      expect(conflictRes.body.code).toBe('invalid_session_worktree');
     } finally {
       if (origHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = origHome;
