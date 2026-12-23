@@ -489,6 +489,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/tasks',
       extractParams: (segs, _body, _method, query) => ({
         sessionId: segs[0],
+        ...boolParam(query, 'includeMonitorEvents'),
         ...boolParam(query, 'includeWorkflows'),
       }),
     },
@@ -504,6 +505,14 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
         sessionId: segs[0],
         taskId: segs[1],
       }),
+    },
+  },
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/tasks\/([^/]+)\/retry-download$/,
+    mapping: {
+      method: '_qwen/session/tasks/retry_download',
+      extractParams: (segs) => ({ sessionId: segs[0], taskId: segs[1] }),
     },
   },
   // POST /session/:id/tasks/:taskId/workflow-action → _qwen/session/tasks/workflow_action

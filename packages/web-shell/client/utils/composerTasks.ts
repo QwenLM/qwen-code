@@ -132,8 +132,22 @@ export function getComposerTaskChipGroups(
       );
       const existing = group[index];
       if (existing?.kind === 'session') {
-        if (task.waitingForInput && !existing.waitingForInput) {
-          group[index] = { ...existing, waitingForInput: true };
+        const waitingForInput =
+          existing.waitingForInput === true || task.waitingForInput === true;
+        const trackingStatus =
+          existing.trackingStatus === 'lost-contact' ||
+          task.trackingStatus === 'lost-contact'
+            ? 'lost-contact'
+            : (existing.trackingStatus ?? task.trackingStatus);
+        if (
+          waitingForInput !== existing.waitingForInput ||
+          trackingStatus !== existing.trackingStatus
+        ) {
+          group[index] = {
+            ...existing,
+            waitingForInput,
+            ...(trackingStatus !== undefined ? { trackingStatus } : {}),
+          };
         }
         continue;
       }
@@ -292,6 +306,20 @@ export function sessionTabId(
   ]);
   // The session panel also uses this key in the daemon's client ID header.
   return `remote-session:${bytesToHex(sha256(identity))}`;
+}
+
+/** The tabs a view locked to one workspace shows. */
+export function lockedWorkspaceTabs(
+  tabs: ArtifactPanelTab[],
+  lockedWorkspaceCwd: string | undefined,
+): ArtifactPanelTab[] {
+  if (!lockedWorkspaceCwd) return tabs;
+  return tabs.filter(
+    (tab) =>
+      tab.kind !== 'session' ||
+      tab.repliedHere ||
+      tab.workspaceCwd === lockedWorkspaceCwd,
+  );
 }
 
 export function findComposerTaskTab(

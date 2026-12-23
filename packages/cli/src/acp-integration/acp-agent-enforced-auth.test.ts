@@ -17,7 +17,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliArgs } from '../config/config.js';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 
 const clearCachedCredentialFileMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(undefined),
@@ -83,22 +86,29 @@ vi.mock('../peerMessaging/peer-messaging.js', () => ({
   PeerMessaging: { start: vi.fn() },
 }));
 
-vi.mock('../config/settings.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/settings.js')>()),
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/settings/config/settings.js')
+  >()),
   loadSettings: vi.fn(),
 }));
 
 vi.mock('../config/settings-cache.js', async () => {
-  const settings = await import('../config/settings.js');
+  const settings = await import('@qwen-code/settings/config/settings.js');
   return {
     loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
   };
 });
 
-vi.mock('../config/config.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/config.js')>()),
-  loadCliConfig: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/config/config.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >()),
+    loadCliConfig: vi.fn(),
+  }),
+);
 
 vi.mock('./session/Session.js', () => ({
   Session: vi.fn(),
@@ -107,7 +117,7 @@ vi.mock('./session/Session.js', () => ({
 
 import { runAcpAgent } from './acpAgent.js';
 import { loadCliConfig } from '../config/config.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
 describe('QwenAgent security.auth.enforcedType policy', () => {
   const originalConsole = {

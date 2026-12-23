@@ -3,7 +3,7 @@
    and so inherits nothing from it. One declaration site keeps them in sync. */
 .tableShell,
 .landscapePortalRoot {
-  --toolbar-height: 38px;
+  --toolbar-height: calc(38px * var(--web-shell-font-scale, 1));
 }
 
 .tableShell {
@@ -144,6 +144,16 @@
   );
 }
 
+.cellDialogValue {
+  min-height: 100px;
+  max-height: min(60dvh, 480px);
+}
+
+.landscapePortalRoot .cellDialogValue {
+  min-height: 48px;
+  max-height: min(55dvw, 260px);
+}
+
 .tableShell.fullscreenTable {
   display: flex;
   flex: 1;
@@ -176,7 +186,7 @@
 }
 
 .densityCompact {
-  --table-row-height: 40px;
+  --table-row-height: calc(40px * var(--web-shell-font-scale, 1));
   --table-cell-padding: 6px 10px;
   --table-cell-padding-inline: 10px;
   --table-header-padding: 6px 10px;
@@ -184,26 +194,29 @@
   --table-detail-gap: 4px;
   --table-line-height: 1.4;
   --table-column-min-width: 72px;
+  --table-cell-max-lines: 2;
 }
 
 .densityStandard {
-  --table-row-height: 48px;
+  --table-row-height: calc(48px * var(--web-shell-font-scale, 1));
   --table-cell-padding: 8px 12px;
   --table-cell-padding-inline: 12px;
   --table-header-padding: 8px 12px;
   --table-detail-padding: 12px 16px;
   --table-detail-gap: 8px;
   --table-line-height: 1.57;
+  --table-cell-max-lines: 3;
 }
 
 .densityComfortable {
-  --table-row-height: 56px;
+  --table-row-height: calc(56px * var(--web-shell-font-scale, 1));
   --table-cell-padding: 12px 16px;
   --table-cell-padding-inline: 16px;
   --table-header-padding: 10px 16px;
   --table-detail-padding: 16px 20px;
   --table-detail-gap: 10px;
   --table-line-height: 1.6;
+  --table-cell-max-lines: 3;
 }
 
 .toolbar {
@@ -213,12 +226,17 @@
   gap: 8px;
   align-items: center;
   box-sizing: border-box;
-  height: var(--toolbar-height);
+  min-height: var(--toolbar-height);
+  height: auto;
   padding: 4px 12px;
   border-bottom: 1px solid var(--border);
   border-radius: 11px 11px 0 0;
   background: var(--table-section-bg, var(--subtle-bg));
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -294,20 +312,34 @@
   font-weight: 500;
 }
 
-.selectionCopyButton {
-  height: 24px;
+.selectionCopyButton,
+.toolbar .selectionCopyButton {
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 2px;
   padding-inline: 8px;
   background: var(--card);
   color: var(--secondary-foreground, var(--muted-foreground));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   white-space: nowrap;
 }
 
-.toolbarControl {
-  height: 28px;
+.toolbarControl,
+.toolbar .toolbarControl {
+  min-height: calc(28px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 3px;
   padding-inline: 8px;
   color: var(--secondary-foreground, var(--muted-foreground));
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
 }
 
 .toolbarControlActive {
@@ -333,15 +365,20 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 6px 0 8px;
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 2px;
+  padding-inline: 8px 6px;
   border: 1px solid color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
   color: var(--agent-blue-400, var(--agent-blue-500));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -389,7 +426,7 @@
   display: inline-flex;
   align-items: center;
   width: 128px;
-  height: 26px;
+  height: calc(26px * var(--web-shell-font-scale, 1));
 }
 
 .tableSearchIcon {
@@ -412,7 +449,11 @@
   border-radius: 6px;
   background: var(--card);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   outline: none;
 }
 
@@ -599,7 +640,10 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   table-layout: fixed;
 }
 
@@ -636,14 +680,14 @@
   position: sticky;
   top: 0;
   z-index: 3;
-  height: 40px;
+  height: calc(40px * var(--web-shell-font-scale, 1));
 }
 
 .headerCell {
   position: sticky;
   top: 0;
   z-index: 3;
-  height: 40px;
+  height: calc(40px * var(--web-shell-font-scale, 1));
   padding: 0;
   min-width: var(--table-column-min-width, 80px);
   overflow: visible;
@@ -814,7 +858,11 @@
   background: var(--card);
   box-shadow: 0 14px 28px rgb(0 0 0 / 30%);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .columnContextMenuAction {
@@ -840,12 +888,23 @@
   padding: var(--table-cell-padding, 8px 12px);
   background: var(--card);
   color: var(--foreground);
+  font-variant-numeric: tabular-nums;
   line-height: var(--table-line-height, 1.57);
   text-align: start;
   vertical-align: middle;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: cell;
+}
+
+.numericHeaderCell,
+.numericCell {
+  text-align: end;
+}
+
+.numericHeaderCell .headerText {
+  flex: 1 1 auto;
+  text-align: end;
 }
 
 .cellContent,
@@ -867,7 +926,8 @@
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: var(--table-cell-max-lines, 3);
+  line-clamp: var(--table-cell-max-lines, 3);
 }
 
 .dragging .cell {
@@ -1018,7 +1078,9 @@ tr:hover .frozenCell.selectedCell {
 
 .detailItem {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
+  grid-template-columns:
+    min(40%, calc(96px * var(--web-shell-font-scale, 1)))
+    minmax(0, 1fr);
   gap: 12px;
   align-items: start;
   min-width: 0;
@@ -1049,7 +1111,11 @@ tr:hover .frozenCell.selectedCell {
 .emptyState {
   padding: 16px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   text-align: center;
 }
 
@@ -1068,7 +1134,10 @@ tr:hover .frozenCell.selectedCell {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -1157,7 +1226,9 @@ tr:hover .frozenCell.selectedCell {
     }
 
     .detailItem {
-      grid-template-columns: 84px minmax(0, 1fr);
+      grid-template-columns:
+        min(40%, calc(84px * var(--web-shell-font-scale, 1)))
+        minmax(0, 1fr);
     }
   }
 }

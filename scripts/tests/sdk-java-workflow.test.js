@@ -295,14 +295,16 @@ describe('SDK Java self-hosted workflow guards', () => {
       'utf8',
     );
     expect(embeddingScript).toContain('set -euo pipefail');
-    expect(embeddingScript).toContain('-pl server -am -DskipTests');
+    expect(embeddingScript).toContain(
+      '-pl server,qwen-managed-agent-spring-boot-starter -am -DskipTests',
+    );
     expect(embeddingScript).toContain('-Dexpression=project.version');
     const hostRuns = embeddingScript
       .split('\n')
       .filter((line) =>
         line.includes('-f verification/src/test/embedding-host/pom.xml'),
       );
-    expect(hostRuns).toHaveLength(2);
+    expect(hostRuns).toHaveLength(3);
     for (const line of hostRuns) {
       expect(line).toContain('-Dmanaged-agent.version="${managed_version}"');
       expect(line).toContain('-DfailIfNoTests=true');
@@ -312,6 +314,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     expect(hostRuns[0]).not.toContain('-Pembedded');
     expect(hostRuns[1]).toContain('-Dtest=EnabledHostTest');
     expect(hostRuns[1]).toContain('-Pembedded');
+    expect(hostRuns[2]).toContain('-Dtest=StarterHostTest');
+    expect(hostRuns[2]).toContain('-Pembedded');
     expect(
       steps.find(
         (candidate) =>
@@ -552,9 +556,11 @@ describe('SDK Java self-hosted workflow guards', () => {
     );
     const preludes = runs.map((run) => {
       const start = run.indexOf('lock_setup_fault() {');
-      const end = run.indexOf('\nfi\n', start);
+      const cacheDir = run.indexOf('\ncache_dir=', start);
+      const end = run.indexOf('\nfi\n', cacheDir);
       expect(start).toBeGreaterThan(-1);
-      expect(end).toBeGreaterThan(start);
+      expect(cacheDir).toBeGreaterThan(start);
+      expect(end).toBeGreaterThan(cacheDir);
       return run.slice(start, end + '\nfi\n'.length);
     });
     // The test job alone passes its tier; the prelude must otherwise stay
@@ -1893,8 +1899,8 @@ describe('SDK Java self-hosted workflow guards', () => {
         '              cd ../../managed-agent-server || mvn_status=$?\n' +
         '              if [ "${mvn_status}" -eq 0 ]; then\n' +
         '                if [ "${TIER}" = "fast" ]; then\n' +
-        "                  mvn_stage='managed-agent compile and class-size ratchet'\n" +
-        '                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
+        "                  mvn_stage='managed-agent compile, class-size ratchet, and surface capture'\n" +
+        '                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
         '                else\n' +
         "                  mvn_stage='runtime-broker suite'\n" +
         `                  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test || mvn_status=$?\n` +
@@ -5941,7 +5947,7 @@ exec /usr/bin/find "$@"
     expect(block).toContain("TIER: '${{ inputs.tier }}'");
     expect(hosted.run).toContain(
       'if [ "${TIER}" = "fast" ]; then\n' +
-        '  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
+        '  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
         'else\n' +
         `  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test\n` +
         'fi',
@@ -6156,7 +6162,7 @@ exec /usr/bin/find "$@"
     );
     expect((exact?.length ?? 0) + (jobLocal?.length ?? 0)).toBe(
       {
-        test: 6,
+        test: 7,
         'mysql-integration': 2,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
@@ -6663,7 +6669,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     // The shell tests below execute this body verbatim.
     expect(start.run).not.toContain('${{');
     expect(start.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(start.run).toContain("--publish '127.0.0.1::3306'");
     expect(start.run).toContain(
@@ -6804,13 +6810,13 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
         expect(result.error).toBeUndefined();
         const trace = readFileSync(join(dir, 'trace'), 'utf8');
         expect(trace).toContain(
-          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+          `run --detach --name ${container}-1 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
         );
-        expect(trace).toContain('ARGC<13>');
+        expect(trace).toContain('ARGC<14>');
         expect(trace).toContain(`exec ${container}-1 mysqladmin`);
         if (mode === 'ready' || mode.endsWith('-second')) {
           expect(trace).toContain(
-            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin`,
+            `run --detach --name ${container}-2 --publish 127.0.0.1::3306 --mount type=tmpfs,destination=/var/lib/mysql --env MYSQL_ROOT_PASSWORD=runtime-broker mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED`,
           );
           expect(trace).toContain(`exec ${container}-2 mysqladmin`);
         }

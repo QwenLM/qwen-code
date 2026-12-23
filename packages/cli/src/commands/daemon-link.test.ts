@@ -11,47 +11,57 @@ import {
   readDaemonDiscoveries,
   resolveDaemonDiscoveryDir,
   type DaemonDiscoveryEntry,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import {
   createDaemonLinkGrant,
   daemonLinkGrantsPath,
   readDaemonLinkGrants,
   revokeDaemonLinkGrant,
-} from '../serve/daemon-link-grants.js';
+} from '@qwen-code/serve/daemon-link-grants.js';
 import {
   addDaemonLink,
   readDaemonLinks,
   removeDaemonLink,
-} from '../serve/daemon-links.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+} from '@qwen-code/serve/daemon-links.js';
+import {
+  writeStderrLine,
+  writeStdoutLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { daemonCommand } from './daemon.js';
 
-vi.mock('../serve/daemon-discovery.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../serve/daemon-discovery.js')>()),
+vi.mock('@qwen-code/serve/daemon-discovery.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/serve/daemon-discovery.js')
+  >()),
   readDaemonDiscoveries: vi.fn(),
   resolveDaemonDiscoveryDir: vi.fn(),
 }));
 
-vi.mock('../serve/daemon-link-grants.js', () => ({
+vi.mock('@qwen-code/serve/daemon-link-grants.js', () => ({
   createDaemonLinkGrant: vi.fn(),
   daemonLinkGrantsPath: vi.fn(),
   readDaemonLinkGrants: vi.fn(),
   revokeDaemonLinkGrant: vi.fn(),
 }));
 
-vi.mock('../serve/daemon-links.js', () => ({
+vi.mock('@qwen-code/serve/daemon-links.js', () => ({
   addDaemonLink: vi.fn(),
   daemonLinksPath: () => '/home/me/.qwen/daemon-links.json',
   readDaemonLinks: vi.fn(),
   removeDaemonLink: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  ignoreBrokenPipe: vi.fn(),
-  writeStderrLine: vi.fn(),
-  writeStdoutLine: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    ignoreBrokenPipe: vi.fn(),
+    writeStderrLine: vi.fn(),
+    writeStdoutLine: vi.fn(),
+  }),
+);
 
 const DISCOVERY_DIR = '/tmp/link-test-runtime/daemon';
 const GRANTS_FILE = `${DISCOVERY_DIR}/grants.json`;

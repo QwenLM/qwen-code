@@ -246,6 +246,27 @@ describe('DefaultOpenAICompatibleProvider', () => {
       expect(runtimeFetch.mock.calls[1][1]).toBeUndefined();
     });
 
+    it('marks request dispatch on every client fetch attempt so SDK retries refresh TTFT', async () => {
+      const { observeRequestDispatch } = await import(
+        '../../loggingContentGenerator/request-dispatch.js'
+      );
+      const runtimeFetch = vi.fn(async () => new Response());
+      vi.mocked(buildRuntimeFetchOptions).mockReturnValue({
+        fetch: runtimeFetch,
+      });
+
+      const client = provider.buildClient() as unknown as {
+        config: { fetch: typeof fetch };
+      };
+      const onDispatch = vi.fn();
+      await observeRequestDispatch(onDispatch, async () => {
+        await client.config.fetch('https://api.openai.com/v1/chat/completions');
+        await client.config.fetch('https://api.openai.com/v1/chat/completions');
+      });
+
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+    });
+
     it('should use default timeout and maxRetries when not provided', () => {
       mockContentGeneratorConfig.timeout = undefined;
       mockContentGeneratorConfig.maxRetries = undefined;
@@ -697,15 +718,32 @@ describe('DefaultOpenAICompatibleProvider', () => {
       ['qwen4-max', 'medium', 'high'],
       ['qwen3.8-max', 'low', 'low'],
       ['qwen3.8-flash', 'medium', 'medium'],
+      ['qwen-token-plan/qwen3.8-flash', 'low', 'low'],
+      ['vendor/qwen4-max', 'medium', 'high'],
+      ['vendor/qwen4-35b-a3b', 'medium', 'high'],
     ])(
       'flattens tiered Qwen %s effort %s to top-level reasoning_effort %s on generic endpoints',
       (model, effort, expected) => {
         const result = build(hello(model, { reasoning: { effort } }));
 
+        expect(result['model']).toBe(model);
         expect(result['reasoning_effort']).toBe(expected);
         expect(result['reasoning']).toBeUndefined();
       },
     );
+
+    it.each([
+      ['vendor/qwen3.8-flash', 'https://openrouter.ai/api/v1'],
+      ['qwen4-proxy/other-model', 'https://gateway.example/v1'],
+      ['a/b/qwen4-max', 'https://gateway.example/v1'],
+    ])('keeps nested reasoning for %s on %s', (model, baseUrl) => {
+      const result = build(
+        hello(model, { reasoning: { effort: 'low' } }),
+        providerWith({ baseUrl }),
+      );
+      expect(result['reasoning']).toEqual({ effort: 'low' });
+      expect(result['reasoning_effort']).toBeUndefined();
+    });
 
     it('keeps nested reasoning for tiered Qwen models on OpenRouter or with raw overrides', () => {
       const openRouterResult = build(

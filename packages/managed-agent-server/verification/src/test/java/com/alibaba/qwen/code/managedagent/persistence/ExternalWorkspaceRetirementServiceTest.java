@@ -226,16 +226,26 @@ class ExternalWorkspaceRetirementServiceTest {
         });
     }
 
-    @Test
-    void cancellationPreservesSuccessorSlotAndStorageHolder() throws Exception {
-        // Reproduce persisted legacy overlap; normal placement correctly forbids creating this overlap today.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellationPreservesOtherReadyBindingAndStorageHolder(boolean sameSlot) throws Exception {
+        // Reproduce persisted legacy overlap; current placement refuses to create it.
         jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?", original.getBindingId());
-        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE active_binding_id = ?", original.getBindingId());
-        var other = bindings.findOrCreate(placement);
-        assertThat(other.getGeneration()).isGreaterThan(original.getGeneration());
+        RuntimeProvisionRequest otherRequest = placement;
+        if (sameSlot) {
+            jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE active_binding_id = ?", original.getBindingId());
+        } else {
+            otherRequest = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1", "/var/lib/managed-workspace",
+                    WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session"),
+                    "foreign-session", "external-workspace", "workspace");
+        }
+        var other = bindings.findOrCreate(otherRequest);
+        if (sameSlot) {
+            assertThat(other.getGeneration()).isGreaterThan(original.getGeneration());
+        }
         jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'RECOVERY_BLOCKED' WHERE binding_id = ?", original.getBindingId());
         other = bindings.claimOperation(other.getBindingId(), "other", Duration.ofMinutes(1));
-        var otherHandle = provider.ensureResource(placement, other.getProvisionSeed(), null).toCompletableFuture().get();
+        var otherHandle = provider.ensureResource(otherRequest, other.getProvisionSeed(), null).toCompletableFuture().get();
         var seed = other.getProvisionSeed();
         other = bindings.compareAndSet(other, other.withAttestation(new RuntimeLease(seed.getProvisionalRuntimeId(),
                 URI.create("http://127.0.0.1:19219"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()),
@@ -248,13 +258,14 @@ class ExternalWorkspaceRetirementServiceTest {
 
         var receipt = service.cancelUnallocated(request, this::cancelled);
 
-        // The original was already inactive, so this is the clearSlot = false
-        // arm: only the persisted release proves the original was not left allocatable.
         assertThat(receipt.state()).isEqualTo("RELEASED");
         assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_storage_owner")).isEqualTo(ownerBefore);
         assertThat(bindings.findById(other.getBindingId()).getVersion()).isEqualTo(otherBefore.getVersion());
-        assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(other.getBindingId());
+        assertThat(bindings.findActive(otherRequest).getBindingId()).isEqualTo(other.getBindingId());
+        if (!sameSlot) {
+            assertThat(bindings.findActive(placement)).isNull();
+        }
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
     }
 
@@ -679,10 +690,7 @@ class ExternalWorkspaceRetirementServiceTest {
         }
         var before = durableState();
 
-        assertThatThrownBy(() -> service.retire(request, this::terminated))
-                .isInstanceOf(RuntimeBrokerException.class)
-                .hasFieldOrPropertyWithValue("statusCode", 409)
-                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertBlocked(() -> service.retire(request, this::terminated));
 
         assertThat(durableState()).isEqualTo(before);
         assertThat(service.inspect(request)).isNull();
@@ -926,7 +934,8 @@ class ExternalWorkspaceRetirementServiceTest {
                 + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
                 + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'TOOL_RESULT_PROJECTION', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', ?, ?, 'DONE', 1, 1)",
-                state + "-op-ref", "user-session", state + "-op",
+                state + "-op-ref", "user-session",
+                state + "-op",
                 "tenant", "c".repeat(64), state, state);
 
         var receipt = service.retire(request, this::terminated);

@@ -357,6 +357,26 @@ describe('Managed reading exports', () => {
       expect.objectContaining({ cursor: 'next' }),
     );
   });
+  it('stops bare URLs before CJK punctuation in HTML exports', () => {
+    const html = renderManagedReadingExport(
+      {
+        session: { title: 'title', sessionId: 's' } as never,
+        exportedAt: 'now',
+        snapshotThroughSequence: 1,
+        blocks: [
+          {
+            role: 'assistant',
+            text: '- **上游 PR**：https://github.com/QwenLM/qwen-code/pull/21083（非 draft、`OPEN`）',
+            images: [],
+          },
+        ],
+      },
+      'html',
+    );
+    expect(html).toContain(
+      '<a href="https://github.com/QwenLM/qwen-code/pull/21083">https://github.com/QwenLM/qwen-code/pull/21083</a>（非 draft、<code>OPEN</code>）',
+    );
+  });
   it('rejects oversized output', () => {
     expect(() =>
       renderManagedReadingExport(

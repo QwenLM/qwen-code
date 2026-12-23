@@ -4,57 +4,60 @@ import * as os from 'node:os';
 import { resolveEnvVars, parseChannelConfig } from './config-utils.js';
 
 // Mock the channel-registry so we don't pull in real plugins
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: async (type: string) => {
-    const plugins: Record<
-      string,
-      {
-        channelType: string;
-        requiredConfigFields?: string[];
-        envResolvableConfigFields?: string[];
-        defaultSessionScope?: string;
-        supportsOutputMode?: boolean;
-      }
-    > = {
-      telegram: { channelType: 'telegram', requiredConfigFields: ['token'] },
-      dingtalk: {
-        channelType: 'dingtalk',
-        requiredConfigFields: ['clientId', 'clientSecret'],
-        supportsOutputMode: true,
-      },
-      wecom: {
-        channelType: 'wecom',
-        requiredConfigFields: ['botId', 'secret'],
-        envResolvableConfigFields: ['wsUrl'],
-      },
-      numeric: {
-        channelType: 'numeric',
-        requiredConfigFields: ['port'],
-      },
-      overlap: {
-        channelType: 'overlap',
-        requiredConfigFields: ['endpoint'],
-        envResolvableConfigFields: ['endpoint'],
-      },
-      bare: { channelType: 'bare' }, // no requiredConfigFields
-      github: {
-        channelType: 'github',
-        requiredConfigFields: ['token'],
-        defaultSessionScope: 'chat_thread',
-      },
-    };
-    return plugins[type];
-  },
-  supportedTypes: async () => [
-    'telegram',
-    'dingtalk',
-    'wecom',
-    'numeric',
-    'overlap',
-    'bare',
-    'github',
-  ],
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: async (type: string) => {
+      const plugins: Record<
+        string,
+        {
+          channelType: string;
+          requiredConfigFields?: string[];
+          envResolvableConfigFields?: string[];
+          defaultSessionScope?: string;
+          supportsOutputMode?: boolean;
+        }
+      > = {
+        telegram: { channelType: 'telegram', requiredConfigFields: ['token'] },
+        dingtalk: {
+          channelType: 'dingtalk',
+          requiredConfigFields: ['clientId', 'clientSecret'],
+          supportsOutputMode: true,
+        },
+        wecom: {
+          channelType: 'wecom',
+          requiredConfigFields: ['botId', 'secret'],
+          envResolvableConfigFields: ['wsUrl'],
+        },
+        numeric: {
+          channelType: 'numeric',
+          requiredConfigFields: ['port'],
+        },
+        overlap: {
+          channelType: 'overlap',
+          requiredConfigFields: ['endpoint'],
+          envResolvableConfigFields: ['endpoint'],
+        },
+        bare: { channelType: 'bare' }, // no requiredConfigFields
+        github: {
+          channelType: 'github',
+          requiredConfigFields: ['token'],
+          defaultSessionScope: 'chat_thread',
+        },
+      };
+      return plugins[type];
+    },
+    supportedTypes: async () => [
+      'telegram',
+      'dingtalk',
+      'wecom',
+      'numeric',
+      'overlap',
+      'bare',
+      'github',
+    ],
+  }),
+);
 
 describe('resolveEnvVars', () => {
   const ENV_KEY = 'TEST_RESOLVE_VAR_123';

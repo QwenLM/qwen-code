@@ -1205,6 +1205,21 @@ describe('EditTool', () => {
         expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
       });
 
+      it('registers an edited text deliverable when explicitly requested', async () => {
+        const file = path.join(rootDir, 'invitation.txt');
+        seedFile(file, '10:00');
+
+        const result = await run(
+          edit(file, '10:00', '14:00', { record_as_artifact: true }),
+        );
+
+        expect(result.llmContent).toContain('automatically recorded');
+        expect(result.artifacts).toMatchObject([
+          { workspacePath: 'invitation.txt', kind: 'file' },
+        ]);
+        expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
+      });
+
       it('only refreshes an existing artifact when record_as_artifact is false', async () => {
         const csvPath = path.join(rootDir, 'orders.csv');
         seedFile(csvPath, 'id,old\n1,a\n');
@@ -2416,8 +2431,14 @@ describe('EditTool', () => {
         vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
         const memoryFile = path.join(getAutoMemoryRoot(rootDir), 'notes.md');
         fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
-        seedFile(memoryFile, 'v1\ntarget\n');
-        modifyExternally(memoryFile, 'v2\ntarget\n');
+        seedFile(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv1\ntarget\n',
+        );
+        modifyExternally(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv2\ntarget\n',
+        );
         const allowed = await run(edit(memoryFile, 'target', 'updated'));
         expect(allowed.error).toBeUndefined();
         const privateFile = path.join(tempDir, 'memory-base', 'settings.json');

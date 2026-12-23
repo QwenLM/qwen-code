@@ -1,4 +1,19 @@
 export { QQChannel } from './QQChannel.js';
+export { ManagedQqAdapter, qqSettings } from './managed-qq-adapter.js';
+export type {
+  ManagedQqAdapterDeps,
+  ManagedQqAdapterOptions,
+  ManagedQqStreamClient,
+  ManagedQqStreamEvent,
+  ManagedReceipt,
+  QqCredentialLoader,
+  QqReplyContext,
+  QqSendFailure,
+  QqSendResult,
+  QqSettings,
+} from './managed-qq-adapter.js';
+export { createManagedQqDeps } from './managed-qq-deps.js';
+export type { CreateManagedQqDepsOptions } from './managed-qq-deps.js';
 
 import { QQChannel } from './QQChannel.js';
 import { startQrLogin } from './login.js';
