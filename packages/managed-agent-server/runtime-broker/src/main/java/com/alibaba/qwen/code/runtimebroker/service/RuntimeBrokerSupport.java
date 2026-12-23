@@ -338,6 +338,20 @@ final class RuntimeBrokerSupport {
         }
     }
 
+    static RuntimeProvisionRequest provisionExternalWorkspaceRequest(
+            RuntimeProvisioner provisioner, RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(provisioner, scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
+    }
+
     static CompletionStage<RuntimeBindingRegistry.BindingContext> selectBinding(
             RuntimeBindingProvisioning bindingProvisioning, RuntimeBindingRegistry bindingRegistry,
             RuntimeProvisionRequest request, RuntimeBindingRecord pinned) {

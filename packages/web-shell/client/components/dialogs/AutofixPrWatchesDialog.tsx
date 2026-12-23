@@ -1789,7 +1789,22 @@ export function AutofixPrWatchesDialog({
       {controls}
       {isEmpty && (
         <div className={styles.empty}>
-          <span>{t('autofixPrWatches.empty')}</span>
+          <p
+            className={styles.emptyMessage}
+            data-testid="autofix-pr-empty-message"
+          >
+            {t('autofixPrWatches.empty')
+              .split(/(\/autofix-pr(?: <PR>)?)/g)
+              .map((part, index) =>
+                part.startsWith('/autofix-pr') ? (
+                  <code key={index} dir="ltr" className={styles.emptyCommand}>
+                    {part}
+                  </code>
+                ) : (
+                  part
+                ),
+              )}
+          </p>
           {onStartWatch && canOpenStartForm && (
             <Button
               type="button"
@@ -1827,7 +1842,7 @@ export function AutofixPrWatchesDialog({
               className="min-h-11 md:min-h-9"
             />
             {rows.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className={`flex flex-wrap gap-2 ${styles.filterRow}`}>
                 {[{ group: 'all' as const, items: matches }, ...sections].map(
                   ({ group, items }) => (
                     <Button

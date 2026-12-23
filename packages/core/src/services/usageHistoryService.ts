@@ -14,6 +14,7 @@ import {
   withDiscoverySlot,
 } from './usage-discovery-slots.js';
 import {
+  _resetWorktreeTranscriptIndexCacheForTest,
   canonicalizeWorktreePersistedRecords,
   findSessionTranscriptPathSync,
   indexArchivedTranscriptPaths,
@@ -38,10 +39,17 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
-  hasSessionTelemetrySidecar,
-  probeSessionTelemetrySidecar,
-  sessionTelemetrySidecarPathForTranscript,
-} from './session-telemetry-sidecar.js';
+  createPassSidecarTracker,
+  probeSidecarPathAsync,
+  readTranscriptSidecarLines,
+  replayEntrySidecarMatches,
+  resetSidecarDirIndexCache,
+  resolveStableSidecarCacheState,
+  sidecarStampChanged,
+  UNCACHEABLE_SIDECAR_PROBE,
+  type SidecarObservation,
+  type SidecarProbeResult,
+} from './usage-history-sidecar.js';
 import {
   buildTranscriptSummaryFromRustData,
   computeExcludedRequestIdsKey,
@@ -531,27 +539,30 @@ function extractLastTopLevelTimestamp(line: string): string | undefined {
  * small, or extracted as raw text (last top-level match, glued-line aware)
  * when it is large — with a per-line fallback for a corrupt trailing line.
  */
+interface TranscriptProjectScopeArgs {
+  beforeMsBySession?: ReadonlyMap<string, number>;
+  afterMsBySession?: ReadonlyMap<string, number>;
+  knownRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  callerBeforeMs?: number;
+  callerProjectRoot?: string;
+  futureOwnedRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  futureOwnedRequestIdsKey?: string;
+  futureOwnedRequestKeysBySession?: ReadonlyMap<string, string>;
+  futureWindowsBySession?: ReadonlyMap<
+    string,
+    ReadonlyArray<{ start: number; end: number }>
+  >;
+  expectedSupplementalKey?: string;
+  rejectedSupplemental?: boolean;
+  sidecarObservation?: SidecarObservation;
+}
+
 async function summarizeTranscriptFile(
   filePath: string,
   beforeMs?: number,
   afterMs?: number,
   excludedRequestIds?: ReadonlySet<string>,
-  projectScope?: {
-    beforeMsBySession?: ReadonlyMap<string, number>;
-    afterMsBySession?: ReadonlyMap<string, number>;
-    knownRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
-    callerBeforeMs?: number;
-    callerProjectRoot?: string;
-    futureOwnedRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
-    futureOwnedRequestIdsKey?: string;
-    futureOwnedRequestKeysBySession?: ReadonlyMap<string, string>;
-    futureWindowsBySession?: ReadonlyMap<
-      string,
-      ReadonlyArray<{ start: number; end: number }>
-    >;
-    expectedSupplementalKey?: string;
-    rejectedSupplemental?: boolean;
-  },
+  projectScope?: TranscriptProjectScopeArgs,
 ): Promise<TranscriptSummary> {
   const telemetry = new UiTelemetryService();
   const supplementalRequests = new Map<
@@ -625,34 +636,16 @@ async function summarizeTranscriptFile(
       for await (const rawLine of rl) {
         yield { rawLine, sidecar: false };
       }
-      let sideHandle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
-      let sideStream: fs.ReadStream | undefined;
-      let sideRl: readline.Interface | undefined;
-      try {
-        sideHandle = await openNoFollow(
-          sessionTelemetrySidecarPathForTranscript(filePath),
-          { nonBlocking: true },
-        );
-        if (!(await sideHandle.stat()).isFile()) return;
-        sideStream = sideHandle.createReadStream({ autoClose: false });
-        sideRl = readline.createInterface({
-          input: sideStream,
-          crlfDelay: Infinity,
-        });
-        for await (const rawLine of sideRl) {
-          yield { rawLine, sidecar: true };
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
-          debugLogger.debug(
-            `summarizeTranscriptFile: cannot read telemetry sidecar ${sessionTelemetrySidecarPathForTranscript(filePath)}: ${error}`,
-          );
-        }
-      } finally {
-        sideRl?.close();
-        sideStream?.destroy();
-        await sideHandle?.close().catch(() => undefined);
+      const onObservation = projectScope
+        ? (obs: SidecarObservation) => {
+            projectScope.sidecarObservation = obs;
+          }
+        : undefined;
+      for await (const rawLine of readTranscriptSidecarLines(
+        filePath,
+        onObservation,
+      )) {
+        yield { rawLine, sidecar: true };
       }
     }
     try {
@@ -1333,6 +1326,7 @@ interface ReplayCacheEntry {
   nativeMtimeNanos?: number;
   dev?: string;
   ino?: string;
+  sidecarStamp?: UsageFileStamp;
   executionIdsOmitted?: boolean;
   hasRequestExecutionIds?: boolean;
   projectKey?: string;
@@ -1558,7 +1552,8 @@ function replayEntryFingerprintChanged(
     prev.futureOwnedRequestIdsKey !== next.futureOwnedRequestIdsKey ||
     prev.rawRustData?.prefixFingerprint !==
       next.rawRustData?.prefixFingerprint ||
-    prev.rawRustData?.floatInputAbs !== next.rawRustData?.floatInputAbs
+    prev.rawRustData?.floatInputAbs !== next.rawRustData?.floatInputAbs ||
+    sidecarStampChanged(prev.sidecarStamp, next.sidecarStamp)
   );
 }
 
@@ -1771,6 +1766,8 @@ export function _resetReplayCacheForTest(): void {
   replayCachesByRoot.clear();
   lastPersistedSnapshotByRoot.clear();
   replayHydrationsByRoot.clear();
+  resetSidecarDirIndexCache();
+  _resetWorktreeTranscriptIndexCacheForTest();
   resetPersistedUsageHistoryCacheForTesting();
 }
 
@@ -2146,26 +2143,7 @@ async function rebuildFromSessionJsonl(
   };
 
   const discoveredExistingPaths = new Set<string>();
-  // Scoped to a single synchronous segment: cleared after every await so
-  // sidecars created mid-pass are never hidden by a pre-await memo.
-  const sidecarProbeByPath = new Map<
-    string,
-    { exists: boolean; mtimeMs: number | undefined }
-  >();
-  const probeSidecarInPass = (
-    filePath: string,
-  ): { exists: boolean; mtimeMs: number | undefined } => {
-    let cached = sidecarProbeByPath.get(filePath);
-    if (cached === undefined) {
-      cached = probeSessionTelemetrySidecar(filePath);
-      sidecarProbeByPath.set(filePath, cached);
-    }
-    return cached;
-  };
-  const hasSidecarInPass = (filePath: string): boolean =>
-    probeSidecarInPass(filePath).exists;
-  const getSidecarMtimeInPass = (filePath: string): number | undefined =>
-    probeSidecarInPass(filePath).mtimeMs;
+  const sidecars = createPassSidecarTracker();
   const failedDiscoveryDirs = new Set<string>();
   let usedNativeDiscovery = false;
   if (
@@ -2180,6 +2158,7 @@ async function rebuildFromSessionJsonl(
     const cachedFingerprints = new Map<string, RustUsageCachedFingerprint>();
     const incrementalBases = new Map<string, RustUsageIncrementalBase>();
     const nativeAfterMsByPath = new Map<string, number>();
+    const sidecarDeferredSessionIds = new Set<string>();
     for (const [p, val] of afterMsByExpectedPath) {
       if (val !== null) nativeAfterMsByPath.set(p, val);
     }
@@ -2194,9 +2173,14 @@ async function rebuildFromSessionJsonl(
       }
     }
     if (rootCache) {
+      await sidecars.prefetch(rootCache.keys(), sidecarDeferredSessionIds);
       for (const [filePath, entry] of rootCache) {
-        if (hasSidecarInPass(filePath)) continue;
         const sessionId = path.basename(filePath, '.jsonl');
+        if (sidecars.has(filePath)) {
+          sidecarDeferredSessionIds.add(sessionId);
+          continue;
+        }
+        if (entry.sidecarStamp !== undefined) continue;
         if (hardBoundedSessionIds.has(sessionId)) continue;
         const authorizedKeys = coveredTranscriptPathsBySession
           .get(sessionId)
@@ -2296,6 +2280,13 @@ async function rebuildFromSessionJsonl(
       }
     }
 
+    const nativeDeferredSessions =
+      hardBoundedSessionIds.size > 0 || sidecarDeferredSessionIds.size > 0
+        ? new Set<string>([
+            ...hardBoundedSessionIds,
+            ...sidecarDeferredSessionIds,
+          ])
+        : undefined;
     const nativeDiscovery = await discoverAndSummarizeUsageWithRust({
       projectsDir,
       sinceMs,
@@ -2305,8 +2296,7 @@ async function rebuildFromSessionJsonl(
       keepExecutionIdSessions: omitExecutionIds
         ? keepExecutionIdSessions
         : undefined,
-      deferredSessions:
-        hardBoundedSessionIds.size > 0 ? hardBoundedSessionIds : undefined,
+      deferredSessions: nativeDeferredSessions,
       exemptPaths: supplementalTranscriptPaths?.size
         ? new Set(supplementalTranscriptPaths.keys())
         : undefined,
@@ -2317,7 +2307,7 @@ async function rebuildFromSessionJsonl(
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
     });
-    sidecarProbeByPath.clear();
+    sidecars.clear();
     if (nativeDiscovery !== null) {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
@@ -2378,13 +2368,11 @@ async function rebuildFromSessionJsonl(
           },
         });
         if (entry.kind === 'scanned') {
-          if (!hasSidecarInPass(meta.path)) {
-            precomputedRustOutcomes.set(meta.path, entry.outcome);
-            rustSentAfterMsByPath.set(
-              meta.path,
-              nativeAfterMsByPath.get(meta.path),
-            );
-          }
+          precomputedRustOutcomes.set(meta.path, entry.outcome);
+          rustSentAfterMsByPath.set(
+            meta.path,
+            nativeAfterMsByPath.get(meta.path),
+          );
         }
       }
     }
@@ -2568,7 +2556,15 @@ async function rebuildFromSessionJsonl(
       ? selectedSessionIds
       : undefined,
   );
-  sidecarProbeByPath.clear();
+  sidecars.clear();
+  await sidecars.prefetch(candidates.map((c) => c.filePath));
+  if (precomputedRustOutcomes) {
+    for (const filePath of [...precomputedRustOutcomes.keys()]) {
+      if (sidecars.has(filePath)) {
+        precomputedRustOutcomes.delete(filePath);
+      }
+    }
+  }
 
   if (omitExecutionIds) {
     for (const [sid, paths] of pathsBySessionId) {
@@ -2609,7 +2605,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        !hasSidecarInPass(filePath) &&
+        replayEntrySidecarMatches(cached, sidecars.probe(filePath)) &&
         replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
@@ -2632,7 +2628,7 @@ async function rebuildFromSessionJsonl(
     }
     // An explicitly requested run may need an older boundary supplement;
     // unrelated unrecorded transcripts still honor the trailing window.
-    const sidecarMtimeMs = getSidecarMtimeInPass(filePath);
+    const sidecarMtimeMs = sidecars.getMtime(filePath);
     const effectiveMtimeMs =
       sidecarMtimeMs !== undefined
         ? Math.max(stats.mtimeMs, sidecarMtimeMs)
@@ -2659,6 +2655,7 @@ async function rebuildFromSessionJsonl(
     stats: CandidateFileStats,
     usedSupplementalExemption: boolean,
     cached: ReplayCacheEntry | undefined,
+    sidecarProbe: SidecarProbeResult,
     projectKey: string | undefined,
     beforeMs: number | undefined,
     afterMs: number | undefined,
@@ -2667,7 +2664,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
-        !hasSidecarInPass(filePath) &&
+        replayEntrySidecarMatches(cached, sidecarProbe) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2736,7 +2733,7 @@ async function rebuildFromSessionJsonl(
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
-      if (hasSidecarInPass(filePath)) continue;
+      if (sidecars.has(filePath)) continue;
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2791,6 +2788,7 @@ async function rebuildFromSessionJsonl(
           stats,
           usedSupplementalExemption,
           cached,
+          sidecars.probe(filePath),
           projectKey,
           beforeMs,
           afterMs,
@@ -2851,7 +2849,8 @@ async function rebuildFromSessionJsonl(
         rustBatchCandidates,
         { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
       );
-      sidecarProbeByPath.clear();
+      sidecars.clear();
+      await sidecars.prefetch(replayCandidates.map((c) => c.filePath));
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -2877,6 +2876,8 @@ async function rebuildFromSessionJsonl(
         let entryIno: string | undefined;
         let entryNativeMtimeSecs: number | undefined = stats.nativeMtimeSecs;
         let entryNativeMtimeNanos: number | undefined = stats.nativeMtimeNanos;
+        let entrySidecarStamp: UsageFileStamp | undefined;
+        let canWriteCache = false;
         const statsId = statsDevIno(stats);
         entryDev = statsId.dev;
         entryIno = statsId.ino;
@@ -2887,6 +2888,7 @@ async function rebuildFromSessionJsonl(
           ? coveredProjectKeysBySession.get(sessionId)
           : undefined;
         const cached = cachedReplayFile(filePath, authorizedKeys);
+        const workerProbe = await sidecars.revalidate(filePath, !!cached);
         const { projectKey, projectRoot: cachedProjectRoot } =
           canonicalizeCachedProjectKey(cached?.projectKey, filePath);
         const scopedBeforeMs = projectKey
@@ -2923,6 +2925,7 @@ async function rebuildFromSessionJsonl(
             stats,
             usedSupplementalExemption,
             cached,
+            workerProbe,
             projectKey,
             beforeMs,
             afterMs,
@@ -2956,6 +2959,8 @@ async function rebuildFromSessionJsonl(
             entryNativeMtimeSecs ?? cached!.nativeMtimeSecs;
           entryNativeMtimeNanos =
             entryNativeMtimeNanos ?? cached!.nativeMtimeNanos;
+          entrySidecarStamp = cached!.sidecarStamp;
+          canWriteCache = true;
         } else {
           const candidateRustOutcome = rustOutcomes?.get(filePath);
           if (candidateRustOutcome?.status === 'skip') {
@@ -2964,7 +2969,7 @@ async function rebuildFromSessionJsonl(
           const rustOutcome =
             candidateRustOutcome !== undefined &&
             candidateRustOutcome.status !== 'fallback' &&
-            !hasSidecarInPass(filePath)
+            !(await sidecars.revalidate(filePath, true)).exists
               ? candidateRustOutcome
               : undefined;
           let handledByRust = false;
@@ -3060,7 +3065,10 @@ async function rebuildFromSessionJsonl(
                   } catch {
                     // Keep the discovery observation; the fingerprint is stripped.
                   } finally {
-                    sidecarProbeByPath.clear();
+                    sidecars.set(
+                      filePath,
+                      await probeSidecarPathAsync(filePath),
+                    );
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
@@ -3078,8 +3086,11 @@ async function rebuildFromSessionJsonl(
               }
             }
           }
-          if (!handledByRust) {
-            const scopeArgs = {
+          if (handledByRust) {
+            canWriteCache = !sidecars.has(filePath);
+          } else {
+            const preSidecar = sidecars.probe(filePath);
+            const scopeArgs: TranscriptProjectScopeArgs = {
               beforeMsBySession,
               afterMsBySession,
               knownRequestIdsBySession,
@@ -3093,6 +3104,7 @@ async function rebuildFromSessionJsonl(
                 : undefined,
               rejectedSupplemental: false,
             };
+            let postSidecar: SidecarProbeResult = UNCACHEABLE_SIDECAR_PROBE;
             try {
               summarized = await summarizeTranscriptFile(
                 filePath,
@@ -3102,12 +3114,20 @@ async function rebuildFromSessionJsonl(
                 scopeArgs,
               );
             } finally {
-              sidecarProbeByPath.clear();
+              postSidecar = await probeSidecarPathAsync(filePath);
+              sidecars.set(filePath, postSidecar);
             }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+            const sidecarCacheState = resolveStableSidecarCacheState(
+              preSidecar,
+              scopeArgs.sidecarObservation,
+              postSidecar,
+            );
+            canWriteCache = sidecarCacheState.canCache;
+            entrySidecarStamp = sidecarCacheState.sidecarStamp;
           }
         }
-        if (nextCache && !rejectedSupplemental && !hasSidecarInPass(filePath)) {
+        if (nextCache && !rejectedSupplemental && canWriteCache) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,
             ctime: entryStats.nativeCtimeNs,
@@ -3122,6 +3142,7 @@ async function rebuildFromSessionJsonl(
             ...(entryDev !== undefined && entryIno !== undefined
               ? { dev: entryDev, ino: entryIno }
               : {}),
+            ...(entrySidecarStamp ? { sidecarStamp: entrySidecarStamp } : {}),
             ...(entryOmittedExecutionIds
               ? {
                   executionIdsOmitted: true,
@@ -3193,7 +3214,8 @@ async function rebuildFromSessionJsonl(
       }
       try {
         const sessionId = path.basename(filePath, '.jsonl');
-        const scopeArgs = {
+        const preSidecar = await probeSidecarPathAsync(filePath);
+        const scopeArgs: TranscriptProjectScopeArgs = {
           beforeMsBySession,
           afterMsBySession,
           knownRequestIdsBySession,
@@ -3214,16 +3236,20 @@ async function rebuildFromSessionJsonl(
           undefined,
           scopeArgs,
         );
+        const postSidecar = await probeSidecarPathAsync(filePath);
+        sidecars.set(filePath, postSidecar);
+        const hydratedSidecar = resolveStableSidecarCacheState(
+          preSidecar,
+          scopeArgs.sidecarObservation,
+          postSidecar,
+        );
         summarizedByPath.set(
           filePath,
           nextCache ? cloneSummaryForCaller(hydrated) : hydrated,
         );
         omittedPaths.delete(filePath);
         if (nextCache) {
-          if (
-            scopeArgs.rejectedSupplemental ||
-            hasSessionTelemetrySidecar(filePath)
-          ) {
+          if (scopeArgs.rejectedSupplemental || !hydratedSidecar.canCache) {
             nextCache.delete(filePath);
           } else {
             const hydratedId = statsDevIno(stats);
@@ -3240,6 +3266,9 @@ async function rebuildFromSessionJsonl(
                 : {}),
               ...(hydratedId.dev !== undefined && hydratedId.ino !== undefined
                 ? { dev: hydratedId.dev, ino: hydratedId.ino }
+                : {}),
+              ...(hydratedSidecar.sidecarStamp
+                ? { sidecarStamp: hydratedSidecar.sidecarStamp }
                 : {}),
               projectKey: hydrated?.projectKey,
               beforeMs: hydrated?.beforeMs,
