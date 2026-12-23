@@ -28,6 +28,25 @@ export const PORTABLE_SESSION_MESSAGES_EN = {
   'portable.succeeded': 'Imported',
   'portable.failed': 'Failed',
   'portable.excluded': 'File not included',
+  'portable.exportFilesHint':
+    'Conversation history is always in the ZIP. You can also include files saved by this session that you have permission to read.',
+  'portable.exportFiles': 'Include session files',
+  'portable.importFiles': 'Import session files',
+  'portable.historyOnly': 'History only',
+  'portable.originalPaths':
+    'Keep workspace paths. Stop if a file already exists.',
+  'portable.copyPath': 'Copy workspace files to imports/<new session ID>/',
+  'portable.noFiles': 'No files in ZIP',
+  'portable.incomplete':
+    'File list incomplete. The ZIP contains only the conversation history.',
+  'portable.included': 'Files in ZIP',
+  'portable.restored': 'Files restored',
+  'portable.skipped': 'File not imported',
+  'portable.missing': 'File missing',
+  'portable.denied': 'Access denied',
+  'portable.unsupported': 'File unavailable',
+  'portable.too_large': 'File too large',
+  'portable.reference': 'Reference only',
   'portable.changed': 'File changed and was not included',
 };
 
@@ -57,6 +76,23 @@ export const PORTABLE_SESSION_MESSAGES_ZH: Record<
   'portable.succeeded': '导入成功',
   'portable.failed': '操作失败',
   'portable.excluded': '未包含文件',
+  'portable.exportFilesHint':
+    'ZIP 始终包含对话历史，也可以带上本任务生成且你有权读取的文件。',
+  'portable.exportFiles': '同时导出任务文件',
+  'portable.importFiles': '同时导入任务文件',
+  'portable.historyOnly': '仅导入历史',
+  'portable.originalPaths': '保留工作区相对路径，如有同名文件则停止。',
+  'portable.copyPath': '工作区文件另存到 imports/<新任务 ID>/',
+  'portable.noFiles': '包内没有文件',
+  'portable.incomplete': '文件清单不完整，ZIP 包只保留了对话历史。',
+  'portable.included': '已打包文件',
+  'portable.restored': '已恢复文件',
+  'portable.skipped': '未导入',
+  'portable.missing': '文件缺失',
+  'portable.denied': '无权读取',
+  'portable.unsupported': '暂不支持此文件',
+  'portable.too_large': '文件过大',
+  'portable.reference': '仅保留引用',
   'portable.changed': '文件已变化，未包含',
 };
 
@@ -86,6 +122,23 @@ export const PORTABLE_SESSION_MESSAGES_ZH_TW: Record<
   'portable.succeeded': '匯入成功',
   'portable.failed': '操作失敗',
   'portable.excluded': '未包含檔案',
+  'portable.exportFilesHint':
+    'ZIP 一律包含對話記錄，也可以附上本任務產生且你有權讀取的檔案。',
+  'portable.exportFiles': '同時匯出任務檔案',
+  'portable.importFiles': '同時匯入任務檔案',
+  'portable.historyOnly': '僅匯入歷史記錄',
+  'portable.originalPaths': '保留工作區相對路徑，若有同名檔案則停止。',
+  'portable.copyPath': '工作區檔案另存至 imports/<新任務 ID>/',
+  'portable.noFiles': '套件內沒有檔案',
+  'portable.incomplete': '檔案清單不完整，ZIP 包只保留了對話記錄。',
+  'portable.included': '已封裝檔案',
+  'portable.restored': '已還原檔案',
+  'portable.skipped': '未匯入',
+  'portable.missing': '檔案遺失',
+  'portable.denied': '無權讀取',
+  'portable.unsupported': '暫不支援此檔案',
+  'portable.too_large': '檔案過大',
+  'portable.reference': '僅保留參照',
   'portable.changed': '檔案已變更，未包含',
 };
 
@@ -116,6 +169,25 @@ export const PORTABLE_SESSION_MESSAGES_RU: Record<
   'portable.succeeded': 'Импортировано',
   'portable.failed': 'Не удалось выполнить',
   'portable.excluded': 'Файл не включён',
+  'portable.exportFilesHint':
+    'История диалога всегда входит в ZIP. Можно добавить созданные в сессии файлы, доступные для чтения.',
+  'portable.exportFiles': 'Включить файлы сессии',
+  'portable.importFiles': 'Импортировать файлы сессии',
+  'portable.historyOnly': 'Только история',
+  'portable.originalPaths':
+    'Сохранить пути в рабочей области. Если файл уже существует, импорт остановится.',
+  'portable.copyPath': 'Копировать файлы в imports/<новый ID сессии>/',
+  'portable.noFiles': 'В ZIP нет файлов',
+  'portable.incomplete':
+    'Список файлов неполный. В ZIP сохранена только история диалога.',
+  'portable.included': 'Файлы в ZIP',
+  'portable.restored': 'Файлы восстановлены',
+  'portable.skipped': 'Файл не импортирован',
+  'portable.missing': 'Файл отсутствует',
+  'portable.denied': 'Нет доступа',
+  'portable.unsupported': 'Файл недоступен',
+  'portable.too_large': 'Файл слишком большой',
+  'portable.reference': 'Только ссылка',
   'portable.changed': 'Изменённый файл не включён',
 };
 
@@ -146,5 +218,24 @@ export const PORTABLE_SESSION_MESSAGES_AR: Record<
   'portable.succeeded': 'تم الاستيراد',
   'portable.failed': 'تعذّر إكمال العملية',
   'portable.excluded': 'الملف غير مضمّن',
+  'portable.exportFilesHint':
+    'يتضمّن ملف ZIP سجل المحادثة دائمًا. يمكنك أيضًا تضمين ملفات الجلسة التي تملك صلاحية قراءتها.',
+  'portable.exportFiles': 'تضمين ملفات الجلسة',
+  'portable.importFiles': 'استيراد ملفات الجلسة',
+  'portable.historyOnly': 'السجل فقط',
+  'portable.originalPaths':
+    'تُحفظ المسارات النسبية في مساحة العمل. يتوقف الاستيراد إذا كان الملف موجودًا.',
+  'portable.copyPath': 'نسخ ملفات مساحة العمل إلى imports/<new session ID>/',
+  'portable.noFiles': 'لا توجد ملفات في ZIP',
+  'portable.incomplete':
+    'قائمة الملفات غير مكتملة. يتضمن ملف ZIP سجل المحادثة فقط.',
+  'portable.included': 'الملفات في ZIP',
+  'portable.restored': 'الملفات المستعادة',
+  'portable.skipped': 'لم يُستورد الملف',
+  'portable.missing': 'الملف مفقود',
+  'portable.denied': 'الوصول مرفوض',
+  'portable.unsupported': 'الملف غير متاح',
+  'portable.too_large': 'الملف كبير جدًا',
+  'portable.reference': 'مرجع فقط',
   'portable.changed': 'لم يتم تضمين الملف لأنه تغيّر',
 };
