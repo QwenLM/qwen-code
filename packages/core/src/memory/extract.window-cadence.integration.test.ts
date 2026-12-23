@@ -16,8 +16,8 @@
  * The cases drive the cadence schedule from `manager.test.ts`: a short engaged
  * run arms the experiment, the next short turn is parked, and the long turn
  * runs the extraction whose `extraHistory` is inspected. The last two pin the
- * window epoch identity across `MemoryManager.invalidateExtractWindow()` and
- * across plain history growth.
+ * window epoch identity across `MemoryManager.invalidatePendingExtract()` (the
+ * owner-gated history-rewrite seam) and across plain history growth.
  */
 
 import * as fs from 'node:fs/promises';
@@ -191,6 +191,27 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     ) as Record<string, unknown>;
   }
 
+  /** This test's session pin in the cursor's per-session `windows` map. */
+  function pinOf(cursor: Record<string, unknown>): Record<string, unknown> {
+    const pin = (
+      cursor['windows'] as Record<string, Record<string, unknown>> | undefined
+    )?.['sess'];
+    if (!pin) throw new Error('missing window pin for sess');
+    return pin;
+  }
+
+  function expectNoTopLevelWindowFields(cursor: Record<string, unknown>): void {
+    for (const key of [
+      'epoch',
+      'windowStartCurated',
+      'coveredCurated',
+      'windowHeadHash',
+      'windowEpochId',
+    ]) {
+      expect(cursor[key]).toBeUndefined();
+    }
+  }
+
   function lastExtraHistory(): Content[] {
     const calls = vi.mocked(runForkedAgent).mock.calls;
     return calls[calls.length - 1]?.[0].extraHistory ?? [];
@@ -201,10 +222,12 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
 
     expect((await schedule(2)).skippedReason).toBeUndefined();
     const afterFirst = await readCursor();
+    const firstPin = pinOf(afterFirst);
     // The first epoch seeds at 0 (2 < the last-40 tail) and pins there.
-    expect(afterFirst['epoch']).toBe(1);
-    expect(afterFirst['windowStartCurated']).toBe(0);
-    expect(afterFirst['coveredCurated']).toBe(2);
+    expect(firstPin['epoch']).toBe(1);
+    expect(firstPin['windowStartCurated']).toBe(0);
+    expect(firstPin['coveredCurated']).toBe(2);
+    expectNoTopLevelWindowFields(afterFirst);
 
     // The parked slice is turns(4).slice(2): the run that follows is long
     // enough (60 - 2 > 40) that the manager splices it into the extraction.
@@ -215,13 +238,12 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     expect(sentinelCount(lastExtraHistory())).toBe(1);
 
     const afterThird = await readCursor();
+    const thirdPin = pinOf(afterThird);
     // Pinned, not slid forward as the history grew: the prefix before the task
     // prompt stays reusable.
-    expect(afterThird['windowStartCurated']).toBe(
-      afterFirst['windowStartCurated'],
-    );
-    expect(afterThird['epoch']).toBe(afterFirst['epoch']);
-    expect(afterThird['coveredCurated']).toBe(60);
+    expect(thirdPin['windowStartCurated']).toBe(firstPin['windowStartCurated']);
+    expect(thirdPin['epoch']).toBe(firstPin['epoch']);
+    expect(thirdPin['coveredCurated']).toBe(60);
   });
 
   it('recovers the parked slice when the flag turns on without a window cursor', async () => {
@@ -229,7 +251,7 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     // the first windowed epoch has no coverage and seeds at the last-40 tail —
     // curated index 20, after the parked turns at 2..3.
     expect((await schedule(2)).skippedReason).toBeUndefined();
-    expect((await readCursor())['windowStartCurated']).toBeUndefined();
+    expect((await readCursor())['windows']).toBeUndefined();
     expect((await schedule(4)).skippedReason).toBe('cadence');
 
     // Test-only mid-process transition (production pins the flag per process):
@@ -238,9 +260,11 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     expect((await schedule(60)).skippedReason).toBeUndefined();
 
     const cursor = await readCursor();
-    expect(cursor['epoch']).toBe(1);
-    expect(cursor['windowStartCurated']).toBe(20);
-    expect(cursor['coveredCurated']).toBe(60);
+    const pin = pinOf(cursor);
+    expect(pin['epoch']).toBe(1);
+    expect(pin['windowStartCurated']).toBe(20);
+    expect(pin['coveredCurated']).toBe(60);
+    expectNoTopLevelWindowFields(cursor);
 
     const extraHistory = lastExtraHistory();
     // The stable branch drops the slice only when the window proves coverage;
@@ -258,13 +282,12 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     process.env[EXTRACT_STABLE_WINDOW_ENV] = '1';
 
     expect((await schedule(2)).skippedReason).toBeUndefined();
-    expect((await readCursor())['windowStartCurated']).toBe(0);
+    expect(pinOf(await readCursor())['windowStartCurated']).toBe(0);
     expect((await schedule(4)).skippedReason).toBe('cadence');
 
-    // Sixteen newer session pins age this session's pin out of the 16-entry
-    // map, and no matching legacy top-level window fields remain: the next
-    // run has to seed at the last-40 tail (curated index 20) with the parked
-    // slice (curated 2..3) still pending.
+    // Sixteen newer session pins leave no entry for this session in the
+    // 16-entry map: the next run has to seed at the last-40 tail (curated
+    // index 20) with the parked slice (curated 2..3) still pending.
     const cursorPath = getAutoMemoryExtractCursorPath(projectRoot);
     const raw = JSON.parse(await fs.readFile(cursorPath, 'utf-8')) as Record<
       string,
@@ -285,19 +308,10 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
         ];
       }),
     );
-    for (const key of [
-      'epoch',
-      'windowStartCurated',
-      'coveredCurated',
-      'windowHeadHash',
-      'windowEpochId',
-    ]) {
-      delete raw[key];
-    }
     await fs.writeFile(cursorPath, JSON.stringify(raw));
 
     expect((await schedule(60)).skippedReason).toBeUndefined();
-    expect((await readCursor())['windowStartCurated']).toBe(20);
+    expect(pinOf(await readCursor())['windowStartCurated']).toBe(20);
 
     const texts = textParts(lastExtraHistory());
     // The older parked instruction (curated 2) must precede the newer turn in
@@ -314,7 +328,9 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     expect((await schedule(4)).skippedReason).toBe('cadence');
     await schedule(60);
 
-    const windowStart = (await readCursor())['windowStartCurated'] as number;
+    const windowStart = pinOf(await readCursor())[
+      'windowStartCurated'
+    ] as number;
     expect(windowStart).toBe(0);
     // The parked slice run 2 left is fully inside the pinned window, so the
     // appended residue is empty and the input is exactly the slimmed curated
@@ -328,10 +344,12 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
 
     expect((await schedule(2)).skippedReason).toBeUndefined();
     const afterFirst = await readCursor();
-    expect(afterFirst['windowStartCurated']).toBe(0);
-    expect(afterFirst['coveredCurated']).toBe(2);
-    const [token, firstGeneration] = splitEpochId(afterFirst['windowEpochId']);
+    const firstPin = pinOf(afterFirst);
+    expect(firstPin['windowStartCurated']).toBe(0);
+    expect(firstPin['coveredCurated']).toBe(2);
+    const [token, firstGeneration] = splitEpochId(firstPin['windowEpochId']);
     expect(firstGeneration).toBe(0);
+    expectNoTopLevelWindowFields(afterFirst);
 
     // Same array length, entry 0 (the hashed head) untouched, and the rewrite
     // strictly after `windowStartCurated` 0: only the epoch identity can
@@ -339,22 +357,24 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     const rewritten = turns(60);
     rewritten[30] = userText(REWRITTEN_INTERIOR);
 
-    manager.invalidateExtractWindow();
+    manager.invalidatePendingExtract('sess', config);
 
     expect(
       (await scheduleCurated(60, rewritten)).skippedReason,
     ).toBeUndefined();
 
     const afterRewrite = await readCursor();
+    const rewritePin = pinOf(afterRewrite);
     const [rewriteToken, rewriteGeneration] = splitEpochId(
-      afterRewrite['windowEpochId'],
+      rewritePin['windowEpochId'],
     );
     expect(rewriteToken).toBe(token);
     expect(rewriteGeneration).toBe(firstGeneration + 1);
-    expect(afterRewrite['epoch']).toBe((afterFirst['epoch'] as number) + 1);
+    expect(rewritePin['epoch']).toBe((firstPin['epoch'] as number) + 1);
     // Seeded at the previously covered curated index, not at the last-40 tail.
-    expect(afterRewrite['windowStartCurated']).toBe(2);
-    expect(afterRewrite['coveredCurated']).toBe(60);
+    expect(rewritePin['windowStartCurated']).toBe(2);
+    expect(rewritePin['coveredCurated']).toBe(60);
+    expectNoTopLevelWindowFields(afterRewrite);
 
     const texts = textParts(lastExtraHistory());
     expect(texts).toContain(REWRITTEN_INTERIOR);
@@ -364,11 +384,35 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     expect(texts.filter((text) => text === 'ack 59')).toEqual(['ack 59']);
   });
 
+  it('keeps this session epoch when a foreign owner or another session invalidates', async () => {
+    process.env[EXTRACT_STABLE_WINDOW_ENV] = '1';
+
+    expect((await schedule(2)).skippedReason).toBeUndefined();
+    const firstPin = pinOf(await readCursor());
+    expect(firstPin['epoch']).toBe(1);
+
+    // Park a snapshot owned by `config`. A derived Config compacting its own
+    // chat shares the session id and manager, so its invalidation must be
+    // refused before it rotates this session's window generation; another
+    // session's invalidation must rotate only that session's generation.
+    expect((await schedule(4)).skippedReason).toBe('cadence');
+    const foreignConfig = { ...config } as unknown as Config;
+    manager.invalidatePendingExtract('sess', foreignConfig);
+    manager.invalidatePendingExtract('other-session');
+
+    expect((await schedule(60)).skippedReason).toBeUndefined();
+    const afterPin = pinOf(await readCursor());
+    expect(afterPin['epoch']).toBe(firstPin['epoch']);
+    expect(afterPin['windowEpochId']).toBe(firstPin['windowEpochId']);
+    expect(afterPin['windowStartCurated']).toBe(0);
+  });
+
   it('keeps the epoch and the pinned prefix when the history only grows', async () => {
     process.env[EXTRACT_STABLE_WINDOW_ENV] = '1';
 
     await schedule(2);
     const afterFirst = await readCursor();
+    const firstPin = pinOf(afterFirst);
     const firstTexts = textParts(lastExtraHistory());
     expect(firstTexts.length).toBeGreaterThan(0);
 
@@ -376,9 +420,11 @@ describe('stable extraction window over the real manager seam (#15924)', () => {
     expect((await schedule(60)).skippedReason).toBeUndefined();
 
     const afterAppend = await readCursor();
-    expect(afterAppend['epoch']).toBe(afterFirst['epoch']);
-    expect(afterAppend['windowEpochId']).toBe(afterFirst['windowEpochId']);
-    expect(afterAppend['windowStartCurated']).toBe(0);
+    const appendPin = pinOf(afterAppend);
+    expect(appendPin['epoch']).toBe(firstPin['epoch']);
+    expect(appendPin['windowEpochId']).toBe(firstPin['windowEpochId']);
+    expect(appendPin['windowStartCurated']).toBe(0);
+    expectNoTopLevelWindowFields(afterAppend);
 
     const appendedTexts = textParts(lastExtraHistory());
     expect(appendedTexts.length).toBeGreaterThan(firstTexts.length);

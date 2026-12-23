@@ -1656,9 +1656,6 @@ export class LlmClient {
     this.config
       .getMemoryManager()
       .invalidatePendingExtract(this.config.getSessionId());
-    // The restored timeline also replaces the curated prefix a stable
-    // extraction window was pinned in (#15493).
-    this.config.getMemoryManager().invalidateExtractWindow();
     this.forceFullIdeContext = true;
   }
 
@@ -1699,9 +1696,6 @@ export class LlmClient {
       this.config
         .getMemoryManager()
         .invalidatePendingExtract(this.config.getSessionId());
-      // And for the pinned stable extraction window (#15493): the truncated
-      // history no longer has the prefix that window started at.
-      this.config.getMemoryManager().invalidateExtractWindow();
     }
     this.forceFullIdeContext = true;
   }
@@ -6971,9 +6965,6 @@ export class LlmClient {
     this.config
       .getMemoryManager()
       .invalidatePendingExtract(this.config.getSessionId());
-    // The same rewrite replaces the pinned stable extraction window prefix
-    // (#15493).
-    this.config.getMemoryManager().invalidateExtractWindow();
     this.forceFullIdeContext = true;
 
     return info;

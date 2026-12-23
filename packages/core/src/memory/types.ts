@@ -133,8 +133,8 @@ export interface AutoMemoryExtractCursor {
   sessionId?: string;
   /**
    * RAW-history index covered by extraction. Never compare this with the
-   * curated-window fields below: curation merges and drops entries, so raw and
-   * curated index spaces are not interchangeable.
+   * curated-window offsets in `windows` below: curation merges and drops
+   * entries, so raw and curated index spaces are not interchangeable.
    */
   processedOffset?: number;
   projectIndexRebuildPending?: true;
@@ -142,19 +142,11 @@ export interface AutoMemoryExtractCursor {
   updatedAt: string;
   /**
    * Opt-in stable extraction window state (#15493,
-   * `QWEN_CODE_MEMORY_EXTRACT_STABLE_WINDOW`). Every offset here is a CURATED
-   * history index. All fields are absent unless the experiment has run for
-   * this project, so a pre-experiment cursor stays readable.
-   */
-  epoch?: number;
-  windowStartCurated?: number;
-  coveredCurated?: number;
-  windowHeadHash?: string;
-  windowEpochId?: string;
-  /**
-   * Per-session pins. Two active sessions must not overwrite each other's
-   * window: the top-level fields above only describe the latest writer and are
-   * kept for backward compatibility and migration.
+   * `QWEN_CODE_MEMORY_EXTRACT_STABLE_WINDOW`), keyed by session id. Every
+   * offset inside a pin is a CURATED history index. Absent unless the
+   * experiment has run for this project, so a pre-experiment cursor stays
+   * readable. Two active sessions must not overwrite each other's window, so
+   * the pins live per session instead of once at the cursor's top level.
    */
   windows?: Record<string, AutoMemoryExtractWindowCursor>;
 }

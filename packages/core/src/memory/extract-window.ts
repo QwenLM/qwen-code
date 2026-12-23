@@ -114,35 +114,6 @@ export interface ResolveExtractWindowParams {
 }
 
 /**
- * The pin fields a cursor written before the per-session `windows` map stored
- * at its top level. Only a complete pin counts: a pre-experiment cursor has no
- * window, and a partial one cannot describe any window.
- */
-function legacyWindowFields(
-  cursor: AutoMemoryExtractCursor,
-): AutoMemoryExtractWindowCursor | undefined {
-  const { epoch, windowStartCurated, coveredCurated, windowHeadHash } = cursor;
-  if (
-    epoch === undefined ||
-    windowStartCurated === undefined ||
-    coveredCurated === undefined ||
-    windowHeadHash === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    epoch,
-    windowStartCurated,
-    coveredCurated,
-    windowHeadHash,
-    ...(cursor.windowEpochId !== undefined && {
-      windowEpochId: cursor.windowEpochId,
-    }),
-    updatedAt: cursor.updatedAt,
-  };
-}
-
-/**
  * Decide where this run's extractor input starts.
  *
  * Reuse keeps the previous `windowStartCurated` untouched so the request bytes
@@ -164,11 +135,8 @@ export function resolveExtractWindow(
   const { curatedHistory, sessionId, previous, epochId } = params;
   const length = curatedHistory.length;
   const tailStart = Math.max(0, length - EXTRACT_TAIL_ENTRIES);
-  const previousWindow: Partial<AutoMemoryExtractWindowCursor> | undefined =
-    previous.windows?.[sessionId] ??
-    (previous.sessionId === sessionId
-      ? legacyWindowFields(previous)
-      : undefined);
+  const previousWindow: AutoMemoryExtractWindowCursor | undefined =
+    previous.windows?.[sessionId];
   const previousEpoch = previousWindow?.epoch;
   const previousStart = previousWindow?.windowStartCurated;
   const previousCovered = previousWindow?.coveredCurated;
@@ -202,9 +170,9 @@ export function resolveExtractWindow(
     rebaseReason = 'head_changed';
   }
 
-  // A rebase continues this session's own epoch, or the shared top-level one
-  // when this session has no pin yet, so the counter stays monotonic.
-  let epoch = previousEpoch ?? previous.epoch ?? 0;
+  // A rebase continues this session's own epoch so the counter stays
+  // monotonic; a session with no pin starts its own sequence at 1.
+  let epoch = previousEpoch ?? 0;
   let windowStartCurated: number;
   let coveredCurated: number;
   if (

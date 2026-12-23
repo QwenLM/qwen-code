@@ -31,6 +31,7 @@ import {
   EXTRACT_STABLE_WINDOW_ENV,
   hashCuratedEntry,
 } from './extract-window.js';
+import { readProjectMemoryCursorLocked } from './project-commit.js';
 
 vi.mock('./extractionAgentPlanner.js', () => ({
   runAutoMemoryExtractionByAgent: vi.fn(),
@@ -1221,6 +1222,21 @@ describe('auto-memory extraction', () => {
       ) as Record<string, unknown>;
     }
 
+    const TOP_LEVEL_WINDOW_KEYS = [
+      'epoch',
+      'windowStartCurated',
+      'coveredCurated',
+      'windowHeadHash',
+      'windowEpochId',
+    ];
+    function expectNoTopLevelWindowFields(
+      cursor: Record<string, unknown>,
+    ): void {
+      for (const key of TOP_LEVEL_WINDOW_KEYS) {
+        expect(cursor[key]).toBeUndefined();
+      }
+    }
+
     async function seedCursor(cursor: Record<string, unknown>): Promise<void> {
       await fs.writeFile(
         getAutoMemoryExtractCursorPath(projectRoot),
@@ -1271,10 +1287,15 @@ describe('auto-memory extraction', () => {
       expect(calls[1]?.[5]).toEqual({ curatedHistory: grown, windowStart: 0 });
 
       const cursor = await readCursor();
-      expect(cursor['epoch']).toBe(1);
-      expect(cursor['windowStartCurated']).toBe(0);
-      expect(cursor['coveredCurated']).toBe(grown.length);
-      expect(cursor['windowEpochId']).toBe('token:0');
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 1,
+          windowStartCurated: 0,
+          coveredCurated: grown.length,
+          windowEpochId: 'token:0',
+        },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
 
     it('rebases on a restart identity instead of reusing the old prefix', async () => {
@@ -1303,8 +1324,10 @@ describe('auto-memory extraction', () => {
       expect(calls[0]?.[5]).toMatchObject({ windowStart: 20 });
       expect(calls[1]?.[5]).toMatchObject({ windowStart: 22 });
       const cursor = await readCursor();
-      expect(cursor['epoch']).toBe(2);
-      expect(cursor['windowStartCurated']).toBe(22);
+      expect(cursor['windows']).toMatchObject({
+        'session-1': { epoch: 2, windowStartCurated: 22 },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
 
     it('rebases on a session change', async () => {
@@ -1336,7 +1359,10 @@ describe('auto-memory extraction', () => {
       expect(calls[1]?.[5]).toMatchObject({ windowStart: 20 });
       const cursor = await readCursor();
       expect(cursor['sessionId']).toBe('session-2');
-      expect(cursor['epoch']).toBe(2);
+      expect(cursor['windows']).toMatchObject({
+        'session-2': { epoch: 1 },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
 
     it('rebases when compaction rewrote the pinned start entry', async () => {
@@ -1364,9 +1390,14 @@ describe('auto-memory extraction', () => {
       });
 
       const cursor = await readCursor();
-      expect(cursor['epoch']).toBe(2);
-      // The pinned index would have pointed at different bytes.
-      expect(cursor['windowHeadHash']).toBe(hashCuratedEntry(rewritten[20]));
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 2,
+          // The pinned index would have pointed at different bytes.
+          windowHeadHash: hashCuratedEntry(rewritten[20]),
+        },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
 
     it('seeds a rebased epoch no later than the unextracted tail', async () => {
@@ -1375,11 +1406,16 @@ describe('auto-memory extraction', () => {
         sessionId: 'session-1',
         processedOffset: 2,
         updatedAt: new Date(0).toISOString(),
-        epoch: 1,
-        windowStartCurated: 0,
-        coveredCurated: 3,
-        windowHeadHash: hashCuratedEntry(history[0]),
-        windowEpochId: 'token:0',
+        windows: {
+          'session-1': {
+            epoch: 1,
+            windowStartCurated: 0,
+            coveredCurated: 3,
+            windowHeadHash: hashCuratedEntry(history[0]),
+            windowEpochId: 'token:0',
+            updatedAt: new Date(0).toISOString(),
+          },
+        },
       });
       await runAutoMemoryExtract({
         projectRoot,
@@ -1393,10 +1429,15 @@ describe('auto-memory extraction', () => {
       const calls = vi.mocked(runAutoMemoryExtractionByAgent).mock.calls;
       expect(calls[0]?.[5]).toMatchObject({ windowStart: 3 });
       const cursor = await readCursor();
-      expect(cursor['epoch']).toBe(2);
-      expect(cursor['windowStartCurated']).toBe(3);
-      // Everything after index 3 was unextracted and is still in the window.
-      expect(cursor['coveredCurated']).toBe(history.length);
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 2,
+          windowStartCurated: 3,
+          // Everything after index 3 was unextracted and is still in the window.
+          coveredCurated: history.length,
+        },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
 
     it('keeps the legacy last-40 tail path and cursor shape when the flag is off', async () => {
@@ -1438,10 +1479,58 @@ describe('auto-memory extraction', () => {
       });
 
       const cursor = await readCursor();
-      expect(cursor['epoch']).toBe(1);
-      expect(cursor['windowStartCurated']).toBe(0);
-      expect(cursor['coveredCurated']).toBe(history.length);
-      expect(cursor['windowEpochId']).toBe('token:0');
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 1,
+          windowStartCurated: 0,
+          coveredCurated: history.length,
+          windowEpochId: 'token:0',
+        },
+      });
+      expectNoTopLevelWindowFields(cursor);
+    });
+
+    it('falls back to the tail without pinning when the curated history is empty', async () => {
+      // hasNewUserMessages passes (non-empty raw history / parked slice), but
+      // curation filtered every entry away. Pinning that empty snapshot would
+      // write windowHeadHash "" and make the cursor decoder quarantine it.
+      const cursorPath = getAutoMemoryExtractCursorPath(projectRoot);
+      const corruptedBefore = (await fs.readdir(path.dirname(cursorPath)))
+        .filter((name) => name.endsWith('.corrupted'))
+        .sort();
+
+      await runAutoMemoryExtract({
+        projectRoot,
+        sessionId: 'session-1',
+        config: mockConfig,
+        history: rawHistory(60),
+        skippedHistory: curated(1, 'parked'),
+        getCuratedHistory: () => [],
+        extractWindowEpochId: 'token:0',
+      });
+
+      const calls = vi.mocked(runAutoMemoryExtractionByAgent).mock.calls;
+      expect(calls).toHaveLength(1);
+      // Fallback: the planner received no curated window, so it read the
+      // captured last-40 tail.
+      expect(calls[0]?.[5]).toBeUndefined();
+
+      const cursor = await readCursor();
+      expect(cursor['windows']).toBeUndefined();
+      expectNoTopLevelWindowFields(cursor);
+      expect(cursor['projectIndexRebuildPending']).toBeUndefined();
+
+      // Reading through the real locked decoder stays clean: no repair flag is
+      // set and no `.corrupted` backup of the cursor is written.
+      const decoded = await readProjectMemoryCursorLocked(
+        getAutoMemoryRoot(projectRoot),
+      );
+      expect(decoded?.projectIndexRebuildPending).toBeUndefined();
+      expect(
+        (await fs.readdir(path.dirname(cursorPath)))
+          .filter((name) => name.endsWith('.corrupted'))
+          .sort(),
+      ).toEqual(corruptedBefore);
     });
 
     it('does not advance coverage when a completed run made no genuine progress', async () => {
@@ -1453,11 +1542,16 @@ describe('auto-memory extraction', () => {
         sessionId: 'session-1',
         processedOffset: 2,
         updatedAt: new Date(0).toISOString(),
-        epoch: 1,
-        windowStartCurated: 0,
-        coveredCurated: 3,
-        windowHeadHash: hashCuratedEntry(history[0]),
-        windowEpochId: 'token:0',
+        windows: {
+          'session-1': {
+            epoch: 1,
+            windowStartCurated: 0,
+            coveredCurated: 3,
+            windowHeadHash: hashCuratedEntry(history[0]),
+            windowEpochId: 'token:0',
+            updatedAt: new Date(0).toISOString(),
+          },
+        },
       });
       vi.mocked(runAutoMemoryExtractionByAgent).mockResolvedValue({
         touchedTopics: [],
@@ -1477,9 +1571,14 @@ describe('auto-memory extraction', () => {
       });
 
       const cursor = await readCursor();
-      expect(cursor['coveredCurated']).toBe(3);
-      expect(cursor['windowStartCurated']).toBe(0);
-      expect(cursor['epoch']).toBe(1);
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          coveredCurated: 3,
+          windowStartCurated: 0,
+          epoch: 1,
+        },
+      });
+      expectNoTopLevelWindowFields(cursor);
       // The replay cursor is floored at the unprocessed start as well.
       expect(cursor['processedOffset']).toBe(2);
     });
@@ -1492,11 +1591,16 @@ describe('auto-memory extraction', () => {
         sessionId: 'session-1',
         processedOffset: 50,
         updatedAt: new Date(0).toISOString(),
-        epoch: 2,
-        windowStartCurated: 7,
-        coveredCurated: 12,
-        windowHeadHash: hashCuratedEntry(history[7]),
-        windowEpochId: 'token:0',
+        windows: {
+          'session-1': {
+            epoch: 2,
+            windowStartCurated: 7,
+            coveredCurated: 12,
+            windowHeadHash: hashCuratedEntry(history[7]),
+            windowEpochId: 'token:0',
+            updatedAt: new Date(0).toISOString(),
+          },
+        },
       });
 
       await runAutoMemoryExtract({
@@ -1512,30 +1616,37 @@ describe('auto-memory extraction', () => {
 
       expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
       const cursor = await readCursor();
-      expect(cursor).toMatchObject({
-        epoch: 2,
-        windowStartCurated: 7,
-        coveredCurated: 12,
-        windowHeadHash: hashCuratedEntry(history[7]),
-        windowEpochId: 'token:0',
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 2,
+          windowStartCurated: 7,
+          coveredCurated: 12,
+          windowHeadHash: hashCuratedEntry(history[7]),
+          windowEpochId: 'token:0',
+        },
       });
+      expectNoTopLevelWindowFields(cursor);
       expect(cursor['processedOffset']).toBe(50);
     });
 
-    it('drops window fields when the flag is off, even with a previous window cursor', async () => {
-      // Flag-off must write exactly main's legacy cursor shape. Leaving the
-      // experiment's fields behind would let a later flag-on run trust an
-      // index its own epoch never resolved.
+    it('writes no top-level window fields when the flag is off, leaving the map untouched', async () => {
+      // Flag-off must write only main's cursor fields at the top level. The
+      // per-session map is the experiment's sole storage, so a previous pin
+      // survives untouched instead of being duplicated into the cursor body.
       const history = curated(20);
-      await seedCursor({
-        sessionId: 'session-1',
-        processedOffset: 0,
-        updatedAt: new Date(0).toISOString(),
+      const previousPin = {
         epoch: 3,
         windowStartCurated: 5,
         coveredCurated: 9,
         windowHeadHash: hashCuratedEntry(history[5]),
         windowEpochId: 'token:0',
+        updatedAt: new Date(0).toISOString(),
+      };
+      await seedCursor({
+        sessionId: 'session-1',
+        processedOffset: 0,
+        updatedAt: new Date(0).toISOString(),
+        windows: { 'session-1': previousPin },
       });
       delete process.env[EXTRACT_STABLE_WINDOW_ENV];
 
@@ -1549,12 +1660,8 @@ describe('auto-memory extraction', () => {
       });
 
       const cursor = await readCursor();
-      expect(Object.keys(cursor).sort()).toEqual([
-        'processedOffset',
-        'sessionId',
-        'sessions',
-        'updatedAt',
-      ]);
+      expect(cursor['windows']).toEqual({ 'session-1': previousPin });
+      expectNoTopLevelWindowFields(cursor);
       expect(cursor['processedOffset']).toBe(4);
     });
 
@@ -1585,10 +1692,11 @@ describe('auto-memory extraction', () => {
         windowHeadHash: hashCuratedEntry(history[20]),
         windowEpochId: 'token:0',
       };
-      expect(await readCursor()).toMatchObject({
-        ...sessionPin,
+      const pinned = await readCursor();
+      expect(pinned).toMatchObject({
         windows: { 'session-1': sessionPin },
       });
+      expectNoTopLevelWindowFields(pinned);
       await expect(
         fs.access(
           path.join(
@@ -1625,7 +1733,8 @@ describe('auto-memory extraction', () => {
         extractWindowEpochId: 'token:0',
       });
 
-      // Both pins coexist: session 2's run left session 1's entry alone.
+      // Both pins coexist in the shared per-session map: session 2's run left
+      // session 1's entry alone.
       expect((await readCursor())['windows']).toMatchObject({
         'session-1': {
           epoch: 1,
@@ -1633,14 +1742,14 @@ describe('auto-memory extraction', () => {
           coveredCurated: sessionOne.length,
         },
         'session-2': {
-          epoch: 2,
+          epoch: 1,
           windowStartCurated: 20,
           coveredCurated: sessionTwo.length,
         },
       });
 
       // Session 1 runs again from its own pin instead of rebasing onto the
-      // tail session 2's write left at the top level.
+      // tail session 2's write left in the shared map.
       vi.mocked(getCacheSafeParamsSessionId).mockReturnValue('session-1');
       const grown = [...sessionOne, ...curated(2, 'grown')];
       await runAutoMemoryExtract({
@@ -1662,13 +1771,16 @@ describe('auto-memory extraction', () => {
           coveredCurated: grown.length,
         },
         'session-2': {
-          epoch: 2,
+          epoch: 1,
           windowStartCurated: 20,
           coveredCurated: sessionTwo.length,
         },
       });
       expect(cursor['sessionId']).toBe('session-1');
-      expect(cursor['windowStartCurated']).toBe(20);
+      expect(cursor['windows']).toMatchObject({
+        'session-1': { windowStartCurated: 20 },
+      });
+      expectNoTopLevelWindowFields(cursor);
     });
   });
 });

@@ -53,19 +53,31 @@ function windowPin(
 /** The cursor a previous stable-window run leaves behind for `history`. */
 function windowCursor(
   history: Content[],
-  overrides: Partial<AutoMemoryExtractCursor> = {},
+  overrides: Partial<AutoMemoryExtractWindowCursor> = {},
+  sessionId = 'session-1',
 ): AutoMemoryExtractCursor {
   return {
-    sessionId: 'session-1',
+    sessionId,
     processedOffset: history.length,
     updatedAt: new Date(0).toISOString(),
-    epoch: 1,
-    windowStartCurated: Math.max(0, history.length - 40),
-    coveredCurated: history.length,
-    windowHeadHash: hashCuratedEntry(history[Math.max(0, history.length - 40)]),
-    windowEpochId: 'token:0',
-    ...overrides,
+    windows: {
+      [sessionId]: windowPin(
+        history,
+        Math.max(0, history.length - 40),
+        overrides,
+      ),
+    },
   };
+}
+
+/** The pin `sessionId` owns in a cursor; fails loudly if the test lost it. */
+function pinOf(
+  cursor: AutoMemoryExtractCursor,
+  sessionId = 'session-1',
+): AutoMemoryExtractWindowCursor {
+  const pin = cursor.windows?.[sessionId];
+  if (!pin) throw new Error(`missing window pin for ${sessionId}`);
+  return pin;
 }
 
 describe('isStableExtractionWindowEnabled', () => {
@@ -158,6 +170,7 @@ describe('resolveExtractWindow', () => {
   it('keeps the start index when the history only appended', () => {
     const first = conversation(60);
     const previous = windowCursor(first);
+    const pin = pinOf(previous);
     const appended = [...first, turn('user', 'next'), turn('model', 'ok')];
     const resolved = resolveExtractWindow({
       curatedHistory: appended,
@@ -166,14 +179,15 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:0',
     });
     expect(resolved.rebaseReason).toBeUndefined();
-    expect(resolved.epoch).toBe(1);
-    expect(resolved.windowStartCurated).toBe(previous.windowStartCurated);
+    expect(resolved.epoch).toBe(pin.epoch);
+    expect(resolved.windowStartCurated).toBe(pin.windowStartCurated);
     expect(resolved.coveredCurated).toBe(first.length);
   });
 
   it('rebases when a history-rewriting boundary changed the epoch identity', () => {
     const first = conversation(60);
     const previous = windowCursor(first);
+    const pin = pinOf(previous);
     const appended = [...first, turn('user', 'next'), turn('model', 'ok')];
     const resolved = resolveExtractWindow({
       curatedHistory: appended,
@@ -182,11 +196,9 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:1',
     });
     expect(resolved.rebaseReason).toBe('epoch_id_changed');
-    expect(resolved.epoch).toBe(previous.epoch! + 1);
+    expect(resolved.epoch).toBe(pin.epoch + 1);
     // Seed stays at or before the covered index: the appended turns are in.
-    expect(resolved.windowStartCurated).toBeLessThanOrEqual(
-      previous.coveredCurated!,
-    );
+    expect(resolved.windowStartCurated).toBeLessThanOrEqual(pin.coveredCurated);
   });
 
   it('rebases on a session change instead of reusing another session cursor', () => {
@@ -199,13 +211,16 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:0',
     });
     expect(resolved.rebaseReason).toBe('new_session');
-    expect(resolved.epoch).toBe(previous.epoch! + 1);
+    // Epoch counters are per session: a session with no pin of its own starts
+    // its own sequence instead of inheriting the other session's top level.
+    expect(resolved.epoch).toBe(1);
     expect(resolved.windowStartCurated).toBe(Math.max(0, history.length - 40));
   });
 
   it('rebases when the history shrank below the pinned start', () => {
     const first = conversation(60);
     const previous = windowCursor(first);
+    const pin = pinOf(previous);
     const compacted = conversation(20, 'compacted');
     const resolved = resolveExtractWindow({
       curatedHistory: compacted,
@@ -214,15 +229,16 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:0',
     });
     expect(resolved.rebaseReason).toBe('history_shrank');
-    expect(resolved.epoch).toBe(previous.epoch! + 1);
+    expect(resolved.epoch).toBe(pin.epoch + 1);
     expect(resolved.windowStartCurated).toBe(0);
   });
 
   it('rebases when the entry at the pinned start was rewritten', () => {
     const first = conversation(60);
     const previous = windowCursor(first);
+    const pin = pinOf(previous);
     const rewritten = first.map((entry, index) =>
-      index === previous.windowStartCurated
+      index === pin.windowStartCurated
         ? turn('user', 'compaction summary')
         : entry,
     );
@@ -233,7 +249,7 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:0',
     });
     expect(resolved.rebaseReason).toBe('head_changed');
-    expect(resolved.epoch).toBe(previous.epoch! + 1);
+    expect(resolved.epoch).toBe(pin.epoch + 1);
   });
 
   it('seeds a rebased epoch no later than the first unextracted entry', () => {
@@ -280,7 +296,7 @@ describe('resolveExtractWindow', () => {
       epochId: 'token:0',
     });
     expect(resolved.rebaseReason).toBeUndefined();
-    expect(resolved.epoch).toBe(previous.epoch);
+    expect(resolved.epoch).toBe(pinOf(previous).epoch);
     expect(resolved.windowStartCurated).toBe(0);
   });
 
@@ -309,8 +325,8 @@ describe('resolveExtractWindow', () => {
       windows: { 'session-1': windowPin(historyA, 2) },
     };
 
-    // Session B has no pin yet, so its run rebases to its own tail and
-    // overwrites the shared top-level fields with its values.
+    // Session B has no pin yet, so its run rebases to its own tail and adds
+    // its own map entry without touching session A's.
     const bResolved = resolveExtractWindow({
       curatedHistory: historyB,
       sessionId: 'session-2',
@@ -320,10 +336,6 @@ describe('resolveExtractWindow', () => {
     expect(bResolved.rebaseReason).toBe('new_session');
     const afterB: AutoMemoryExtractCursor = {
       sessionId: 'session-2',
-      epoch: bResolved.epoch,
-      windowStartCurated: bResolved.windowStartCurated,
-      coveredCurated: bResolved.coveredCurated,
-      windowHeadHash: bResolved.windowHeadHash,
       updatedAt: new Date(0).toISOString(),
       windows: {
         ...established.windows,
@@ -351,42 +363,6 @@ describe('resolveExtractWindow', () => {
     expect(aResolved.coveredCurated).toBe(historyA.length);
   });
 
-  it('migrates a legacy top-level pin into the session map', () => {
-    const history = conversation(80);
-    const legacy: AutoMemoryExtractCursor = {
-      sessionId: 'session-1',
-      epoch: 3,
-      windowStartCurated: 10,
-      coveredCurated: 40,
-      windowHeadHash: hashCuratedEntry(history[10]),
-      windowEpochId: 'token:0',
-      updatedAt: new Date(0).toISOString(),
-    };
-
-    // The top-level pin belongs to the last writer, so another session starts
-    // a fresh epoch instead of inheriting it.
-    expect(
-      resolveExtractWindow({
-        curatedHistory: history,
-        sessionId: 'session-2',
-        previous: legacy,
-        epochId: 'token:0',
-      }).rebaseReason,
-    ).toBe('new_session');
-
-    // The pin's own session keeps using it until a write migrates it.
-    const reused = resolveExtractWindow({
-      curatedHistory: history,
-      sessionId: 'session-1',
-      previous: legacy,
-      epochId: 'token:0',
-    });
-    expect(reused.rebaseReason).toBeUndefined();
-    expect(reused.epoch).toBe(3);
-    expect(reused.windowStartCurated).toBe(10);
-    expect(reused.coveredCurated).toBe(40);
-  });
-
   it('starts a fresh epoch for a pre-experiment cursor, then reuses the written pin', () => {
     const history = conversation(80);
     const first = resolveExtractWindow({
@@ -403,8 +379,7 @@ describe('resolveExtractWindow', () => {
     // `conversation(80)` ends on a model turn, so the tail starts at 40.
     expect(first.windowStartCurated).toBe(40);
 
-    // What the run's write leaves behind: this session's pin in `windows`, with
-    // the top-level fields kept for backward compatibility.
+    // What the run's write leaves behind: this session's pin in `windows`.
     const pin: AutoMemoryExtractWindowCursor = {
       epoch: first.epoch,
       windowStartCurated: first.windowStartCurated,
@@ -422,11 +397,6 @@ describe('resolveExtractWindow', () => {
       sessionId: 'session-1',
       previous: {
         sessionId: 'session-1',
-        epoch: pin.epoch,
-        windowStartCurated: pin.windowStartCurated,
-        coveredCurated: pin.coveredCurated,
-        windowHeadHash: pin.windowHeadHash,
-        windowEpochId: pin.windowEpochId,
         updatedAt: pin.updatedAt,
         windows: { 'session-1': pin },
       },

@@ -128,8 +128,22 @@ function decodeProjectMemoryCursor(value: unknown): {
     sessions,
     windows,
     updatedAt: rawUpdatedAt,
-    ...extra
+    ...rest
   } = raw;
+  // An earlier revision of the unshipped stable-window experiment wrote its
+  // pin fields at the top level as well as in `windows`. They are not cursor
+  // fields and never shipped, so drop them rather than pass them through as
+  // unknown state.
+  const extra = { ...rest };
+  for (const key of [
+    'epoch',
+    'windowStartCurated',
+    'coveredCurated',
+    'windowHeadHash',
+    'windowEpochId',
+  ]) {
+    delete extra[key];
+  }
   const updatedAt =
     typeof rawUpdatedAt === 'string' ? rawUpdatedAt : EMPTY_CURSOR_TIMESTAMP;
   let needsRepair =
