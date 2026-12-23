@@ -32,8 +32,7 @@ public interface SessionMessageRelayStore {
             String recordResourceId) {
     }
 
-    public List<PendingMessage> findPendingMessages(String workerId, long now,
-            int limit);
+    public List<PendingMessage> findPendingMessages(String workerId, int limit);
 
     public CurrentRecord currentRecord(String tenantId, String sessionId,
             String domain, String messageId);
@@ -50,16 +49,16 @@ public interface SessionMessageRelayStore {
             String senderSessionId, String messageId);
 
     public MessageRow claim(String tenantId, String senderSessionId,
-            String messageId, String owner, long leaseUntil, long now);
+            String messageId, String owner, long leaseMillis, long now);
 
     public MessageRow find(String tenantId, String senderSessionId, String messageId);
 
     public void advance(MessageRow row, String owner, String state, String targetSessionId,
-            long nextRetryAt, long leaseUntil, long now);
+            long retryDelayMillis, long leaseMillis, long now);
 
-    public void scheduleRetry(MessageRow row, String owner, long nextRetryAt, long leaseUntil, long now);
+    public void scheduleRetry(MessageRow row, String owner, long retryDelayMillis, long leaseMillis, long now);
 
-    public void defer(MessageRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now);
+    public void defer(MessageRow row, String owner, long retryDelayMillis, String lastError, long leaseMillis, long now);
 
     public void classify(MessageRow row, String owner, String state, String lastError, long now);
 }
