@@ -153,6 +153,12 @@ describe('matchStageArtifacts', () => {
         status: 'available',
         title: 'Old plan.md.bak',
       },
+      {
+        id: 'art-dot',
+        kind: 'document',
+        status: 'available',
+        title: 'Backup.plan.md',
+      },
     ] as DaemonSessionArtifact[];
 
     expect(
@@ -164,7 +170,10 @@ describe('matchStageArtifacts', () => {
 
     // Partial/prefix-colliding filenames must not match unrelated artifacts.
     expect(
-      matchStageArtifacts(['plan.md'], [artifacts[2]!, artifacts[3]!]),
+      matchStageArtifacts(
+        ['plan.md'],
+        [artifacts[2]!, artifacts[3]!, artifacts[4]!],
+      ),
     ).toEqual([]);
   });
 });

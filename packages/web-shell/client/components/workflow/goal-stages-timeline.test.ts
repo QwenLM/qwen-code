@@ -206,4 +206,47 @@ describe('goal-stages-timeline', () => {
     expect(frames.at(-1)!.todos).toEqual(adapted.todos);
     expect([...frames.at(-1)!.pendingActionTodoIds]).toEqual(['2']);
   });
+
+  it('merges missing stages, goal, and gate entries when transcript messages are partially compacted', () => {
+    const partialMessages: Message[] = [
+      {
+        id: 'm1',
+        role: 'tool_group',
+        timestamp: 1_500,
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'task_create',
+            status: 'completed',
+            args: {
+              subject: 'Analyze codebase',
+              description: 'Inspect layout',
+            },
+            rawOutput: { task: { id: '1' } },
+          },
+        ],
+      },
+    ];
+
+    const log = buildGoalStageLogEntries(
+      partialMessages,
+      sampleStages,
+      sampleArtifacts,
+      sampleGoal,
+    );
+
+    expect(log.filter((entry) => entry.stageId === '1')).toHaveLength(1);
+    expect(
+      log.some((entry) => entry.kind === 'stage' && entry.stageId === '2'),
+    ).toBe(true);
+    expect(log.some((entry) => entry.kind === 'goal')).toBe(true);
+    expect(
+      log.some(
+        (entry) =>
+          entry.kind === 'gate' &&
+          entry.stageId === '2' &&
+          entry.detail === 'Review plan.md and confirm next stage',
+      ),
+    ).toBe(true);
+  });
 });

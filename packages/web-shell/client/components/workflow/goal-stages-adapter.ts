@@ -138,7 +138,7 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
       idx + filename.length >= haystack.length
         ? ''
         : haystack[idx + filename.length]!;
-    if (!/[a-z0-9_-]/.test(before) && !/[a-z0-9_.]/.test(after)) {
+    if (!/[a-z0-9_.-]/.test(before) && !/[a-z0-9_.]/.test(after)) {
       return true;
     }
     startIndex = idx + 1;

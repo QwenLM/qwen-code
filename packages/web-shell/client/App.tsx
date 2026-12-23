@@ -22783,6 +22783,7 @@ export function App({
     expandWorkflowGraph,
     openSubagentPanel,
     openArtifactPanel,
+    t,
   });
 
   const handleGoalEditSave = useCallback(

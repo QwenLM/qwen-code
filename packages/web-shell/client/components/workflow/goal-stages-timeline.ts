@@ -107,7 +107,8 @@ export function buildGoalStageLogEntries(
     createdCursor += 1;
     return stage?.id;
   };
-  let hasStageOrGateFromMessages = false;
+  const loggedStageIds = new Set<string>();
+  const loggedGateKeys = new Set<string>();
   const loggedArtifactIds = new Set<string>();
 
   for (const message of messages) {
@@ -130,7 +131,7 @@ export function buildGoalStageLogEntries(
           'Stage';
         const detail =
           readTrimmedString(args?.['description']) ?? stage?.description;
-        hasStageOrGateFromMessages = true;
+        if (stageId) loggedStageIds.add(stageId);
         entries.push({
           id: `tool-${tool.callId}`,
           timestamp,
@@ -159,8 +160,8 @@ export function buildGoalStageLogEntries(
           (stageId
             ? `Stage ${stageId}`
             : (readTrimmedString(tool.title) ?? 'Stage'));
-        hasStageOrGateFromMessages = true;
         if (pendingAction) {
+          if (stageId) loggedGateKeys.add(`${stageId}\0${pendingAction}`);
           entries.push({
             id: `tool-${tool.callId}`,
             timestamp,
@@ -172,6 +173,7 @@ export function buildGoalStageLogEntries(
             status: 'attention',
           });
         } else {
+          if (stageId) loggedStageIds.add(stageId);
           const detail = summary ?? status;
           entries.push({
             id: `tool-${tool.callId}`,
@@ -263,19 +265,19 @@ export function buildGoalStageLogEntries(
 
   // Fallback for compacted / restored sessions where transcript tool calls are sparse.
   const goal = goalSnapshot?.goal;
-  if (!hasStageOrGateFromMessages) {
-    if (goal && !entries.some((entry) => entry.kind === 'goal')) {
-      entries.push({
-        id: `goal-${goal.goalId}`,
-        timestamp: goal.createdAt,
-        kind: 'goal',
-        actor: 'goal',
-        title: goal.objective,
-        ...(goal.lastReason ? { detail: goal.lastReason } : {}),
-        status: goal.status,
-      });
-    }
-    for (const stage of stages) {
+  if (goal && !entries.some((entry) => entry.kind === 'goal')) {
+    entries.push({
+      id: `goal-${goal.goalId}`,
+      timestamp: goal.createdAt,
+      kind: 'goal',
+      actor: 'goal',
+      title: goal.objective,
+      ...(goal.lastReason ? { detail: goal.lastReason } : {}),
+      status: goal.status,
+    });
+  }
+  for (const stage of stages) {
+    if (!loggedStageIds.has(stage.id)) {
       const detail =
         readTrimmedString(stage.summary) ??
         readTrimmedString(stage.description);
@@ -288,18 +290,22 @@ export function buildGoalStageLogEntries(
         stageId: stage.id,
         status: stage.status,
       });
-      const pendingAction = readTrimmedString(stage.pendingAction);
-      if (pendingAction && goal?.status !== 'complete') {
-        entries.push({
-          id: `gate-${stage.id}`,
-          kind: 'gate',
-          actor: 'gate',
-          title: stage.subject,
-          detail: pendingAction,
-          stageId: stage.id,
-          status: 'attention',
-        });
-      }
+    }
+    const pendingAction = readTrimmedString(stage.pendingAction);
+    if (
+      pendingAction &&
+      goal?.status !== 'complete' &&
+      !loggedGateKeys.has(`${stage.id}\0${pendingAction}`)
+    ) {
+      entries.push({
+        id: `gate-${stage.id}`,
+        kind: 'gate',
+        actor: 'gate',
+        title: stage.subject,
+        detail: pendingAction,
+        stageId: stage.id,
+        status: 'attention',
+      });
     }
   }
 

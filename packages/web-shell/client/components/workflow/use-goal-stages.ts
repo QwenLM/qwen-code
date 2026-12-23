@@ -13,8 +13,8 @@ import type {
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
+import { isSubAgentToolCall } from '../../adapters/toolClassification';
 import type { DaemonSessionActions } from '../../daemon/session/types';
-import { useI18n } from '../../i18n';
 import { canResumeGoal } from '../../utils/goalGate';
 import {
   adaptGoalStages,
@@ -306,10 +306,19 @@ export function useGoalStagesProjection(
         : sessionWorkflowTodos,
     [state.adaptedGoalStages, sessionWorkflowTodos, state.usingGoalStages],
   );
-  const tools = useMemo(
-    () => (state.usingGoalStages ? [] : planAgentTools),
-    [planAgentTools, state.usingGoalStages],
-  );
+  const tools = useMemo(() => {
+    if (!state.usingGoalStages) return planAgentTools;
+    const goalAgentTools: ACPToolCall[] = [];
+    for (const message of state.toolActivityMessages) {
+      if (message.role !== 'tool_group') continue;
+      for (const tool of message.tools) {
+        if (!tool.parentToolCallId && isSubAgentToolCall(tool)) {
+          goalAgentTools.push(tool);
+        }
+      }
+    }
+    return goalAgentTools;
+  }, [planAgentTools, state.toolActivityMessages, state.usingGoalStages]);
   const pendingActionStageIds = state.adaptedGoalStages?.pendingActionStageIds;
   const projection = useMemo(
     () =>
@@ -357,6 +366,7 @@ export interface UseGoalStagesWorkflowArgs {
   expandWorkflowGraph: () => void;
   openSubagentPanel: (tool: ACPToolCall) => void;
   openArtifactPanel: (artifactId: string) => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
 export function useGoalStagesWorkflow({
@@ -376,6 +386,7 @@ export function useGoalStagesWorkflow({
   expandWorkflowGraph,
   openSubagentPanel,
   openArtifactPanel,
+  t,
 }: UseGoalStagesWorkflowArgs): {
   panelWorkflow: SessionWorkflowInspectorProps | undefined;
   workflowButtonLabel: string;
@@ -383,7 +394,6 @@ export function useGoalStagesWorkflow({
   showWorkflowButton: boolean;
   inlineCardProps: GoalStagesInlineCardProps | undefined;
 } {
-  const { t } = useI18n();
   const {
     acknowledgeLocally,
     applyServerStages,
