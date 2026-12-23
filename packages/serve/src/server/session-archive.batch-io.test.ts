@@ -1,0 +1,364 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  readArchiveMetadataMap,
+  recordSessionArchived,
+} from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
+import {
+  makeRetainedSession,
+  makeRetentionRepo,
+} from '../support/test-utils/worktree-session-retention-fixtures.js';
+import {
+  deleteDaemonSessions,
+  SessionArchiveCoordinator,
+} from './session-archive.js';
+import * as cleanup from './worktree-orphan-cleanup.js';
+
+function writeMinimalTranscript(
+  workspaceDir: string,
+  sessionId: string,
+  state: 'active' | 'archived' = 'active',
+): string {
+  const service = new SessionService(workspaceDir);
+  const dir = service.getChatsDirForArchiveState(state);
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `${sessionId}.jsonl`);
+  fs.writeFileSync(
+    filePath,
+    `${JSON.stringify({
+      uuid: `u-${sessionId}`,
+      parentUuid: null,
+      sessionId,
+      timestamp: '2026-11-25T10:00:00.000Z',
+      type: 'user',
+      cwd: workspaceDir,
+      version: '1.0.0',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+    })}\n`,
+    'utf8',
+  );
+  return filePath;
+}
+
+describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
+  let runtimeDir: string;
+  let workspaceDir: string;
+  let prevQwenHome: string | undefined;
+  const extraRoots: string[] = [];
+
+  beforeEach(() => {
+    runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daem-batch-rt-'));
+    workspaceDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-daem-batch-ws-'),
+    );
+    prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = runtimeDir;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (prevQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = prevQwenHome;
+    }
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    for (const root of extraRoots.splice(0)) {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips worktree sidecar indexing and sync readdirSync on non-worktree batch deletes', async () => {
+    const service = new SessionService(workspaceDir);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+
+    const ids = Array.from({ length: 6 }, () => randomUUID());
+    for (let i = 0; i < ids.length; i++) {
+      const state = i < 3 ? 'active' : 'archived';
+      writeMinimalTranscript(workspaceDir, ids[i]!, state);
+      const dir = state === 'active' ? activeDir : archivedDir;
+      fs.writeFileSync(path.join(dir, `${ids[i]!}.title.json`), '{}');
+      fs.writeFileSync(path.join(dir, `${ids[i]!}.pr.json`), '{}');
+      if (state === 'archived') {
+        await recordSessionArchived(archivedDir, ids[i]!, {
+          archivedAt: '2026-11-25T10:00:00.000Z',
+        });
+      }
+    }
+
+    const buildIndexSpy = vi.spyOn(cleanup, 'buildWorktreeSidecarIndex');
+    const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
+    const readdirSpy = vi.spyOn(fsp, 'readdir');
+
+    const result = await deleteDaemonSessions({
+      sessionIds: ids,
+      service,
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator: new SessionArchiveCoordinator(),
+    });
+
+    expect(result).toEqual({
+      removed: ids,
+      notFound: [],
+      errors: [],
+    });
+    expect(buildIndexSpy).not.toHaveBeenCalled();
+    expect(readdirSyncSpy).not.toHaveBeenCalled();
+    // Constant O(1) across N=6 sessions: 1 shared snapshot-index scan in
+    // batchCleanup instead of N synchronous readdirSync scans.
+    const activeReaddirs = readdirSpy.mock.calls.filter(
+      ([dir]) => path.resolve(String(dir)) === path.resolve(activeDir),
+    );
+    expect(activeReaddirs).toHaveLength(1);
+    expect((await readArchiveMetadataMap(archivedDir)).size).toBe(0);
+  });
+
+  it('reuses one WorktreeSidecarIndex for pre-delete checks while keeping beforePhysicalRemoval unindexed', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-batch-wt-idx-'));
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-wt');
+    const s1 = await makeRetainedSession(target, {
+      slug: 'wt-1',
+      dirty: false,
+    });
+    const s2 = await makeRetainedSession(target, {
+      slug: 'wt-2',
+      dirty: false,
+    });
+    const s3 = await makeRetainedSession(target, {
+      slug: 'wt-3',
+      dirty: false,
+    });
+    const survivor = await makeRetainedSession(target, {
+      slug: 'wt-keep',
+      dirty: false,
+    });
+
+    const buildIndexSpy = vi.spyOn(cleanup, 'buildWorktreeSidecarIndex');
+    const verifySpy = vi.spyOn(cleanup, 'verifyWorktreeCleanupOwnership');
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [s1.id, s2.id, s3.id],
+        service: createWorkspaceRuntimeSessionService(target.runtime),
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([s1.id, s2.id, s3.id].sort());
+    expect(buildIndexSpy).toHaveBeenCalledTimes(1);
+
+    const preDeleteCalls = verifySpy.mock.calls.filter(
+      (args) => args[5] !== true,
+    );
+    const finalCalls = verifySpy.mock.calls.filter((args) => args[5] === true);
+    expect(preDeleteCalls).toHaveLength(3);
+    expect(finalCalls).toHaveLength(3);
+
+    const sharedIndex = preDeleteCalls[0]?.[2];
+    expect(sharedIndex).toBeDefined();
+    for (const args of preDeleteCalls) {
+      expect(args[2]).toBe(sharedIndex);
+    }
+    for (const args of finalCalls) {
+      expect(args[2]).toBeUndefined();
+    }
+
+    expect(fs.existsSync(s1.worktreePath)).toBe(false);
+    expect(fs.existsSync(s2.worktreePath)).toBe(false);
+    expect(fs.existsSync(s3.worktreePath)).toBe(false);
+    expect(fs.existsSync(survivor.worktreePath)).toBe(true);
+  });
+
+  it('falls back to a fresh ownership scan when a same-batch deleted corrupt sidecar makes the shared index stale', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-batch-wt-stale-'));
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-stale');
+    const healthy = await makeRetainedSession(target, {
+      slug: 'wt-healthy',
+      dirty: false,
+    });
+
+    const corruptId = randomUUID();
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const corruptTranscript = path.join(activeDir, `${corruptId}.jsonl`);
+    fs.writeFileSync(
+      corruptTranscript,
+      `${JSON.stringify({
+        uuid: `u-${corruptId}`,
+        parentUuid: null,
+        sessionId: corruptId,
+        timestamp: '2026-11-25T10:00:00.000Z',
+        type: 'user',
+        cwd: target.repo,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'corrupt' }] },
+      })}\n`,
+    );
+    const corruptSidecar = service.getWorktreeSessionPath(corruptId);
+    fs.writeFileSync(corruptSidecar, '{not-valid-json');
+
+    let releaseCorruptDone!: () => void;
+    const corruptDone = new Promise<void>((r) => {
+      releaseCorruptDone = r;
+    });
+    const actualVerify = cleanup.verifyWorktreeCleanupOwnership;
+    const verifySpy = vi
+      .spyOn(cleanup, 'verifyWorktreeCleanupOwnership')
+      .mockImplementation(async (...args) => {
+        // Wait until the corrupt sibling in the same batch has deleted its
+        // sidecar, AFTER buildWorktreeSidecarIndex already recorded it.
+        if (args[2] !== undefined) {
+          await corruptDone;
+        }
+        return actualVerify(...args);
+      });
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [healthy.id, corruptId],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async (id) => {
+            if (id === corruptId) {
+              releaseCorruptDone();
+            }
+          },
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([healthy.id, corruptId].sort());
+    expect(fs.existsSync(corruptSidecar)).toBe(false);
+    // Indexed pre-check failed on stale invalidFiles, fresh fallback succeeded,
+    // and final beforePhysicalRemoval also ran unindexed.
+    const preDeleteCalls = verifySpy.mock.calls.filter(
+      (args) => args[5] !== true,
+    );
+    expect(preDeleteCalls.some((args) => args[2] !== undefined)).toBe(true);
+    expect(preDeleteCalls.some((args) => args[2] === undefined)).toBe(true);
+    expect(fs.existsSync(healthy.worktreePath)).toBe(false);
+  });
+
+  it('still preserves a checkout fail-closed when an unreadable sibling sidecar survives the batch', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-batch-wt-failclosed-'),
+    );
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-failclosed');
+    const healthy = await makeRetainedSession(target, {
+      slug: 'wt-healthy',
+      dirty: false,
+    });
+    const otherId = randomUUID();
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    fs.writeFileSync(
+      path.join(activeDir, `${otherId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `u-${otherId}`,
+        parentUuid: null,
+        sessionId: otherId,
+        timestamp: '2026-11-25T10:00:00.000Z',
+        type: 'user',
+        cwd: target.repo,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'other' }] },
+      })}\n`,
+    );
+    // Unrelated session NOT in the batch has a corrupt sidecar that survives.
+    const survivingCorruptSidecar =
+      service.getWorktreeSessionPath(randomUUID());
+    fs.writeFileSync(survivingCorruptSidecar, '{still-broken');
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [healthy.id, otherId],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([healthy.id, otherId].sort());
+    expect(fs.existsSync(healthy.worktreePath)).toBe(true);
+  });
+
+  it('falls back to per-session unindexed scans when the shared sidecar index rejects', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-batch-wt-index-fail-'),
+    );
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-index-fail');
+    const s1 = await makeRetainedSession(target, {
+      slug: 'wt-fail-1',
+      dirty: false,
+    });
+    const s2 = await makeRetainedSession(target, {
+      slug: 'wt-fail-2',
+      dirty: false,
+    });
+    vi.spyOn(cleanup, 'buildWorktreeSidecarIndex').mockRejectedValue(
+      new Error('index build failed'),
+    );
+    const verifySpy = vi.spyOn(cleanup, 'verifyWorktreeCleanupOwnership');
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [s1.id, s2.id],
+        service: createWorkspaceRuntimeSessionService(target.runtime),
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([s1.id, s2.id].sort());
+    expect(verifySpy.mock.calls.every((args) => args[2] === undefined)).toBe(
+      true,
+    );
+    expect(fs.existsSync(s1.worktreePath)).toBe(false);
+    expect(fs.existsSync(s2.worktreePath)).toBe(false);
+  });
+});

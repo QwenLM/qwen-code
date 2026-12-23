@@ -123,6 +123,163 @@ export async function hasWorktreeSnapshotFileForSession(
   return hasSnapshotFileForSessionInEntries(dir, sessionId, entries);
 }
 
+export interface WorktreeSnapshotDirIndex {
+  readonly byDir: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
+}
+
+function normalizeSnapshotDirKey(dir: string): string {
+  return path.resolve(dir) || dir;
+}
+
+/**
+ * Builds a single-pass async snapshot index across `directories` so bulk
+ * session deletion enumerates each directory once instead of O(N) times.
+ */
+export async function buildWorktreeSnapshotDirIndex(
+  directories: readonly string[],
+): Promise<WorktreeSnapshotDirIndex> {
+  const byDir = new Map<string, Map<string, string[]>>();
+  for (const rawDir of directories) {
+    const dirKey = normalizeSnapshotDirKey(rawDir);
+    if (byDir.has(dirKey)) continue;
+    const bySession = new Map<string, string[]>();
+    let entries: string[];
+    try {
+      entries = await fsSync.promises.readdir(rawDir);
+    } catch {
+      byDir.set(dirKey, bySession);
+      continue;
+    }
+    for (const name of entries) {
+      const parsed = parseSnapshotEntryName(name);
+      if (!parsed) continue;
+      let list = bySession.get(parsed.sessionId);
+      if (!list) {
+        list = [];
+        bySession.set(parsed.sessionId, list);
+      }
+      list.push(name);
+    }
+    byDir.set(dirKey, bySession);
+  }
+  return { byDir };
+}
+
+/**
+ * Asynchronously removes any `.worktree-snapshot.{tar.gz,json}` files
+ * belonging to `sessionId` inside `chatsDir` (best-effort; ignores missing
+ * directories and individual unlink errors). Reuses `snapshotIndex` when it
+ * covers `chatsDir` instead of re-enumerating the directory.
+ */
+export async function removeWorktreeSnapshotsForSession(
+  chatsDir: string,
+  sessionId: string,
+  snapshotIndex?: WorktreeSnapshotDirIndex,
+  options?: { syncUnlink?: boolean },
+): Promise<number> {
+  if (!sessionId) return 0;
+  let names: readonly string[];
+  const indexedDir = snapshotIndex?.byDir.get(
+    normalizeSnapshotDirKey(chatsDir),
+  );
+  if (indexedDir !== undefined) {
+    names = indexedDir.get(sessionId) ?? [];
+  } else {
+    let entries: string[];
+    try {
+      entries = await fsSync.promises.readdir(chatsDir);
+    } catch {
+      return 0;
+    }
+    names = entries.filter((name) => {
+      const parsed = parseSnapshotEntryName(name);
+      return parsed !== undefined && parsed.sessionId === sessionId;
+    });
+  }
+  let removed = 0;
+  for (const name of names) {
+    const filePath = path.join(chatsDir, name);
+    try {
+      if (options?.syncUnlink) {
+        fsSync.unlinkSync(filePath);
+      } else {
+        await fsSync.promises.unlink(filePath);
+      }
+      removed += 1;
+    } catch {
+      // Best-effort cleanup alongside sidecar deletion.
+    }
+  }
+  return removed;
+}
+
+/**
+ * Asynchronously removes a session's worktree sidecars and the snapshot pairs
+ * beside them, for every supplied archive-state path. Missing sidecars stay
+ * silent; other unlink failures are reported through `warn` without aborting
+ * the cleanup. When a sidecar was present in a directory, a fresh async scan
+ * runs instead of reusing `snapshotIndex` so snapshots captured after pre-scan
+ * cannot be missed.
+ */
+export async function removeWorktreeSidecarsAndSnapshots(
+  sidecarPaths: readonly string[],
+  sessionId: string,
+  warn: (message: string) => void,
+  snapshotIndex?: WorktreeSnapshotDirIndex,
+  options?: { syncSidecarUnlink?: boolean },
+): Promise<void> {
+  for (const sidecar of sidecarPaths) {
+    let present = false;
+    if (options?.syncSidecarUnlink) {
+      try {
+        present =
+          fsSync.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+      } catch {
+        present = false;
+      }
+      if (present) {
+        try {
+          fsSync.unlinkSync(sidecar);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            warn(
+              `worktree sidecar not removed: ${sidecar}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+      }
+    } else {
+      try {
+        await fsSync.promises.lstat(sidecar);
+        present = true;
+      } catch {
+        present = false;
+      }
+      if (present) {
+        try {
+          await fsSync.promises.unlink(sidecar);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            warn(
+              `worktree sidecar not removed: ${sidecar}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+      }
+    }
+    await removeWorktreeSnapshotsForSession(
+      path.dirname(sidecar),
+      sessionId,
+      present ? undefined : snapshotIndex,
+      options?.syncSidecarUnlink ? { syncUnlink: true } : undefined,
+    );
+  }
+}
+
 /**
  * Synchronously removes any `.worktree-snapshot.{tar.gz,json}` files belonging
  * to `sessionId` inside `chatsDir` (best-effort; ignores missing directories
@@ -151,41 +308,6 @@ export function removeWorktreeSnapshotsForSessionSync(
     }
   }
   return removed;
-}
-
-/**
- * Removes a session's worktree sidecars and the snapshot pairs beside them,
- * for every supplied archive-state path. Missing sidecars stay silent; other
- * unlink failures are reported through `warn` without aborting the cleanup.
- */
-export function removeWorktreeSidecarsAndSnapshotsSync(
-  sidecarPaths: readonly string[],
-  sessionId: string,
-  warn: (message: string) => void,
-): void {
-  for (const sidecar of sidecarPaths) {
-    let present = false;
-    try {
-      present =
-        fsSync.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
-    } catch {
-      present = false;
-    }
-    if (present) {
-      try {
-        fsSync.unlinkSync(sidecar);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          warn(
-            `worktree sidecar not removed: ${sidecar}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
-      }
-    }
-    removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
-  }
 }
 
 function snapshotRefName(sessionId: string): string | undefined {

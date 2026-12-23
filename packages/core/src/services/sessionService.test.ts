@@ -142,6 +142,12 @@ vi.mock('./session-archive-metadata.js', async (importOriginal) => ({
       set: fenced,
       keep: fenced,
       del: fenced,
+      delMany: async (
+        _sessionIds: readonly string[],
+        assertCanCommit?: () => void,
+      ): Promise<void> => {
+        assertCanCommit?.();
+      },
     };
   },
 }));

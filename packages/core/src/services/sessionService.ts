@@ -86,7 +86,11 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
-import { removeWorktreeSidecarsAndSnapshotsSync } from './worktree-snapshot-prune.js';
+import {
+  buildWorktreeSnapshotDirIndex,
+  removeWorktreeSidecarsAndSnapshots,
+  type WorktreeSnapshotDirIndex,
+} from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -546,11 +550,18 @@ export interface RemoveSessionsResult {
   errors: Array<{ sessionId: string; error: Error }>;
 }
 
+export interface SessionDeleteBatchContext {
+  getSnapshotIndex(): Promise<WorktreeSnapshotDirIndex>;
+}
+
+const SESSION_DELETE_BATCH_CONCURRENCY = 4;
+
 export interface RemoveSessionOptions {
   assertStorageUnchanged?: () => Promise<void>;
   assertCanMutate?: () => void;
   assertCleanupOwned?: () => void;
   onlyIfSubSessionStartup?: boolean;
+  batchCleanup?: SessionDeleteBatchContext;
 }
 
 export interface ArchiveSessionsResult {
@@ -2161,50 +2172,6 @@ export class SessionService {
         throw error;
       }
     }
-  }
-
-  private removeWorktreeSidecars(sessionId: string): void {
-    removeWorktreeSidecarsAndSnapshotsSync(
-      (['active', 'archived'] as const).map((state) =>
-        this.getWorktreeSessionPathForState(sessionId, state),
-      ),
-      sessionId,
-      (message) => this.warn(message),
-    );
-  }
-
-  private removePrSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getPrSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
-      }
-    }
-  }
-
-  private removeGoalSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getGoalSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
-      }
-    }
-  }
-
-  private removePromptLedgers(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const ledger = this.getPromptLedgerPathForState(sessionId, state);
-      if (fs.existsSync(ledger)) {
-        this.removeFileIfExists(ledger);
-      }
-    }
-  }
-
-  private removeFileHistoryBackups(sessionId: string): void {
-    fs.rmSync(
-      path.join(Storage.getGlobalQwenDir(), FILE_HISTORY_DIR, sessionId),
-      { recursive: true, force: true },
-    );
   }
 
   private async removeSessionOrganization(
@@ -5038,6 +5005,17 @@ export class SessionService {
     };
   }
 
+  createDeleteBatchContext(): SessionDeleteBatchContext {
+    let indexPromise: Promise<WorktreeSnapshotDirIndex> | undefined;
+    return {
+      getSnapshotIndex: () =>
+        (indexPromise ??= buildWorktreeSnapshotDirIndex([
+          this.getChatsDirForState('active'),
+          this.getChatsDirForState('archived'),
+        ])),
+    };
+  }
+
   /**
    * Removes a session by its session ID.
    *
@@ -5426,7 +5404,7 @@ export class SessionService {
     options: RemoveSessionOptions,
     propagateOrganizationFailure: boolean,
   ): Promise<void> {
-    this.cleanupRemovedSessionFiles(sessionId, options);
+    await this.cleanupRemovedSessionFiles(sessionId, options);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
     await this.archiveMeta.del(sessionId, assertCleanupOwned);
@@ -5438,64 +5416,88 @@ export class SessionService {
     );
   }
 
-  private cleanupRemovedSessionFiles(
+  private async cleanupRemovedSessionFiles(
     sessionId: string,
     options: RemoveSessionOptions,
-  ): void {
-    const assertCleanupOwned =
-      options.assertCleanupOwned ?? options.assertCanMutate;
-    assertCleanupOwned?.();
-    this.removeWorktreeSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removePrSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removeGoalSidecars(sessionId);
-    const removeSidecar = (remove: (dir: string) => void): void => {
-      assertCleanupOwned?.();
-      for (const s of ['active', 'archived'] as const)
-        remove(this.getChatsDirForState(s));
+  ): Promise<void> {
+    const assertOwned = options.assertCleanupOwned ?? options.assertCanMutate;
+    const batch = options.batchCleanup;
+    const snapshotIndex = batch
+      ? (assertOwned?.(), await batch.getSnapshotIndex())
+      : undefined;
+    const states = ['active', 'archived'] as const;
+    const unlinkBoth = async (pathFor: (s: SessionArchiveState) => string) => {
+      assertOwned?.();
+      for (const s of states) {
+        const p = pathFor(s);
+        if (batch) {
+          await fs.promises.unlink(p).catch((e: NodeJS.ErrnoException) => {
+            if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+          });
+        } else if (fs.existsSync(p)) this.removeFileIfExists(p);
+      }
     };
-    removeSidecar((d) =>
-      removeSessionTitleSidecar(sessionTitleSidecarPath(d, sessionId)),
+    const rmDir = (p: string) =>
+      batch
+        ? fs.promises.rm(p, { recursive: true, force: true })
+        : fs.rmSync(p, { recursive: true, force: true });
+    assertOwned?.();
+    await removeWorktreeSidecarsAndSnapshots(
+      states.map((s) => this.getWorktreeSessionPathForState(sessionId, s)),
+      sessionId,
+      (message) => this.warn(message),
+      snapshotIndex,
+      batch ? undefined : { syncSidecarUnlink: true },
     );
-    removeSidecar((d) => {
-      removeSessionBranchSidecar(sessionBranchSidecarPath(d, sessionId));
-      removeSessionBranchSidecar(sessionRecencyPath(d, sessionId));
-    });
-    removeSidecar((d) =>
-      removeSessionArtifactSummarySidecar(
-        sessionArtifactSummarySidecarPath(d, sessionId),
-      ),
+    await unlinkBoth((s) => this.getPrSessionPathForState(sessionId, s));
+    await unlinkBoth((s) => this.getGoalSessionPathForState(sessionId, s));
+    type SidecarOp = [(d: string, id: string) => string, (p: string) => void];
+    // removeSessionTelemetrySidecar also clears its in-process cache, so it
+    // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
+    const sidecars: ReadonlyArray<readonly SidecarOp[]> = [
+      [[sessionTitleSidecarPath, removeSessionTitleSidecar]],
+      [
+        [sessionBranchSidecarPath, removeSessionBranchSidecar],
+        [sessionRecencyPath, removeSessionBranchSidecar],
+      ],
+      [
+        [
+          sessionArtifactSummarySidecarPath,
+          removeSessionArtifactSummarySidecar,
+        ],
+      ],
+      [[sessionPromptTimeSidecarPath, removeSessionPromptTimeSidecar]],
+      [[sessionAttributionSidecarPath, removeSessionAttributionSidecar]],
+      [[sessionTelemetrySidecarPath, removeSessionTelemetrySidecar]],
+      [[sessionCwdSidecarPath, removeSessionCwdSidecar]],
+      [[sessionFollowupSidecarPath, removeSessionFollowupSidecar]],
+      [[sessionBookmarksSidecarPath, removeSessionBookmarksSidecar]],
+    ];
+    for (const group of sidecars) {
+      assertOwned?.();
+      for (const s of states) {
+        const d = this.getChatsDirForState(s);
+        for (const [toPath, syncRm] of group) {
+          const p = toPath(d, sessionId);
+          if (batch && syncRm !== removeSessionTelemetrySidecar) {
+            await fs.promises.rm(p, { force: true }).catch(() => undefined);
+          } else syncRm(p);
+        }
+      }
+    }
+    await unlinkBoth((s) => this.getPromptLedgerPathForState(sessionId, s));
+    assertOwned?.();
+    await rmDir(
+      path.join(Storage.getGlobalQwenDir(), FILE_HISTORY_DIR, sessionId),
     );
-    removeSidecar((d) =>
-      removeSessionPromptTimeSidecar(
-        sessionPromptTimeSidecarPath(d, sessionId),
-      ),
-    );
-    removeSidecar((d) =>
-      removeSessionAttributionSidecar(
-        sessionAttributionSidecarPath(d, sessionId),
-      ),
-    );
-    removeSidecar((d) =>
-      removeSessionTelemetrySidecar(sessionTelemetrySidecarPath(d, sessionId)),
-    );
-    removeSidecar((d) =>
-      removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
-    );
-    removeSidecar((d) =>
-      removeSessionFollowupSidecar(sessionFollowupSidecarPath(d, sessionId)),
-    );
-    removeSidecar((d) =>
-      removeSessionBookmarksSidecar(sessionBookmarksSidecarPath(d, sessionId)),
-    );
-    assertCleanupOwned?.();
-    this.removePromptLedgers(sessionId);
-    assertCleanupOwned?.();
-    this.removeFileHistoryBackups(sessionId);
-    assertCleanupOwned?.();
+    assertOwned?.();
     const videoRoot = path.join(this.storage.getProjectDir(), 'video-tasks');
-    if (fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    const hasVideoRoot = batch
+      ? (
+          await fs.promises.lstat(videoRoot).catch(() => undefined)
+        )?.isDirectory()
+      : fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory();
+    if (hasVideoRoot) {
       const videoJobs = path.join(
         videoRoot,
         Storage.sanitizePlanSessionId(sessionId),
@@ -5505,20 +5507,21 @@ export class SessionService {
         videoRoot,
         'Invalid video task directory.',
       );
-      fs.rmSync(videoJobs, { recursive: true, force: true });
+      await rmDir(videoJobs);
     }
-    assertCleanupOwned?.();
-    fs.rmSync(
+    assertOwned?.();
+    await rmDir(
       managedSessionResourceRoot(this.storage.getRuntimeBaseDir(), sessionId),
-      { recursive: true, force: true },
     );
   }
 
-  private async removeSessionFiles(sessionId: string): Promise<boolean> {
+  private async removeSessionFiles(
+    sessionId: string,
+    batchCleanup: SessionDeleteBatchContext,
+  ): Promise<boolean> {
     const removed = await this.removeSessionTranscripts(sessionId);
     if (removed) {
-      this.cleanupRemovedSessionFiles(sessionId, {});
-      await this.archiveMeta.del(sessionId);
+      await this.cleanupRemovedSessionFiles(sessionId, { batchCleanup });
     }
     return removed;
   }
@@ -6243,30 +6246,49 @@ export class SessionService {
     const removed: string[] = [];
     const notFound: string[] = [];
     const errors: Array<{ sessionId: string; error: Error }> = [];
-
     const uniqueSessionIds = [...new Set(sessionIds)];
-    const results = await Promise.allSettled(
-      uniqueSessionIds.map((sessionId) => this.removeSessionFiles(sessionId)),
+    if (uniqueSessionIds.length === 0) return { removed, notFound, errors };
+    const batchCleanup = this.createDeleteBatchContext();
+    const outcomes: Array<
+      { ok: true; value: boolean } | { ok: false; error: Error }
+    > = new Array(uniqueSessionIds.length);
+    let nextIndex = 0;
+    await Promise.all(
+      Array.from(
+        {
+          length: Math.min(
+            SESSION_DELETE_BATCH_CONCURRENCY,
+            uniqueSessionIds.length,
+          ),
+        },
+        async () => {
+          while (nextIndex < uniqueSessionIds.length) {
+            const idx = nextIndex++;
+            try {
+              outcomes[idx] = {
+                ok: true,
+                value: await this.removeSessionFiles(
+                  uniqueSessionIds[idx]!,
+                  batchCleanup,
+                ),
+              };
+            } catch (error) {
+              outcomes[idx] = { ok: false, error: error as Error };
+            }
+          }
+        },
+      ),
     );
-
-    for (let i = 0; i < results.length; i++) {
-      const sessionId = uniqueSessionIds[i];
-      if (sessionId === undefined) continue;
-
-      const result = results[i];
-      if (result.status === 'fulfilled') {
-        if (result.value) {
-          removed.push(sessionId);
-        } else {
-          notFound.push(sessionId);
-        }
-      } else {
-        errors.push({ sessionId, error: result.reason as Error });
-      }
+    for (let i = 0; i < outcomes.length; i++) {
+      const sessionId = uniqueSessionIds[i]!;
+      const outcome = outcomes[i]!;
+      if (outcome.ok) (outcome.value ? removed : notFound).push(sessionId);
+      else errors.push({ sessionId, error: outcome.error });
     }
-
-    await this.removeSessionOrganizations(removed);
-
+    if (removed.length > 0) {
+      await this.archiveMeta.delMany(removed);
+      await this.removeSessionOrganizations(removed);
+    }
     return { removed, notFound, errors };
   }
 

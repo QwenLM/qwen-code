@@ -24,7 +24,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { readArchiveMetadataMap } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
-import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  SessionService,
+  type SessionDeleteBatchContext,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type {
   DurableCronTask,
   SessionLocation,
@@ -52,11 +55,13 @@ import {
 import {
   acquireWorktreeCleanupLock,
   areWorktreeSidecarsAbsent,
+  buildWorktreeSidecarIndex,
   executeWorktreeCleanup,
   logWorktreeCleanupPreserve,
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
+  type WorktreeSidecarIndex,
 } from './worktree-orphan-cleanup.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
@@ -521,10 +526,21 @@ type DeleteOneResult = (
     }
 ) & { maintenanceError?: unknown };
 
+function isPotentiallyStaleSidecarIndexRefusal(reason: string): boolean {
+  return (
+    reason.startsWith('checkout shared with ') ||
+    reason.startsWith('unreadable sibling sidecar ') ||
+    reason.startsWith('sidecar scan failed:')
+  );
+}
+
 async function deletePersistedSessionWithLease(
   service: SessionService,
   sessionId: string,
   assertCanMutate?: () => void,
+  options?: {
+    batchCleanup?: SessionDeleteBatchContext;
+  },
 ): Promise<DeleteOneResult> {
   const initialLocation = await classifySessionLocation(service, sessionId);
   if (initialLocation === undefined) {
@@ -570,6 +586,9 @@ async function deletePersistedSessionWithLease(
         assertStorageUnchanged: assertOwnedAndUnchanged,
         assertCanMutate,
         assertCleanupOwned,
+        ...(options?.batchCleanup
+          ? { batchCleanup: options.batchCleanup }
+          : {}),
       });
       return {
         value: removed ? ('removed' as const) : ('notFound' as const),
@@ -674,6 +693,23 @@ export async function deleteDaemonSessions(params: {
   const uniqueSessionIds = [
     ...new Set(sessionIds.map(normalizeSessionIdForLookup)),
   ];
+  let sidecarIndexPromise:
+    | Promise<WorktreeSidecarIndex | undefined>
+    | undefined;
+  const getSidecarIndex = (
+    plan: NonNullable<Awaited<ReturnType<typeof preclassifyWorktreeCleanup>>>,
+  ): Promise<WorktreeSidecarIndex | undefined> => {
+    if (!sidecarIndexPromise) {
+      const dirs = [
+        path.dirname(plan.sidecarPath),
+        ...(plan.otherStateSidecarDir ? [plan.otherStateSidecarDir] : []),
+      ];
+      sidecarIndexPromise = buildWorktreeSidecarIndex(dirs).catch(
+        () => undefined,
+      );
+    }
+    return sidecarIndexPromise;
+  };
   const anchorReleasesByRepo = new Map<
     string,
     {
@@ -727,6 +763,10 @@ export async function deleteDaemonSessions(params: {
     descendantIds.length > 0
       ? [...uniqueSessionIds, ...descendantIds]
       : uniqueSessionIds;
+  const batchCleanup =
+    targetSessionIds.length > 1
+      ? service.createDeleteBatchContext()
+      : undefined;
   // Whether a superseded session that still names a checkout is running
   // on this runtime's bridge. Only a genuine not-found counts as gone; any
   // other answer, a `session_closing` refusal included, or a bridge
@@ -794,18 +834,37 @@ export async function deleteDaemonSessions(params: {
       );
       return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
+    const sidecarIndex =
+      targetSessionIds.length > 1
+        ? await getSidecarIndex(cleanupPlan)
+        : undefined;
     const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
     let deferCleanupLock = false;
     try {
-      const ownership = await verifyWorktreeCleanupOwnership(
+      let ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
         isSessionLive,
-        undefined,
+        sidecarIndex,
         [],
         isClaimWorkspaceActive,
         false,
         workspaceRegistry,
       );
+      if (
+        !ownership.ok &&
+        sidecarIndex !== undefined &&
+        isPotentiallyStaleSidecarIndexRefusal(ownership.reason)
+      ) {
+        ownership = await verifyWorktreeCleanupOwnership(
+          cleanupPlan,
+          isSessionLive,
+          undefined,
+          [],
+          isClaimWorkspaceActive,
+          false,
+          workspaceRegistry,
+        );
+      }
       if (!ownership.ok) {
         logWorktreeCleanupPreserve(sessionId, ownership.reason);
       }
@@ -880,6 +939,7 @@ export async function deleteDaemonSessions(params: {
             service,
             sessionId,
             assertCanMutate,
+            { batchCleanup },
           );
           if (result.kind === 'error') {
             onError?.({
