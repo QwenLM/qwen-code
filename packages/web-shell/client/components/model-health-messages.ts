@@ -104,6 +104,9 @@ const JA_MESSAGES: ModelHealthMessages = {
   sortButtonAriaLabel: 'モデルの並び順をデフォルトと正常性/速度で切り替え',
   sourceProviderDetail: 'ソース: モデルプロバイダー',
   sourceLocalDetail: 'ソース: ローカル 15 分の観測',
+  baselineOnlyDetail:
+    '過去のベースライン (24時間) · 直近 15 分のライブトラフィックなし',
+  baselineShort: '24時間',
   localFaultOverrideDetail: 'このデーモンでローカルの障害を検出しました',
   statusHealthy: '正常',
   statusDegraded: '機能低下',
@@ -112,10 +115,16 @@ const JA_MESSAGES: ModelHealthMessages = {
   tokPerSec: (v) => `${v}tok/s`,
   secondsShort: (s) => `${s}s`,
   ttftLabel: (s) => `TTFT P50: ${s}s`,
+  ttftP50P95Label: (p50Sec, p95Sec) => `TTFT P50: ${p50Sec}s / P95: ${p95Sec}s`,
+  ttftP95OnlyLabel: (p95Sec) => `TTFT P95: ${p95Sec}s`,
   genSpeedLabel: (tps) => `生成: ${tps}tok/s`,
   errorRateLabel: (errors, requests, pct) =>
     `エラー: ${errors}/${requests} (${pct}%)`,
   errorRatePctOnly: (pct) => `エラー率: ${pct}%`,
+  retryRateLabel: (retries, requests, pct) =>
+    `リトライ: ${retries}/${requests} (${pct}%)`,
+  retryRatePctOnly: (pct) => `リトライ率: ${pct}%`,
+  cacheReadRateLabel: (pct) => `キャッシュ読み取り: ${pct}%`,
   errorCountShort: (count) => `err×${count}`,
   errorPctShort: (pct) => `err ${pct}%`,
   activeSessionsShort: (count) => `${count} アクティブ`,
