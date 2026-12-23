@@ -1098,7 +1098,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.store.journal(ctx.initial.id).verified).toBeUndefined();
   });
 
-  it('replans authorized archive review for a ready event', async () => {
+  it('keeps the real PR binding and completes a verified archive-review case when archive is ineligible', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();
     Object.assign(ctx.settings.session, {
@@ -1113,16 +1113,14 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
       (session) => session.sessionId === createdSession,
     );
     expect(createdRow).toBeTruthy();
-    for (const session of ctx.f.sessions)
-      if (session.sessionId !== createdSession) session.prs = [];
-    createdRow!.prs = [
-      {
-        url: gh(42),
-        number: 42,
-        source: 'create',
-        state: 'merged',
-      },
-    ];
+    expect(createdRow!.prs ?? []).toEqual([]);
+    expect(
+      ctx.f.sessions.some(
+        (session) =>
+          session.sessionId !== createdSession &&
+          session.prs?.some((pr) => pr.url === gh(42)),
+      ),
+    ).toBe(true);
     await ctx.runStep(
       ac.signal,
       planReply({
@@ -1138,14 +1136,14 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(pendingDetail.history.at(-1)?.reason).toBe('archive_review');
     expect(ctx.store.journal(ctx.initial.id).verified?.head).toBe(ctx.headA);
 
-    let archivePrompt = '';
+    let completePrompt = '';
     await ctx.runStep(ac.signal, (prompt) => {
-      archivePrompt = prompt;
-      return planReply({ action: 'archive_session' });
+      completePrompt = prompt;
+      return planReply({ action: 'complete_case' });
     });
-    expect(archivePrompt).toContain('"action":"archive_session"');
-    expect(ctx.archiveCalls).toHaveLength(1);
-    await ctx.execution.reconcile(ctx.initial.id);
+    expect(completePrompt).toContain('"action":"complete_case"');
+    expect(completePrompt).not.toContain('"action":"archive_session"');
+    expect(ctx.archiveCalls).toHaveLength(0);
     expect(ctx.store.get(ctx.initial.id).case.state).toBe('completed');
   });
 });

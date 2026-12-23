@@ -18,7 +18,7 @@ import {
 } from './pr-evidence-github.js';
 import { inspectPrSources } from './pr-evidence-runtime.js';
 import { RESTRICTED_READONLY_PLAYBOOK_ID } from './readonly-diagnosis.js';
-import { computePrEventId } from './runtime-adapter.js';
+import { computePrEventId, inspectInboxPrRuntime } from './runtime-adapter.js';
 
 type Dependencies = Pick<
   InboxExecutionDeps,
@@ -100,7 +100,8 @@ export function createInboxPrEvidence(deps: Dependencies) {
       c.state === 'pending' ||
       c.state === 'analyzing' ||
       ((c.state === 'ready' || c.state === 'dispatching') &&
-        c.decision?.action === 'archive_session')
+        (c.decision?.action === 'archive_session' ||
+          c.decision?.action === 'complete_case'))
     );
   }
   function prIdentity(c: InboxCase) {
@@ -353,11 +354,20 @@ export function createInboxPrEvidence(deps: Dependencies) {
       if (remote?.state !== 'CLOSED') return false;
       const turnId = receipt.turnId;
       if (!turnId) return false;
+      const owner = await inspectInboxPrRuntime(
+        deps.registry,
+        [workspaceId],
+        workspaceId,
+        { url: remote.url, number: remote.number },
+        undefined,
+        deps.collectPrWatches,
+      );
+      if (!owner || owner.runtime !== rt || !owner.developer) return false;
       const view = await inspectPrSources(
         deps,
         rt,
         { url: remote.url, number: remote.number },
-        sessionId,
+        owner.developer,
         sessionId,
         { turnId, promptId },
       );

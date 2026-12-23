@@ -277,7 +277,8 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       (c.state === 'pending' ||
         c.state === 'analyzing' ||
         ((c.state === 'ready' || c.state === 'dispatching') &&
-          c.decision?.action === 'archive_session'));
+          (c.decision?.action === 'archive_session' ||
+            c.decision?.action === 'complete_case')));
     const result = inspectCaseResult(
       c,
       snapshot,
@@ -420,7 +421,8 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           (c.state === 'pending' ||
             c.state === 'analyzing' ||
             ((c.state === 'ready' || c.state === 'dispatching') &&
-              c.decision?.action === 'archive_session')),
+              (c.decision?.action === 'archive_session' ||
+                c.decision?.action === 'complete_case'))),
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         target:
@@ -535,8 +537,11 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           JSON.stringify(store.journal(id).evidence) ===
             JSON.stringify(result.evidence),
       );
-      if (action === 'complete_case') check(result.passed);
-      else if (action === 'archive_session')
+      if (action === 'complete_case') {
+        check(result.passed);
+        if (ctx.journal.verified)
+          check(result.evidence.head === ctx.journal.verified.head);
+      } else if (action === 'archive_session')
         check(archive && archive.targetSessionId === target);
       else {
         check(
