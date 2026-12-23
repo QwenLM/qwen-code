@@ -1564,6 +1564,8 @@ export interface DaemonStatusReport {
       runningBackgroundTaskSessions?: number;
       /** Subset of sessions with running background tasks and no active prompt. */
       backgroundOnlySessions?: number;
+      /** At least one session with background work is visible in full.sessions. */
+      hasInspectableBackgroundSessions?: boolean;
       lastActivityAt: string | null;
       idleSinceMs: number | null;
     };

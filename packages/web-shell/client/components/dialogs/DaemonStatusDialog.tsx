@@ -1984,6 +1984,12 @@ function DaemonStatusDialogInner({
   const { daemon, runtime, security, limits, capabilities } = report;
   const backgroundSessions = runtime.activity?.runningBackgroundTaskSessions;
   const backgroundOnly = runtime.activity?.backgroundOnlySessions;
+  const canInspectBackgroundSessions =
+    runtime.activity?.hasInspectableBackgroundSessions ??
+    fullReport?.full?.sessions.some(
+      (session) => session.hasRunningBackgroundTasks,
+    ) ??
+    false;
   const backgroundCount = backgroundOnly
     ? `${backgroundSessions} (${t('daemon.runtime.backgroundOnlyCount', { count: backgroundOnly })})`
     : backgroundSessions;
@@ -2498,9 +2504,7 @@ function DaemonStatusDialogInner({
                         <span data-testid="daemon-runtime-background-tasks">
                           {backgroundSessions > 0 &&
                           fullTargetMatchesSelection &&
-                          fullReport?.full?.sessions.some(
-                            (session) => session.hasRunningBackgroundTasks,
-                          ) ? (
+                          canInspectBackgroundSessions ? (
                             <Button
                               type="button"
                               variant="link"
@@ -2509,7 +2513,7 @@ function DaemonStatusDialogInner({
                               data-testid="daemon-runtime-background-tasks-jump"
                               aria-label={`${t('daemon.issue.action.sessions')}: ${t('daemon.runtime.backgroundTaskSessions')} ${backgroundCount}`}
                               onClick={() => {
-                                if (summaryStrictlyFresher && !full.loading) {
+                                if (!full.loading) {
                                   void fullReload();
                                 }
                                 navigateToSection({

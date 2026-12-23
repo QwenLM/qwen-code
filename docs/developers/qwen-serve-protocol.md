@@ -1349,6 +1349,7 @@ Response shape:
       "queuedPrompts": 0,
       "runningBackgroundTaskSessions": 0,
       "backgroundOnlySessions": 0,
+      "hasInspectableBackgroundSessions": false,
       "lastActivityAt": null,
       "idleSinceMs": null
     }
@@ -1379,7 +1380,7 @@ mounted, `/daemon/status` may report `daemon_runtime_starting`; if the async
 runtime mount fails, it reports `daemon_runtime_failed` while non-status
 runtime routes return `503`.
 
-`runtime.activity.runningBackgroundTaskSessions` counts sessions reporting at least one running background task. `backgroundOnlySessions` counts the subset with no active prompt. These are session counts from the same in-memory snapshots as the status report, not counts of individual tasks. Older daemons may omit both fields.
+`runtime.activity.runningBackgroundTaskSessions` counts sessions reporting at least one running background task. `backgroundOnlySessions` counts the subset with no active prompt. These are session counts from the same in-memory snapshots as the status report, not counts of individual tasks. `hasInspectableBackgroundSessions` is true if at least one such session is eligible for `full.sessions`; internal runtimes count toward the totals but do not expose rows. Older daemons may omit these fields.
 
 `runtime.activity` also reports daemon-wide prompt activity. `activePrompts` counts sessions with an in-flight prompt. `pendingPrompts` counts all accepted prompts that have not settled yet, including the running prompt and FIFO-waiting prompts. `queuedPrompts` counts FIFO-waiting prompts that have been accepted but not dispatched. `lastActivityAt` is the ISO 8601 timestamp of the last prompt start/end or session spawn; `null` when the daemon has never processed any activity since boot. `idleSinceMs` is computed from `lastActivityAt` at response generation time.
 

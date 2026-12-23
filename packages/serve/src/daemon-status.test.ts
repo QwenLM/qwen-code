@@ -1532,6 +1532,9 @@ describe('buildDaemonStatusResponse', () => {
     expect(response.runtime.sessions.active).toBe(8);
     expect(response.runtime.activity.runningBackgroundTaskSessions).toBe(1);
     expect(response.runtime.activity.backgroundOnlySessions).toBe(1);
+    expect(response.runtime.activity.hasInspectableBackgroundSessions).toBe(
+      false,
+    );
     expect(response.runtime.activity.activePrompts).toBe(4);
     expect(response.runtime.activity.queuedPrompts).toBe(2);
     expect(response.workspaces).toBeUndefined();
@@ -2359,6 +2362,7 @@ describe('buildDaemonStatusResponse', () => {
       queuedPrompts: 0,
       runningBackgroundTaskSessions: 0,
       backgroundOnlySessions: 0,
+      hasInspectableBackgroundSessions: false,
       lastActivityAt: '2024-07-03T07:00:00.000Z',
       idleSinceMs: 5000,
     });
@@ -2425,6 +2429,7 @@ describe('buildDaemonStatusResponse', () => {
       queuedPrompts: 2,
       runningBackgroundTaskSessions: 2,
       backgroundOnlySessions: 1,
+      hasInspectableBackgroundSessions: true,
     });
     expect(response.status).toBe('ok');
   });
@@ -2615,6 +2620,7 @@ describe('buildDaemonStatusResponse', () => {
       queuedPrompts: 0,
       runningBackgroundTaskSessions: 0,
       backgroundOnlySessions: 0,
+      hasInspectableBackgroundSessions: false,
       lastActivityAt: null,
       idleSinceMs: null,
     });

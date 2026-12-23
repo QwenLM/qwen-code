@@ -12,7 +12,17 @@ import { cleanupReact, mountReact } from '../../test/reactHarness';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 import { DaemonStatusDialog } from './DaemonStatusDialog';
 
-const report = makeDaemonStatusReport();
+const emptyFull = {
+  sessions: [],
+  acpConnections: [],
+  workspace: {},
+  auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
+};
+const summaryReport = makeDaemonStatusReport({ detail: 'summary' });
+const staleDetails = makeDaemonStatusReport({
+  detail: 'full',
+  full: emptyFull,
+});
 const reloadFull = vi.fn();
 const client = { closeSession: vi.fn(), cancel: vi.fn() };
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -24,15 +34,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceActions: () => ({ loadUsageDashboard: async () => ({}) }),
   useStatusReport: ({ detail }: { detail: string }) =>
     detail === 'full'
-      ? { report, reload: reloadFull }
-      : {
-          report: {
-            ...report,
-            full: undefined,
-            generatedAt: '2026-07-04T08:01:00Z',
-          },
-          reload: vi.fn(),
-        },
+      ? { report: staleDetails, reload: reloadFull }
+      : { report: summaryReport, reload: vi.fn() },
 }));
 vi.mock('../RemoteAccessSettingsCard', () => ({
   RemoteAccessSettingsCard: () => null,
@@ -40,47 +43,59 @@ vi.mock('../RemoteAccessSettingsCard', () => ({
 
 afterEach(cleanupReact);
 
-it('keeps the global count without a dead jump for internal-only tasks', () => {
-  report.runtime.activity = {
-    activePrompts: 0,
-    runningBackgroundTaskSessions: 1,
-    backgroundOnlySessions: 1,
-    lastActivityAt: null,
-    idleSinceMs: null,
-  };
-  report.full = {
-    sessions: [],
-    acpConnections: [],
-    workspace: {},
-    auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
-  };
-  const root = mountReact(
-    <I18nProvider language="en">
-      <DaemonStatusDialog />
-    </I18nProvider>,
-  );
-  expect(
-    root.querySelector('[data-testid="daemon-runtime-background-tasks"]')
-      ?.textContent,
-  ).toBe('1 (1 background-only)');
-  expect(
-    root.querySelector('[data-testid="daemon-runtime-background-tasks-jump"]'),
-  ).toBeNull();
-});
+it.each([false, true])(
+  'uses the current summary for task visibility (%s) even with an empty older list',
+  (visible) => {
+    summaryReport.generatedAt = '2026-07-04T08:01:00.000Z';
+    summaryReport.runtime.activity = {
+      activePrompts: 0,
+      runningBackgroundTaskSessions: 1,
+      backgroundOnlySessions: 1,
+      hasInspectableBackgroundSessions: visible,
+      lastActivityAt: null,
+      idleSinceMs: null,
+    };
+    const root = mountReact(
+      <I18nProvider language="en">
+        <DaemonStatusDialog />
+      </I18nProvider>,
+    );
+    const get = (id: string) =>
+      root.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    expect(get('daemon-runtime-background-tasks').textContent).toBe(
+      '1 (1 background-only)',
+    );
+    expect(
+      !!root.querySelector(
+        '[data-testid="daemon-runtime-background-tasks-jump"]',
+      ),
+    ).toBe(visible);
+    if (visible) {
+      reloadFull.mockClear();
+      act(() => get('daemon-runtime-background-tasks-jump').click());
+      expect(reloadFull).toHaveBeenCalledOnce();
+      expect(
+        root.querySelector('[data-daemon-section="sessions"]'),
+      ).not.toBeNull();
+    }
+  },
+);
 
-it('jumps to sessions with tasks and offers Release only on idle sessions', () => {
-  report.runtime.activity = {
+it('jumps to sessions with tasks for older daemons and offers Release only on idle sessions', () => {
+  summaryReport.generatedAt = '2026-07-04T08:01:00.000Z';
+  summaryReport.runtime.activity = {
     activePrompts: 1,
     runningBackgroundTaskSessions: 2,
     backgroundOnlySessions: 1,
     lastActivityAt: null,
     idleSinceMs: null,
   };
-  report.full = {
+  staleDetails.full = {
+    ...emptyFull,
     sessions: ['mixed', 'bg', 'idle'].map((sessionId) => ({
       sessionId,
       workspaceCwd: '/work',
-      createdAt: report.generatedAt,
+      createdAt: staleDetails.generatedAt,
       clientCount: 0,
       subscriberCount: 0,
       attachCount: 0,
@@ -90,10 +105,8 @@ it('jumps to sessions with tasks and offers Release only on idle sessions', () =
       hasActivePrompt: sessionId === 'mixed',
       hasRunningBackgroundTasks: sessionId !== 'idle',
     })),
-    acpConnections: [],
-    workspace: {},
-    auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
   };
+  reloadFull.mockClear();
   const root = mountReact(
     <I18nProvider language="en">
       <DaemonStatusDialog />
