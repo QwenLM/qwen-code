@@ -27,6 +27,7 @@ import { saveArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/a
 import {
   stableSessionArtifactId,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
+  type SessionArtifactSnapshotRecordPayload,
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,15 +64,42 @@ async function setup(registeredContent?: Buffer | string) {
   );
   let original = history(sessionId, selected.workspaceCwd, title, report);
   if (registeredContent !== undefined) {
-    const metadata = {
-      [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
-        .update(registeredContent)
-        .digest('hex'),
+    const records = original.trimEnd().split('\n');
+    const snapshot = JSON.parse(records.pop()!) as {
+      uuid: string;
+      systemPayload: SessionArtifactSnapshotRecordPayload;
     };
-    original = original.replace(
-      '"revision":1',
-      '"revision":1,"metadata":' + JSON.stringify(metadata),
+    const artifact = {
+      ...snapshot.systemPayload.artifacts[0]!,
+      metadata: {
+        [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
+          .update(registeredContent)
+          .digest('hex'),
+      },
+    };
+    records.push(
+      JSON.stringify({
+        ...snapshot,
+        uuid: 'registration',
+        subtype: 'session_artifact_event',
+        systemPayload: {
+          v: snapshot.systemPayload.v,
+          sessionId,
+          sequence: 1,
+          recordedAt: snapshot.systemPayload.recordedAt,
+          changes: [{ action: 'created', artifactId: artifact.id, artifact }],
+        },
+      }),
+      JSON.stringify({
+        ...snapshot,
+        systemPayload: {
+          ...snapshot.systemPayload,
+          sequence: 2,
+          artifacts: [artifact],
+        },
+      }),
     );
+    original = records.join('\n') + '\n';
   }
   const transcript =
     createWorkspaceRuntimeSessionService(selected).getSessionTranscriptPath(
@@ -366,7 +394,8 @@ describe('workspace session history export', () => {
   });
 
   it('omits a changed file or a missing file and retains the history', async () => {
-    const { selected, transcript, original, query, download } = await setup();
+    const { selected, transcript, original, query, download } =
+      await setup('old version');
     const requestFiles = () =>
       download()
         .query({ ...query, includeArtifacts: true })
@@ -385,16 +414,7 @@ describe('workspace session history export', () => {
       artifactMode: 'partial',
       artifacts: [{ status: 'changed' }],
     });
-    const metadata = {
-      [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: '0'.repeat(64),
-    };
-    await writeFile(
-      transcript,
-      original.replace(
-        '"revision":1',
-        '"revision":1,"metadata":' + JSON.stringify(metadata),
-      ),
-    );
+    await writeFile(transcript, original);
     const { manifest, records } = await unpack((await requestFiles()).body);
     expect(manifest).toMatchObject({
       artifactMode: 'partial',
@@ -435,6 +455,70 @@ describe('workspace session history export', () => {
       artifacts: [{ status: 'unsupported' }],
     });
   });
+
+  it.each(['legacy registration', 'snapshot only'])(
+    'skips a digest recorded only in a later snapshot (%s)',
+    async (journal) => {
+      const { selected, transcript, original, query, download } = await setup();
+      const bytes = 'report';
+      const records = original.trimEnd().split('\n');
+      const template = JSON.parse(records.pop()!) as {
+        uuid: string;
+        systemPayload: SessionArtifactSnapshotRecordPayload;
+      };
+      const artifact = {
+        ...template.systemPayload.artifacts[0]!,
+        sizeBytes: 6,
+      };
+      if (journal === 'legacy registration') {
+        records.push(
+          JSON.stringify({
+            ...template,
+            subtype: 'session_artifact_event',
+            systemPayload: {
+              v: template.systemPayload.v,
+              sessionId,
+              sequence: 1,
+              recordedAt: template.systemPayload.recordedAt,
+              changes: [
+                { action: 'created', artifactId: artifact.id, artifact },
+              ],
+            },
+          }),
+        );
+      }
+      records.push(
+        JSON.stringify({
+          ...template,
+          uuid: 'later-snapshot',
+          systemPayload: {
+            ...template.systemPayload,
+            sequence: 52,
+            artifacts: [
+              {
+                ...artifact,
+                metadata: {
+                  [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
+                    .update(bytes)
+                    .digest('hex'),
+                },
+              },
+            ],
+          },
+        }),
+      );
+      await writeFile(transcript, records.join('\n') + '\n');
+      await writeFile(path.join(selected.workspaceCwd, report), bytes);
+      const { body } = await download()
+        .query({ ...query, includeArtifacts: true })
+        .responseType('arraybuffer')
+        .expect(200);
+      expect((await unpack(body)).manifest).toMatchObject({
+        artifactMode: 'partial',
+        artifacts: [{ status: 'unsupported' }],
+      });
+    },
+  );
 
   it.each(['restored', 'refreshed'] as const)(
     'includes matching workspace bytes after the live artifact is %s',
