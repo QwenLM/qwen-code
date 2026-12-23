@@ -75,6 +75,47 @@ function appendArchiveSessions(
 
 const SNIPPET_PREFIX_CHARS = 12;
 
+function findFoldedSnippetMatch(
+  snippet: string,
+  collapsedFoldedQuery: string,
+): [number, number] | undefined {
+  if (!collapsedFoldedQuery) return undefined;
+  let collapsed = '';
+  const unitStart: number[] = [];
+  const unitEnd: number[] = [];
+  let inWhitespace = false;
+  let offset = 0;
+
+  for (const ch of snippet) {
+    const nextOffset = offset + ch.length;
+    if (/\s/.test(ch)) {
+      if (!inWhitespace) {
+        collapsed += ' ';
+        unitStart.push(offset);
+        unitEnd.push(nextOffset);
+        inWhitespace = true;
+      }
+    } else {
+      inWhitespace = false;
+      const folded = foldManagedSearchCase(ch);
+      for (let i = 0; i < folded.length; i += 1) {
+        collapsed += folded[i];
+        unitStart.push(offset);
+        unitEnd.push(nextOffset);
+      }
+    }
+    offset = nextOffset;
+  }
+
+  const index = collapsed.indexOf(collapsedFoldedQuery);
+  if (index < 0) return undefined;
+  const start = unitStart[index];
+  const end = unitEnd[index + collapsedFoldedQuery.length - 1];
+  return start !== undefined && end !== undefined && end > start
+    ? [start, end]
+    : undefined;
+}
+
 function HighlightArchivedSnippet({
   snippet,
   matchStart,
@@ -100,10 +141,9 @@ function HighlightArchivedSnippet({
     start = matchStart;
     end = matchEnd;
   } else if (foldedQuery) {
-    const index = foldManagedSearchCase(snippet).indexOf(foldedQuery);
-    if (index >= 0) {
-      start = index;
-      end = index + foldedQuery.length;
+    const range = findFoldedSnippetMatch(snippet, foldedQuery);
+    if (range) {
+      [start, end] = range;
     }
   }
   if (start === undefined || end === undefined) return snippet;
@@ -114,7 +154,9 @@ function HighlightArchivedSnippet({
   if (
     windowStart > 0 &&
     snippet.charCodeAt(windowStart) >= 0xdc00 &&
-    snippet.charCodeAt(windowStart) <= 0xdfff
+    snippet.charCodeAt(windowStart) <= 0xdfff &&
+    snippet.charCodeAt(windowStart - 1) >= 0xd800 &&
+    snippet.charCodeAt(windowStart - 1) <= 0xdbff
   ) {
     windowStart -= 1;
   }
@@ -361,6 +403,28 @@ function useArchivedSessionPage({
   };
 }
 
+interface QueryWorkspaceCache {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  query: string;
+  sessions: ManagedAgentSessionSummary[];
+}
+
+function hasNewWorkspaceSession(
+  retained: readonly ManagedAgentSessionSummary[],
+  incoming: readonly ManagedAgentSessionSummary[],
+): boolean {
+  if (incoming.length === 0) return false;
+  const byId = new Map(
+    retained.map((s) => [s.sessionId, s.workspace?.workspaceId]),
+  );
+  return incoming.some(
+    (s) =>
+      !byId.has(s.sessionId) ||
+      byId.get(s.sessionId) !== s.workspace?.workspaceId,
+  );
+}
+
 export interface ManagedArchivedSessionsStatus {
   count: number;
   matchedCount?: number;
@@ -428,6 +492,48 @@ export function ManagedArchivedSessions({
     debounceMs: ARCHIVED_SEARCH_DEBOUNCE_MS,
   });
 
+  const [queryWorkspaceCache, setQueryWorkspaceCache] =
+    useState<QueryWorkspaceCache>({
+      provider,
+      clientId,
+      query: trimmedQuery,
+      sessions: EMPTY_SESSIONS,
+    });
+  const sameQueryWorkspaceScope =
+    queryWorkspaceCache.provider === provider &&
+    queryWorkspaceCache.clientId === clientId &&
+    queryWorkspaceCache.query === trimmedQuery;
+  const activeSearchSessions = serverSearchActive
+    ? search.sessions
+    : EMPTY_SESSIONS;
+
+  if (!sameQueryWorkspaceScope) {
+    setQueryWorkspaceCache({
+      provider,
+      clientId,
+      query: trimmedQuery,
+      sessions: trimmedQuery.length > 0 ? activeSearchSessions : EMPTY_SESSIONS,
+    });
+  } else if (
+    trimmedQuery.length > 0 &&
+    hasNewWorkspaceSession(queryWorkspaceCache.sessions, activeSearchSessions)
+  ) {
+    setQueryWorkspaceCache({
+      provider,
+      clientId,
+      query: trimmedQuery,
+      sessions: appendArchiveSessions(
+        queryWorkspaceCache.sessions,
+        activeSearchSessions,
+      ),
+    });
+  }
+
+  const retainedQuerySessions =
+    sameQueryWorkspaceScope && trimmedQuery.length > 0
+      ? queryWorkspaceCache.sessions
+      : EMPTY_SESSIONS;
+
   const combinedSessions = useMemo(() => {
     if (!serverSearchActive || search.sessions.length === 0) {
       return unfiltered.sessions;
@@ -445,11 +551,15 @@ export function ManagedArchivedSessions({
   }, [serverSearchActive, search.sessions, unfiltered.sessions]);
 
   const workspaceSourceSessions = useMemo(() => {
-    if (!serverSearchActive || search.sessions.length === 0) {
+    const extra =
+      retainedQuerySessions.length > 0
+        ? appendArchiveSessions(retainedQuerySessions, activeSearchSessions)
+        : activeSearchSessions;
+    if (extra.length === 0) {
       return unfiltered.sessions;
     }
-    return appendArchiveSessions(unfiltered.sessions, search.sessions);
-  }, [serverSearchActive, search.sessions, unfiltered.sessions]);
+    return appendArchiveSessions(unfiltered.sessions, extra);
+  }, [unfiltered.sessions, retainedQuerySessions, activeSearchSessions]);
 
   const activeSearchMatches = useContentSearch
     ? search.searchMatches
@@ -481,7 +591,10 @@ export function ManagedArchivedSessions({
     [workspaceSourceSessions, workspaceNames],
   );
   const foldedQuery = useMemo(
-    () => (useContentSearch ? foldManagedSearchCase(trimmedQuery) : ''),
+    () =>
+      useContentSearch
+        ? foldManagedSearchCase(trimmedQuery).replace(/\s+/g, ' ')
+        : '',
     [useContentSearch, trimmedQuery],
   );
 

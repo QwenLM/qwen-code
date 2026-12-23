@@ -346,17 +346,21 @@ export function filterManagedArchivedSessions(
       return false;
     }
     if (!query) return true;
+    // Server search results in `searchMatches` already matched the active
+    // query (including providers that omit `snippet`); only cached rows merged
+    // from the unfiltered archive list need local text matching.
+    if (options.searchMatches?.has(session.sessionId)) {
+      return true;
+    }
     const wsLabel = wsId
       ? (options.workspaceNames?.get(wsId) ?? wsId)
       : undefined;
-    const snippet = options.searchMatches?.get(session.sessionId)?.snippet;
     return matchesManagedSearchQuery(
       {
         sessionId: session.sessionId,
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsLabel,
-        ...(snippet ? { snippet } : {}),
       },
       query,
     );

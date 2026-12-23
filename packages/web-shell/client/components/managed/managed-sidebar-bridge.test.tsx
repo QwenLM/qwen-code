@@ -578,22 +578,20 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     expect(onRenamed).toHaveBeenCalledWith('m-1', 'Renamed From Daemon');
   });
 
-  it('retains content-only archived hits in filterManagedArchivedSessions including NBSP and ideographic spaces', () => {
+  it('retains server hits (with or without snippet) in filterManagedArchivedSessions and folds NBSP/ideographic spaces', () => {
     const sessions = [
       makeSession('arch-body', 'Weekly Notes', 'ws-alpha', 'archived'),
-      makeSession('arch-nbsp', 'Ops Log', 'ws-alpha', 'archived'),
-      makeSession('arch-ideo', 'Release Log', 'ws-beta', 'archived'),
+      makeSession('arch-nosnip', 'Opaque Title', 'ws-alpha', 'archived'),
+      makeSession('arch-cached', 'Unrelated Cache', 'ws-alpha', 'archived'),
+      makeSession('arch-beta', 'Release Log', 'ws-beta', 'archived'),
     ];
     const searchMatches = new Map<string, ManagedSessionSearchMatch>([
       [
         'arch-body',
         { field: 'content', snippet: '…cirrus-veil-7 rollback note…' },
       ],
-      [
-        'arch-nbsp',
-        { field: 'content', snippet: '…deploy\u00A0canary passed…' },
-      ],
-      ['arch-ideo', { field: 'content', snippet: '…发布\u3000清单已完成…' }],
+      ['arch-nosnip', { field: 'content' }],
+      ['arch-beta', { field: 'content' }],
     ]);
 
     // Without searchMatches, backward-compatible filtering drops content-only hits.
@@ -604,44 +602,21 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
       }),
     ).toEqual([]);
 
-    // With searchMatches, content-only hits survive client filtering.
+    // Server hits (including omitted snippet) survive while cached rows still match locally.
     expect(
       filterManagedArchivedSessions(sessions, {
         searchQuery: 'cirrus-veil-7',
         workspaceFilter: 'all',
         searchMatches,
       }).map((s) => s.sessionId),
-    ).toEqual(['arch-body']);
-
-    // Symmetric NBSP and U+3000 whitespace folding via snippet pass-through.
+    ).toEqual(['arch-body', 'arch-nosnip', 'arch-beta']);
     expect(
       filterManagedArchivedSessions(sessions, {
-        searchQuery: 'deploy canary',
-        workspaceFilter: 'all',
-        searchMatches,
-      }).map((s) => s.sessionId),
-    ).toEqual(['arch-nbsp']);
-    expect(
-      filterManagedArchivedSessions(sessions, {
-        searchQuery: 'deploy\u00A0canary',
-        workspaceFilter: 'all',
-        searchMatches,
-      }).map((s) => s.sessionId),
-    ).toEqual(['arch-nbsp']);
-    expect(
-      filterManagedArchivedSessions(sessions, {
-        searchQuery: '发布 清单',
-        workspaceFilter: 'managed:ws-beta',
-        searchMatches,
-      }).map((s) => s.sessionId),
-    ).toEqual(['arch-ideo']);
-    expect(
-      filterManagedArchivedSessions(sessions, {
-        searchQuery: '发布\u3000清单',
+        searchQuery: 'cirrus-veil-7',
         workspaceFilter: 'managed:ws-alpha',
         searchMatches,
-      }),
-    ).toEqual([]);
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-body', 'arch-nosnip']);
     expect(
       filterManagedArchivedSessions(sessions, {
         searchQuery: 'cirrus-veil-7',
@@ -649,12 +624,34 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
         searchMatches,
       }),
     ).toEqual([]);
+
+    // Symmetric NBSP and U+3000 whitespace folding on matchesManagedSearchQuery.
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's1', title: 'Ops', snippet: '…deploy\u00A0canary…' },
+        'deploy canary',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's1', title: 'Ops', snippet: '…deploy canary…' },
+        'deploy\u00A0canary',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's2', title: 'Rel', snippet: '…发布\u3000清单已完成…' },
+        '发布 清单',
+      ),
+    ).toBe(true);
   });
 
-  it('matches ISTANBUL case-insensitively independent of Turkish locale folding', () => {
+  it('matches ISTANBUL and dotted İ case-insensitively independent of Turkish locale folding', () => {
     vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(
       function (this: string) {
-        return this.replace(/I/g, 'ı').toLowerCase();
+        return this.replace(/I/g, 'ı')
+          .replace(/\u0130/g, 'i')
+          .toLowerCase();
       },
     );
     expect(
@@ -663,37 +660,39 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
         'istanbul',
       ),
     ).toBe(true);
-    const session = makeSession(
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'İstanbul plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    const cached = makeSession(
       'arch-tr',
-      'Weekly Notes',
+      'ISTANBUL rollout',
       'ws-alpha',
       'archived',
     );
-    const searchMatches = new Map<string, ManagedSessionSearchMatch>([
-      ['arch-tr', { field: 'content', snippet: 'ISTANBUL rollout canary' }],
-    ]);
     expect(
-      filterManagedArchivedSessions([session], {
+      filterManagedArchivedSessions([cached], {
         searchQuery: 'istanbul',
         workspaceFilter: 'all',
-        searchMatches,
       }).map((s) => s.sessionId),
     ).toEqual(['arch-tr']);
   });
 
   it('folds dotted capital I to plain i like the server simple case fold', () => {
-    const candidate = { sessionId: 's', title: 'İstanbul plan' };
-    expect(matchesManagedSearchQuery(candidate, 'istanbul')).toBe(true);
-    const session = makeSession('arch-dot', 'Notes', 'ws-alpha', 'archived');
-    const matches = new Map<string, ManagedSessionSearchMatch>([
-      ['arch-dot', { field: 'content', snippet: 'İstanbul rollout' }],
-    ]);
     expect(
-      filterManagedArchivedSessions([session], {
-        searchQuery: 'istanbul',
-        searchMatches: matches,
-      }).map((s) => s.sessionId),
-    ).toEqual(['arch-dot']);
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'İstanbul plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'Notes', snippet: 'İstanbul rollout' },
+        'istanbul',
+      ),
+    ).toBe(true);
   });
 
   it('falls back seamlessly on HTTP 404 with real createJavaManagedAgentProvider in ManagedArchivedSessions', async () => {
