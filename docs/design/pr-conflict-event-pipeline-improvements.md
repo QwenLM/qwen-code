@@ -35,7 +35,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 ## Proposed Solution & Design Decisions
 
-### C1: Worktree Default Base Freshness (`packages/cli/src/serve/routes/session/worktree-default-base.ts`)
+### C1: Worktree Default Base Freshness (`packages/serve/routes/session/worktree-default-base.ts`)
 
 - `inspectWorktreeBaseFreshness(workspaceCwd)` runs local-only git probes (`--no-optional-locks`, `NO_EXEC_CONFIG`, 5s timeout, fail-open) to resolve `refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`), compute `behindCount` / `aheadCount`, and detect `isShallow` / `unrelatedHistories`.
 - `resolveDefaultWorktreeBase(args)` upgrades the base commit to `remoteDefaultCommit` (setting `carryDirtyState: false`) **only** when all four safety invariants hold:
@@ -49,10 +49,10 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 - **Core preflight (`packages/core/src/utils/git-conflict-preflight.ts`)**: Runs `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>` with strict ref validation (`isSafeGitBaseRef`), bounded file list (`maxFiles = 30`), `behindCount` / `aheadCount`, `isShallow`, and `partialCloneFilter`. When `merge-base` is absent or `merge-tree` reports unrelated histories on a shallow repository, returns `status: 'unavailable', reason: 'shallow_unrelated_histories'` instead of generic `'error'`.
 - **Shared prompt builder (`packages/core/src/utils/pr-conflict-prompt.ts`)**: Zero-Node-dependency 5-language (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) prompt builder injecting branch context, behind count, bounded conflicted file list, safe shallow deepen instructions (explicitly forbidding `--allow-unrelated-histories`), `git diff --name-only --diff-filter=U` guardrail, deleted/renamed symbol reference check, targeted verification, post-push `mergeable` re-read, and no-auto-merge guardrail. Consumed by `inbox/plan.ts` and `autofix-central-driver.ts`, and mirrored without Node imports in `packages/web-shell/client/components/status-actions/pr-messages.ts`.
-- **Daemon read route (`packages/cli/src/serve/routes/workspace-git-conflict-preflight.ts`)**: `GET /workspaces/:workspace/git/conflict-preflight` (`selected-runtime` ownership, strict trust & generation guard, no primary fallback). Optional `sessionId` resolves and verifies the owned managed worktree (containment + `git-common-dir` + strict sidecar + marker + `gitdir` back-pointer) and fails closed with `400 invalid_session_worktree`.
+- **Daemon read route (`packages/serve/routes/workspace-git-conflict-preflight.ts`)**: `GET /workspaces/:workspace/git/conflict-preflight` (`selected-runtime` ownership, strict trust & generation guard, no primary fallback). Optional `sessionId` resolves and verifies the owned managed worktree (containment + `git-common-dir` + strict sidecar + marker + `gitdir` back-pointer) and fails closed with `400 invalid_session_worktree`.
 - **SDK & Web Shell wiring**: `WorkspaceDaemonClient.getGitConflictPreflight` (`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`) is wired into `App.tsx` via `createWorkspaceConflictPreflightFetcher` (`pr-suggestion-runtime.ts`) and consumed fail-open inside `usePrSuggestions`.
 
-### C3: Fast Bind & Unknown-Mergeable Refresh (`packages/cli/src/serve/server/session-pr-fast-refresh.ts`)
+### C3: Fast Bind & Unknown-Mergeable Refresh (`packages/serve/server/session-pr-fast-refresh.ts`)
 
 - `SessionPrFastRefreshScheduler` schedules a debounced single-PR refresh (`bindDelayMs = 6_000`) when `PATCH /session/:id/metadata` or `PATCH /workspaces/:workspace/session/:id/metadata` persists a newly bound PR.
 - Whenever a single-PR refresh or periodic sweep observes an open PR with `mergeable === 'unknown'`, schedules bounded short-backoff retries (`[20_000, 60_000]` ms, max 2 attempts per `(workspace, sessionId, prNumber, headSha)`), bounded by LRU map capacity (`maxTrackedKeys = 512`), generation/draining checks, in-flight deduplication, and `.unref()` timers cleaned up on `dispose()` / `stopWatch()`.
