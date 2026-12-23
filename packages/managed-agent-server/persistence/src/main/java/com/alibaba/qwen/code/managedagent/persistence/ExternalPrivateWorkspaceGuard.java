@@ -95,10 +95,19 @@ final class ExternalPrivateWorkspaceGuard {
      */
     static String notHiddenClause(JdbcTemplate jdbc, String tenantId, String actorId,
             List<Object> arguments, String column) {
+        return notHiddenClause(jdbc, tenantId, actorId, arguments, column, 0);
+    }
+
+    /**
+     * As {@link #notHiddenClause(JdbcTemplate, String, String, List, String)}, bounding the
+     * registration scan by {@code timeoutSeconds} when positive so a request deadline covers it.
+     */
+    static String notHiddenClause(JdbcTemplate jdbc, String tenantId, String actorId,
+            List<Object> arguments, String column, int timeoutSeconds) {
         if (tenantId == null) {
             return "";
         }
-        List<String> hidden = hiddenStorageIds(jdbc, tenantId, actorId);
+        List<String> hidden = hiddenStorageIds(jdbc, tenantId, actorId, timeoutSeconds);
         if (hidden.isEmpty()) {
             return "";
         }
@@ -107,16 +116,17 @@ final class ExternalPrivateWorkspaceGuard {
                 + String.join(", ", Collections.nCopies(hidden.size(), "?")) + "))";
     }
 
-    private static List<String> hiddenStorageIds(JdbcTemplate jdbc, String tenantId, String actorId) {
+    private static List<String> hiddenStorageIds(JdbcTemplate jdbc, String tenantId, String actorId,
+            int timeoutSeconds) {
         List<String> hidden = new ArrayList<>();
         jdbc.query("SELECT storage_id, registration_json FROM ma_storage"
                         + " WHERE tenant_id = ? AND storage_kind = 'EXTERNAL'",
+                ToolPublicationRetentionStore.boundedParameters(jdbc, timeoutSeconds, tenantId),
                 rs -> {
                     if (!admitsRegistrationJson(actorId, rs.getString("registration_json"))) {
                         hidden.add(rs.getString("storage_id"));
                     }
-                },
-                tenantId);
+                });
         return hidden;
     }
 

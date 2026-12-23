@@ -16,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCreator;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.SqlProvider;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -73,14 +74,47 @@ class ManagedSessionSearchBudgetTest {
         List<Integer> searchTimeouts = new ArrayList<>();
         JdbcTemplate observing = observingOn("LOCATE(LOWER(?), LOWER(", searchTimeouts);
 
-        // The title statement starts with 3s of the 5s budget left, the content
-        // statement with 2s, so each is bounded by what remains, not by a flat 5s.
+        // The private-workspace scan starts with 4s of the 5s budget left, the title
+        // statement with 3s, the content statement with 2s, so each is bounded by
+        // what remains, not by a flat 5s.
         SessionSearchResult result = search(observing,
-                scriptedClock(0L, 2_000L, 3_000L, 3_100L, 3_200L))
+                scriptedClock(0L, 1_000L, 2_000L, 3_000L))
                 .searchSessions(tenant, "alice", QUERY, "all", null, 20);
 
         assertThat(result.hits()).hasSize(1);
         assertThat(searchTimeouts).containsExactly(3, 2);
+    }
+
+    @Test
+    void scansPrivateWorkspaceRegistrationsOncePerSearchWithinTheBudget() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String titleMatch = seedSession(tenant, "Title carries " + QUERY, "Unrelated body.");
+        String contentMatch = seedSession(tenant, "Content only", "Body carries " + QUERY + ".");
+        List<Integer> scanTimeouts = new ArrayList<>();
+        // A fresh connection keeps H2's per-connection statement cache empty, so the
+        // observed timeout is this call's, not a value left by an earlier one.
+        JdbcTemplate observing = new ManagedSchemaJdbcTemplate(Objects.requireNonNull(freshSource())) {
+            @Override
+            public void query(String sql, PreparedStatementSetter setter, RowCallbackHandler rch) {
+                if (sql != null && sql.contains("FROM ma_storage")) {
+                    super.query(sql, statement -> {
+                        setter.setValues(statement);
+                        scanTimeouts.add(statement.getQueryTimeout());
+                    }, rch);
+                    return;
+                }
+                super.query(sql, setter, rch);
+            }
+        };
+
+        SessionSearchResult result = search(observing, fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+
+        assertThat(result.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactlyInAnyOrder(titleMatch, contentMatch);
+        // One tenant-wide ma_storage scan per request (not one per statement) and it
+        // carries the search deadline's statement timeout like the other statements.
+        assertThat(scanTimeouts).containsExactly(5);
     }
 
     @Test

@@ -132,13 +132,23 @@ final class AgentSessionContentSearch {
                 ? " AND ma_session.workspace_id IS NULL"
                 : filterWorkspace ? " AND ma_session.workspace_id = ?" : "";
         String boundWorkspaceId = filterWorkspace ? workspaceId : null;
+        List<Object> baseArguments = new ArrayList<>(4);
+        baseArguments.add(tenantId);
+        baseArguments.add(actorId);
+        baseArguments.add(actorId);
+        if (boundWorkspaceId != null) {
+            baseArguments.add(boundWorkspaceId);
+        }
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, baseArguments, "ma_session.workspace_storage_id",
+                statementTimeoutSeconds(deadlineMillis));
 
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
         List<SessionRecord> titleRows;
         try {
             titleRows = findTitleMatches(
-                    tenantId, actorId, query, archiveClause, workspaceClause,
-                    boundWorkspaceId, limit, worktrees, deadlineMillis);
+                    query, archiveClause, workspaceClause, privateClause, baseArguments,
+                    limit, worktrees, deadlineMillis);
         } catch (QueryTimeoutException timeout) {
             LOG.debug("Session title search ran out of budget for tenant {}", tenantId, timeout);
             return new SessionSearchResult(List.of(), true, Map.of());
@@ -161,15 +171,14 @@ final class AgentSessionContentSearch {
 
         int remaining = limit - hits.size();
         ContentScan scan = scanContentMatches(
-                tenantId, actorId, query, archiveClause, workspaceClause,
-                boundWorkspaceId, matchedIds, remaining, deadlineMillis);
+                tenantId, query, archiveClause, workspaceClause, privateClause, baseArguments,
+                matchedIds, remaining, deadlineMillis);
         boolean truncated = scan.truncated();
         if (!scan.matches().isEmpty()) {
             Map<String, SessionRecord> loaded = Map.of();
             try {
                 loaded = loadSessionsByIds(
-                        tenantId, actorId, archiveClause, workspaceClause,
-                        boundWorkspaceId,
+                        archiveClause, workspaceClause, privateClause, baseArguments,
                         new ArrayList<>(scan.matches().keySet()), worktrees, deadlineMillis);
             } catch (QueryTimeoutException timeout) {
                 LOG.debug("Session search hydration ran out of budget for tenant {}", tenantId, timeout);
@@ -189,19 +198,10 @@ final class AgentSessionContentSearch {
                 descriptors(allSessions, worktrees));
     }
 
-    private List<SessionRecord> findTitleMatches(String tenantId, String actorId,
-            String query, String archiveClause, String workspaceClause,
-            String workspaceId, int limit,
+    private List<SessionRecord> findTitleMatches(String query, String archiveClause,
+            String workspaceClause, String privateClause, List<Object> baseArguments, int limit,
             Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
-        List<Object> arguments = new ArrayList<>();
-        arguments.add(tenantId);
-        arguments.add(actorId);
-        arguments.add(actorId);
-        if (workspaceId != null) {
-            arguments.add(workspaceId);
-        }
-        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
-                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
+        List<Object> arguments = new ArrayList<>(baseArguments);
         arguments.add(query);
         arguments.add(limit + 1);
         return jdbc.query(
@@ -222,19 +222,10 @@ final class AgentSessionContentSearch {
                 });
     }
 
-    private ContentScan scanContentMatches(String tenantId, String actorId,
-            String query, String archiveClause, String workspaceClause,
-            String workspaceId, Set<String> alreadyMatched,
-            int remaining, long deadlineMillis) {
-        List<Object> arguments = new ArrayList<>();
-        arguments.add(tenantId);
-        arguments.add(actorId);
-        arguments.add(actorId);
-        if (workspaceId != null) {
-            arguments.add(workspaceId);
-        }
-        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
-                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
+    private ContentScan scanContentMatches(String tenantId, String query, String archiveClause,
+            String workspaceClause, String privateClause, List<Object> baseArguments,
+            Set<String> alreadyMatched, int remaining, long deadlineMillis) {
+        List<Object> arguments = new ArrayList<>(baseArguments);
         String fragment = jsonStringFragment(query);
         arguments.add(fragment);
         arguments.add(fragment);
@@ -499,19 +490,12 @@ final class AgentSessionContentSearch {
         return (int) Math.max(1L, (deadlineMillis - clock.millis() + 999L) / 1_000L);
     }
 
-    private Map<String, SessionRecord> loadSessionsByIds(String tenantId, String actorId,
-            String archiveClause, String workspaceClause, String workspaceId,
+    private Map<String, SessionRecord> loadSessionsByIds(String archiveClause,
+            String workspaceClause, String privateClause, List<Object> baseArguments,
             List<String> sessionIds,
             Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
-        List<Object> arguments = new ArrayList<>(sessionIds.size() + 4);
-        arguments.add(tenantId);
-        arguments.add(actorId);
-        arguments.add(actorId);
-        if (workspaceId != null) {
-            arguments.add(workspaceId);
-        }
-        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
-                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
+        List<Object> arguments = new ArrayList<>(baseArguments.size() + sessionIds.size());
+        arguments.addAll(baseArguments);
         arguments.addAll(sessionIds);
         Map<String, SessionRecord> sessions = new HashMap<>(sessionIds.size() * 2);
         jdbc.query(

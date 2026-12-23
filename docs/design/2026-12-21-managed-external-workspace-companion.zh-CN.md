@@ -40,7 +40,7 @@
   - `ownerSelfRecovery`（可选布尔值，默认 `false`；仅允许在 `privateOwnerActorId` 存在时设为 `true`）
 - `ExternalStorageRegistry.decodeRegistration` 保持严格键集与类型校验；不包含这两个字段的存量记录解码行为与幂等摘要保持完全一致。
 - **写侧**：`ExternalWorkspaceMaterializationStore.materialize` 拒绝为非 `privateOwnerActorId` 的 `ownerActorId` 物化私有外部工作区（返回 `409 external_workspace_conflict`）。
-- **读、解析、执行、终端与恢复侧**：`ExternalPrivateWorkspaceGuard` 在 `JdbcManagedWorkspaceRegistry`（`accessOf`、`listReadable`、`findReadable`、`resolve`）与 `WorkspaceAttachmentAuthorizer` 统一校验 `privateOwnerActorId`；会话列表、标题/内容搜索与定时任务列表等原生 SQL 查询通过 `ExternalPrivateWorkspaceGuard.notHiddenClause` 排除非本人的私有外部工作区，不匹配一律 fail-closed 为 `WorkspaceAccess.NONE` / 不可见 / `404`，不泄露存在性。
+- **读、解析、执行、终端与恢复侧**：`ExternalPrivateWorkspaceGuard` 在 `JdbcManagedWorkspaceRegistry`（`accessOf`、`listReadable`、`findReadable`、`resolve`）与 `WorkspaceAttachmentAuthorizer` 统一校验 `privateOwnerActorId`；会话列表、标题/内容搜索、定时任务列表与租户级模型健康统计等原生 SQL 查询通过 `ExternalPrivateWorkspaceGuard.notHiddenClause` 排除非本人的私有外部工作区，不匹配一律 fail-closed 为 `WorkspaceAccess.NONE` / 不可见 / `404`，不泄露存在性。
 
 ### 2. 伴生共存路由与 `server-local` 零侵入
 
@@ -81,4 +81,4 @@
 - **真实 MySQL 8.4 集成测试（`*MySqlIT`）**：
   - 在真实 MySQL 8.4 严格模式（`READ-COMMITTED`）下验证并发 `confirm-reattach`、私有注册与物化，确认零 500、仅单赢家、幂等回放以及审计与丢失证据落库。
 - **仓库门禁**：
-  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.163.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。
+  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.164.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。

@@ -40,7 +40,7 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
   - `ownerSelfRecovery` (optional boolean, default `false`; valid only when `privateOwnerActorId` is present)
 - `ExternalStorageRegistry.decodeRegistration` enforces strict key-set and type checks; existing rows without these keys decode identically and produce identical idempotency digests.
 - **Write side**: `ExternalWorkspaceMaterializationStore.materialize` rejects materializing a private external storage for any `ownerActorId` other than `privateOwnerActorId` (`409 external_workspace_conflict`).
-- **Read, resolve, execution, terminal, and recovery side**: `ExternalPrivateWorkspaceGuard` checks `privateOwnerActorId` across `JdbcManagedWorkspaceRegistry` (`accessOf`, `listReadable`, `findReadable`, `resolve`) and `WorkspaceAttachmentAuthorizer`; raw-SQL listings (Session list, title/content search, automation schedule list) exclude non-owner private external workspaces via `ExternalPrivateWorkspaceGuard.notHiddenClause`. Mismatched actors fail closed to `WorkspaceAccess.NONE` / invisible / `404` without revealing existence.
+- **Read, resolve, execution, terminal, and recovery side**: `ExternalPrivateWorkspaceGuard` checks `privateOwnerActorId` across `JdbcManagedWorkspaceRegistry` (`accessOf`, `listReadable`, `findReadable`, `resolve`) and `WorkspaceAttachmentAuthorizer`; raw-SQL listings (Session list, title/content search, automation schedule list, and tenant-wide model-health statistics) exclude non-owner private external workspaces via `ExternalPrivateWorkspaceGuard.notHiddenClause`. Mismatched actors fail closed to `WorkspaceAccess.NONE` / invisible / `404` without revealing existence.
 
 ### 2. Companion Coexistence Routing and `server-local` Zero Intrusion
 
@@ -81,4 +81,4 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
 - **Real MySQL 8.4 integration test (`*MySqlIT`)**:
   - Concurrent `confirm-reattach` calls and concurrent registration/materialization against real MySQL 8.4 strict mode (`READ-COMMITTED`), verifying zero 500s, single winner, idempotent replay, and persisted audit/loss evidence.
 - **Repository gates**:
-  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.163.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.
+  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.164.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.
