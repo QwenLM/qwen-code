@@ -120,6 +120,7 @@ describe('Worker Gateway guard & regression pins', () => {
     let registerCanonicalRoot = '//attacker/share';
     let registerStatus: unknown = 200;
     let observeReply: Record<string, unknown> = { state: 'alive' };
+    let observeStatus: unknown = 200;
     const seenProxyPaths: string[] = [];
 
     const worker = await connectSimulatedWorker({
@@ -159,12 +160,18 @@ describe('Worker Gateway guard & regression pins', () => {
         }
         if (req['kind'] === 'OBSERVE') {
           return {
-            status: 200,
+            ...(observeStatus !== undefined ? { status: observeStatus } : {}),
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(observeReply),
           };
         }
         seenProxyPaths.push(String(req['path']));
+        if (req['path'] === '/internal/managed-runtime/v3/no-status-proxy') {
+          return {
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ok: true }),
+          };
+        }
         if (
           req['path'] ===
           '/internal/managed-runtime/v2/publication:stop-drained'
@@ -201,6 +208,8 @@ describe('Worker Gateway guard & regression pins', () => {
       );
     }
 
+    // Use a valid canonical root so these assertions fail purely on the worker status code.
+    registerCanonicalRoot = '/home/alice/repo';
     // Missing, non-integer, or out-of-range worker reply statuses fail closed to 502 instead of 200 or writeHead crash.
     for (const badStatus of [undefined, 'bad', 999, 600, 400.5]) {
       registerStatus = badStatus;
@@ -358,7 +367,44 @@ describe('Worker Gateway guard & regression pins', () => {
     expect(normalRes.headers.get('x-oversized')).toBeNull();
     expect(normalRes.headers.get('cache-control')).toBe('no-store');
 
-    // `observe` fails closed to GONE when worker returns `alive` without runtime identity.
+    // Proxy path fails closed to 502 when the worker omits a reply status.
+    const leaseBHeaders = {
+      Authorization: 'Bearer lease-tok-proto-b',
+      'X-Qwen-Managed-Lease-Id': 'lease-proto-b',
+      'X-Qwen-Managed-Lease-Epoch': '1',
+    };
+    const proxyMissingStatus = await postJson(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v3/no-status-proxy`,
+      {},
+      leaseBHeaders,
+    );
+    expect(proxyMissingStatus.status).toBe(502);
+
+    // `observe` fails closed to UNKNOWN when worker omits a reply status, and to GONE on non-2xx or missing identity.
+    observeStatus = undefined;
+    observeReply = {
+      state: 'alive',
+      runtimeInstanceId: 'rt-proto-a',
+      runtimeIncarnation: 'inc-proto-a',
+    };
+    const obsMissingStatus = await postJson(
+      `${gateway.providerUrl}/observe`,
+      { protocolVersion: 1, handle: handleA },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(obsMissingStatus.status).toBe(200);
+    expect(obsMissingStatus.json['state']).toBe('UNKNOWN');
+
+    observeStatus = 502;
+    const obsNon2xx = await postJson(
+      `${gateway.providerUrl}/observe`,
+      { protocolVersion: 1, handle: handleA },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(obsNon2xx.status).toBe(200);
+    expect(obsNon2xx.json['state']).toBe('UNKNOWN');
+
+    observeStatus = 200;
     observeReply = { state: 'alive' };
     const obsMissingId = await postJson(
       `${gateway.providerUrl}/observe`,
@@ -369,11 +415,6 @@ describe('Worker Gateway guard & regression pins', () => {
     expect(obsMissingId.json['state']).toBe('GONE');
 
     // Lease B: drained stop fences subsequent proxy requests with 403 lease_fenced.
-    const leaseBHeaders = {
-      Authorization: 'Bearer lease-tok-proto-b',
-      'X-Qwen-Managed-Lease-Id': 'lease-proto-b',
-      'X-Qwen-Managed-Lease-Epoch': '1',
-    };
     const drained = await postJson(
       `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
       { protocolVersion: 2, channel: 'all' },

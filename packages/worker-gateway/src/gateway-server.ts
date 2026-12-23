@@ -19,6 +19,7 @@ import {
   isLoopbackHost,
   isValidConnectionId,
   parseBearerToken,
+  parseReplyStatus,
   readBoundedBody,
   readJsonObjectBody,
   requireStrictOrigin,
@@ -151,10 +152,6 @@ function asInt(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.trunc(value)
     : fallback;
-}
-
-function asReplyStatus(value: unknown): number {
-  return typeof value === 'number' && Number.isInteger(value) ? value : 502;
 }
 
 function asStringArray(value: unknown): string[] {
@@ -702,7 +699,7 @@ export async function createWorkerGateway(
         requestId,
         connId,
         {
-          status: asReplyStatus(body['status']),
+          status: parseReplyStatus(body['status']),
           headers: asStringRecord(body['headers']),
           ...(typeof body['body'] === 'string' ? { body: body['body'] } : {}),
           ...(typeof body['errorCode'] === 'string'

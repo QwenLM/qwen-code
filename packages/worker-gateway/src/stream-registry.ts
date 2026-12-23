@@ -6,7 +6,11 @@
 
 import WebSocket from 'ws';
 import { newChannelId } from './crypto-utils.js';
-import { isStrictBase64, isValidConnectionId } from './http-utils.js';
+import {
+  isStrictBase64,
+  isValidConnectionId,
+  parseReplyStatus,
+} from './http-utils.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { AuthenticatedWorkerNode, RelayedWorkerRequest } from './types.js';
 
@@ -117,10 +121,6 @@ function asInt(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.trunc(value)
     : fallback;
-}
-
-function asReplyStatus(value: unknown): number {
-  return typeof value === 'number' && Number.isInteger(value) ? value : 502;
 }
 
 const ALLOWED_STANDARD_CLOSE_CODES = new Set([
@@ -368,7 +368,7 @@ export class WorkerStreamRegistry {
             requestId,
             registered.connectionId,
             {
-              status: asReplyStatus(frame['status']),
+              status: parseReplyStatus(frame['status']),
               headers: asStringRecord(frame['headers']),
               ...(typeof frame['body'] === 'string'
                 ? { body: frame['body'] }

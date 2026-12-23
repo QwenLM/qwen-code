@@ -273,17 +273,27 @@ export function isLoopbackHost(host: string): boolean {
   );
 }
 
+export function parseReplyStatus(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 502;
+}
+
 export function isValidConnectionId(value: string): boolean {
   if (value.length === 0 || value.length > 64) {
     return false;
   }
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       return false;
     }
   }
-  return true;
+  return !/\p{C}/u.test(value);
 }
 
 export function isValidWorkerSuccessStatus(status: number): boolean {

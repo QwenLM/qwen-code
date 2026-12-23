@@ -142,15 +142,18 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-function isDirectCliEntry(): boolean {
-  if (typeof process.argv[1] !== 'string' || process.argv[1].length === 0) {
+export function isDirectCliEntry(
+  argv1: string | undefined = process.argv[1],
+  moduleUrl: string = import.meta.url,
+): boolean {
+  if (typeof argv1 !== 'string' || argv1.length === 0) {
     return false;
   }
-  const modulePath = fileURLToPath(import.meta.url);
+  const modulePath = fileURLToPath(moduleUrl);
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(modulePath);
+    return fs.realpathSync(argv1) === fs.realpathSync(modulePath);
   } catch {
-    return path.resolve(process.argv[1]) === path.resolve(modulePath);
+    return path.resolve(argv1) === path.resolve(modulePath);
   }
 }
 
