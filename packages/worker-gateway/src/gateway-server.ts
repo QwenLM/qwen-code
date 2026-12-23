@@ -16,6 +16,8 @@ import { GatewayError, isGatewayError } from './errors.js';
 import {
   filterOutgoingHeaders,
   flattenIncomingHeaders,
+  isLoopbackHost,
+  isValidConnectionId,
   parseBearerToken,
   readBoundedBody,
   readJsonObjectBody,
@@ -151,6 +153,10 @@ function asInt(value: unknown, fallback: number): number {
     : fallback;
 }
 
+function asReplyStatus(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 502;
+}
+
 function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
@@ -276,20 +282,6 @@ function decodePathSegment(segment: string): string {
   } catch {
     throw new GatewayError(400, 'invalid_path', 'Malformed URL path encoding.');
   }
-}
-
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase();
-  if (
-    normalized === 'localhost' ||
-    normalized === '::1' ||
-    normalized === '[::1]'
-  ) {
-    return true;
-  }
-  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
-    normalized,
-  );
 }
 
 export async function createWorkerGateway(
@@ -616,6 +608,13 @@ export async function createWorkerGateway(
         tooLargeCode: 'personal_worker_payload_too_large',
       });
       const connectionId = asString(body['connectionId']).trim();
+      if (!isValidConnectionId(connectionId)) {
+        throw new GatewayError(
+          400,
+          'invalid_connection_id',
+          'connectionId must be 1..64 printable characters.',
+        );
+      }
       workerService.recordHeartbeat(worker, {
         connectionId,
         agentBootId: asOptionalString(body['agentBootId']),
@@ -703,7 +702,7 @@ export async function createWorkerGateway(
         requestId,
         connId,
         {
-          status: asInt(body['status'], 200),
+          status: asReplyStatus(body['status']),
           headers: asStringRecord(body['headers']),
           ...(typeof body['body'] === 'string' ? { body: body['body'] } : {}),
           ...(typeof body['errorCode'] === 'string'

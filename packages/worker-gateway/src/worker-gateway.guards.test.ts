@@ -5,6 +5,8 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildConfigFromEnv } from './cli.js';
+import { isLoopbackHost } from './http-utils.js';
 import { createWorkerGateway } from './index.js';
 import {
   actorHeaders,
@@ -27,7 +29,7 @@ afterEach(async () => {
 });
 
 describe('Worker Gateway guard & regression pins', () => {
-  it('fails closed when publicHost is non-loopback and managementToken is unset', async () => {
+  it('fails closed when publicHost is non-loopback and managementToken is unset or whitespace, while permitting loopback variants', async () => {
     for (const host of ['0.0.0.0', '::', '10.0.0.5', 'gw.example.com']) {
       await expect(
         createWorkerGateway({
@@ -38,16 +40,57 @@ describe('Worker Gateway guard & regression pins', () => {
         }),
       ).rejects.toMatchObject({ status: 400, code: 'invalid_config' });
     }
+    await expect(
+      createWorkerGateway({
+        dbPath: ':memory:',
+        providerToken: 'prov-secret',
+        publicHost: '0.0.0.0',
+        managementToken: '   ',
+        sweepIntervalMs: 0,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'invalid_config' });
 
-    // Loopback bindings remain permitted without managementToken for local dev/tests.
-    const localGw = await createWorkerGateway({
-      dbPath: ':memory:',
-      providerToken: 'prov-secret',
-      publicHost: '127.0.0.1',
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(() => localGw.close());
-    expect(localGw.publicPort).toBeGreaterThan(0);
+    // Loopback classification covers IPv4 127/8, localhost (case-insensitive), and IPv6 ::1 / [::1].
+    for (const loopback of [
+      '127.0.0.1',
+      ' 127.0.0.1 ',
+      '127.255.0.1',
+      'localhost',
+      'LOCALHOST',
+      '::1',
+      '[::1]',
+    ]) {
+      expect(isLoopbackHost(loopback)).toBe(true);
+    }
+    for (const nonLoopback of ['0.0.0.0', '::', '10.0.0.5', '127.999.0.1']) {
+      expect(isLoopbackHost(nonLoopback)).toBe(false);
+    }
+
+    // Loopback bindings remain permitted without managementToken (IPv4 & localhost safe on IPv4-only CI).
+    for (const loopbackHost of ['127.0.0.1', ' 127.0.0.1 ', 'localhost']) {
+      const localGw = await createWorkerGateway({
+        dbPath: ':memory:',
+        providerToken: 'prov-secret',
+        publicHost: loopbackHost,
+        sweepIntervalMs: 0,
+      });
+      cleanups.push(() => localGw.close());
+      expect(localGw.publicPort).toBeGreaterThan(0);
+    }
+
+    // Half-configured Java Workspace API env fails closed instead of silently skipping registration.
+    expect(() =>
+      buildConfigFromEnv({
+        WORKER_GATEWAY_PROVIDER_TOKEN: 'prov-secret',
+        WORKER_GATEWAY_JAVA_API_URL: 'http://127.0.0.1:8080',
+      }),
+    ).toThrow(/WORKER_GATEWAY_JAVA_API_URL/);
+    expect(() =>
+      buildConfigFromEnv({
+        WORKER_GATEWAY_PROVIDER_TOKEN: 'prov-secret',
+        WORKER_GATEWAY_JAVA_OPERATOR_TOKEN: 'op-secret',
+      }),
+    ).toThrow(/WORKER_GATEWAY_JAVA_OPERATOR_TOKEN/);
   });
 
   it('enforces wire-level guards for UNC canonical roots, non-canonical/deep reserved call IDs, __proto__ handles, strict observe identity, location stripping, default no-store, and STOPPED-lease fencing', async () => {
@@ -75,6 +118,7 @@ describe('Worker Gateway guard & regression pins', () => {
     const deviceToken = String(enrolled.json['deviceToken']);
 
     let registerCanonicalRoot = '//attacker/share';
+    let registerStatus: unknown = 200;
     let observeReply: Record<string, unknown> = { state: 'alive' };
     const seenProxyPaths: string[] = [];
 
@@ -89,7 +133,7 @@ describe('Worker Gateway guard & regression pins', () => {
         >;
         if (req['kind'] === 'REGISTER_STORAGE') {
           return {
-            status: 200,
+            ...(registerStatus !== undefined ? { status: registerStatus } : {}),
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               allowed: true,
@@ -136,12 +180,38 @@ describe('Worker Gateway guard & regression pins', () => {
           headers: {
             'content-type': 'application/json',
             location: 'https://evil.example/redirect',
+            'x-oversized': 'a'.repeat(10 * 1024),
           },
           body: JSON.stringify({ ok: true }),
         };
       },
     });
     cleanups.push(() => worker.close());
+
+    // /v1/worker/v1/poll rejects missing, oversized, or control-char connectionId with 400.
+    for (const badConnId of ['', 'a'.repeat(65), 'bad\nid']) {
+      const badPoll = await postJson(
+        `${gateway.publicUrl}/v1/worker/v1/poll`,
+        { connectionId: badConnId, waitMillis: 0 },
+        { Authorization: `Bearer ${deviceToken}` },
+      );
+      expect(badPoll.status).toBe(400);
+      expect((badPoll.json['error'] as Record<string, unknown>)['code']).toBe(
+        'invalid_connection_id',
+      );
+    }
+
+    // Missing, non-integer, or out-of-range worker reply statuses fail closed to 502 instead of 200 or writeHead crash.
+    for (const badStatus of [undefined, 'bad', 999, 600, 400.5]) {
+      registerStatus = badStatus;
+      const clampedRes = await postJson(
+        `${gateway.publicUrl}/v1/personal-workers/workspaces`,
+        { nodeId, path: '/home/alice/repo' },
+        actorHeaders('tenant-g', 'alice', 'mgmt-secret'),
+      );
+      expect(clampedRes.status).toBe(502);
+    }
+    registerStatus = 200;
 
     // Hostile canonical roots returned by worker are rejected with 502.
     for (const badRoot of [
@@ -259,6 +329,10 @@ describe('Worker Gateway guard & regression pins', () => {
         '/internal/managed-runtime/v3/foo/../execute',
         { executionCallId: 'terminal-attach:dotdot' },
       ],
+      [
+        '/internal/managed-runtime/v3%5Cexecute',
+        { executionCallId: 'terminal-attach:backslash' },
+      ],
       ['/internal/managed-runtime/v3/execute', deepPayload],
     ] as const) {
       const blocked = await postJson(
@@ -273,7 +347,7 @@ describe('Worker Gateway guard & regression pins', () => {
     }
     expect(seenProxyPaths).toEqual([]);
 
-    // Non-3xx response strips `location` and defaults `Cache-Control: no-store`.
+    // Non-3xx response strips `location`, drops oversized headers, and defaults `Cache-Control: no-store`.
     const normalRes = await postJson(
       `${gateway.proxyOrigin}/internal/managed-runtime/v3/executions`,
       { executionCallId: 'call-clean-1' },
@@ -281,6 +355,7 @@ describe('Worker Gateway guard & regression pins', () => {
     );
     expect(normalRes.status).toBe(201);
     expect(normalRes.headers.get('location')).toBeNull();
+    expect(normalRes.headers.get('x-oversized')).toBeNull();
     expect(normalRes.headers.get('cache-control')).toBe('no-store');
 
     // `observe` fails closed to GONE when worker returns `alive` without runtime identity.
