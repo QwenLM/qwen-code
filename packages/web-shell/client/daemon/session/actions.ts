@@ -132,6 +132,7 @@ import {
   withActionTimeout,
   type TimerRef,
 } from '../timing.js';
+import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -4608,6 +4609,8 @@ export function createDaemonSessionActions({
         );
       }
     },
+
+    ...createGoalStageSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>

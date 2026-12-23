@@ -50,6 +50,7 @@ import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 
 type MessageValue =
   | string
@@ -7815,6 +7816,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
+  ...GOAL_STAGES_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

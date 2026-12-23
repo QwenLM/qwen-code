@@ -67,6 +67,8 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1012,6 +1014,10 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a
