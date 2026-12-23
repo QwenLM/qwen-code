@@ -2041,8 +2041,8 @@ describe('SessionService', () => {
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
-      // hand-off (1) → 18.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(18);
+      // hand-off (1), plus video tasks (1) → 19.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(19);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });
@@ -6348,6 +6348,27 @@ describe('SessionService', () => {
       (d) => ({ service, cwd, realTmpDir, realPath } = d),
     );
     const [sessionId] = realDiskIds;
+
+    it('removes only the deleted session’s video records and keeps generated files', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      vi.mocked(path.basename).mockImplementation(realPath.basename);
+      vi.mocked(path.relative).mockImplementation(realPath.relative);
+      const root = realPath.join(
+        service['storage'].getProjectDir(),
+        'video-tasks',
+      );
+      const jobs = realPath.join(root, sessionId);
+      const sibling = realPath.join(root, 'other-session');
+      const media = realPath.join(realTmpDir, 'generated-videos', 'clip.mp4');
+      for (const dir of [jobs, sibling, realPath.dirname(media)])
+        fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(realPath.join(jobs, 'record.json'), '{}');
+      fs.writeFileSync(media, 'user media');
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(fs.existsSync(jobs)).toBe(false);
+      expect(fs.existsSync(sibling)).toBe(true);
+      expect(fs.readFileSync(media, 'utf8')).toBe('user media');
+    });
 
     it('unlinks dangling active and archived worktree sidecar symlinks when deleting a session', async () => {
       disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);

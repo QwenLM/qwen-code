@@ -168,6 +168,7 @@ const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Localization - users often set this first
   'general.language',
   'general.outputLanguage',
+  'general.displayLanguage',
 
   // Theme
   'ui.theme',
