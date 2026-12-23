@@ -794,3 +794,126 @@ it('aborts an in-flight decision on snapshot write failure and recovers pending 
   expect(signals[1]?.aborted).toBe(false);
   await inbox.stop();
 });
+
+it('does not re-admit seen evidence across trust gap and intervening accept', async () => {
+  const runtimeA = {
+    workspaceId: 'a',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+  };
+  const runtimeB = {
+    workspaceId: 'b',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+  };
+  const registry = {
+    primary: runtimeA,
+    list: () => [runtimeA, runtimeB],
+    getByWorkspaceId: (id: string) => (id === 'a' ? runtimeA : runtimeB),
+  } as unknown as WorkspaceRegistry;
+  const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
+  const acceptedBatches: InboxEvent[][] = [];
+  const accept = vi.fn<InboxRunnerOptions['accept']>((batch) => {
+    acceptedBatches.push([...batch]);
+    return true;
+  });
+  runner = startInboxAgentRunner({
+    file: join(root, 'runner.json'),
+    inbox,
+    settings: () => ({
+      revision: 1,
+      mode: 'automatic',
+      workspaceIds: ['a', 'b'],
+      limits: {
+        maxConcurrentDecisions: 2,
+        maxConcurrentTasks: 2,
+        maxTasksPerWorkspace: 1,
+        maxModelCallsPerHour: 60,
+        maxNewSessionsPerDay: 10,
+        maxAttemptsPerCase: 2,
+      },
+    }),
+    trusted: (id) =>
+      id === 'a' ? runtimeA.trusted : id === 'b' ? runtimeB.trusted : false,
+    accept,
+    work: () => [],
+    decide: vi.fn<InboxRunnerOptions['decide']>(async () => {}),
+    execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+  });
+  inbox.observePrs(runtimeA as unknown as WorkspaceRuntime, 'sA', [failingPr]);
+  expect(accept).toHaveBeenCalledTimes(1);
+  runtimeA.trusted = false;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(inbox.current()).toHaveLength(0);
+  expect(inbox.refs()).toHaveLength(1);
+  inbox.observePrs(runtimeB as unknown as WorkspaceRuntime, 'sB', [
+    { ...failingPr, url: 'https://example.org/org/repo/pull/2', number: 2 },
+  ]);
+  expect(accept).toHaveBeenCalledTimes(2);
+  runtimeA.trusted = true;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(accept).toHaveBeenCalledTimes(2);
+  const refs = acceptedBatches
+    .flat()
+    .map((entry) => JSON.stringify([entry.id, entry.version]));
+  expect(new Set(refs).size).toBe(refs.length);
+  await inbox.stop();
+});
+
+it('recovers seen fingerprints after a cold restart without a snapshot', async () => {
+  const runtime = {
+    workspaceId: 'a',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+  };
+  const registry = {
+    primary: runtime,
+    list: () => [runtime],
+    getByWorkspaceId: () => runtime,
+  } as unknown as WorkspaceRegistry;
+  const accept = vi.fn<InboxRunnerOptions['accept']>(() => true);
+  const start = (inbox: ReturnType<typeof startInbox>) =>
+    startInboxAgentRunner({
+      file: join(root, 'runner.json'),
+      inbox,
+      settings: () => ({
+        revision: 1,
+        mode: 'automatic',
+        workspaceIds: ['a'],
+        limits: {
+          maxConcurrentDecisions: 2,
+          maxConcurrentTasks: 2,
+          maxTasksPerWorkspace: 1,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+      }),
+      trusted: () => true,
+      accept,
+      work: () => [],
+      decide: vi.fn<InboxRunnerOptions['decide']>(async () => {}),
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    });
+  let inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
+  runner = start(inbox);
+  inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', [failingPr]);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await inbox.stop();
+  runner.stop();
+  const inboxDir = join(root, 'serve', 'inbox');
+  for (const name of readdirSync(inboxDir))
+    rmSync(join(inboxDir, name), { recursive: true, force: true });
+
+  inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
+  expect(inbox.restored).toBe(false);
+  inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', [failingPr]);
+  runner = start(inbox);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await inbox.stop();
+});

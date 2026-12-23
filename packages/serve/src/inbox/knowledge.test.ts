@@ -5,6 +5,7 @@
  */
 
 import {
+  link,
   mkdir,
   mkdtemp,
   realpath,
@@ -63,4 +64,6 @@ it('bounds project-only text and file excerpts and refuses traversal and symlink
   await symlink(temp, join(root, 'dir'));
   await expect(read('file')).rejects.toThrow();
   await expect(read('dir/outside')).rejects.toThrow();
+  await link(outside, join(root, 'hard'));
+  await expect(read('hard')).rejects.toThrow();
 });

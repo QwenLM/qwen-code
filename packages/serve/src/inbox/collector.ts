@@ -317,6 +317,7 @@ export function startInbox(
       return undefined;
     },
     fingerprint: (id: string) => events.fingerprintOf(id),
+    refs: () => events.refs(),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,
