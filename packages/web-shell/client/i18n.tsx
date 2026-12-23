@@ -6290,6 +6290,7 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
   ar: 'العربية [ar]',
+  ja: '日本語 [ja]',
 };
 
 const Context = createContext<{
@@ -6336,6 +6337,15 @@ function isArabicTag(normalized: string): boolean {
   );
 }
 
+function isJapaneseTag(normalized: string): boolean {
+  return (
+    normalized === 'ja' ||
+    normalized.startsWith('ja-') ||
+    normalized === 'japanese' ||
+    normalized === '日本語'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -6352,6 +6362,9 @@ export function normalizeLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   return 'en';
 }
@@ -6388,6 +6401,9 @@ export function languageSettingToWebShellLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   if (
     normalized === 'en' ||
