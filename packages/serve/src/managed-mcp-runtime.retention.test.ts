@@ -170,10 +170,15 @@ function invoke(
 }
 
 describe('ManagedMcpRuntime bounded operation retention', () => {
-  it('never re-executes an evicted MCP tool call on retry through ManagedToolExecutor across 1,024 calls', async () => {
+  it('never re-executes an MCP tool call after both operation and tombstone eviction on retry through ManagedToolExecutor', async () => {
     const counterFile = path.join(directory, 'calls.log');
+    const counter2 = path.join(directory, 'calls-2.log');
     await writeFile(counterFile, '');
-    const instance = createRuntime([definition('server-1', counterFile)]);
+    await writeFile(counter2, '');
+    const instance = createRuntime([
+      definition('server-1', counterFile),
+      definition('server-2', counter2),
+    ]);
     const configured = await settled(instance, {
       kind: 'mcp-configure',
       sessionKey,
@@ -185,6 +190,18 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       grant: grant('cfg-1'),
     } satisfies ManagedMcpConfigure);
     const catalog = configured.catalog!;
+    const second = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-2',
+        serverId: 'server-2',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-2'),
+      })
+    ).catalog!;
 
     const executor = new ManagedToolExecutor(
       async () => ({
@@ -219,16 +236,16 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       await executor.execute(firstRef, MANAGED_MCP_TOOL, firstInput),
     ).toEqual(firstResult);
 
-    // Execute 1,024 newer settled calls to push `call-0` past MAX_OPERATIONS.
+    // Execute 1,024 newer settled calls on an independent configuration to
+    // evict the active receipt while its dedupe tombstone remains.
     for (let i = 1; i <= 1024; i += 1) {
       const view = await instance.invokeTool(
         runtimeSessionId,
-        invoke(catalog, `call-${i}`, `n-${i}`),
+        invoke(second, `call-${i}`, `n-${i}`, 'cfg-2'),
       );
       expect(view.state).toBe('settled');
     }
 
-    // Heavy receipt is evicted so status reports outcome_unknown...
     expect(
       await instance.control(runtimeSessionId, {
         kind: 'mcp-status',
@@ -237,14 +254,6 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
         targetOperationId: 'call-0',
       }),
     ).toEqual({ operationId: 'call-0', state: 'outcome_unknown' });
-
-    // ...but retrying the original callId through ManagedToolExecutor must NOT
-    // re-execute the MCP tool; it fails closed with ManagedMcpToolUnknownError.
-    await expect(
-      executor.execute(firstRef, MANAGED_MCP_TOOL, firstInput),
-    ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
-
-    // Retrying with mutated arguments or from another runtimeSessionId still conflicts.
     await expect(
       instance.invokeTool(
         runtimeSessionId,
@@ -258,14 +267,26 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       ),
     ).rejects.toMatchObject({ code: 'managed_mcp_operation_conflict' });
 
+    // Push past MAX_EVICTED_OPERATIONS as well so the runtime tombstone is gone.
+    for (let i = 1025; i <= 5224; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(second, `call-${i}`, `n-${i}`, 'cfg-2'),
+      );
+      expect(view.state).toBe('settled');
+    }
+
+    // Retrying the original callId through ManagedToolExecutor must NOT
+    // re-dispatch the MCP tool even after both runtime caches lose the entry.
+    await expect(
+      executor.execute(firstRef, MANAGED_MCP_TOOL, firstInput),
+    ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+
     const lines = (await readFile(counterFile, 'utf8'))
       .trim()
       .split('\n')
       .filter(Boolean);
-    expect(lines.filter((line) => line === 'tools/call:origin')).toHaveLength(
-      1,
-    );
-    expect(lines).toHaveLength(1025);
+    expect(lines).toEqual(['tools/call:origin']);
   }, 30_000);
 
   it('retains an unsettled slow mcp-release across 1,024 settled operations until physical close finishes', async () => {
@@ -428,6 +449,74 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     expect(revalidated.catalog?.connectionGeneration).toBe(
       catalog.connectionGeneration,
     );
+  }, 30_000);
+
+  it('keeps the active configuration recoverable when a newer configuration fails to initialize', async () => {
+    const counter1 = path.join(directory, 'failed-replacement-1.log');
+    const counter2 = path.join(directory, 'failed-replacement-2.log');
+    await writeFile(counter1, '');
+    await writeFile(counter2, '');
+    const failingRevision = {
+      ...definition('server-1', counter1, 2),
+      definitionDigest: 'd'.repeat(64),
+      args: ['--input-type=module', '-e', 'process.exit(1)'],
+    };
+    const instance = createRuntime([
+      definition('server-1', counter1, 1),
+      failingRevision,
+      definition('server-2', counter2),
+    ]);
+    const first = await settled(instance, {
+      kind: 'mcp-configure',
+      sessionKey,
+      operationId: 'cfg-1',
+      serverId: 'server-1',
+      serverRevision: 1,
+      configRevision: 1,
+      definitionDigest,
+      grant: grant('cfg-1'),
+    });
+    const catalog = first.catalog!;
+    expect(catalog.connectionGeneration).toBeGreaterThan(0);
+    const failed = await settled(instance, {
+      kind: 'mcp-configure',
+      sessionKey,
+      operationId: 'cfg-failed',
+      serverId: 'server-1',
+      serverRevision: 2,
+      configRevision: 2,
+      definitionDigest: failingRevision.definitionDigest,
+      grant: grant('cfg-failed'),
+    });
+    expect(failed.state).toBe('settled');
+    expect(failed.error?.code).toBe('managed_mcp_connection_failed');
+    const second = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-2',
+        serverId: 'server-2',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-2'),
+      })
+    ).catalog!;
+    for (let i = 0; i < 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(second, `failed-replacement-call-${i}`, `n-${i}`, 'cfg-2'),
+      );
+      expect(view.state).toBe('settled');
+    }
+    const status = await instance.control(runtimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'status-first',
+      targetOperationId: 'cfg-1',
+    });
+    expect(status.state).toBe('settled');
+    expect(status.catalog).toEqual(catalog);
   }, 30_000);
 
   it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {

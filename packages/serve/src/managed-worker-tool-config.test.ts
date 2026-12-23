@@ -224,6 +224,193 @@ describe('managed-worker-tool-config', () => {
     });
   });
 
+  it.each(['close', 'provider'] as const)(
+    'does not start V3 capture when the session changes during the final revalidation (%s)',
+    async (mode) => {
+      const ws = createWorkspace();
+      const sid = `v3-final-revalidate-${mode}`;
+      sessionIds.push(sid);
+      const baseSet = createLazyManagedToolSet(ws, sid);
+      const identity = {
+        tenantId: 'tenant',
+        sessionId: sid,
+        turnId: 'turn-v3-final',
+        executionCallId: `exec-v3-final-${mode}`,
+        callId: `call-v3-final-${mode}`,
+        invocationDigest: '0'.repeat(64),
+        bindingGeneration: '1',
+        captureId: 'capture-v3-final',
+        revision: 1,
+      };
+      const sink = {
+        identity,
+        write: async () => {},
+        finish: async () => {},
+        setStarted: () => {},
+        setProcessResult: () => {},
+        setStopRequested: () => {},
+        failCapture: () => {},
+        finalize: async (
+          executionStatus: 'success',
+          responseParts: readonly unknown[],
+        ) => ({ executionStatus, responseParts, capture: null }),
+      };
+      let revalidations = 0;
+      let releaseGate!: () => void;
+      let started!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const secondStarted = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const revalidate = vi.fn(async () => {
+        revalidations += 1;
+        if (revalidations === 2) {
+          started();
+          await gate;
+        }
+        return true;
+      });
+      let runs = 0;
+      const discardWorkerRun = vi.fn();
+      const prepare = vi.fn(async () => ({
+        identity,
+        sink: sink as never,
+      }));
+      const executor = new ManagedToolExecutor(
+        async () => ({
+          ...baseSet,
+          revalidate,
+          runShell: async () => {
+            runs += 1;
+            return { llmContent: 'ok', returnDisplay: 'ok' } as never;
+          },
+        }),
+        { prepare, discardWorkerRun } as never,
+      );
+      const input = { command: 'printf hello' };
+      const reference = {
+        sessionId: sid,
+        promptId: 'turn-v3-final',
+        callId: `call-v3-final-${mode}`,
+        argsDigest: managedToolDigest(input),
+      };
+      const pending = executor.executeV3({
+        reference,
+        capture: {
+          tenantId: 'tenant',
+          sessionId: sid,
+          turnId: 'turn-v3-final',
+          executionCallId: `exec-v3-final-${mode}`,
+          bindingGeneration: '1',
+          capturePolicy: 'complete_required',
+        },
+        toolName: ToolNames.SHELL,
+        input,
+      });
+      await secondStarted;
+      if (mode === 'close') executor.closeSessionAdmission(sid);
+      else executor.claimProviderSession(sid);
+      releaseGate();
+      await expect(pending).rejects.toBeInstanceOf(ManagedToolConflictError);
+      expect(runs).toBe(0);
+      expect(discardWorkerRun).toHaveBeenCalledWith(`exec-v3-final-${mode}`);
+    },
+  );
+
+  it('joins a concurrent identical V3 call without discarding its shared prepared capture', async () => {
+    const ws = createWorkspace();
+    const sid = 'v3-shared-capture';
+    sessionIds.push(sid);
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const identity = {
+      tenantId: 'tenant',
+      sessionId: sid,
+      turnId: 'turn-shared',
+      executionCallId: 'exec-shared',
+      callId: 'call-shared',
+      invocationDigest: '1'.repeat(64),
+      bindingGeneration: '1',
+      captureId: 'capture-shared',
+      revision: 1,
+    };
+    const finalize = vi.fn(
+      async (
+        executionStatus: 'success',
+        responseParts: readonly unknown[],
+      ) => ({ executionStatus, responseParts, capture: null }),
+    );
+    const sink = {
+      identity,
+      write: async () => {},
+      finish: async () => {},
+      setStarted: () => {},
+      setProcessResult: () => {},
+      setStopRequested: () => {},
+      failCapture: () => {},
+      finalize,
+    };
+    let preparedCount = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const discardWorkerRun = vi.fn();
+    const prepare = vi.fn(async () => {
+      preparedCount += 1;
+      if (preparedCount === 2) releaseBarrier();
+      await barrier;
+      return { identity, sink: sink as never };
+    });
+    let runs = 0;
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        ...baseSet,
+        runShell: async () => {
+          runs += 1;
+          return { llmContent: 'ok', returnDisplay: 'ok' } as never;
+        },
+      }),
+      { prepare, discardWorkerRun } as never,
+    );
+    const input = { command: 'printf hello' };
+    const reference = {
+      sessionId: sid,
+      promptId: 'turn-shared',
+      callId: 'call-shared',
+      argsDigest: managedToolDigest(input),
+    };
+    const request = {
+      reference,
+      capture: {
+        tenantId: 'tenant',
+        sessionId: sid,
+        turnId: 'turn-shared',
+        executionCallId: 'exec-shared',
+        bindingGeneration: '1',
+        capturePolicy: 'complete_required' as const,
+      },
+      toolName: ToolNames.SHELL,
+      input,
+    };
+    const [first, second] = await Promise.all([
+      executor.executeV3(request),
+      executor.executeV3(request),
+    ]);
+    expect(first).toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'success' },
+    });
+    expect(second).toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'success' },
+    });
+    expect(runs).toBe(1);
+    expect(finalize).toHaveBeenCalledTimes(1);
+    expect(discardWorkerRun).not.toHaveBeenCalled();
+  });
+
   it('settles a V3 lazy tool load as not_started when cancelled before capture preparation', async () => {
     const ws = createWorkspace();
     const sid = 'cancel-v3-load-session';

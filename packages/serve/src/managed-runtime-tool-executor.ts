@@ -454,6 +454,7 @@ export class ManagedToolExecutor {
       input: Record<string, unknown>;
       inputJson: string;
       refusal?: ManagedToolResultPayload;
+      pending?: Promise<ManagedToolResultPayload>;
     }
   >();
   private readonly pendingLoads = new Map<
@@ -1334,6 +1335,50 @@ export class ManagedToolExecutor {
     this.releaseSessionRegistrations(sessionId);
   }
 
+  private runMcpToolCall(record: {
+    reference: ManagedToolReference;
+    input: Record<string, unknown>;
+    refusal?: ManagedToolResultPayload;
+    pending?: Promise<ManagedToolResultPayload>;
+  }): Promise<ManagedToolResultPayload> {
+    if (record.pending) return record.pending;
+    const pending = (async () => {
+      try {
+        const result = await this.mcp!.invokeTool(
+          record.reference.sessionId,
+          record.input,
+        );
+        if (result.state !== 'settled') {
+          throw new ManagedMcpToolUnknownError(
+            'Managed MCP execution outcome is unknown.',
+          );
+        }
+        return mcpPayload(result);
+      } catch (error) {
+        if (error instanceof ManagedMcpError) {
+          const refusal: ManagedToolResultPayload = {
+            executionStatus: 'not_started',
+            responseParts: [],
+            error: { type: error.code, message: error.code },
+          };
+          record.refusal = refusal;
+          return refusal;
+        }
+        throw error;
+      }
+    })();
+    record.pending = pending;
+    void pending.then(
+      () => {
+        if (record.pending === pending) record.pending = undefined;
+      },
+      () => {
+        if (record.pending === pending) record.pending = undefined;
+      },
+    );
+    return pending;
+  }
+
   private assertLegacySession(sessionId: string): void {
     if (
       this.historyControls.has(sessionId) ||
@@ -1388,54 +1433,45 @@ export class ManagedToolExecutor {
         throw new ManagedToolConflictError(
           'Managed MCP invocation identity conflicts.',
         );
-      if (existing?.refusal) return existing.refusal;
-      if (!existing) {
-        this.assertAdmissionOpen();
-        const tools =
-          input['managedExtension'] === undefined
-            ? await this.resolveTools(reference)
-            : await this.resolveTools(reference, { toolName, input });
-        this.assertLegacySession(reference.sessionId);
-        if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false)
-          throw new ManagedToolUnavailableError(
-            'Managed MCP Session is unavailable.',
+      if (existing) {
+        if (existing.refusal) return existing.refusal;
+        if (existing.pending) return existing.pending;
+        const status = this.mcp.toolStatus(reference.sessionId, existing.input);
+        if (status.state === 'settled') return mcpPayload(status);
+        if (status.state !== 'running') {
+          throw new ManagedMcpToolUnknownError(
+            'Managed MCP execution outcome is unknown.',
           );
-        if (this.mcpCalls.has(reference.callId))
-          return this.execute(reference, toolName, input, measure);
-        const control = parseManagedMcpControl(input);
-        if (
-          control.kind !== 'mcp-invoke' ||
-          control.request.kind !== 'tool_call' ||
-          control.operationId !== reference.callId
-        )
-          throw new ManagedToolInvalidError(
-            'Managed MCP tool input is invalid.',
-          );
-        this.mcpCalls.set(reference.callId, {
-          reference,
-          input: structuredClone(input),
-          inputJson,
-        });
-        this.entryIndex.recordMcpSession(reference.sessionId);
+        }
+        return this.runMcpToolCall(existing);
       }
-      let result: ManagedMcpOperationView;
-      try {
-        result = await this.mcp.invokeTool(reference.sessionId, input);
-      } catch (error) {
-        if (!(error instanceof ManagedMcpError)) throw error;
-        const refusal: ManagedToolResultPayload = {
-          executionStatus: 'not_started',
-          responseParts: [],
-          error: { type: error.code, message: error.code },
-        };
-        this.mcpCalls.get(reference.callId)!.refusal = refusal;
-        return refusal;
-      }
-      if (result.state !== 'settled')
-        throw new ManagedMcpToolUnknownError(
-          'Managed MCP execution outcome is unknown.',
+      this.assertAdmissionOpen();
+      const tools =
+        input['managedExtension'] === undefined
+          ? await this.resolveTools(reference)
+          : await this.resolveTools(reference, { toolName, input });
+      this.assertLegacySession(reference.sessionId);
+      if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false)
+        throw new ManagedToolUnavailableError(
+          'Managed MCP Session is unavailable.',
         );
-      return mcpPayload(result);
+      if (this.mcpCalls.has(reference.callId))
+        return this.execute(reference, toolName, input, measure);
+      const control = parseManagedMcpControl(input);
+      if (
+        control.kind !== 'mcp-invoke' ||
+        control.request.kind !== 'tool_call' ||
+        control.operationId !== reference.callId
+      )
+        throw new ManagedToolInvalidError('Managed MCP tool input is invalid.');
+      const record = {
+        reference,
+        input: structuredClone(input),
+        inputJson,
+      };
+      this.mcpCalls.set(reference.callId, record);
+      this.entryIndex.recordMcpSession(reference.sessionId);
+      return this.runMcpToolCall(record);
     }
     if (this.mcpCalls.has(reference.callId))
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
@@ -1806,69 +1842,77 @@ export class ManagedToolExecutor {
           cause instanceof Error ? cause.message : String(cause),
         );
       }
-      if (this.entries.has(reference.callId)) {
+      const discardPrepared = () => {
+        if (!prepared) return;
+        for (const existing of this.entries.values()) {
+          if (
+            existing.version === 3 &&
+            (existing.captureSink === prepared.sink ||
+              (existing.captureIdentity !== undefined &&
+                existing.captureIdentity === prepared.sink.identity))
+          )
+            return;
+        }
         (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
           capture.executionCallId,
         );
-        return this.executeV3(request);
-      }
-      this.assertLegacySession(reference.sessionId);
-      if (!this.isAdmissionOpen) {
-        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-          capture.executionCallId,
-        );
-        throw new ManagedToolUnavailableError(
-          'Managed Runtime worker is no longer active.',
-        );
-      }
-      await this.assertToolSetActive(tools);
-      if (!this.isAdmissionOpen) {
-        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-          capture.executionCallId,
-        );
-        throw new ManagedToolUnavailableError(
-          'Managed Runtime worker is no longer active.',
-        );
-      }
-      if (this.entries.has(reference.callId)) {
-        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-          capture.executionCallId,
-        );
-        return this.executeV3(request);
-      }
-      if (pendingLoad?.cancelled) {
-        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-          capture.executionCallId,
-        );
-        if (this.entries.has(reference.callId)) return this.executeV3(request);
-        return this.settleCancelledV3(
+      };
+      let committed = false;
+      try {
+        if (this.entries.has(reference.callId)) {
+          return this.executeV3(request);
+        }
+        this.assertLegacySession(reference.sessionId);
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is no longer active.',
+          );
+        }
+        await this.assertToolSetActive(tools);
+        if (!this.isAdmissionOpen) {
+          throw new ManagedToolUnavailableError(
+            'Managed Runtime worker is no longer active.',
+          );
+        }
+        this.assertLegacySession(reference.sessionId);
+        if (this.entries.has(reference.callId)) {
+          return this.executeV3(request);
+        }
+        if (pendingLoad?.cancelled) {
+          if (this.entries.has(reference.callId))
+            return this.executeV3(request);
+          return this.settleCancelledV3(
+            reference,
+            toolName,
+            input,
+            inputJson,
+            capture,
+            request.measure,
+          );
+        }
+        const entry: JournalEntry = {
+          version: 3,
+          measure: request.measure,
           reference,
           toolName,
           input,
           inputJson,
-          capture,
-          request.measure,
-        );
+          v3Capture: capture,
+          captureSink: prepared.sink,
+          captureIdentity: prepared.sink.identity,
+          capturePublisher: prepared.publisher ?? this.capturePublisher,
+          state: 'prepared',
+          lastSequence: 0,
+          controller: new AbortController(),
+        };
+        this.registerEntry(reference.callId, entry);
+        committed = true;
+        entry.promise = this.run(entry, tool, tools);
+        if (!entry.capturePublisher?.finish) await entry.promise;
+        return v3View(entry);
+      } finally {
+        if (!committed) discardPrepared();
       }
-      const entry: JournalEntry = {
-        version: 3,
-        measure: request.measure,
-        reference,
-        toolName,
-        input,
-        inputJson,
-        v3Capture: capture,
-        captureSink: prepared.sink,
-        captureIdentity: prepared.sink.identity,
-        capturePublisher: prepared.publisher ?? this.capturePublisher,
-        state: 'prepared',
-        lastSequence: 0,
-        controller: new AbortController(),
-      };
-      this.registerEntry(reference.callId, entry);
-      entry.promise = this.run(entry, tool, tools);
-      if (!entry.capturePublisher?.finish) await entry.promise;
-      return v3View(entry);
     } finally {
       if (pendingLoad) this.endPendingLoad(reference.callId, pendingLoad);
     }

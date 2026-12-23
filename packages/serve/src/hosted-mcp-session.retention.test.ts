@@ -155,7 +155,7 @@ async function runtimeSettled(
   return view!;
 }
 
-async function fillReceiptWindow(): Promise<void> {
+async function fillReceiptWindow(count = 1024): Promise<void> {
   const { catalog } = await runtimeSettled({
     kind: 'mcp-configure',
     sessionKey: session.authority.sessionHeader.sessionKey,
@@ -164,7 +164,7 @@ async function fillReceiptWindow(): Promise<void> {
     configRevision: 1,
     grant: grant('bulk-config'),
   });
-  for (let i = 0; i < 1024; i += 1) {
+  for (let i = 0; i < count; i += 1) {
     const view = await runtime.invokeTool(
       runtimeSessionId,
       invoke(catalog!, `bulk-call-${i}`, 'bulk-config'),
@@ -383,7 +383,7 @@ describe('HostedMcpSession MCP operation retention', () => {
         mcp.invoke(operationId, pin.serverId, request),
       ).rejects.toThrow('result write failed');
       save.mockRestore();
-      await fillReceiptWindow();
+      await fillReceiptWindow(5120);
       const reopened = new HostedMcpSession(options, session, [pin]);
       await reopened.reconcileEffects();
       const recovered = await reopened.status(operationId);

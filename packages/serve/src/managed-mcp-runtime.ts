@@ -113,6 +113,8 @@ interface Operation {
 const MAX_INFLIGHT = 32;
 const MAX_OPERATIONS = 1024;
 const MAX_EVICTED_OPERATIONS = 4096;
+const MAX_EVICTED_REPLAY_BYTES = 8 * 1024 * 1024;
+const MAX_EVICTED_REPLAY_ENTRIES = 4096;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
@@ -302,17 +304,27 @@ export class ManagedMcpRuntime {
   private readonly operations = new Map<string, Operation>();
   // Keep lightweight dedupe tombstones (64-byte SHA-256 fingerprint + session)
   // when heavy settled receipts are evicted past MAX_OPERATIONS so retrying an
-  // already-executed call never re-invokes the underlying MCP tool. Confirmed
-  // `mcp-release` successes also keep their tiny replay view so delayed drain
-  // retries can still observe `released: true`.
+  // already-executed call never re-invokes the underlying MCP tool.
   private readonly evictedOperations = new Map<
     string,
     {
       readonly runtimeSessionId: string;
       readonly fingerprint: string;
-      readonly replayView?: ManagedMcpOperationView;
     }
   >();
+  // Replayable settled results (raw resource/prompt reads and confirmed
+  // releases) are bounded independently of the tombstone ring so a flood of
+  // tool calls cannot discard a result HostedMcpSession still needs to persist.
+  private readonly evictedReplays = new Map<
+    string,
+    {
+      readonly runtimeSessionId: string;
+      readonly fingerprint: string;
+      readonly view: ManagedMcpOperationView;
+      readonly bytes: number;
+    }
+  >();
+  private evictedReplayBytes = 0;
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
   private generation = 0;
@@ -584,9 +596,9 @@ export class ManagedMcpRuntime {
         // the original request so cancellation cannot destroy settlement evidence.
         return structuredClone(existing.view);
       }
-      const evicted = this.evictedOperations.get(key);
-      if (evicted?.runtimeSessionId === runtimeSessionId && evicted.replayView)
-        return structuredClone(evicted.replayView);
+      const replay = this.evictedReplays.get(key);
+      if (replay?.runtimeSessionId === runtimeSessionId)
+        return structuredClone(replay.view);
       return {
         operationId: control.targetOperationId,
         state: 'outcome_unknown',
@@ -606,18 +618,34 @@ export class ManagedMcpRuntime {
       return structuredClone(existing.view);
     }
     const evicted = this.evictedOperations.get(key);
+    const replay = this.evictedReplays.get(key);
     if (evicted) {
       if (
         evicted.runtimeSessionId !== runtimeSessionId ||
         evicted.fingerprint !== content
       )
         throw new ManagedMcpError('managed_mcp_operation_conflict');
-      if (evicted.replayView) return structuredClone(evicted.replayView);
+      if (replay) {
+        if (
+          replay.runtimeSessionId !== runtimeSessionId ||
+          replay.fingerprint !== content
+        )
+          throw new ManagedMcpError('managed_mcp_operation_conflict');
+        return structuredClone(replay.view);
+      }
       return {
         operationId: control.operationId,
         state: 'outcome_unknown',
         error: { code: 'managed_mcp_outcome_evicted' },
       };
+    }
+    if (replay) {
+      if (
+        replay.runtimeSessionId !== runtimeSessionId ||
+        replay.fingerprint !== content
+      )
+        throw new ManagedMcpError('managed_mcp_operation_conflict');
+      return structuredClone(replay.view);
     }
     if (this.fileHistorySessions.has(runtimeSessionId))
       throw new ManagedMcpError('managed_mcp_file_history_active');
@@ -683,7 +711,11 @@ export class ManagedMcpRuntime {
     if (!directory && control.kind !== 'mcp-release')
       throw new ManagedMcpError('managed_mcp_session_unavailable');
     // Another identical request may have entered while its directory was checked.
-    if (this.operations.has(key) || this.evictedOperations.has(key))
+    if (
+      this.operations.has(key) ||
+      this.evictedOperations.has(key) ||
+      this.evictedReplays.has(key)
+    )
       return this.control(runtimeSessionId, control, allowTool);
     this.assertAdmission(control);
     if (
@@ -1422,6 +1454,7 @@ export class ManagedMcpRuntime {
     return ![...this.connections.values()].some(
       (other) =>
         other !== connection &&
+        other.catalog !== undefined &&
         other.runtimeSessionId === connection.runtimeSessionId &&
         other.definition.serverId === connection.definition.serverId &&
         other.generation > connection.generation,
@@ -1440,8 +1473,9 @@ export class ManagedMcpRuntime {
       // compare the original catalog and revalidate the same connection.
       if (this.isRecoverableConfigure(entry)) continue;
       // Preserve a compact fingerprint tombstone so retries never re-execute;
-      // confirmed `mcp-release` successes retain their tiny replay view so a
-      // delayed drain retry still observes `released: true`.
+      // confirmed `mcp-release` successes and raw resource/prompt operations
+      // keep their replay view in a separate bounded store so a flood of tool
+      // calls cannot discard a result HostedMcpSession still needs to persist.
       const replayView =
         (entry.kind === 'mcp-release' &&
           entry.view.response?.['released'] === true) ||
@@ -1451,15 +1485,56 @@ export class ManagedMcpRuntime {
       this.evictedOperations.set(opKey, {
         runtimeSessionId: entry.runtimeSessionId,
         fingerprint: entry.fingerprint,
-        ...(replayView ? { replayView: structuredClone(replayView) } : {}),
       });
       while (this.evictedOperations.size > MAX_EVICTED_OPERATIONS) {
         const oldestKey = this.evictedOperations.keys().next().value;
         if (oldestKey === undefined) break;
         this.evictedOperations.delete(oldestKey);
       }
+      if (replayView) {
+        this.rememberEvictedReplay(
+          opKey,
+          entry.runtimeSessionId,
+          entry.fingerprint,
+          replayView,
+        );
+      }
       this.operations.delete(opKey);
     }
+  }
+
+  private rememberEvictedReplay(
+    opKey: string,
+    runtimeSessionId: string,
+    fingerprint: string,
+    view: ManagedMcpOperationView,
+  ): void {
+    const previous = this.evictedReplays.get(opKey);
+    if (previous) {
+      this.evictedReplays.delete(opKey);
+      this.evictedReplayBytes -= previous.bytes;
+    }
+    const cloned = structuredClone(view);
+    const bytes = Buffer.byteLength(JSON.stringify(cloned));
+    if (bytes > MAX_EVICTED_REPLAY_BYTES) return;
+    while (
+      this.evictedReplays.size > 0 &&
+      (this.evictedReplays.size >= MAX_EVICTED_REPLAY_ENTRIES ||
+        this.evictedReplayBytes + bytes > MAX_EVICTED_REPLAY_BYTES)
+    ) {
+      const oldestKey = this.evictedReplays.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.evictedReplays.get(oldestKey)!;
+      this.evictedReplays.delete(oldestKey);
+      this.evictedReplayBytes -= oldest.bytes;
+    }
+    this.evictedReplays.set(opKey, {
+      runtimeSessionId,
+      fingerprint,
+      view: cloned,
+      bytes,
+    });
+    this.evictedReplayBytes += bytes;
   }
 
   private settled(
