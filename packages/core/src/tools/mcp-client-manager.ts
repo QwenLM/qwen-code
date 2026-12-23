@@ -36,6 +36,7 @@ import {
 import {
   createBundledGeneratedUiTool,
   type McpDirectClient,
+  type McpToolConnection,
 } from './mcp-tool.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
@@ -1490,6 +1491,7 @@ export class McpClientManager {
       return;
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
+      if (reconnect && !this.canRestorePooledServer(serverName)) return;
       const previous = this.pooledConnections.get(serverName);
       if (reconnect && !previous) {
         await this.restorePooledConnection(serverName);
@@ -2050,9 +2052,51 @@ export class McpClientManager {
     warnOnUnmatchedDisabledToolEntries(cliConfig);
   }
 
+  private canRestorePooledServer(name: string): boolean {
+    return (
+      this.poolRestoresEnabled &&
+      this.cliConfig.isTrustedFolder?.() !== false &&
+      !this.cliConfig.isMcpServerDisabled(name) &&
+      !this.cliConfig.isMcpServerPendingApproval?.(name) &&
+      !this.isLazyBundledGeneratedUi(name, this.cliConfig)
+    );
+  }
+
+  private restorableServer(name: string, expected?: ConnectionId) {
+    if (!this.canRestorePooledServer(name)) return undefined;
+    const server = this.getEffectiveMcpServers()[name];
+    if (!server || isSdkMcpServerConfig(server)) return undefined;
+    if (expected && connectionIdOf(name, server) !== expected) return undefined;
+    return server;
+  }
+
+  async repairPooledToolConnection(
+    name: string,
+    failed: McpToolConnection,
+  ): Promise<McpToolConnection | undefined> {
+    // List changes replace tools without replacing the connection. A reload
+    // can also hide the failed tool while other sessions use a new target.
+    const held = this.pooledConnections.get(name);
+    if (!held) {
+      await this.restorePooledConnection(name, failed.transportId);
+    } else if (held.client.toolConnection === failed) {
+      if (!this.restorableServer(name, failed.transportId)) return undefined;
+      await this.discoverMcpToolsForServer(name, this.cliConfig, true);
+    }
+    const current = this.pooledConnections.get(name)?.client.toolConnection;
+    return current !== failed &&
+      current?.transportId === failed.transportId &&
+      this.restorableServer(name, failed.transportId)
+      ? current
+      : undefined;
+  }
+
   // A restart only republishes the catalog to sessions still subscribed to
   // the entry. Reacquire a missing handle without discovering unrelated servers.
-  async restorePooledConnection(name: string): Promise<void> {
+  async restorePooledConnection(
+    name: string,
+    expected?: ConnectionId,
+  ): Promise<void> {
     if (!this.poolRestoresEnabled) return;
     const pool = this.pool;
     if (!pool || this.pooledConnections.has(name) || this.clients.has(name))
@@ -2061,17 +2105,6 @@ export class McpClientManager {
     if (pending) return pending;
 
     const config = this.cliConfig;
-    const eligibleServer = () => {
-      if (
-        config.isTrustedFolder?.() === false ||
-        config.isMcpServerDisabled(name) ||
-        config.isMcpServerPendingApproval?.(name) ||
-        this.isLazyBundledGeneratedUi(name, config)
-      )
-        return undefined;
-      const server = this.getEffectiveMcpServers()[name];
-      return server && !isSdkMcpServerConfig(server) ? server : undefined;
-    };
     const task: Promise<void> = Promise.resolve(this.discoveryInFlight)
       .then(async () => {
         if (
@@ -2080,7 +2113,7 @@ export class McpClientManager {
           this.clients.has(name)
         )
           return;
-        const server = eligibleServer();
+        const server = this.restorableServer(name, expected);
         if (!server) return;
         const conn = await pool.acquire(
           name,
@@ -2090,7 +2123,7 @@ export class McpClientManager {
           config.getPromptRegistry(),
           config.getResourceRegistry(),
         );
-        const current = eligibleServer();
+        const current = this.restorableServer(name);
         if (
           this.poolRestores.get(name) !== task ||
           !current ||

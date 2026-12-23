@@ -21,6 +21,7 @@ import { ToolRegistry } from './tool-registry.js';
 const processes: Array<{ alive: boolean }> = [];
 const callTool = vi.fn();
 const connect = vi.fn();
+let notifyToolsChanged: () => void;
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
@@ -37,7 +38,11 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
       }),
       registerCapabilities: vi.fn(),
       setRequestHandler: vi.fn(),
-      setNotificationHandler: vi.fn(),
+      setNotificationHandler: (method: string, handler: () => void) => {
+        if (method === 'notifications/tools/list_changed') {
+          notifyToolsChanged = handler;
+        }
+      },
       getServerCapabilities: () => ({ tools: {}, prompts: {} }),
       getInstructions: vi.fn(),
       listTools: async () => ({
@@ -157,6 +162,21 @@ describe('a failed call of a pooled MCP tool', () => {
     expect(processes).toHaveLength(3);
   });
 
+  it('repairs a guarded call without replaying even a trusted read', async () => {
+    const a = await openSession(pool, 'a', { trust: true });
+    const b = await openSession(pool, 'b');
+    vi.spyOn(a.config, 'getToolInvocationGuard').mockReturnValue(() => ({
+      allowed: true,
+    }));
+    callTool.mockRejectedValueOnce(new Error('Connection closed'));
+
+    await expect(a.run()).rejects.toThrow(notReplayed);
+    expect(callTool).toHaveBeenCalledOnce();
+    expect(processes).toHaveLength(2);
+    await expect(a.run()).resolves.toBeDefined();
+    await expect(b.run()).resolves.toBeDefined();
+  });
+
   it('starts one process when several calls fail together', async () => {
     const [a, b] = [await openSession(pool, 'a'), await openSession(pool, 'b')];
     processes[0].alive = false;
@@ -173,16 +193,115 @@ describe('a failed call of a pooled MCP tool', () => {
   it('leaves a connection alone that is newer than the failed call', async () => {
     const a = await openSession(pool, 'a');
     const outdated = a.tool();
-    callTool.mockRejectedValueOnce(new Error('Connection closed'));
-    await expect(a.run()).rejects.toThrow(notReplayed);
+    // Drop the entry so the saved tool still points to the old SDK client.
+    connect.mockRejectedValueOnce(new Error('offline'));
+    await pool.restartByName('srv');
+    await expect(a.run(outdated)).rejects.toThrow(notReplayed);
     expect(processes).toHaveLength(2);
 
     // A subagent keeps the tools it copied when it started.
-    callTool.mockRejectedValueOnce(new Error('Connection closed'));
     await expect(a.run(outdated)).rejects.toThrow(notReplayed);
 
     expect(processes).toHaveLength(2);
     expect(processes[1].alive).toBe(true);
+  });
+
+  it('repairs the connection used after waiting for confirmation', async () => {
+    const a = await openSession(pool, 'a');
+    const b = await openSession(pool, 'b');
+    const pending = a.tool().build({});
+    await pool.restartByName('srv');
+    expect(processes).toHaveLength(2);
+    processes[1].alive = false;
+
+    await expect(pending.execute(new AbortController().signal)).rejects.toThrow(
+      notReplayed,
+    );
+    expect(processes).toHaveLength(3);
+    await expect(b.run()).resolves.toBeDefined();
+  });
+
+  it('repairs after a tool list refresh on the failed connection', async () => {
+    const a = await openSession(pool, 'a');
+    const b = await openSession(pool, 'b');
+    const original = a.tool();
+    callTool.mockImplementationOnce(async () => {
+      notifyToolsChanged();
+      await vi.waitFor(() => expect(a.tool()).not.toBe(original));
+      processes[0].alive = false;
+      throw new Error('Connection closed');
+    });
+
+    await expect(a.run()).rejects.toThrow(notReplayed);
+    expect(processes).toHaveLength(2);
+    await expect(b.run()).resolves.toBeDefined();
+  });
+
+  it.each([false, true])(
+    'leaves a replacement target alone when the failed tool is filtered=%s',
+    async (filtered) => {
+      const a = await openSession(pool, 'a', { trust: true });
+      const replacement = { command: 'node', args: ['new'], trust: true };
+      const b = await openSession(pool, 'b', replacement);
+      callTool.mockImplementationOnce(async () => {
+        a.config.setMcpServers({
+          srv: {
+            ...replacement,
+            excludeTools: filtered ? ['ping'] : [],
+          } as MCPServerConfig,
+        });
+        await a.registry
+          .getMcpClientManager()
+          .discoverAllMcpToolsIncremental(a.config);
+        throw new Error('Connection closed');
+      });
+
+      await expect(a.run()).rejects.toThrow('Connection closed');
+      expect(Boolean(a.tool())).toBe(!filtered);
+      expect(callTool).toHaveBeenCalledOnce();
+      expect(processes).toHaveLength(2);
+      await expect(b.run()).resolves.toBeDefined();
+    },
+  );
+
+  it('does not acquire a new target for a dropped connection', async () => {
+    const a = await openSession(pool, 'a', { trust: true });
+    const old = a.tool();
+    connect.mockRejectedValueOnce(new Error('offline'));
+    await pool.restartByName('srv');
+    expect(a.tool()).toBeUndefined();
+    a.config.setMcpServers({
+      srv: { command: 'node', args: ['new'], trust: true } as MCPServerConfig,
+    });
+
+    await expect(a.run(old)).rejects.toThrow('Not connected');
+    expect(processes).toHaveLength(1);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it.each(['excluded', 'pending'])(
+    'does not restart or replay while a held server is %s',
+    async (state) => {
+      const a = await openSession(pool, 'a', { trust: true });
+      callTool.mockImplementationOnce(async () => {
+        if (state === 'excluded') a.config.setExcludedMcpServers(['srv']);
+        else a.config.setPendingMcpServers(['srv']);
+        throw new Error('Connection closed');
+      });
+
+      await expect(a.run()).rejects.toThrow('Connection closed');
+      expect(callTool).toHaveBeenCalledOnce();
+      expect(processes).toHaveLength(1);
+    },
+  );
+
+  it('preserves a business session error without restarting stdio', async () => {
+    const a = await openSession(pool, 'a');
+    const error = new ProtocolError(-32603, 'Browser session expired');
+    callTool.mockRejectedValueOnce(error);
+
+    await expect(a.run()).rejects.toBe(error);
+    expect(processes).toHaveLength(1);
   });
 
   it('keeps the shared process when the server itself reports the error', async () => {

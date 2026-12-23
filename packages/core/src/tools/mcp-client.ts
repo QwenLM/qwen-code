@@ -33,8 +33,8 @@ import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
-import { DiscoveredMCPTool } from './mcp-tool.js';
-import type { McpToolAnnotations } from './mcp-tool.js';
+import { bindPooledToolConnection, DiscoveredMCPTool } from './mcp-tool.js';
+import type { McpToolAnnotations, McpToolConnection } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
 import { connectWithLegacyFallback } from './mcp-legacy-fallback.js';
 import { McpListenKeeper } from './mcp-listen-keeper.js';
@@ -638,6 +638,11 @@ export class McpClient {
     applyConfigFilters: boolean;
     resources: DiscoveredMCPResource[];
   };
+  private pooledConnection?: McpToolConnection;
+
+  get toolConnection(): McpToolConnection | undefined {
+    return this.pooledConnection;
+  }
 
   constructor(
     private readonly serverName: string,
@@ -1021,6 +1026,15 @@ export class McpClient {
   }> {
     if (this.status !== MCPServerStatus.CONNECTED) {
       throw new Error('Client is not connected.');
+    }
+
+    // The pool starts one unfiltered discovery per connection. A later
+    // tools/list change uses listToolsAgain and keeps this identity.
+    if (opts?.applyConfigFilters === false) {
+      this.pooledConnection = bindPooledToolConnection(
+        this.client,
+        connectionIdOf(this.serverName, this.serverConfig),
+      );
     }
 
     // This listing covers every tool change reported until now.
