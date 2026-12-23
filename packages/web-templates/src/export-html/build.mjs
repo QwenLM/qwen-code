@@ -953,11 +953,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // document entry measures 2,207,371 injected JS bytes on Node 22.23.5 x64
 // (component CSS 2,034,231). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with
 // the same 713 / 1,713 margins.
-// Merging main 8078ff0326e6 (workspace artifacts browse/open #21973, serve
-// daemon/attach/join command moves #22111, channels approval docs #22117)
-// with this branch measures 2,180,421 injected JS bytes on Node 22.23.5 x64
-// (component CSS 2,036,968). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with
-// the same 713 / 1,713 margins.
+// Merging main 13256854851f (workspace artifacts browse/open #21973,
+// session-export registered files #22077, serve daemon/attach/join command
+// moves #22111, channels approval docs #22117) with this branch measures
+// 2,180,421 injected JS bytes on Node 22.23.5 x64 (component CSS 2,036,968).
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_421;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
