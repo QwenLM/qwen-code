@@ -34,6 +34,7 @@ import {
   clearCaseWake,
   clearResolvedCaseWakes,
   evaluateCaseWake,
+  isCaseAtLeastAsNew,
   partitionSnoozedCases,
   setCaseWake,
   useCaseWakeMap,
@@ -44,7 +45,10 @@ import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
-import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+import {
+  syncInboxDecisionCase,
+  type InboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot';
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -239,19 +243,7 @@ export function InboxScheduler({
     if (!item) return undefined;
     let latest = item;
     const consider = (candidate: DaemonInboxCase) => {
-      if (
-        candidate.workspaceId !== item.workspaceId ||
-        candidate.id !== item.id
-      ) {
-        return;
-      }
-      if (
-        candidate.revision > latest.revision ||
-        (candidate.revision === latest.revision &&
-          candidate.updatedAt >= latest.updatedAt)
-      ) {
-        latest = candidate;
-      }
+      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
     };
     if (decisions?.available) {
       for (const candidate of decisions.cases) consider(candidate);
@@ -399,6 +391,7 @@ export function InboxScheduler({
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
           const next = await client.getInboxCase(selected.id, signal);
           if (!signal.aborted) {
+            syncInboxDecisionCase(client, next.case);
             setStaleDetail(false);
             setDetail(next);
           }
@@ -545,6 +538,7 @@ export function InboxScheduler({
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
       if (!signal.aborted) {
+        syncInboxDecisionCase(client, selected.case);
         setStaleDetail(false);
         setDetail(selected);
       }

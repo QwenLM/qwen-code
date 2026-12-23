@@ -6,7 +6,11 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { DaemonClient, DaemonInboxCase } from '@qwen-code/sdk/daemon';
-import { hasPendingCaseWakes } from './inbox-case-wake';
+import {
+  hasCaseWakeEntries,
+  hasPendingCaseWakes,
+  isCaseAtLeastAsNew,
+} from './inbox-case-wake';
 
 export interface InboxDecisionSnapshot {
   cases: readonly DaemonInboxCase[];
@@ -19,19 +23,28 @@ const disabled: InboxDecisionSnapshot = { ...unavailable, refresh: () => {} };
 const WAKE_REFRESH_INTERVAL_MS = 30_000;
 const stores = new WeakMap<DaemonClient, Map<string, DecisionStore>>();
 
-async function readCases(client: DaemonClient, signal: AbortSignal) {
+type ReadCasesResult =
+  | { kind: 'ready'; cases: DaemonInboxCase[] }
+  | { kind: 'unavailable' };
+
+const unavailableResult: ReadCasesResult = { kind: 'unavailable' };
+
+async function readCases(
+  client: DaemonClient,
+  signal: AbortSignal,
+): Promise<ReadCasesResult> {
   if (
     typeof client.getInboxAgentStatus !== 'function' ||
     typeof client.listInboxCases !== 'function'
   )
-    return unavailable;
+    return unavailableResult;
   const { mode } = await client.getInboxAgentStatus(signal);
-  if (mode === 'off') return unavailable;
+  if (mode === 'off') return unavailableResult;
   const cases: DaemonInboxCase[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
-    if (signal.aborted) return unavailable;
+    if (signal.aborted) return unavailableResult;
     const page = await client.listInboxCases(
       { state: 'awaiting_user', cursor, limit: 100 },
       signal,
@@ -39,46 +52,66 @@ async function readCases(client: DaemonClient, signal: AbortSignal) {
     cases.push(...page.items.filter((item) => item.state === 'awaiting_user'));
     cursor = page.nextCursor;
     if (cursor) {
-      if (seen.has(cursor)) return unavailable;
+      if (seen.has(cursor)) {
+        throw new Error('inbox cases cursor cycle');
+      }
       seen.add(cursor);
     }
   } while (cursor);
-  return { cases, available: true };
+  return { kind: 'ready', cases };
 }
 
 class DecisionStore {
   private readonly listeners = new Set<() => void>();
   private request?: AbortController;
   private pollTimer?: number;
+  private sourceUnavailable = false;
 
   constructor(private readonly client: DaemonClient) {}
+
+  private publish(cases: readonly DaemonInboxCase[], available: boolean) {
+    this.snapshot = { cases, available, refresh: this.refresh };
+    for (const notify of this.listeners) notify();
+  }
 
   private refresh = () => {
     if (!this.listeners.size) return;
     this.request?.abort();
+    this.sourceUnavailable = false;
     const request = new AbortController();
     this.request = request;
     const { signal } = request;
     void readCases(this.client, signal)
-      .catch(() => unavailable)
       .then((result) => {
         if (signal.aborted) return;
         if (this.request === request) this.request = undefined;
-        this.snapshot = { ...result, refresh: this.refresh };
-        for (const notify of this.listeners) notify();
+        if (result.kind === 'unavailable') {
+          this.sourceUnavailable = true;
+          this.publish(unavailable.cases, false);
+          return;
+        }
+        this.publish(result.cases, true);
+      })
+      .catch(() => {
+        if (signal.aborted) return;
+        if (this.request === request) this.request = undefined;
       });
   };
+
+  private shouldPollWake() {
+    if (!this.listeners.size || this.request || this.sourceUnavailable) {
+      return false;
+    }
+    if (this.snapshot.available) {
+      return hasPendingCaseWakes(this.snapshot.cases);
+    }
+    return hasCaseWakeEntries();
+  }
 
   private startWakePolling() {
     if (typeof window === 'undefined' || this.pollTimer !== undefined) return;
     this.pollTimer = window.setInterval(() => {
-      if (!this.listeners.size) return;
-      if (
-        !this.snapshot.available ||
-        !hasPendingCaseWakes(this.snapshot.cases)
-      ) {
-        return;
-      }
+      if (!this.shouldPollWake()) return;
       this.refresh();
     }, WAKE_REFRESH_INTERVAL_MS);
   }
@@ -87,6 +120,28 @@ class DecisionStore {
     if (this.pollTimer === undefined) return;
     window.clearInterval(this.pollTimer);
     this.pollTimer = undefined;
+  }
+
+  syncCase(item: DaemonInboxCase) {
+    if (!this.snapshot.available) return;
+    const matches = this.snapshot.cases.filter(
+      (candidate) =>
+        candidate.workspaceId === item.workspaceId && candidate.id === item.id,
+    );
+    if (matches.length === 0) return;
+    let latest = matches[0]!;
+    for (const candidate of matches.slice(1)) {
+      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
+    }
+    if (!isCaseAtLeastAsNew(item, latest)) return;
+    const nextCases = this.snapshot.cases.filter(
+      (candidate) =>
+        !(
+          candidate.workspaceId === item.workspaceId && candidate.id === item.id
+        ),
+    );
+    if (item.state === 'awaiting_user') nextCases.push(item);
+    this.publish(nextCases, true);
   }
 
   snapshot: InboxDecisionSnapshot = { ...unavailable, refresh: this.refresh };
@@ -101,11 +156,21 @@ class DecisionStore {
         this.stopWakePolling();
         this.request?.abort();
         this.request = undefined;
+        this.sourceUnavailable = false;
         this.snapshot = { ...unavailable, refresh: this.refresh };
         release();
       }
     };
   }
+}
+
+export function syncInboxDecisionCase(
+  client: DaemonClient,
+  item: DaemonInboxCase,
+): void {
+  const scopes = stores.get(client);
+  if (!scopes) return;
+  for (const store of scopes.values()) store.syncCase(item);
 }
 
 export function useInboxDecisionSnapshot(

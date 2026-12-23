@@ -12,7 +12,10 @@ import type {
   DaemonInboxCase,
   DaemonInboxCasePage,
 } from '@qwen-code/sdk/daemon';
-import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
+import {
+  syncInboxDecisionCase,
+  useInboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot.js';
 import { getCaseEventVersions, setCaseWake } from './inbox-case-wake.js';
 
 function item(id: string, revision = 1): DaemonInboxCase {
@@ -210,7 +213,7 @@ describe('useInboxDecisionSnapshot', () => {
     expect(listInboxCases).toHaveBeenCalledTimes(2);
   });
 
-  it('drops stale and partial totals on failure or a cursor cycle and can recover', async () => {
+  it('keeps the last complete snapshot on transient failure or a cursor cycle and recovers', async () => {
     const { client, listInboxCases } = setup();
     listInboxCases
       .mockResolvedValueOnce({ items: [item('old')] })
@@ -225,12 +228,163 @@ describe('useInboxDecisionSnapshot', () => {
     await act(async () => {});
     expect(result.current.cases).toEqual([item('old')]);
     await act(async () => result.current.refresh());
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('old')],
+    });
     await act(async () => result.current.refresh());
     expect(listInboxCases).toHaveBeenCalledTimes(6);
-    expect(result.current).toMatchObject(unavailable);
+    expect(result.current).toMatchObject({
+      available: true,
+      cases: [item('old')],
+    });
     await act(async () => result.current.refresh());
     expect(result.current.available).toBe(true);
+  });
+
+  it('keeps polling after a transient failure and reloads the full snapshot on recovery', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const snoozed = item('a', 7);
+      const sibling = item('b', 2);
+      const recovered = item('a', 8);
+      listInboxCases
+        .mockResolvedValueOnce({ items: [snoozed, sibling] })
+        .mockRejectedValueOnce(new Error('transient network failure'))
+        .mockResolvedValueOnce({ items: [recovered, sibling] });
+      const { result } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([snoozed, sibling]);
+      act(() => {
+        setCaseWake(
+          snoozed,
+          {
+            kind: 'case_updated',
+            updatedAt: snoozed.updatedAt,
+            eventVersions: getCaseEventVersions(snoozed),
+          },
+          10_000,
+        );
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(result.current).toMatchObject({
+        available: true,
+        cases: [snoozed, sibling],
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      expect(result.current.cases).toEqual([recovered, sibling]);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it('skips timer polls while a paginated refresh is still in flight', async () => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    try {
+      const { client, listInboxCases } = setup();
+      const waiting = item('wake', 7);
+      const page1 = Promise.withResolvers<DaemonInboxCasePage>();
+      const page2 = Promise.withResolvers<DaemonInboxCasePage>();
+      listInboxCases
+        .mockResolvedValueOnce({ items: [waiting] })
+        .mockReturnValueOnce(page1.promise)
+        .mockReturnValueOnce(page2.promise);
+      const { result } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current.cases).toEqual([waiting]);
+      act(() => {
+        setCaseWake(
+          waiting,
+          {
+            kind: 'case_updated',
+            updatedAt: waiting.updatedAt,
+            eventVersions: getCaseEventVersions(waiting),
+          },
+          10_000,
+        );
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+      const firstSignal = listInboxCases.mock.calls[1][1];
+      expect(firstSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(16_000);
+        page1.resolve({ items: [item('other', 1)], nextCursor: 'p2' });
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      const secondSignal = listInboxCases.mock.calls[2][1];
+      expect(secondSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      expect(firstSignal?.aborted).toBe(false);
+      expect(secondSignal?.aborted).toBe(false);
+
+      await act(async () => {
+        page2.resolve({ items: [item('wake', 8)] });
+      });
+      await act(async () => {});
+      expect(result.current.cases).toEqual([item('other', 1), item('wake', 8)]);
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it('merges the newest open-detail case into the shared snapshot without downgrading', async () => {
+    const { client, listInboxCases } = setup();
+    const oldCase = { ...item('detail', 3), updatedAt: 2, title: 'old' };
+    const other = item('other', 1);
+    const detail = {
+      ...item('detail', 3),
+      updatedAt: 5,
+      title: 'new',
+      eventRefs: [{ id: 'detail', version: 'v2' }],
+    };
+    listInboxCases
+      .mockResolvedValueOnce({ items: [oldCase, other] })
+      .mockResolvedValue({ items: [oldCase, other] });
+    const first = renderHook(() => useInboxDecisionSnapshot(client, 'scope'));
+    const second = renderHook(() => useInboxDecisionSnapshot(client, 'scope'));
+    await act(async () => {});
+    expect(first.result.current.cases).toEqual([oldCase, other]);
+
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(first.result.current.cases).toEqual([other, detail]);
+    expect(second.result.current).toBe(first.result.current);
+
+    await act(async () => {
+      syncInboxDecisionCase(client, { ...oldCase, title: 'stale' });
+    });
+    expect(first.result.current.cases).toEqual([other, detail]);
   });
 
   it('refreshes subscribed snapshots on the wake cadence only while reminders are pending', async () => {

@@ -1125,4 +1125,55 @@ describe('InboxScheduler', () => {
     expect(partitioned.snoozed).toHaveLength(1);
     act(() => clearCaseWake('alpha', 'wake-stale'));
   });
+
+  it('keeps a reminder set from a detail newer than the loaded list', async () => {
+    const listedCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const detailCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-newer');
+    clearCaseWake('alpha', 'wake-newer');
+    const snapshot = {
+      cases: [listedCase],
+      available: true,
+      refresh: vi.fn(),
+    };
+    const { client } = makeClient([listedCase], {
+      [listedCase.id]: { case: detailCase, history: [] },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await openCase('Newer detail wake case');
+    await screen.findByTestId('inbox-case-wake-toggle');
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    const partitioned = partitionSnoozedCases([listedCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    expect(partitioned.resolvedWakes).toEqual([]);
+    act(() => clearCaseWake('alpha', 'wake-newer'));
+  });
 });

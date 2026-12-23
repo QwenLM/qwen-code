@@ -556,6 +556,76 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     }
   });
 
+  it('dedupes same-revision rows by newest updatedAt and event versions', () => {
+    const olderRow = makeCase({
+      id: 'dup-same',
+      revision: 3,
+      updatedAt: 2_000,
+      title: 'Old row',
+      eventRefs: [{ id: 'event-a', version: 'v1' }],
+    });
+    const newerRow = makeCase({
+      id: 'dup-same',
+      revision: 3,
+      updatedAt: 5_000,
+      title: 'New row',
+      eventRefs: [{ id: 'event-a', version: 'v2' }],
+    });
+    setCaseWake(
+      newerRow,
+      {
+        kind: 'case_updated',
+        updatedAt: newerRow.updatedAt,
+        eventVersions: getCaseEventVersions(newerRow),
+      },
+      10_000,
+    );
+    const wakeMap = readCaseWakeMap();
+
+    for (const items of [
+      [olderRow, newerRow],
+      [newerRow, olderRow],
+    ]) {
+      const partitioned = partitionSnoozedCases(items, wakeMap);
+      expect(partitioned.active).toEqual([]);
+      expect(partitioned.snoozed).toHaveLength(1);
+      expect(partitioned.snoozed[0]!.item.title).toBe('New row');
+      expect(partitioned.resolvedWakes).toEqual([]);
+    }
+  });
+
+  it('keeps a reminder from a newer detail while an older snapshot catches up', () => {
+    const oldItem = makeCase({
+      id: 'catchup',
+      revision: 3,
+      updatedAt: 2_000,
+    });
+    const newItem = makeCase({
+      id: 'catchup',
+      revision: 4,
+      updatedAt: 3_000,
+    });
+    const entry = setCaseWake(
+      newItem,
+      { kind: 'until', until: 50_000 },
+      10_000,
+    )!;
+    const key = caseWakeKey(oldItem.workspaceId, oldItem.id);
+    const partition = (item: DaemonInboxCase) =>
+      partitionSnoozedCases([item], { [key]: entry }, { now: 20_000 });
+
+    expect(partition(oldItem)).toMatchObject({
+      active: [],
+      resolvedWakes: [],
+    });
+    expect(partition(oldItem).snoozed).toHaveLength(1);
+    expect(partition(newItem)).toMatchObject({
+      active: [],
+      resolvedWakes: [],
+    });
+    expect(partition(newItem).snoozed).toHaveLength(1);
+  });
+
   it('clears a confirmed session-idle reminder once without deleting a replaced reminder', () => {
     const item = makeCase({ id: 'idle-case' });
     const key = caseWakeKey(item.workspaceId, item.id);
