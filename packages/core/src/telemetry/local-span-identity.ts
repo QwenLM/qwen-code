@@ -9,6 +9,8 @@ export interface LocalLlmSpanIdentity {
   readonly executionId?: string;
   readonly promptId?: string;
   readonly model?: string;
+  readonly responseModel?: string;
+  readonly interrupted?: boolean;
   readonly subagentName?: string;
   readonly source?: string;
   readonly cancelled?: boolean;

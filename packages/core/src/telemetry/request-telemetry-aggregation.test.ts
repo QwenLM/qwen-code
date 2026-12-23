@@ -534,6 +534,35 @@ describe('request-telemetry-aggregation', () => {
     expect(aggregate.timingSamplesByModel[key]?.[0]?.outputTokens).toBe(150);
   });
 
+  it('keeps interrupted attempts out of usage, failures and timing while honoring modelKey', () => {
+    const requestKey = managedModelTelemetryKey('requested-model');
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          executionId: 'exec-interrupted',
+          outcome: 'interrupted',
+          modelKey: requestKey,
+          errorStatusCode: 429,
+        }),
+        makeRecord({
+          executionId: 'exec-alias-success',
+          model: 'resolved-model',
+          modelKey: requestKey,
+          startedAt: 1_700_000_001_000,
+          at: 1_700_000_001_500,
+        }),
+      ],
+      { sessionId: 'sess-interrupted' },
+    );
+    expect(aggregate.attempts.map(({ outcome }) => outcome)).toEqual([
+      'interrupted',
+      'success',
+    ]);
+    expect(aggregate.usageHistory.minutes[0]).toMatchObject({ requests: 1 });
+    expect(aggregate.timingSamplesByModel).toHaveProperty([requestKey]);
+    expect(aggregate.failuresByModel).toEqual({});
+  });
+
   it('attributes in-turn auto-compression requests sharing the turn promptId to the turn like UsageHistory', () => {
     const promptId = 'sess-in-turn########1';
     const base = 1_700_000_000_000;

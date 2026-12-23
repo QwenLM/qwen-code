@@ -20,10 +20,11 @@ import {
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace-node';
 import { SPAN_LLM_REQUEST } from './constants.js';
-import type {
-  OtelLlmRequestOutcome,
-  OtelLlmRequestRecord,
-  OtelLlmRequestSource,
+import {
+  managedModelTelemetryKey,
+  type OtelLlmRequestOutcome,
+  type OtelLlmRequestRecord,
+  type OtelLlmRequestSource,
 } from './request-telemetry-aggregation.js';
 import {
   isSafeSessionTelemetryId,
@@ -134,8 +135,10 @@ function resolveRequestSource(
 function resolveRequestOutcome(
   attrs: Attributes,
   identityCancelled?: boolean,
+  interrupted?: boolean,
 ): OtelLlmRequestOutcome {
   if (identityCancelled === true) return 'cancelled';
+  if (interrupted ?? attrs['stream.interrupted'] === true) return 'interrupted';
   if (attrs['success'] === true) return 'success';
   if (identityCancelled === false) return 'error';
   if (readStringAttr(attrs, 'failure_reason') === 'cancelled') {
@@ -166,11 +169,14 @@ export function spanToOtelLlmRequestRecord(
     readStringAttr(attrs, 'execution_id') ??
     `${spanCtx.traceId}:${spanCtx.spanId}`
   ).slice(0, MAX_PERSISTED_STRING_LENGTH);
+  const requestModel =
+    readIdentityString(identity?.model) ??
+    readStringAttr(attrs, 'gen_ai.request.model');
   const model =
     capPersistedString(
-      readIdentityString(identity?.model) ??
+      readIdentityString(identity?.responseModel) ??
         readStringAttr(attrs, 'gen_ai.response.model') ??
-        readStringAttr(attrs, 'gen_ai.request.model'),
+        requestModel,
       MAX_PERSISTED_MODEL_LENGTH,
     ) ?? 'unknown';
   const startedAt = hrTimeToMs(span.startTime);
@@ -216,16 +222,28 @@ export function spanToOtelLlmRequestRecord(
     'thoughts_token_count',
   );
   const errorStatusCode = readPositiveSafeIntAttr(attrs, 'error_status_code');
-  const rawErrorType = readIdentityString(identity?.errorType)?.trim();
-  const attributeErrorType =
-    readStringAttr(attrs, 'error_type') ?? readStringAttr(attrs, 'error.type');
+  const outcome = resolveRequestOutcome(
+    attrs,
+    identity?.cancelled,
+    identity?.interrupted,
+  );
+  const isInterrupted = outcome === 'interrupted';
+  const rawErrorType = isInterrupted
+    ? undefined
+    : readIdentityString(identity?.errorType)?.trim();
+  const attributeErrorType = isInterrupted
+    ? undefined
+    : (readStringAttr(attrs, 'error_type') ??
+      readStringAttr(attrs, 'error.type'));
   const errorType = capPersistedString(
     rawErrorType ?? attributeErrorType,
     MAX_PERSISTED_STRING_LENGTH,
   );
   const failureReason = capPersistedString(
-    readIdentityString(identity?.failureReason) ??
-      readStringAttr(attrs, 'failure_reason'),
+    isInterrupted
+      ? undefined
+      : (readIdentityString(identity?.failureReason) ??
+          readStringAttr(attrs, 'failure_reason')),
     MAX_PERSISTED_STRING_LENGTH,
   );
 
@@ -237,6 +255,9 @@ export function spanToOtelLlmRequestRecord(
     source: resolveRequestSource(attrs, identity?.source),
     ...(subagentName ? { subagentName } : {}),
     model,
+    ...(requestModel && requestModel !== model
+      ? { modelKey: managedModelTelemetryKey(requestModel) }
+      : {}),
     startedAt,
     at: endedAt,
     durationMs,
@@ -244,7 +265,7 @@ export function spanToOtelLlmRequestRecord(
     ...(generationMs !== undefined ? { generationMs } : {}),
     ...(firstVisibleOffsetMs !== undefined ? { firstVisibleOffsetMs } : {}),
     ...(attrs['timing_excluded'] === true ? { timingExcluded: true } : {}),
-    outcome: resolveRequestOutcome(attrs, identity?.cancelled),
+    outcome,
     ...(attempt !== undefined ? { attempt } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),

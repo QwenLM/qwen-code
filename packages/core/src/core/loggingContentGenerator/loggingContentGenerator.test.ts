@@ -2946,6 +2946,7 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.endMetadata).toMatchObject({ interrupted: true });
     expect(spanRecord.statuses).toEqual([
       { code: SpanStatusCode.ERROR, message: 'unknown error' },
     ]);

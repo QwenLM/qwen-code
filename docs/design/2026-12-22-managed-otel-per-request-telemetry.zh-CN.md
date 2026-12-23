@@ -29,6 +29,7 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
 | `candidates_token_count`     | 归一化前的原始 provider 候选输出 token 数（用于吞吐口径与 Daemon 对齐）                 |
 | `gen_ai.usage.output_tokens` | 经 `gen-ai-usage.ts` `outputTokenCount` 归一化（消除 Gemini/OpenAI 统计分叉；输出速度） |
 | `timing_excluded`            | 辅助请求计时上下文内为 true，使输出速度指标与 Daemon 一样排除该请求                     |
+| `stream.interrupted`         | 消费方在流完成前提前关闭时为 true；不属于提供方失败，也不计入已完成请求                 |
 
 `gen_ai.usage.cache_read.input_tokens` 仍仅在 `cachedInputTokensReported === true` 时落盘，完整保留「未上报缓存」与「显式上报 0」的语义区分。
 
@@ -37,8 +38,9 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
 - **纯本地模式（`telemetry.enabled === false` 且 `managed-local-serve.ts` 传入 `QWEN_MANAGED_LOCAL_TELEMETRY_DIR`）：** 启动极简 `NodeSDK`，使用 `LocalLlmRecordingSampler(new AlwaysOffSampler())` 仅记录 `qwen-code.llm_request` Span、`instrumentations: []`（不注入 HTTP/Undici 补丁）、空日志/指标导出器，仅挂 `[SessionIdSpanProcessor, LocalSessionLlmSpanProcessor]`。
 - **共存模式（`telemetry.enabled === true` 且设置了本地目录）：** 保持外部 OTLP/outfile 的 Span、Log、Metric 导出器与 Instrumentation 原样运行，向 `spanProcessors` 追加 `LocalSessionLlmSpanProcessor`，并用 `LocalLlmRecordingSampler` 包装环境变量配置的采样器（仅对 `qwen-code.llm_request` 将 `NOT_RECORD` 提升为 `RECORD`，不置 `TraceFlags.SAMPLED`，远程采样率完全不受影响）。
 - **Turn 结束刷盘：** `hosted-harness-session/turn.ts`（在终态 `wake()` 之前）与 `hosted-context-compression.ts`（`finally`）调用有界且不抛错的 `forceFlushTraces(500)`。
-- **截断前保留完整本地标识：** `session-tracing.ts` 在 SDK 属性长度限制（`OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`）生效前，以 Span 为键的 WeakMap 保存完整的 `sessionId`、`executionId`、`promptId`、模型名、请求来源、取消状态、规范化后的失败原因与原始错误类型；外部 OTLP 导出仍遵守原有限制，本地分片、模型键哈希、来源分类、取消判定与失败原因分类保持精确。本地失败原因复用与 Span 属性一致的词表规范化（成功时省略）；当 SDK 截断使 `error_type` 变短时，本地记录保留截断前的完整原始错误类型，使失败分类与本地 Daemon 一致，同时仍保持 HTTP 状态码优先。
-- **终态语义对齐：** 消费方提前结束的流（`streamCompleted === false`）记为失败 Span 而非成功，使本地 OTel 与 Managed 统计保持一致。
+- **截断前保留完整本地标识：** `session-tracing.ts` 在 SDK 属性长度限制（`OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`）生效前，以 Span 为键的 WeakMap 保存完整的 `sessionId`、`executionId`、`promptId`、模型名、请求来源、取消状态、规范化后的失败原因与原始错误类型；外部 OTLP 导出仍遵守原有限制，本地分片、模型键哈希、来源分类、取消判定与失败原因分类保持精确。本地失败原因复用与 Span 属性一致的词表规范化（成功或消费方中断时省略）；当 SDK 截断使 `error_type` 变短时，本地记录保留截断前的完整原始错误类型，使失败分类与本地 Daemon 一致，同时仍保持 HTTP 状态码优先。
+- **终态语义对齐：** 消费方在流完成前关闭它（包括首次读取前）时，保留非成功 Span（`stream.interrupted: true`）与轨迹里的 `interrupted` 尝试。与 Daemon 一致，它既不计入 `UsageHistory` 的已完成 API 调用，也不算作提供方失败或计时样本。取消和提供方错误仍分别处理。
+- **模型标识与趋势：** 展示模型可以是上游返回的实际版本。它与请求模型不同时，记录同时携带原始请求模型的稳定键，与 Managed 统计一致。面板从快照回退的计时样本中排除已匹配的内部和辅助请求，不丢弃未匹配的历史样本。
 - **安全与磁盘边界：** 严格校验 `sessionId` 符合 `^[A-Za-z0-9._-]{1,128}$`（拒绝 `.` / `..`）；目录 `0o700`、文件 `0o600`，读写均带 `O_NOFOLLOW` 拒绝符号链接；单会话行数（含留存行）达到 1,200 或大小超过留存预算的 1.25 倍（默认 2 MiB）时经临时文件原子重命名压缩，从最新记录向前同时按条数（1,000）与 UTF-8 字节预算（2 MiB）裁剪并保留完整行。持久化字符串字段设长度上限（512 字符，模型 1,024），超大的最新记录会被跳过而不清空既有历史；压缩临时文件在重命名前执行 `datasync`，并在首次写入时清扫崩溃残留的孤儿临时文件。
 - **Fast-path 打包隔离：** 读侧 JSONL 解析置于零 OTel 依赖的 `local-session-llm-store.ts`，确保 `managed-local-telemetry.ts` 不会把 `@opentelemetry/*` 拉入 `qwen serve` fast-path bundle。
 

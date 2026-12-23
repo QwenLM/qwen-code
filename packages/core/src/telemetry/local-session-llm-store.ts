@@ -45,6 +45,17 @@ function isValidStoredRecord(
     return false;
   }
   if (candidate['sessionId'] !== expectedSessionId) return false;
+  if (
+    candidate['promptId'] !== undefined &&
+    typeof candidate['promptId'] !== 'string'
+  )
+    return false;
+  if (
+    candidate['modelKey'] !== undefined &&
+    (typeof candidate['modelKey'] !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(candidate['modelKey']))
+  )
+    return false;
   if (typeof candidate['model'] !== 'string' || !candidate['model']) {
     return false;
   }
@@ -62,7 +73,8 @@ function isValidStoredRecord(
   if (
     candidate['outcome'] !== 'success' &&
     candidate['outcome'] !== 'error' &&
-    candidate['outcome'] !== 'cancelled'
+    candidate['outcome'] !== 'cancelled' &&
+    candidate['outcome'] !== 'interrupted'
   ) {
     return false;
   }

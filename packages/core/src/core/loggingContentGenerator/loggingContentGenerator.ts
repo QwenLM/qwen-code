@@ -1008,63 +1008,85 @@ export class LoggingContentGenerator implements ContentGenerator {
       ),
       spanContext,
     );
-    let iterated = false;
+    let startedOrClosed = false;
+    // Close the wrapper before awaiting provider cleanup so a racing next() can't start it.
+    const closeUnstarted = async (value: unknown) => {
+      startedOrClosed = true;
+      await wrapped.return(undefined);
+      await withStreamContext(spanContext, () => stream.return(value));
+    };
+    // A generator closed before its first next() never enters the wrapper's finally.
+    const finishUnstarted = (
+      outcome: 'cancelled' | 'interrupted' | 'error',
+      error?: unknown,
+    ) => {
+      lifecycle.finish(outcome);
+      observation?.finish(outcome, error);
+      endLLMRequestSpan(llmSpan, {
+        success: false,
+        cancelled: outcome === 'cancelled',
+        interrupted: outcome === 'interrupted',
+        timingExcluded,
+        durationMs: Date.now() - startTime,
+        finishReasons: exchange.controller.finalize(false),
+        error:
+          outcome === 'cancelled'
+            ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
+            : outcome === 'error'
+              ? API_CALL_FAILED_SPAN_STATUS_MESSAGE
+              : undefined,
+        errorType: outcome === 'error' ? getErrorType(error) : undefined,
+        errorStatusCode:
+          outcome === 'error' ? getErrorStatus(error) : undefined,
+        failureReason:
+          outcome === 'error'
+            ? classifyModelFailureReason(error, {
+                authType: this.generatorAuthType,
+              })
+            : undefined,
+        ...retrySnapshot,
+        config: this.config,
+      });
+    };
     const result: AsyncGenerator<GenerateContentResponse> = {
       next: (...args: [] | [unknown]) => {
-        iterated = true;
+        startedOrClosed = true;
         return wrapped.next(...args);
       },
       return: async (value) => {
+        if (startedOrClosed) return wrapped.return(value);
         try {
-          if (!iterated)
-            await withStreamContext(spanContext, () => stream.return(value));
-          return await wrapped.return(value);
+          await closeUnstarted(value);
+          const returned = await value;
+          finishUnstarted(
+            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
+          );
+          return { done: true, value: returned };
         } catch (error) {
-          lifecycle.finish('error');
-          observation?.finish('error', error);
+          finishUnstarted('error', error);
           throw error;
-        } finally {
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
-          );
-          observation?.finish(
-            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
-          );
         }
       },
       throw: async (error) => {
+        if (startedOrClosed) return wrapped.throw(error);
         try {
-          if (!iterated) {
-            await withStreamContext(spanContext, () =>
-              stream.return(undefined),
-            );
-          }
-          return await wrapped.throw(error);
-        } catch (actualError) {
-          observation?.finish(
-            req.config?.abortSignal?.aborted && isAbortError(actualError)
-              ? 'cancelled'
-              : 'error',
-            actualError,
-          );
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted && isAbortError(actualError)
-              ? 'cancelled'
-              : 'error',
-          );
-          throw actualError;
-        } finally {
-          observation?.finish(
+          await closeUnstarted(undefined);
+          const result = await wrapped.throw(error);
+          finishUnstarted(
             req.config?.abortSignal?.aborted && isAbortError(error)
               ? 'cancelled'
               : 'error',
             error,
           );
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted && isAbortError(error)
+          return result;
+        } catch (actualError) {
+          finishUnstarted(
+            req.config?.abortSignal?.aborted && isAbortError(actualError)
               ? 'cancelled'
               : 'error',
+            actualError,
           );
+          throw actualError;
         }
       },
       [Symbol.asyncIterator]() {
@@ -1464,15 +1486,14 @@ export class LoggingContentGenerator implements ContentGenerator {
       const cancelled =
         abortedBeforeStreamCompletion &&
         (lastError === undefined || isAbortError(lastError));
-      lifecycle.finish(
-        cancelled
-          ? 'cancelled'
-          : errorOccurred
-            ? 'error'
-            : streamCompleted
-              ? 'success'
-              : 'interrupted',
-      );
+      const outcome = cancelled
+        ? 'cancelled'
+        : errorOccurred
+          ? 'error'
+          : streamCompleted
+            ? 'success'
+            : 'interrupted';
+      lifecycle.finish(outcome);
       abortSignal?.removeEventListener('abort', markStreamAborted);
       if (spanEndTimeout !== undefined) {
         clearTimeout(spanEndTimeout);
@@ -1482,31 +1503,23 @@ export class LoggingContentGenerator implements ContentGenerator {
         ttftMs,
         generationMs,
       });
-      observation?.finish(
-        cancelled
-          ? 'cancelled'
-          : errorOccurred
-            ? 'error'
-            : streamCompleted
-              ? 'success'
-              : 'interrupted',
-        lastError,
-      );
+      observation?.finish(outcome, lastError);
       // If the idle timeout already ended the span, skip the redundant
       // endLLMRequestSpan call. The helper itself would no-op due to its
       // own ended guard, but we want to avoid pretending the final token
       // counts were recorded — they weren't, the span is the timeout one.
       if (span && !spanEndedByTimeout) {
         const observedFinishReasons = exchangeController?.finalize(
-          !errorOccurred && !cancelled && streamCompleted,
+          outcome === 'success',
         );
         const firstVisibleOffsetMs =
           firstVisibleAt === undefined
             ? undefined
             : Math.max(0, firstVisibleAt - startTime);
         endLLMRequestSpan(span, {
-          success: !errorOccurred && !cancelled && streamCompleted,
+          success: outcome === 'success',
           cancelled,
+          interrupted: outcome === 'interrupted',
           ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
           ...(timingExcluded ? { timingExcluded: true } : {}),
           ttftMs,

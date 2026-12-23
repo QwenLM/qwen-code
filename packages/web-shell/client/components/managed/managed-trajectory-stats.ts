@@ -6,6 +6,7 @@
 
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import type { TrajectorySummarySupplement } from '../../trajectory/summarizeTrajectory';
+import { isInternalTelemetryPromptId } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -68,20 +69,6 @@ export async function readManagedTrajectoryModelTelemetry(
   } catch {
     return undefined;
   }
-}
-
-const INTERNAL_TELEMETRY_PROMPT_IDS: ReadonlySet<string> = new Set([
-  'prompt_suggestion',
-  'forked_query',
-  'speculation',
-]);
-
-function isInternalTelemetryPromptId(promptId: string | undefined): boolean {
-  if (!promptId) return false;
-  return (
-    INTERNAL_TELEMETRY_PROMPT_IDS.has(promptId) ||
-    promptId.startsWith('side-query:')
-  );
 }
 
 function nonNegativeSafeInt(value: unknown): number | undefined {

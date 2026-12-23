@@ -13,6 +13,7 @@ import type {
   SessionUsageTokens,
   SessionUsageToolMetrics,
 } from '../artifacts/tokenUsageTotals';
+import { isInternalTelemetryPromptId } from './managed-agent-provider';
 import type {
   ManagedDiagnosticActivityStats,
   ManagedDiagnosticStats,
@@ -904,18 +905,6 @@ export function managedDiagnosticStatsToPanelSnapshot(
   if (totals.requests.total <= 0) {
     return empty;
   }
-  const models = projectModelBuckets(statistics, labels);
-  if (statistics.models.length === 0) {
-    models.totals = {
-      ...bucketMetrics(
-        totals,
-        statistics.recent,
-        () => true,
-        statistics.samplesTruncated,
-      ),
-      ...(labels?.aggregate ? { label: labels.aggregate } : {}),
-    };
-  }
   const sources = usableModelRollup
     ? projectRollupSources(usableModelRollup)
     : undefined;
@@ -948,6 +937,33 @@ export function managedDiagnosticStatsToPanelSnapshot(
     options.modelTelemetry.recordCount > 0
       ? options.modelTelemetry
       : undefined;
+
+  // A longer recent window must not reintroduce auxiliary requests into the trend.
+  const excludedTimingIds = new Set(
+    usableModelTelemetry?.attempts
+      .filter(
+        ({ timingExcluded, promptId }) =>
+          timingExcluded ||
+          isInternalTelemetryPromptId(promptId) ||
+          promptId?.startsWith('generation:') ||
+          promptId?.startsWith('compress-'),
+      )
+      .map(({ executionId }) => executionId),
+  );
+  const recent = excludedTimingIds.size
+    ? statistics.recent.filter(
+        (call) =>
+          call.outcome !== 'success' ||
+          !excludedTimingIds.has(call.executionId),
+      )
+    : statistics.recent;
+  const models = projectModelBuckets({ ...statistics, recent }, labels);
+  if (statistics.models.length === 0) {
+    models.totals = {
+      ...bucketMetrics(totals, recent, () => true, statistics.samplesTruncated),
+      ...(labels?.aggregate ? { label: labels.aggregate } : {}),
+    };
+  }
 
   const lookupOwn = <T>(
     record: Readonly<Record<string, T>>,

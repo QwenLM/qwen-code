@@ -374,6 +374,13 @@ describe('local-session-llm-exporter', () => {
     await appendFile(filePath, '{"v":1,"executionId":"truncated', 'utf8');
     const afterPartial = await readLocalSessionLlmRecords(dir, 'sess-compact');
     expect(afterPartial.records).toHaveLength(3);
+    await appendFile(
+      filePath,
+      `\n${JSON.stringify({ ...compacted.records[0], promptId: 42 })}\n`,
+    );
+    expect(
+      (await readLocalSessionLlmRecords(dir, 'sess-compact')).records,
+    ).toEqual(compacted.records);
 
     // Symlink target must be refused via O_NOFOLLOW even with matching valid JSONL.
     const externalFile = path.join(dir, 'outside.txt');
@@ -713,6 +720,22 @@ describe('local-session-llm-exporter', () => {
         promptId,
         model: `${longModel}-resp`,
       });
+      const aggregate = aggregatePerRequestTelemetry([
+        ...records,
+        { ...records[0]!, executionId: 'retry', outcome: 'error' },
+        {
+          ...records[0]!,
+          executionId: 'other-version',
+          model: longModel,
+          modelKey: undefined,
+        },
+      ]);
+      const expectedKey = managedModelTelemetryKey(longModel);
+      expect(Object.keys(aggregate.timingSamplesByModel)).toEqual([
+        expectedKey,
+      ]);
+      expect(Object.keys(aggregate.failuresByModel)).toEqual([expectedKey]);
+      expect(aggregate.usageHistory.minutes[0]?.modelChange).toBe(0);
     } finally {
       if (prevLimit === undefined) {
         delete process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];

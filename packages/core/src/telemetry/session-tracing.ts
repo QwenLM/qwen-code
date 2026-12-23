@@ -116,6 +116,7 @@ export interface LLMRequestMetadata {
   cachedInputTokensReported?: boolean;
   success: boolean;
   cancelled?: boolean;
+  interrupted?: boolean;
   durationMs?: number;
   error?: string;
   /**
@@ -940,16 +941,19 @@ export function endLLMRequestSpan(
     return;
   }
   if (metadata) {
+    const interrupted = metadata.interrupted === true && !metadata.cancelled;
     const failureReason = metadata.cancelled
       ? MODEL_FAILURE_REASON_CANCELLED
-      : !metadata.success
+      : !metadata.success && !interrupted
         ? sanitizeModelFailureReason(metadata.failureReason)
         : undefined;
-    const errorType = metadata.cancelled
-      ? undefined
-      : metadata.errorType || (!metadata.success ? 'llm_error' : undefined);
+    const errorType =
+      metadata.cancelled || interrupted
+        ? undefined
+        : metadata.errorType || (!metadata.success ? 'llm_error' : undefined);
     mergeLocalLlmSpanIdentity(spanCtx.span, {
-      ...(metadata.responseModel ? { model: metadata.responseModel } : {}),
+      responseModel: metadata.responseModel,
+      interrupted,
       ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
       ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
       ...(metadata.source ? { source: metadata.source } : {}),
@@ -1104,27 +1108,30 @@ export function endLLMRequestSpan(
       if (metadata.timingExcluded === true) {
         endAttributes['timing_excluded'] = true;
       }
+      if (metadata.interrupted) endAttributes['stream.interrupted'] = true;
       if (metadata.subagentName !== undefined) {
         endAttributes['subagent_name'] = metadata.subagentName;
       }
-      if (metadata.errorType && !metadata.cancelled) {
+      const interrupted = metadata.interrupted === true && !metadata.cancelled;
+      if (metadata.errorType && !metadata.cancelled && !interrupted) {
         endAttributes['error_type'] = metadata.errorType;
         endAttributes['error.type'] = metadata.errorType;
       }
       if (
         !metadata.success &&
         !metadata.cancelled &&
+        !interrupted &&
         endAttributes['error.type'] === undefined
       ) {
         endAttributes['error.type'] = 'llm_error';
       }
-      if (metadata.errorStatusCode !== undefined) {
+      if (metadata.errorStatusCode !== undefined && !interrupted) {
         endAttributes['error_status_code'] = metadata.errorStatusCode;
       }
       if (metadata.cancelled) {
         endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
           MODEL_FAILURE_REASON_CANCELLED;
-      } else if (!metadata.success) {
+      } else if (!metadata.success && !interrupted) {
         endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
           sanitizeModelFailureReason(metadata.failureReason);
       }

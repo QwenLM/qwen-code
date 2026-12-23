@@ -167,13 +167,15 @@ export interface ManagedModelTelemetryAttempt {
   readonly source: 'main' | 'compression' | 'hook' | 'subagent' | 'other';
   readonly subagentName?: string;
   readonly model: string;
+  readonly modelKey?: string;
   readonly startedAt: number;
   readonly at: number;
   readonly durationMs: number;
   readonly ttftMs?: number;
   readonly generationMs?: number;
   readonly firstVisibleOffsetMs?: number;
-  readonly outcome: 'success' | 'error' | 'cancelled';
+  readonly timingExcluded?: boolean;
+  readonly outcome: 'success' | 'error' | 'cancelled' | 'interrupted';
   readonly attempt?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
@@ -182,6 +184,17 @@ export interface ManagedModelTelemetryAttempt {
   readonly errorStatusCode?: number;
   readonly errorType?: string;
   readonly failureReason?: string;
+}
+
+export function isInternalTelemetryPromptId(
+  promptId: string | undefined,
+): boolean {
+  return (
+    promptId === 'prompt_suggestion' ||
+    promptId === 'forked_query' ||
+    promptId === 'speculation' ||
+    promptId?.startsWith('side-query:') === true
+  );
 }
 
 export interface ManagedSessionModelTelemetry {

@@ -24,7 +24,11 @@ export type OtelLlmRequestSource =
   | 'subagent'
   | 'other';
 
-export type OtelLlmRequestOutcome = 'success' | 'error' | 'cancelled';
+export type OtelLlmRequestOutcome =
+  | 'success'
+  | 'error'
+  | 'cancelled'
+  | 'interrupted';
 
 export interface OtelLlmRequestRecord {
   readonly v: 1;
@@ -34,6 +38,7 @@ export interface OtelLlmRequestRecord {
   readonly source: OtelLlmRequestSource;
   readonly subagentName?: string;
   readonly model: string;
+  readonly modelKey?: string;
   readonly startedAt: number;
   readonly at: number;
   readonly durationMs: number;
@@ -238,6 +243,9 @@ export function aggregatePerRequestTelemetry(
   const maxAttempts = options.maxAttempts ?? DEFAULT_ATTEMPT_WINDOW_CAP;
 
   const sorted = deduplicateAndSortRecords(records);
+  const completed = sorted.filter(
+    (record) => record.outcome === 'success' || record.outcome === 'error',
+  );
   const sessionId = options.sessionId ?? sorted[0]?.sessionId ?? '';
   const history = new UsageHistory(undefined, sessionId);
   if (options.truncated) {
@@ -256,9 +264,8 @@ export function aggregatePerRequestTelemetry(
   const resolvePublicTurnId = (promptId: string): string =>
     options.turnIdByPromptId?.get(promptId) ?? promptId;
   const mainTurnIds = new Set<string>();
-  for (const record of sorted) {
+  for (const record of completed) {
     if (
-      record.outcome !== 'cancelled' &&
       record.source === 'main' &&
       record.promptId &&
       !isInternalPromptId(record.promptId)
@@ -269,53 +276,52 @@ export function aggregatePerRequestTelemetry(
   const seenTurns = new Set<string>();
   const seenCompressions = new Set<string>();
 
-  for (const record of sorted) {
+  for (const record of completed) {
+    const modelKey = record.modelKey ?? managedModelTelemetryKey(record.model);
     const isRetry = (record.attempt ?? 1) > 1;
     const isInternalPrompt = isInternalPromptId(record.promptId);
     const isAuxiliaryTimingPrompt = isAuxiliaryTimingPromptId(record.promptId);
 
-    if (record.outcome !== 'cancelled') {
-      if (!isInternalPrompt) {
-        const candidateTurnId = record.promptId
-          ? resolvePublicTurnId(record.promptId)
+    if (!isInternalPrompt) {
+      const candidateTurnId = record.promptId
+        ? resolvePublicTurnId(record.promptId)
+        : undefined;
+      const publicTurnId =
+        candidateTurnId && mainTurnIds.has(candidateTurnId)
+          ? candidateTurnId
           : undefined;
-        const publicTurnId =
-          candidateTurnId && mainTurnIds.has(candidateTurnId)
-            ? candidateTurnId
-            : undefined;
-        if (publicTurnId && !seenTurns.has(publicTurnId)) {
-          seenTurns.add(publicTurnId);
-          history.beginTurn(publicTurnId, publicTurnId, record.startedAt);
-        }
-
-        if (record.source === 'main' && record.model) {
-          if (lastMainModel !== undefined && lastMainModel !== record.model) {
-            history.mark('modelChange', record.at);
-          }
-          lastMainModel = record.model;
-        }
-
-        if (isRetry) {
-          history.mark('retry', record.at);
-        }
-
-        history.request(
-          record.startedAt,
-          record.durationMs,
-          publicTurnId ?? '',
-          record.outcome === 'error',
-          normalizeRecordUsage(record),
-          record.source === 'subagent' ? record.subagentName : undefined,
-          record.model,
-        );
+      if (publicTurnId && !seenTurns.has(publicTurnId)) {
+        seenTurns.add(publicTurnId);
+        history.beginTurn(publicTurnId, publicTurnId, record.startedAt);
       }
 
-      if (record.source === 'compression' && record.outcome === 'success') {
-        const compressionKey = record.promptId ?? record.executionId;
-        if (!seenCompressions.has(compressionKey)) {
-          seenCompressions.add(compressionKey);
-          history.mark('compression', record.at);
+      if (record.source === 'main' && record.model) {
+        if (lastMainModel !== undefined && lastMainModel !== modelKey) {
+          history.mark('modelChange', record.at);
         }
+        lastMainModel = modelKey;
+      }
+
+      if (isRetry) {
+        history.mark('retry', record.at);
+      }
+
+      history.request(
+        record.startedAt,
+        record.durationMs,
+        publicTurnId ?? '',
+        record.outcome === 'error',
+        normalizeRecordUsage(record),
+        record.source === 'subagent' ? record.subagentName : undefined,
+        record.model,
+      );
+    }
+
+    if (record.source === 'compression' && record.outcome === 'success') {
+      const compressionKey = record.promptId ?? record.executionId;
+      if (!seenCompressions.has(compressionKey)) {
+        seenCompressions.add(compressionKey);
+        history.mark('compression', record.at);
       }
     }
 
@@ -324,7 +330,6 @@ export function aggregatePerRequestTelemetry(
         record.errorStatusCode,
         record.errorType ?? record.failureReason,
       );
-      const modelKey = managedModelTelemetryKey(record.model);
       const modelFailures = (failuresByModel[modelKey] ??= {
         byKind: Object.create(null) as Record<string, number>,
         recent: [],
@@ -358,7 +363,6 @@ export function aggregatePerRequestTelemetry(
       )
         ? record.candidatesTokens
         : outputTokens;
-      const modelKey = managedModelTelemetryKey(record.model);
       const generation = (generationByModel[modelKey] ??=
         createEmptyRequestGenerationTotals());
       accumulateGenerationTiming(generation, {

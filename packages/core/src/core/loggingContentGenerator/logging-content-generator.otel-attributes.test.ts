@@ -22,6 +22,7 @@ import {
   shutdownTelemetry,
 } from '../../telemetry/sdk.js';
 import { readLocalSessionLlmRecords } from '../../telemetry/local-session-llm-store.js';
+import { aggregatePerRequestTelemetry } from '../../telemetry/request-telemetry-aggregation.js';
 import { TelemetryTarget } from '../../telemetry/index.js';
 import type { Config } from '../../config/config.js';
 import type { TelemetryRuntimeConfig } from '../../telemetry/runtime-config.js';
@@ -159,66 +160,81 @@ describe('LoggingContentGenerator OTel span attribute enrichment', () => {
     expect(rec.outcome).toBe('success');
   });
 
-  it('marks a stream ended early via return() as an error span instead of success', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-lcg-otel-early-'));
-    dirs.push(dir);
-    await initializeTelemetry(createTelemetryConfig(dir));
+  it.each([0, 1])(
+    'keeps an interruption after %i chunks out of request and failure counts',
+    async (chunks) => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'qwen-lcg-otel-early-'));
+      dirs.push(dir);
+      await initializeTelemetry(createTelemetryConfig(dir));
 
-    const wrapped: ContentGenerator = {
-      generateContent: vi.fn(),
-      generateContentStream: vi.fn(async () => {
-        async function* stream(): AsyncGenerator<GenerateContentResponse> {
-          yield {
-            responseId: 'resp-early',
-            modelVersion: 'gemini-2.5-pro',
-            candidates: [
-              { content: { role: 'model', parts: [{ text: 'partial' }] } },
-            ],
-          } as unknown as GenerateContentResponse;
-          yield {
-            responseId: 'resp-early',
-            modelVersion: 'gemini-2.5-pro',
-            candidates: [
-              { content: { role: 'model', parts: [{ text: ' never seen' }] } },
-            ],
-          } as unknown as GenerateContentResponse;
-        }
-        return stream();
-      }),
-      embedContent: vi.fn(),
-    } as unknown as ContentGenerator;
+      const wrapped: ContentGenerator = {
+        generateContent: vi.fn(),
+        generateContentStream: vi.fn(async () => {
+          async function* stream(): AsyncGenerator<GenerateContentResponse> {
+            yield {
+              responseId: 'resp-early',
+              modelVersion: 'gemini-2.5-pro',
+              candidates: [
+                { content: { role: 'model', parts: [{ text: 'partial' }] } },
+              ],
+            } as unknown as GenerateContentResponse;
+            yield {
+              responseId: 'resp-early',
+              modelVersion: 'gemini-2.5-pro',
+              candidates: [
+                {
+                  content: { role: 'model', parts: [{ text: ' never seen' }] },
+                },
+              ],
+            } as unknown as GenerateContentResponse;
+          }
+          return stream();
+        }),
+        embedContent: vi.fn(),
+      } as unknown as ContentGenerator;
 
-    const generator = new LoggingContentGenerator(
-      wrapped,
-      createMockConfig(AuthType.USE_GEMINI),
-      { authType: AuthType.USE_GEMINI, model: 'gemini-2.5-pro' },
-    );
+      const generator = new LoggingContentGenerator(
+        wrapped,
+        createMockConfig(AuthType.USE_GEMINI),
+        { authType: AuthType.USE_GEMINI, model: 'gemini-2.5-pro' },
+      );
 
-    await withModelObservationScope(
-      {
-        sessionId: 'sess-lcg-otel',
-        source: 'main',
-        observe: () => undefined,
-        observationFailed: () => undefined,
-      },
-      async () => {
-        const stream = await generator.generateContentStream(
-          {
-            model: 'gemini-2.5-pro',
-            contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
-          },
-          'prompt-early-1',
-        );
-        const iterator = stream[Symbol.asyncIterator]();
-        await iterator.next();
-        await iterator.return?.(undefined);
-      },
-    );
+      await withModelObservationScope(
+        {
+          sessionId: 'sess-lcg-otel',
+          source: 'main',
+          observe: () => undefined,
+          observationFailed: () => undefined,
+        },
+        async () => {
+          const stream = await generator.generateContentStream(
+            {
+              model: 'gemini-2.5-pro',
+              contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+            },
+            'prompt-early-1',
+          );
+          const iterator = stream[Symbol.asyncIterator]();
+          if (chunks) await iterator.next();
+          await iterator.return?.(undefined);
+          await iterator.return?.(undefined);
+        },
+      );
 
-    await forceFlushTraces();
-    const { records } = await readLocalSessionLlmRecords(dir, 'sess-lcg-otel');
-    expect(records).toHaveLength(1);
-    expect(records[0]?.outcome).toBe('error');
-    expect(records[0]?.outcome).not.toBe('success');
-  });
+      await forceFlushTraces();
+      const { records } = await readLocalSessionLlmRecords(
+        dir,
+        'sess-lcg-otel',
+      );
+      expect(records).toHaveLength(1);
+      expect(records[0]?.failureReason).toBeUndefined();
+      expect(records[0]?.errorType).toBeUndefined();
+      const aggregate = aggregatePerRequestTelemetry(records);
+      expect(aggregate.attempts[0]?.outcome).toBe('interrupted');
+      expect(aggregate.usageHistory.minutes).toEqual([]);
+      expect(aggregate.usageHistory.turns).toEqual([]);
+      expect(aggregate.failuresByModel).toEqual({});
+      expect(aggregate.timingSamplesByModel).toEqual({});
+    },
+  );
 });

@@ -1152,6 +1152,38 @@ describe('managed local OTel per-request telemetry integration', () => {
         },
       ],
     };
+    const main = telemetry.attempts[0]!;
+    const timing = {
+      at: main.at,
+      ttftMs: main.ttftMs,
+      generationMs: 900,
+      outputTokens: main.outputTokens,
+    };
+    const filtered = {
+      ...telemetry,
+      recordCount: telemetry.attempts.length,
+      timingSamplesByModel: { [MODEL_KEY]: [timing] },
+    };
+    const panel = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: filtered,
+    });
+    expect(panel.models[MODEL_KEY]?.timingSamples).toEqual([timing]);
+    const auxOnly = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: {
+        ...filtered,
+        attempts: [
+          { ...main, timingExcluded: true },
+          ...telemetry.attempts.slice(1),
+        ],
+        timingSamplesByModel: {},
+      },
+    });
+    expect(auxOnly.models[MODEL_KEY]?.timingSamples).toBeUndefined();
+    expect(
+      managedDiagnosticStatsToPanelSnapshot(stats).models[MODEL_KEY]
+        ?.timingSamples,
+    ).toHaveLength(2);
+
     const insertions = planManagedRequestTimingInsertions(
       'sess-internal-traj',
       stats,
