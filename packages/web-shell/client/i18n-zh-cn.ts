@@ -1420,6 +1420,10 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': '打开方式',
+        'artifact.openFolder': '打开所在文件夹',
+        'artifact.saveAs': '另存为…',
+        'artifact.videoDecodeFailed': '浏览器无法播放此视频。',
         'composerMobile.expand': '展开编辑',
         'composerMobile.advancedMode': '切换至高级模式',
         'composerMobile.tapOrHold': '发消息或按住说话…',
@@ -1542,6 +1546,8 @@ export const ZH: Messages = {
   'restartRecovery.inFlight': '进程中断',
   'restartRecovery.daemonShutdown': 'Daemon 重启',
   'restartRecovery.interrupted': '已中断',
+  'restartRecovery.circuitBroken':
+    '连续异常崩溃已触发熔断，自动续跑已暂停；请人工确认后再继续或忽略。',
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
@@ -4193,6 +4199,7 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',

@@ -4673,6 +4673,7 @@ export type {
 } from './settings-types.js';
 
 export type {
+  DaemonModelCatalog,
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
   DaemonModelConfigurationPurpose,
@@ -5245,6 +5246,7 @@ export interface DaemonMidTurnMessageResult {
   accepted: boolean;
   messageId?: string;
   reason?: 'session_idle';
+  duplicate?: boolean;
 }
 
 export interface DaemonRemoveMidTurnMessageResult {
@@ -6639,3 +6641,17 @@ export type {
   AutofixFleetCollisionGroupSummary,
   PrWatchAuditPhase,
 } from './autofix-fleet-types.js';
+
+export type LocalFileActionRequest = {
+  path: string;
+  action: 'applications' | 'open' | 'reveal';
+  applicationId?: string;
+};
+export type LocalFileActionResult = {
+  applications?: Array<{
+    id: string;
+    name: string;
+    icon?: string;
+    isDefault: boolean;
+  }>;
+};

@@ -9,18 +9,24 @@ import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.Me
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +52,7 @@ public class SessionMessageRelay {
     private static final int SCAN_LIMIT = 50;
     private static final int MAX_ATTEMPTS =
             SessionMessageRelayStore.MAX_ATTEMPTS;
+    /** A claim's life between renewals; a running step renews it every third of it. */
     private static final long LEASE_MS = 30_000;
     /** The gap for a wait on the other side — an attach, a busy parent. */
     private static final long HEARTBEAT_MS = 5_000;
@@ -61,26 +68,44 @@ public class SessionMessageRelay {
     private final ChildResultRelayStore records;
     private final HarnessConnector harness;
     private final ObjectMapper mapper;
+    private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
+    private final long renewMillis;
     private final String owner = "message-relay-" + UUID.randomUUID();
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner(owner, "message-relay-renewal");
 
     @Autowired
     public SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
-        this(store, records, harness, mapper, System::currentTimeMillis);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
+            @Qualifier("messageRelayExecutor") ThreadPoolTaskExecutor pool) {
+        this(store, records, harness, mapper, pool.getThreadPoolExecutor(),
+                System::currentTimeMillis, LEASE_MS / 3);
     }
 
     SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            ObjectMapper mapper, Supplier<Long> clock) {
+            ObjectMapper mapper, ThreadPoolExecutor executor,
+            Supplier<Long> clock, long renewMillis) {
         this.store = store;
         this.records = records;
         this.harness = harness;
         this.mapper = mapper;
+        this.executor = executor;
         this.clock = clock;
+        this.renewMillis = renewMillis;
     }
 
+    @PreDestroy
+    void stopRenewals() {
+        runner.close();
+    }
+
+    // The scan only hands its page to the pool, one task per Session tree,
+    // and never waits for it: one slow Session then holds its own tree's
+    // messages alone. See
+    // docs/design/2026-12-23-managed-relay-parallel-processing.md.
     @Scheduled(scheduler = "messageRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.message-relay.scan-delay:2s}")
     public void scan() {
@@ -90,16 +115,32 @@ public class SessionMessageRelay {
         if (!harness.isAvailable()) {
             return;
         }
+        // Trees of the last page still wait for a thread: a new page would
+        // only pile up behind them.
+        if (!executor.getQueue().isEmpty()) {
+            return;
+        }
+        Map<String, List<PendingMessage>> trees = new LinkedHashMap<>();
         for (PendingMessage pending : store.findPendingMessages(owner,
                 SCAN_LIMIT)) {
-            try {
-                work(pending);
-            } catch (RuntimeException error) {
-                LOG.warn("session message relay failed tenant={} sender={}"
-                        + " message={} failure={}", pending.tenantId(),
-                        pending.senderSessionId(), pending.messageId(),
-                        error.getMessage(), error);
-            }
+            trees.computeIfAbsent(pending.tenantId() + '\n'
+                    + pending.rootSessionId(), key -> new ArrayList<>())
+                    .add(pending);
+        }
+        // Once per tree: this worker may claim its own live rows again, so
+        // the claim alone does not keep a running row from starting twice.
+        trees.forEach((tree, page) -> runner.dispatchOnce(executor, tree,
+                () -> page.forEach(this::relay)));
+    }
+
+    private void relay(PendingMessage pending) {
+        try {
+            work(pending);
+        } catch (RuntimeException error) {
+            LOG.warn("session message relay failed tenant={} sender={}"
+                    + " message={} failure={}", pending.tenantId(),
+                    pending.senderSessionId(), pending.messageId(),
+                    error.getMessage(), error);
         }
     }
 
@@ -111,6 +152,18 @@ public class SessionMessageRelay {
         if (row == null) {
             return;
         }
+        // One step can outlast the claim: a Session load alone takes minutes.
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS),
+                renewMillis, () -> store.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("session message relay claim renewal failed"
+                        + " tenant={} sender={} message={}", row.tenantId(),
+                        row.senderSessionId(), row.messageId(), error));
+        try (renewal) {
+            step(pending, row, now);
+        }
+    }
+
+    private void step(PendingMessage pending, MessageRow row, long now) {
         // The page is a snapshot: another worker can have advanced the
         // entry since, so the delivery and the body it decides by are the
         // ones committed now.
