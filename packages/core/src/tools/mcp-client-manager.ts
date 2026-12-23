@@ -606,6 +606,7 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
+  private readonly disconnectedDuringDiscovery = new Set<string>();
   private readonly poolRestores = new Map<string, Promise<void>>();
   private poolRestoresEnabled = true;
 
@@ -1801,6 +1802,7 @@ export class McpClientManager {
       cliConfig,
       options,
     ).finally(() => {
+      this.disconnectedDuringDiscovery.clear();
       this.discoveryInFlight = undefined;
     });
     return this.discoveryInFlight;
@@ -2027,7 +2029,11 @@ export class McpClientManager {
               // mediated client can authenticate, but do not auto-retry here.
               const needsLogin = await probeMcpServerForOAuth(name, config);
               // A command that fails to start is usually wrong or missing.
-              if (!needsLogin && hasNetworkTransport(config)) {
+              if (
+                !needsLogin &&
+                hasNetworkTransport(config) &&
+                !this.disconnectedDuringDiscovery.has(name)
+              ) {
                 this.reconnectLater(name);
               }
               debugLogger.error(
@@ -2300,6 +2306,9 @@ export class McpClientManager {
    * @param serverName The name of the server to disconnect.
    */
   async disconnectServer(serverName: string): Promise<void> {
+    if (this.discoveryInFlight) {
+      this.disconnectedDuringDiscovery.add(serverName);
+    }
     this.poolRestores.delete(serverName);
     this.pool?.cancelReconnects(this, serverName);
     // Stop health check for this server

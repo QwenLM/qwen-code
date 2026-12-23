@@ -212,6 +212,22 @@ describe('McpClientManager automatic reconnect', () => {
     expect(reconnectLater).not.toHaveBeenCalled();
   });
 
+  it('honors a disconnect during the OAuth probe for this discovery only', async () => {
+    const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);
+    acquire.mockRejectedValue(new Error('ECONNREFUSED'));
+    vi.spyOn(mcpClientModule, 'probeMcpServerForOAuth').mockImplementationOnce(
+      async () => {
+        await manager.disconnectServer('srv');
+        return false;
+      },
+    );
+
+    await manager.discoverAllMcpTools(config);
+    expect(reconnectLater).not.toHaveBeenCalled();
+    await manager.discoverAllMcpTools(config);
+    expect(reconnectLater).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['tries a remote server that was down at the start again', http, 1],
     ['leaves a command that did not start alone', { command: 'nope' }, 0],
