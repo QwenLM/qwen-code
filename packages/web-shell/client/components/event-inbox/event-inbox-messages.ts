@@ -6,6 +6,7 @@
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
 import { inboxSettingsMessages } from './inbox-settings-messages.js';
+import { learningMessages } from './inbox-learning-messages.js';
 import { schedulerMessages } from './inbox-scheduler-messages.js';
 import { homeMessages } from './inbox-home-messages.js';
 import { decisionMessages } from './inbox-decision-messages.js';
@@ -19,6 +20,7 @@ type MessageEntry =
 export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.en,
   ...schedulerMessages(0),
+  ...learningMessages(0),
   ...homeMessages(0),
   ...decisionMessages(0),
   ...progressMessages(0),
@@ -226,6 +228,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
 export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ja,
   ...schedulerMessages(5),
+  ...learningMessages(5),
   ...homeMessages(5),
   ...decisionMessages(5),
   ...progressMessages(5),
@@ -440,6 +443,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...inboxSettingsMessages['zh-CN'],
   ...schedulerMessages(1),
+  ...learningMessages(1),
   ...homeMessages(1),
   ...decisionMessages(1),
   ...progressMessages(1),
@@ -642,6 +646,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...inboxSettingsMessages['zh-TW'],
   ...schedulerMessages(2),
+  ...learningMessages(2),
   ...homeMessages(2),
   ...decisionMessages(2),
   ...progressMessages(2),
@@ -845,6 +850,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ru,
   ...schedulerMessages(3),
+  ...learningMessages(3),
   ...homeMessages(3),
   ...decisionMessages(3),
   ...progressMessages(3),
@@ -1060,6 +1066,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ar,
   ...schedulerMessages(4),
+  ...learningMessages(4),
   ...homeMessages(4),
   ...decisionMessages(4),
   ...progressMessages(4),
