@@ -48,8 +48,9 @@ import {
   type ReasoningEffort,
 } from '../reasoning-effort.js';
 import {
-  isQwenFamilyWireModel,
+  isQwenReasoningModel,
   isTieredEffortWireModel,
+  qwenReasoningModelId,
 } from '../modalityDefaults.js';
 import {
   resolveStreamIdleTimeoutMs,
@@ -1701,6 +1702,8 @@ export class ContentGenerationPipeline {
     // wire: a "disabled" shape is a guaranteed request failure, so the flag
     // also overrides the config-level `reasoning: false` opt-out.
     const model = (context.model ?? '').toLowerCase();
+    const qwenModel = qwenReasoningModelId(context.model ?? '').toLowerCase();
+    const isQwen = isQwenReasoningModel(context.model ?? '');
     const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
       this.contentGeneratorConfig,
     );
@@ -1771,9 +1774,9 @@ export class ContentGenerationPipeline {
       // what actually ships: a qwen config with a non-qwen request model
       // would leak the field, and a non-qwen config with a qwen request
       // model would miss the disable signal (the regression).
-      if (!thinkingMandatory && isQwenFamilyWireModel(model)) {
+      if (!thinkingMandatory && isQwen) {
         if (isDashScope) {
-          if (isTieredEffortWireModel(model, reasoningCapabilities)) {
+          if (isTieredEffortWireModel(context.model, reasoningCapabilities)) {
             // The tier-native family reads reasoning_effort, not the
             // boolean: emit the canonical disable in the knob it reads
             // (the strip below preserves 'none'). Drop a user-supplied
@@ -1883,7 +1886,7 @@ export class ContentGenerationPipeline {
 
     if (reasoningDisabled && !thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
-      if (isQwenFamilyWireModel(model)) delete typed['thinking_budget'];
+      if (isQwen) delete typed['thinking_budget'];
       // User `extra_body` can explicitly enable thinking on custom/non-Qwen
       // gateways (e.g. `enable_thinking: true`). If an earlier branch already
       // emitted a gateway-native disable switch, drop the contradicting opt-in
@@ -2013,7 +2016,7 @@ export class ContentGenerationPipeline {
       isDashScope &&
       typed['tool_choice'] === 'required' &&
       (explicitThinkingMandatory ||
-        (isQwenFamilyWireModel(model) &&
+        (isQwen &&
           (typed['enable_thinking'] === true ||
             (thinkingBudget != null && typed['enable_thinking'] !== false) ||
             (typeof reasoningEffort === 'string' &&
@@ -2086,7 +2089,7 @@ export class ContentGenerationPipeline {
     // path, and generic hosts disable via chat_template_kwargs instead, so
     // the clamp stays off there.
     if (
-      model.startsWith('qwen4-max') &&
+      qwenModel.startsWith('qwen4-max') &&
       (typed['reasoning_effort'] === 'none' ||
         typed['enable_thinking'] === false)
     ) {
@@ -2135,7 +2138,7 @@ export class ContentGenerationPipeline {
     const outputBudget = getWireOutputBudget(providerRequest);
     const wireBudget = typed['thinking_budget'];
     if (
-      model.startsWith('qwen4') &&
+      qwenModel.startsWith('qwen4') &&
       typeof wireBudget === 'number' &&
       outputBudget !== undefined &&
       (injectedThinkingBudget || wireBudget >= outputBudget)

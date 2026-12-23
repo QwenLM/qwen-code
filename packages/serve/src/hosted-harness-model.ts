@@ -569,6 +569,8 @@ export async function runHostedHarnessTextTurn(input: {
       localToolsDisabled: true,
       // Text is published in windows, so it need not be read chunk by chunk.
       streamReadBatching: true,
+      // No suggestion, speculation or memory extraction reads the saved copy.
+      cacheSafeParamsCaptureDisabled: true,
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );

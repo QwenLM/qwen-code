@@ -1204,6 +1204,11 @@ export interface ConfigParameters {
   localToolsDisabled?: boolean;
   /** Host policy: read model streams in batches; the host shows text in windows. */
   streamReadBatching?: boolean;
+  /**
+   * Host policy: do not save the history of each finished turn for suggestions,
+   * speculation and memory extraction, because this host runs none of them.
+   */
+  cacheSafeParamsCaptureDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -2770,6 +2775,7 @@ export class Config {
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly localToolsDisabled: boolean;
   private readonly streamReadBatching: boolean;
+  private readonly cacheSafeParamsCaptureDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -3412,6 +3418,8 @@ export class Config {
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
     this.streamReadBatching = params.streamReadBatching === true;
+    this.cacheSafeParamsCaptureDisabled =
+      params.cacheSafeParamsCaptureDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -12302,6 +12310,10 @@ export class Config {
   }
   private isAutoMemoryOff(): boolean {
     return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
+  isCacheSafeParamsCaptureDisabled(): boolean {
+    return this.cacheSafeParamsCaptureDisabled;
   }
 
   getManagedAutoMemoryEnabled(): boolean {
