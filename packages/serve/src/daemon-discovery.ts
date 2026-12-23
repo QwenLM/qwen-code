@@ -563,7 +563,7 @@ export interface DaemonDiscoveryTracker {
     workspaces: readonly string[],
     removedWorkspace?: string,
   ): boolean;
-  remove(): void;
+  remove(options?: { preserveToken?: boolean }): void;
 }
 
 export function createDaemonDiscoveryTracker(options: {
@@ -597,7 +597,7 @@ export function createDaemonDiscoveryTracker(options: {
       published = next;
       return written;
     },
-    remove() {
+    remove(removeOptions) {
       if (!recordPath) return;
       recordPath = undefined;
       published = undefined;
@@ -607,7 +607,9 @@ export function createDaemonDiscoveryTracker(options: {
           dir: options.dir,
           expectedPid: process.pid,
         });
-        removeDaemonToken(port, process.pid, options.dir);
+        if (!removeOptions?.preserveToken) {
+          removeDaemonToken(port, process.pid, options.dir);
+        }
       } catch {
         // Best-effort: a stale record is pruned by `qwen daemon status`.
       }

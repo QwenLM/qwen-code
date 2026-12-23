@@ -11,6 +11,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readDaemonToken, writeDaemonToken } from './daemon-discovery.js';
 import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
@@ -278,6 +279,9 @@ describe('runManagedLocalServe update restart wiring', () => {
     await serveDeps.restartForUpdate!(launcherFile);
 
     expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    expect(frontDoorClose).toHaveBeenCalledWith({
+      preserveDaemonToken: true,
+    });
     expect(releaseLock).toHaveBeenCalledTimes(1);
     expect(mocks.execve).toHaveBeenCalledTimes(1);
     const [, execArgs, execEnv] = mocks.execve.mock.calls[0] as [
@@ -475,6 +479,10 @@ describe('runManagedLocalServe update restart wiring', () => {
   });
 
   it('wires restartForUpdate for --managed-only and resolves finished with 1 if execve throws after shutdown', async () => {
+    const runtimeDir = path.join(tempDir, 'qwen-home');
+    vi.stubEnv('QWEN_HOME', runtimeDir);
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+    const discoveryDir = path.join(runtimeDir, 'daemon');
     const handle = await runManagedLocalServe(
       {
         port: 0,
@@ -502,6 +510,10 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(gwOpts.restartForUpdate).toBeTypeOf('function');
     expect(gwOpts.daemonUpdateManualOnlyInstructions).toBeUndefined();
 
+    writeDaemonToken(4174, process.pid, 'saved-token', discoveryDir);
+    expect(readDaemonToken(4174, process.pid, discoveryDir)).toBe(
+      'saved-token',
+    );
     mocks.execve.mockImplementation(() => {
       throw new Error('execve EACCES');
     });
@@ -509,9 +521,12 @@ describe('runManagedLocalServe update restart wiring', () => {
     await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
       'execve EACCES',
     );
-    expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    expect(frontDoorClose).toHaveBeenCalledWith({
+      preserveDaemonToken: true,
+    });
     expect(releaseLock).toHaveBeenCalledTimes(1);
     expect(await handle.finished).toBe(1);
+    expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
   });
 
   it.each(['colocated', 'explicit'] as const)(
@@ -615,8 +630,13 @@ describe('runManagedLocalServe update restart wiring', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(finishedSettled).toBe(false);
 
-    // A later normal shutdown still works after the aborted restart.
+    // A later normal shutdown still works after the aborted restart and does
+    // not keep the token-preservation flag from the failed update attempt.
+    expect(frontDoorClose.mock.calls[0]?.[0]).toEqual({
+      preserveDaemonToken: true,
+    });
     await handle.close();
+    expect(frontDoorClose.mock.calls[1]?.[0]).toBeUndefined();
     expect(await handle.finished).toBe(0);
     expect(releaseLock).toHaveBeenCalledTimes(1);
   });

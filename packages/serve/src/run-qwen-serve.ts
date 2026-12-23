@@ -1715,7 +1715,12 @@ export interface RunHandle {
    */
   getLocalControl(): LocalControlService | undefined;
   /** Resolves when the listener has fully closed and the bridge is drained. */
-  close(): Promise<void>;
+  close(options?: RunHandleCloseOptions): Promise<void>;
+}
+
+export interface RunHandleCloseOptions {
+  /** Keep a `qwen daemon start --save-token` sidecar across an in-place update. */
+  preserveDaemonToken?: boolean;
 }
 
 const retryableChannelWorkerShutdownErrors = new WeakSet<Error>();
@@ -11523,12 +11528,14 @@ async function runQwenServeImpl(
         },
       };
       closeHost = handle.close;
-      handle.close = async () => {
+      handle.close = async (closeOptions) => {
         await serveAppLifecycle.close({
           deferCloseUntilDrain: () =>
             hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
         });
-        removeDiscoveryRecord();
+        discoveryTracker.remove({
+          preserveToken: closeOptions?.preserveDaemonToken === true,
+        });
       };
 
       try {

@@ -200,7 +200,8 @@ Managed UI 中等待批准。
 
 - 点击侧栏**更新**按钮后，启动器会依次优雅停止前门、托管通道、Hosted Harness 与 Java
   控制面，释放数据目录锁，随后通过 `execve` 原地替换为新版本进程（保留 PID、监听端口、
-  Bearer Token 与 MySQL 凭据，并自动剥离 `--open`、`--reset-local-storage` 等一次性启动参数）。
+  Bearer Token、可选的 `--save-token` 持久化令牌文件与 MySQL 凭据，并自动剥离
+  `--open`、`--reset-local-storage` 等一次性启动参数）。
 - 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR
   （若新版尚未发布或离线则回退复用兼容本地缓存），执行 H2 升级前备份与 Flyway 迁移，
   前门重新就绪后 Web Shell 自动刷新到新版本。

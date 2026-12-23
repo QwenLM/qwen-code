@@ -19,7 +19,7 @@
 ### 目标
 
 1. 同时为 **双轨 `qwen serve --managed`** 和 **纯 `--managed-only`（`qwen serve --managed --managed-only`）**（含 `qwen daemon start --managed [--managed-only]`）补齐 Web Shell 一键更新与手动检查/准备能力。
-2. 原地 `execve` 替换进程前，按序优雅关闭整棵 Managed Local 进程树（前门网关、托管通道、Hosted Harness、Java 控制面、H2 文件锁与发现记录），保持 PID、监听端口、Bearer Token 与 MySQL 凭据不变。
+2. 原地 `execve` 替换进程前，按序优雅关闭整棵 Managed Local 进程树（前门网关、托管通道、Hosted Harness、Java 控制面、H2 文件锁与发现记录），保持 PID、监听端口、Bearer Token、可选的 `--save-token` 持久化令牌文件与 MySQL 凭据不变。
 3. 在重放的 `argv` 中剥离一次性启动参数（`--reset-local-storage`、`--no-reset-local-storage`、`--open`、`--open-with-auth`、`--token`、`--managed-db-password`），确保更新重启绝不会触发本地存储归档复位、不会意外弹出浏览器标签页、也不会把凭据留在命令行上。
 4. 保护同置完整包（`qwen-code-managed-local-<target>.tar.gz`，仅原生 macOS/Linux，`runtime.source === 'colocated'`）、显式指定的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`（`runtime.source === 'explicit'`）以及依赖预装 JRE 的已安装运行时（`runtime.source === 'installed'` 且 `javaSource !== 'system'`），避免自动更新后无法启动：仍上报新版本可用，但返回 `canInstall: false` 及明确的手动更新指令。
 5. 保持外部独立部署 `--managed-web-config` 与嵌入式 `managed-host` 宿主完全不受影响：对 `/daemon/update*` 零请求、`managed-host.tsx` 保持零 daemon 运行时依赖、与外部 systemd 升级开关（`enableDeploymentUpgrade`）完全隔离。

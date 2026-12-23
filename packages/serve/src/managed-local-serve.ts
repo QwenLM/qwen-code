@@ -50,6 +50,7 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
+import { removeDaemonToken } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
   readManagedLocalRuntimeMetadata,
@@ -547,6 +548,7 @@ export async function runManagedLocalServe(
   let failure: Error | undefined;
   let harnessStartupFailure: Error | undefined;
   let closing: Promise<void> | undefined;
+  let preserveDaemonTokenOnUpdateRestart = false;
   const shutdownAbort = new AbortController();
   const harnessRestartTimestamps: number[] = [];
   let finish: (code: number) => void = () => {};
@@ -578,7 +580,11 @@ export async function runManagedLocalServe(
       };
       let frontDoorError: unknown;
       try {
-        await frontDoor?.close();
+        await frontDoor?.close(
+          preserveDaemonTokenOnUpdateRestart
+            ? { preserveDaemonToken: true }
+            : undefined,
+        );
       } catch (error) {
         frontDoorError = error;
         exitCode = 1;
@@ -1306,6 +1312,7 @@ export async function runManagedLocalServe(
           if (closing) {
             throw new Error('Managed server is already shutting down');
           }
+          preserveDaemonTokenOnUpdateRestart = true;
           try {
             await baseRestarter(launcher);
           } catch (error) {
@@ -1314,7 +1321,14 @@ export async function runManagedLocalServe(
             // exits instead of hanging. An aborted teardown keeps the server
             // alive so the update route can report the failure.
             if (updateTeardownStarted) {
+              try {
+                removeDaemonToken(resolvedFrontDoorPort, process.pid);
+              } catch {
+                // Best-effort cleanup; the process exits after teardown.
+              }
               finish(1);
+            } else {
+              preserveDaemonTokenOnUpdateRestart = false;
             }
             throw error;
           }

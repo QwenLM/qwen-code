@@ -12,7 +12,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readDaemonDiscoveries,
+  readDaemonToken,
   writeDaemonDiscovery,
+  writeDaemonToken,
   type DaemonDiscoveryRecord,
 } from '@qwen-code/serve/daemon-discovery.js';
 import {
@@ -490,7 +492,7 @@ describe.skipIf(process.platform === 'win32')(
         // daemon status --json exposes both original startedAt and newer serviceStartedAt.
         stdoutSpy.mockClear();
         process.exitCode = undefined;
-        await yargs(['daemon', 'status', '--port', String(port), '--json'])
+        await yargs(['daemon', 'status', '--json'])
           .command(daemonCommand)
           .exitProcess(false)
           .parseAsync();
@@ -517,6 +519,58 @@ describe.skipIf(process.platform === 'win32')(
         stdoutSpy.mockRestore();
         if (child.exitCode === null) child.kill('SIGKILL');
       }
+    });
+
+    it('preserves a saved token across an update-style dual-track close and removes it on normal close', async () => {
+      const discoveryDir = path.join(rootDir, 'qwen-home', 'daemon');
+      const managedLocalWeb = {
+        javaUrl: 'http://127.0.0.1:1',
+        signingKey: SIGNING_KEY,
+        tenantId: 'tenant-1',
+        actorId: 'actor-1',
+        productScope: 'local:test',
+        agentId: 'qwen-code',
+        dataDirectory: dataDir,
+      };
+      const startServe = (port: number) =>
+        runQwenServe(
+          {
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            port,
+            workspace: rootDir,
+            token: TOKEN,
+            requireAuth: true,
+          },
+          {
+            installSignalHandlers: false,
+            preheatBridge: false,
+            managedLocalWeb,
+            restartForUpdate: async () => {},
+          },
+        );
+
+      const handle = await startServe(0);
+      const port = Number(new URL(handle.url).port);
+      writeDaemonToken(port, process.pid, TOKEN, discoveryDir);
+      expect(readDaemonToken(port, process.pid, discoveryDir)).toBe(TOKEN);
+      await handle.close({ preserveDaemonToken: true });
+      expect(
+        readDaemonDiscoveries(discoveryDir).entries.some(
+          (entry) =>
+            entry.record.port === port && entry.record.pid === process.pid,
+        ),
+      ).toBe(false);
+      expect(readDaemonToken(port, process.pid, discoveryDir)).toBe(TOKEN);
+
+      const replacement = await startServe(port);
+      try {
+        expect(Number(new URL(replacement.url).port)).toBe(port);
+        expect(readDaemonToken(port, process.pid, discoveryDir)).toBe(TOKEN);
+      } finally {
+        await replacement.close();
+      }
+      expect(readDaemonToken(port, process.pid, discoveryDir)).toBeUndefined();
     });
   },
 );

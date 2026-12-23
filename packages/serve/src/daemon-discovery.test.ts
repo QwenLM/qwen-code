@@ -348,6 +348,27 @@ describe('daemon discovery records', () => {
     expect(readDaemonDiscoveries(dir).entries).toEqual([]);
   });
 
+  it('preserves the persisted token sidecar on request and removes it on normal tracker removal', () => {
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+    tracker.publish(record());
+    writeDaemonToken(4170, process.pid, 'secret', dir);
+
+    tracker.remove({ preserveToken: true });
+    expect(fs.existsSync(daemonDiscoveryFilePath(4170, dir))).toBe(false);
+    expect(readDaemonToken(4170, process.pid, dir)).toBe('secret');
+
+    tracker.publish(record());
+    tracker.remove();
+    expect(readDaemonToken(4170, process.pid, dir)).toBeUndefined();
+
+    tracker.publish(record());
+    tracker.remove({ preserveToken: true });
+    expect(readDaemonToken(4170, process.pid, dir)).toBeUndefined();
+  });
+
   it('round-trips managedLocal metadata and rejects secret or malformed managedLocal fields', () => {
     const withDataDir = record({
       managedLocal: {

@@ -246,8 +246,9 @@ and standard standalone CLI installations:
 - Clicking **Update** in the Web Shell sidebar gracefully shuts down the front
   door, managed channels, Hosted Harness, and Java control plane, releases the
   data-directory lock, and replaces the launcher process in place via `execve`
-  (preserving the PID, bound port, bearer token, and MySQL credentials while
-  stripping one-shot flags such as `--open` and `--reset-local-storage`).
+  (preserving the PID, bound port, bearer token, the opt-in `--save-token`
+  sidecar, and MySQL credentials while stripping one-shot flags such as
+  `--open` and `--reset-local-storage`).
 - When the new version starts, it resolves/downloads the matching server JAR via
   `managed-runtime-manifest.json` (falling back to a compatible cached runtime
   if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
