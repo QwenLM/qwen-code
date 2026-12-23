@@ -2036,7 +2036,11 @@ function resolveExistingProviderApiKey(
   // so a reconnect reads the key of the conversation model being connected and
   // only falls back to service entries when no conversation model matched.
   const conversation = matched.filter(
-    (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+    (model) =>
+      !model.videoOnly &&
+      !model.imageOnly &&
+      !model.voiceOnly &&
+      !model.realtimeOnly,
   );
   if (
     !conversation.length &&
@@ -15024,6 +15028,28 @@ class QwenAgent implements Agent {
           }
         }
       }
+      case SERVE_CONTROL_EXT_METHODS.retryVideoDownload: {
+        const { sessionId, taskId } = params;
+        const validId = (id: unknown): id is string =>
+          typeof id === 'string' && id.length > 0;
+        if (!validId(sessionId) || !validId(taskId)) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Expected sessionId and taskId',
+          );
+        }
+        const config = this.sessionOrThrow(sessionId).getConfig();
+        if (!config.isTrustedFolder()) return { retried: false };
+        const manager = config.getVideoTaskManager();
+        if (
+          !manager
+            .list()
+            .some((task) => task.taskId === taskId && task.canRetry)
+        )
+          return { retried: false };
+        await manager.retryDownload(taskId);
+        return { retried: true };
+      }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
@@ -16800,6 +16826,7 @@ class QwenAgent implements Agent {
             config.setCompactionModel?.(merged.compactionModel);
             config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
+            await config.setVideoModel?.(merged.videoModel);
             configsRefreshed += 1;
           } catch {
             configsFailed += 1;
@@ -17027,9 +17054,10 @@ class QwenAgent implements Agent {
 
             try {
               await config.setImageModel(newMerged.imageModel);
+              await config.setVideoModel?.(newMerged.videoModel);
             } catch (err) {
               debugLogger.warn(
-                `reload: setImageModel failed for session ${id}: ${err}`,
+                `reload: generation model selection failed for session ${id}: ${err}`,
               );
             }
             config.setFastModel?.(newMerged.fastModel);

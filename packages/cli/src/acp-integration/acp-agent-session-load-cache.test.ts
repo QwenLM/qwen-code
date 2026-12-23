@@ -274,9 +274,10 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         visionModel: 'openai:vision-a',
       },
     );
-    const atomicReloadSpy = vi
-      .spyOn(settings, 'reloadScopesFromDiskAtomically')
-      .mockReturnValue(true);
+    const atomicReloadSpy = vi.spyOn(
+      settings,
+      'reloadScopesFromDiskAtomically',
+    );
 
     const freshAfterEdit = createRealDiskSettings(tempRoot, {
       workspaceDir: path.join(tempRoot, 'updated-snapshot'),
@@ -289,11 +290,19 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       .mockReturnValueOnce(settings) // initial settings_load
       .mockReturnValue(freshAfterEdit); // post-config loadRequestSettings
 
-    const s1 = makeSessionConfig('sess-edit', workspaceDir);
+    const setVideoModel = vi.fn().mockResolvedValue(undefined);
+    const s1 = makeSessionConfig('sess-edit', workspaceDir, { setVideoModel });
     s1.initialize.mockImplementation(async () => {
       // Simulate user editing settings.json on disk while config_setup runs.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
-      fs.writeFileSync(userPath, JSON.stringify({ disableAllHooks: true }));
+      fs.writeFileSync(
+        userPath,
+        JSON.stringify({
+          disableAllHooks: true,
+          visionModel: 'openai:vision-b',
+          videoModel: 'openai:video-b',
+        }),
+      );
       fs.writeFileSync(
         workspacePath,
         JSON.stringify({
@@ -338,7 +347,8 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
       expect(s1.setDisableAllHooks).toHaveBeenCalledWith(true);
       // The moved reconcile loop must keep applying the auxiliary model setters.
-      expect(s1.setVisionModel).toHaveBeenCalledWith('openai:vision-a');
+      expect(s1.setVisionModel).toHaveBeenCalledWith('openai:vision-b');
+      expect(setVideoModel).toHaveBeenCalledWith('openai:video-b');
       expect(reloadWorkspaceModelPreferencesSpy).toHaveBeenCalledWith({
         preferences: { 'qwen-oauth/new-model': { contextWindow: 256000 } },
       });

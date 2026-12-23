@@ -269,6 +269,61 @@ it('coalesces concurrent reusable scans for the same key into a single scan', as
   expect(b[0]?.name).toBe('shared-one');
   expect(a[0]).not.toBe(b[0]);
 });
+it('drops published snapshots for the invalidated directory only', async () => {
+  const other = path.join(root, 'other');
+  fs.mkdirSync(other);
+  const scan = vi.fn(async () => []);
+  const load = (target: string) =>
+    discoverWorkspaceSkills(target, target, true, scan, vi.fn());
+  await load(dir);
+  await load(other);
+  invalidateWorkspaceSkillDir(dir);
+  await load(other);
+  expect(scan).toHaveBeenCalledTimes(2);
+  await load(dir);
+  expect(scan).toHaveBeenCalledTimes(3);
+});
+it('reports scan errors to all waiters and retries instead of caching a partial scan', async () => {
+  const error = new Error('incomplete skill');
+  const scan = vi.fn<Parameters<typeof discoverWorkspaceSkills>[3]>(
+    async (_observe, report) => {
+      report(error);
+      return [];
+    },
+  );
+  const first = vi.fn();
+  const second = vi.fn();
+  await Promise.all([
+    discoverWorkspaceSkills(dir, dir, true, scan, first),
+    discoverWorkspaceSkills(dir, dir, true, scan, second),
+  ]);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(first).toHaveBeenCalledWith(error);
+  expect(second).toHaveBeenCalledWith(error);
+  await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+it('does not publish a scan invalidated during final stamp validation', async () => {
+  const scan = vi
+    .fn(async () => [])
+    .mockImplementationOnce(
+      () =>
+        new Promise<never[]>((resolve) => {
+          queueMicrotask(() => {
+            resolve([]);
+            // The scan continuation starts the final stat before this invalidation.
+            queueMicrotask(() => invalidateWorkspaceSkillDir(dir));
+          });
+        }),
+    );
+  const load = () => discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  await load();
+  await load();
+  expect(scan).toHaveBeenCalledTimes(2);
+  await load();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
 it('does not coalesce onto or publish a scan invalidated while in flight', async () => {
   let releaseFirst!: () => void;
   const firstGate = new Promise<void>((resolve) => {

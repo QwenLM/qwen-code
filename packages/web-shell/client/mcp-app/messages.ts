@@ -7,7 +7,7 @@
 type Message = string | ((vars?: Record<string, string | number>) => string);
 
 export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Reopen and reset',
+  'mcpApp.generatedUi.reset': 'Reset view',
   'mcpApp.generatedUi.reopen': 'Reopen interactive view',
   'mcpApp.generatedUi.openElsewhere': 'Already open elsewhere.',
   'mcpApp.generatedUi.reopenNotice':
@@ -67,7 +67,7 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
     'Acceptance could not be confirmed. Check the original session before sending again. This request will not be retried automatically.',
 };
 export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': '再オープンしてリセット',
+  'mcpApp.generatedUi.reset': 'ビューをリセット',
   'mcpApp.generatedUi.reopen': 'インタラクティブビューを再オープン',
   'mcpApp.generatedUi.openElsewhere': '別の場所で既に開いています。',
   'mcpApp.generatedUi.reopenNotice':
@@ -132,7 +132,7 @@ export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': '重新打开并重置',
+  'mcpApp.generatedUi.reset': '重置视图',
   'mcpApp.generatedUi.reopen': '重新打开交互视图',
   'mcpApp.generatedUi.openElsewhere': '已在另一处打开。',
   'mcpApp.generatedUi.reopenNotice':
@@ -184,7 +184,7 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Открыть заново и сбросить',
+  'mcpApp.generatedUi.reset': 'Сбросить вид',
   'mcpApp.generatedUi.reopen': 'Снова открыть интерактивный вид',
   'mcpApp.generatedUi.openElsewhere': 'Уже открыто в другом месте.',
   'mcpApp.generatedUi.reopenNotice':
@@ -244,7 +244,7 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'إعادة الفتح وإعادة الضبط',
+  'mcpApp.generatedUi.reset': 'إعادة ضبط العرض',
   'mcpApp.generatedUi.reopen': 'إعادة فتح العرض التفاعلي',
   'mcpApp.generatedUi.openElsewhere': 'مفتوح بالفعل في مكان آخر.',
   'mcpApp.generatedUi.reopenNotice':

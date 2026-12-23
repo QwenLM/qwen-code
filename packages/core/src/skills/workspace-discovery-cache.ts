@@ -123,8 +123,8 @@ export async function discoverWorkspaceSkills(
     // already existing skill directories.
     if (
       !failed &&
-      invalidationEpoch === startEpoch &&
-      (await unchanged(stamps))
+      (await unchanged(stamps)) &&
+      invalidationEpoch === startEpoch
     ) {
       snapshots.set(key, {
         dirKey,

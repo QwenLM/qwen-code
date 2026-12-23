@@ -600,7 +600,14 @@ describe('single-store multi-version extensions', () => {
     );
     await mgr.refreshCache();
     const versioned = mgr.getLoadedExtensions().find((e) => e.versionSlot);
-    expect(versioned).toBeDefined();
+    expect(versioned?.path).toBe(sharedDir);
+    expect(
+      mgr.getRuntimeMcpServers(versioned!)?.['demo']?.env?.['APP_MODE'],
+    ).toBe('alpha');
+    const stable = mgr.exportCacheSnapshot();
+    expect(stable?.extensions.filter((e) => e.path === sharedDir)).toHaveLength(
+      2,
+    );
     const envPath = mgr.getWorkspaceEnvFilePath(versioned!.id, wsA);
     const original = await fs.readFile(envPath, 'utf8');
     await fs.writeFile(envPath, original.replace('alpha', 'beta-updated'));

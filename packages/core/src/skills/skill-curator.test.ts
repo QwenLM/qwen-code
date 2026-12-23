@@ -725,6 +725,17 @@ describe('auto-skill curator', () => {
     );
   });
 
+  it('lets only one concurrent automatic check seed an empty project', async () => {
+    const results = await Promise.all([
+      maybeRunAutoSkillCurator(projectRoot, now),
+      maybeRunAutoSkillCurator(projectRoot, now),
+    ]);
+    expect(results).toEqual([
+      { status: 'seeded', checked: 0 },
+      { status: 'not_due' },
+    ]);
+  });
+
   it('skips lock creation when empty and cools down repeat runs per projectRoot', async () => {
     resetAutoSkillCuratorCooldownForTesting();
     await fs.mkdir(qwenPath('skills'), { recursive: true });

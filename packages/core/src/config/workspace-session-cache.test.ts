@@ -7,7 +7,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as indexer from '../memory/indexer.js';
 import {
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
@@ -144,6 +145,8 @@ describe('workspace auto-memory index cache', () => {
     );
     expect(legacyRoot).not.toBeNull();
     fs.mkdirSync(legacyRoot!, { recursive: true });
+    expect((await read()).legacyNotice.warnings).toEqual([]);
+    expect(setCalls).toBe(2);
     fs.writeFileSync(path.join(legacyRoot!, 'topic.md'), '# legacy topic\n');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
     fs.utimesSync(
@@ -155,5 +158,60 @@ describe('workspace auto-memory index cache', () => {
     expect(fourth.legacyNotice.warnings.length).toBeGreaterThan(0);
     expect(fourth.legacyNotice.warnings[0]).toContain('diverged');
     expect(setCalls).toBe(2);
+  });
+
+  it('does not cache a still-readable index when pending repair fails', async () => {
+    const owner = { cwd: workspace, memoryBaseDir: getMemoryBaseDir() };
+    const memoryRoot = getAutoMemoryRoot(workspace, owner);
+    const stateDir = path.dirname(memoryRoot);
+    fs.mkdirSync(memoryRoot, { recursive: true });
+    fs.writeFileSync(getAutoMemoryIndexPath(workspace, owner), 'stale\n');
+    const updatedAt = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(stateDir, 'meta.json'),
+      JSON.stringify({
+        version: 1,
+        createdAt: updatedAt,
+        updatedAt,
+        legacyMemoryImport: 'empty',
+      }),
+    );
+    const cursor = path.join(stateDir, 'extract-cursor.json');
+    fs.writeFileSync(
+      cursor,
+      JSON.stringify({ updatedAt, projectIndexRebuildPending: true }),
+    );
+    const publish = vi.fn();
+    const read = () =>
+      readAutoMemoryIndicesWithWorkspaceCache({
+        projectRoot: workspace,
+        owner,
+        runtimeBaseDir: qwenHome,
+        loadReason: 'session_start',
+        legacyNotice: createLegacyProjectMemoryNoticeSlot(),
+        workspaceSessionCache: {
+          getExtensionSnapshot: () => undefined,
+          setExtensionSnapshot: vi.fn(),
+          setAutoMemoryIndexSnapshot: publish,
+        },
+        onProjectReadError: (error) => {
+          throw error;
+        },
+      });
+    const repair = vi
+      .spyOn(indexer, 'recoverProjectMemoryIndex')
+      .mockRejectedValueOnce(new Error('busy'));
+    try {
+      expect((await read()).managedAutoMemoryIndexRead?.content).toBe(
+        'stale\n',
+      );
+      expect(repair).toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      repair.mockRestore();
+    }
+    fs.writeFileSync(cursor, JSON.stringify({ updatedAt }));
+    await read();
+    expect(publish).toHaveBeenCalledTimes(1);
   });
 });

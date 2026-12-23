@@ -478,6 +478,10 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     'QWEN_HOME',
     'MY_FAST',
     'WS_SECRET',
+    'S4_WS-KEY',
+    'S4_WS.DOT',
+    '1S4DIGIT',
+    'DEMO',
     'API_TOKEN',
     'MY_BASE_URL',
   ];
@@ -491,10 +495,7 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     fs.mkdirSync(path.join(wsDir, '.qwen'), { recursive: true });
     for (const k of envKeys) savedEnv[k] = process.env[k];
     prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
-    delete process.env['MY_FAST'];
-    delete process.env['WS_SECRET'];
-    delete process.env['API_TOKEN'];
-    delete process.env['MY_BASE_URL'];
+    for (const key of envKeys) delete process.env[key];
     process.env['HOME'] = homeDir;
     process.env['QWEN_HOME'] = qwenHome;
     Storage.setRuntimeBaseDir(qwenHome);
@@ -572,19 +573,137 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     expect(appliedFast).toBe('from-ws');
   });
 
-  it('re-expands settings.env values referencing workspace .env variables', async () => {
-    fs.writeFileSync(path.join(wsDir, '.env'), 'WS_SECRET=real-secret\n');
-    fs.writeFileSync(
-      path.join(qwenHome, 'settings.json'),
-      JSON.stringify({
-        security: { folderTrust: { enabled: false } },
-        env: { API_TOKEN: '$WS_SECRET' },
-      }),
-    );
+  it.each([
+    ['WS_SECRET', '$WS_SECRET'],
+    ['S4_WS-KEY', '${S4_WS-KEY}'],
+    ['S4_WS.DOT', '${S4_WS.DOT}'],
+    ['1S4DIGIT', '$1S4DIGIT'],
+  ])(
+    're-expands settings.env values for %s from workspace .env',
+    async (key, reference) => {
+      fs.writeFileSync(path.join(wsDir, '.env'), `${key}=real-secret\n`);
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          security: { folderTrust: { enabled: false } },
+          env: { API_TOKEN: reference },
+        }),
+      );
 
-    const settings = loadSettings(wsDir, {
-      preserveInvalidWorkspaceSettings: true,
-    });
+      const settings = loadSettings(wsDir, {
+        preserveInvalidWorkspaceSettings: true,
+      });
+      const cache = new AcpWorkspaceSessionCache();
+      const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+        providerReloadRevision: 0,
+        generatedUiReloadRevision: 0,
+        hooksReloadRevision: 0,
+        modelPreferencesReloadRevision: 0,
+      });
+      await reconcileSessionSettingsBeforePublish({
+        daemonRoot: wsDir,
+        config: makeReconcileConfig(),
+        settings,
+        workspaceSessionCache: cache,
+        settingsSnapshot: snapshot,
+        configProviderRevision: 0,
+        deferWorkspaceActivation: false,
+        signal: undefined,
+        getProviderReloadRevision: () => 0,
+        getGeneratedUiReloadRevision: () => 0,
+        syncHostBaseUrlLayers: vi.fn(),
+        ensureAuthenticated: vi.fn().mockResolvedValue(undefined),
+      });
+      expect(process.env['API_TOKEN']).toBe('real-secret');
+    },
+  );
+
+  it.each([
+    ['${SESSION_ID}', true],
+    ['$qwen_code_session_id', true],
+    ['${qwen_server_token}', true],
+    ['$SESSION_ID:${S4_WS-KEY}', false],
+  ])(
+    'checks every non-reserved reference in %s before reuse',
+    (reference, reusable) => {
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ env: { DEMO: reference } }),
+      );
+      const settings = loadSettings(wsDir);
+      expect(settings.merged.env?.['DEMO']).toBe(reference);
+      const cache = new AcpWorkspaceSessionCache();
+      const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+        providerReloadRevision: 0,
+        generatedUiReloadRevision: 0,
+        hooksReloadRevision: 0,
+        modelPreferencesReloadRevision: 0,
+      });
+      expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(reusable);
+    },
+  );
+
+  it.each([
+    ['WS_SECRET', '$WS_SECRET'],
+    ['S4_WS.DOT', '${S4_WS.DOT}'],
+  ])(
+    're-expands lazy hook commands referencing %s from workspace .env',
+    async (key, reference) => {
+      fs.writeFileSync(path.join(wsDir, '.env'), `${key}=hook-secret\n`);
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          security: { folderTrust: { enabled: false } },
+          hooks: {
+            SessionStart: [
+              { hooks: [{ type: 'command', command: `echo ${reference}` }] },
+            ],
+          },
+        }),
+      );
+
+      const settings = loadSettings(wsDir, {
+        preserveInvalidWorkspaceSettings: true,
+      });
+      const cache = new AcpWorkspaceSessionCache();
+      const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+        providerReloadRevision: 0,
+        generatedUiReloadRevision: 0,
+        hooksReloadRevision: 0,
+        modelPreferencesReloadRevision: 0,
+      });
+      let receivedHooks: unknown;
+      const config = {
+        getTargetDir: () => wsDir,
+        storage: { getProjectRoot: () => wsDir },
+        getDisableAllHooks: () => false,
+        setDisableAllHooks: vi.fn().mockResolvedValue(undefined),
+        getHookSystem: () => undefined,
+        isHookSystemInitializing: () => false,
+        getBareMode: () => false,
+        isSafeMode: () => false,
+        getShellExecutionSandbox: () => undefined,
+        setHooksFromSettings: (hooks: unknown) => {
+          receivedHooks = hooks;
+        },
+        setProjectHooksApproval: vi.fn(),
+        usesWorkspaceModelPreferences: () => false,
+      } as unknown as Config;
+
+      await reconcileSessionHooksBeforePublish({
+        config,
+        settings,
+        workspaceSessionCache: cache,
+        settingsSnapshot: snapshot,
+        currentHooksReloadRevision: 0,
+        getModelPreferencesReloadRevision: () => 0,
+      });
+      expect(JSON.stringify(receivedHooks)).toContain('echo hook-secret');
+    },
+  );
+
+  it('reloads unchanged files when a provider revision advances before publication', async () => {
+    const { settings } = createRealLoadedSettings(wsDir);
     const cache = new AcpWorkspaceSessionCache();
     const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
       providerReloadRevision: 0,
@@ -592,74 +711,25 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
       hooksReloadRevision: 0,
       modelPreferencesReloadRevision: 0,
     });
+    const config = makeReconcileConfig();
+    const ensureAuthenticated = vi.fn().mockResolvedValue(undefined);
+    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(true);
     await reconcileSessionSettingsBeforePublish({
       daemonRoot: wsDir,
-      config: makeReconcileConfig(),
+      config,
       settings,
       workspaceSessionCache: cache,
       settingsSnapshot: snapshot,
       configProviderRevision: 0,
       deferWorkspaceActivation: false,
       signal: undefined,
-      getProviderReloadRevision: () => 0,
+      getProviderReloadRevision: () => 1,
       getGeneratedUiReloadRevision: () => 0,
       syncHostBaseUrlLayers: vi.fn(),
-      ensureAuthenticated: vi.fn().mockResolvedValue(undefined),
+      ensureAuthenticated,
     });
-    expect(process.env['API_TOKEN']).toBe('real-secret');
-  });
-
-  it('re-expands lazy hook commands referencing workspace .env variables', async () => {
-    fs.writeFileSync(path.join(wsDir, '.env'), 'WS_SECRET=hook-secret\n');
-    fs.writeFileSync(
-      path.join(qwenHome, 'settings.json'),
-      JSON.stringify({
-        security: { folderTrust: { enabled: false } },
-        hooks: {
-          SessionStart: [
-            { hooks: [{ type: 'command', command: 'echo $WS_SECRET' }] },
-          ],
-        },
-      }),
-    );
-
-    const settings = loadSettings(wsDir, {
-      preserveInvalidWorkspaceSettings: true,
-    });
-    const cache = new AcpWorkspaceSessionCache();
-    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
-      providerReloadRevision: 0,
-      generatedUiReloadRevision: 0,
-      hooksReloadRevision: 0,
-      modelPreferencesReloadRevision: 0,
-    });
-    let receivedHooks: unknown;
-    const config = {
-      getTargetDir: () => wsDir,
-      storage: { getProjectRoot: () => wsDir },
-      getDisableAllHooks: () => false,
-      setDisableAllHooks: vi.fn().mockResolvedValue(undefined),
-      getHookSystem: () => undefined,
-      isHookSystemInitializing: () => false,
-      getBareMode: () => false,
-      isSafeMode: () => false,
-      getShellExecutionSandbox: () => undefined,
-      setHooksFromSettings: (hooks: unknown) => {
-        receivedHooks = hooks;
-      },
-      setProjectHooksApproval: vi.fn(),
-      usesWorkspaceModelPreferences: () => false,
-    } as unknown as Config;
-
-    await reconcileSessionHooksBeforePublish({
-      config,
-      settings,
-      workspaceSessionCache: cache,
-      settingsSnapshot: snapshot,
-      currentHooksReloadRevision: 0,
-      getModelPreferencesReloadRevision: () => 0,
-    });
-    expect(JSON.stringify(receivedHooks)).toContain('echo hook-secret');
+    expect(config.reloadModelProvidersConfig).toHaveBeenCalledTimes(1);
+    expect(ensureAuthenticated).toHaveBeenCalledTimes(1);
   });
 
   it('re-expands security.auth.baseUrl referencing workspace .env while preserving reuse when only hooks reference env vars', async () => {

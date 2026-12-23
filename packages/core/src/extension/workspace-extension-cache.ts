@@ -16,7 +16,7 @@ import {
 } from './agent-plugins-v1/index.js';
 import { normalizeCommand } from './agent-plugins-v1/mcp.js';
 import type { HookConfig } from '../hooks/types.js';
-import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
+import { containsEnvReference } from '../config/workspace-env-references.js';
 import { resolveContainedExistingPath } from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames } from './context-files.js';
 import type { Extension } from './extensionManager.js';
@@ -429,7 +429,6 @@ function watchPortableHookExecutables(
   return true;
 }
 
-const ENV_REFERENCE = /\$(?:(\w+)|\{([^}]+)\})/g;
 // Exact braced placeholders each loader substitutes itself before env expansion.
 const AGENT_PLUGIN_PLACEHOLDERS = new Set(['PLUGIN_ROOT', 'PLUGIN_DATA']);
 const NATIVE_MANIFEST_PLACEHOLDERS = new Set([
@@ -450,44 +449,10 @@ function declaresEnvironmentVariables(
   format: Extension['format'],
   paths: readonly string[],
 ): boolean {
-  // Only string *values* are env-expanded; scanning raw text would flag JSON
-  // keys such as "$schema".
-  const visit = (value: unknown): boolean => {
-    if (typeof value === 'string') {
-      for (const match of value.matchAll(ENV_REFERENCE)) {
-        const bare = match[1];
-        const braced = match[2];
-        const name = bare ?? braced ?? '';
-        if (!name) continue;
-        const normalized = name.toUpperCase();
-        if (
-          normalized === 'SESSION_ID' ||
-          normalized === 'QWEN_CODE_SESSION_ID' ||
-          isInternalSecretEnvVar(name)
-        ) {
-          continue;
-        }
-        // Only the braced spelling the matching loader reserves is exempt;
-        // e.g. a bare `$PLUGIN_ROOT` in a native manifest is an env var.
-        if (braced !== undefined) {
-          if (
-            format === 'agent-plugins-v1'
-              ? AGENT_PLUGIN_PLACEHOLDERS.has(braced)
-              : NATIVE_MANIFEST_PLACEHOLDERS.has(braced)
-          ) {
-            continue;
-          }
-        }
-        return true;
-      }
-      return false;
-    }
-    if (Array.isArray(value)) return value.some(visit);
-    if (value && typeof value === 'object') {
-      return Object.values(value as Record<string, unknown>).some(visit);
-    }
-    return false;
-  };
+  const placeholders =
+    format === 'agent-plugins-v1'
+      ? AGENT_PLUGIN_PLACEHOLDERS
+      : NATIVE_MANIFEST_PLACEHOLDERS;
   for (const file of paths) {
     let text: string;
     try {
@@ -506,7 +471,7 @@ function declaresEnvironmentVariables(
     } catch {
       return true;
     }
-    if (visit(parsed)) return true;
+    if (containsEnvReference(parsed, placeholders)) return true;
   }
   return false;
 }

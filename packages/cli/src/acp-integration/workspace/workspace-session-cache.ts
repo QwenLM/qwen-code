@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { containsEnvReference } from '@qwen-code/qwen-code-core/config/workspace-env-references.js';
 import type {
   WorkspaceAutoMemoryIndexSnapshot,
   WorkspaceSessionCache,
@@ -71,20 +72,6 @@ function isRealLoadedSettings(settings: LoadedSettings): boolean {
   return (
     typeof LoadedSettings === 'function' && settings instanceof LoadedSettings
   );
-}
-
-const SETTINGS_ENV_REFERENCE =
-  /\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/;
-
-function containsEnvReference(value: unknown): boolean {
-  if (typeof value === 'string') return SETTINGS_ENV_REFERENCE.test(value);
-  if (Array.isArray(value)) return value.some(containsEnvReference);
-  if (value !== null && typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).some(
-      containsEnvReference,
-    );
-  }
-  return false;
 }
 
 function settingsObjectsForEnvScan(
@@ -568,6 +555,7 @@ export async function reconcileSessionSettingsBeforePublish(
     config.setCompactionModel?.(settings.merged.compactionModel);
     config.setVisionModel?.(settings.merged.visionModel);
     await config.setImageModel(settings.merged.imageModel);
+    await config.setVideoModel?.(settings.merged.videoModel);
     if (!deferWorkspaceActivation) {
       const isOwnWorkspace = isDaemonOwnWorkspace(
         daemonRoot,
@@ -721,11 +709,10 @@ export async function reconcileSessionHooksBeforePublish(params: {
       config.getBareMode?.() === true ||
       config.isSafeMode?.() === true ||
       config.getShellExecutionSandbox?.() !== undefined);
-  const hooksHaveEnvReferences = hookSettingsHaveEnvReferences(settings);
   if (!hooksAlreadyInitializedWithSameSettings) {
     await applyHooksReload(
       config,
-      hooksUnchanged && !hooksHaveEnvReferences
+      hooksUnchanged && !hookSettingsHaveEnvReferences(settings)
         ? settings
         : getPostConfigRequestSettings(),
     );

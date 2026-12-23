@@ -484,6 +484,30 @@ describe('workspace extension cache review regressions', () => {
     expect(warmHook).toMatchObject({ command: './run.sh', args: ['v1'] });
   });
 
+  it.each([
+    ['${PLUGIN_ROOT}', true],
+    ['${PLUGIN_DATA}', true],
+    ['$PLUGIN_ROOT', false],
+    ['${extensionPath}', false],
+  ] as const)(
+    'checks the plugin-specific MCP placeholder %s',
+    async (arg, cacheable) => {
+      const pluginRoot = writePortablePlugin('portable-env', 'v1');
+      fs.writeFileSync(
+        path.join(pluginRoot, 'mcp.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+          mcpServers: { demo: { type: 'stdio', command: 'node', args: [arg] } },
+        }),
+      );
+      const cold = manager();
+      await cold.refreshCache();
+      const server = cold.getLoadedExtensions()[0]?.config.mcpServers?.['demo'];
+      expect(server?.args).toHaveLength(1);
+      expect(cold.exportCacheSnapshot() !== null).toBe(cacheable);
+    },
+  );
+
   it('invalidates a snapshot when the plugin-root hooks.json is edited in place', async () => {
     const pluginRoot = writePortablePlugin('portable-edit', 'v1');
     const cold = manager();
@@ -633,14 +657,19 @@ describe('workspace extension cache review regressions (round 2)', () => {
   });
 
   it('exempts only the exact braced placeholders each loader reserves', async () => {
-    for (const bare of ['$PLUGIN_ROOT', '$PLUGIN_DATA', '$EXTENSIONPATH']) {
+    for (const reference of [
+      '$PLUGIN_ROOT',
+      '$PLUGIN_DATA',
+      '$EXTENSIONPATH',
+      '${MY_KEY}',
+      '${PLUGIN_ROOT}',
+    ]) {
       fs.rmSync(path.join(qwenHome, 'extensions'), {
         recursive: true,
         force: true,
       });
-      const name = `bare-${bare.replace('$', '').toLowerCase()}`;
-      writeQwenExtension(name, {
-        mcpServers: { demo: { command: 'node', args: [bare] } },
+      writeQwenExtension('env-reference', {
+        mcpServers: { demo: { command: 'node', args: [reference] } },
       });
       const cold = manager();
       await cold.refreshCache();
@@ -919,6 +948,16 @@ describe('workspace extension cache review regressions (round 3)', () => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
     fs.writeFileSync(path.join(dir, 'commands/a/b/c/one.md'), '# edited\n');
     expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('does not export an unguarded snapshot after refreshing without a workspace cache', async () => {
+    writeExtension('no-cache', {});
+    const cold = manager();
+    await cold.refreshCache({ capturePreLoadStamps: false });
+    expect(cold.getLoadedExtensions()).toHaveLength(1);
+    expect(cold.exportCacheSnapshot()).toBeNull();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
   });
 
   it('keeps caching an extension that ships hundreds of unrelated assets', async () => {

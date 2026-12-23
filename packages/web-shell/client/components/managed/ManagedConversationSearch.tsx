@@ -165,6 +165,75 @@ function matchesOutlineScope(
   );
 }
 
+interface OlderTranscriptPage {
+  readonly messages: readonly Message[];
+  readonly nextCursor: string | undefined;
+  readonly pageCapReached: boolean;
+}
+
+async function scanOlderTranscriptPages({
+  provider,
+  sessionId,
+  clientId,
+  cursor,
+  truncatedLabel,
+  signal,
+  onPage,
+}: {
+  readonly provider: Pick<ManagedAgentProvider, 'getTranscript'>;
+  readonly sessionId: string;
+  readonly clientId: string;
+  readonly cursor: string;
+  readonly truncatedLabel: string;
+  readonly signal: AbortSignal;
+  readonly onPage: (page: OlderTranscriptPage) => boolean | void;
+}): Promise<boolean | undefined> {
+  const seenCursors = new Set<string>();
+  let accumulatedEvents: ManagedAgentSessionEvent[] = [];
+  let itemPages = false;
+  let pagesScanned = 0;
+  let pageLimitReached = false;
+  let next: string | undefined = cursor;
+  while (next && !signal.aborted) {
+    if (
+      seenCursors.has(next) ||
+      pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES
+    ) {
+      pageLimitReached = true;
+      break;
+    }
+    seenCursors.add(next);
+    const page = await provider.getTranscript(sessionId, {
+      clientId,
+      before: next,
+      limit: MANAGED_CONVERSATION_SEARCH_PAGE_LIMIT,
+      signal,
+    });
+    if (signal.aborted) return undefined;
+    pagesScanned += 1;
+    if (page.history === 'items') itemPages = true;
+    accumulatedEvents = mergeManagedEvents(
+      accumulatedEvents,
+      page.events,
+      itemPages,
+    );
+    next = page.olderCursor;
+    const pageCapReached =
+      next !== undefined &&
+      next.length > 0 &&
+      (pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES ||
+        seenCursors.has(next));
+    pageLimitReached = pageCapReached;
+    const stop = onPage({
+      messages: managedEventsToMessages(accumulatedEvents, truncatedLabel),
+      nextCursor: next,
+      pageCapReached,
+    });
+    if (!next || pageCapReached || stop) break;
+  }
+  return pageLimitReached;
+}
+
 function invokeScrollToMessage(
   list: MessageListHandle | null,
   messageId: string,
@@ -403,69 +472,38 @@ export function ManagedConversationSearch({
     setOutlineLoading(true);
     const timer = setTimeout(() => {
       void (async () => {
-        let cursor: string | undefined = olderCursor;
-        const seenCursors = new Set<string>();
-        let accumulatedEvents: ManagedAgentSessionEvent[] = [];
-        let itemPages = false;
-        let pagesScanned = 0;
         let latestTurns: ManagedTurnOutlineSeed[] = [];
-        let pageLimitReached = false;
         try {
-          while (cursor && !abort.signal.aborted) {
-            if (
-              seenCursors.has(cursor) ||
-              pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES
-            ) {
-              pageLimitReached = true;
-              break;
-            }
-            seenCursors.add(cursor);
-            const page = await provider.getTranscript(sessionId, {
-              clientId,
-              before: cursor,
-              limit: MANAGED_CONVERSATION_SEARCH_PAGE_LIMIT,
-              signal: abort.signal,
-            });
-            if (abort.signal.aborted) return;
-            pagesScanned += 1;
-            if (page.history === 'items') itemPages = true;
-            accumulatedEvents = mergeManagedEvents(
-              accumulatedEvents,
-              page.events,
-              itemPages,
-            );
-            const projected = managedEventsToMessages(accumulatedEvents, '');
-            latestTurns = extractManagedTurnOutlineSeeds(projected);
-            const nextCursor = page.olderCursor;
-            const reachedCap =
-              nextCursor !== undefined &&
-              nextCursor.length > 0 &&
-              (pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES ||
-                seenCursors.has(nextCursor));
-            pageLimitReached = reachedCap;
-            setOlderOutline({
-              sessionId,
-              provider,
-              clientId,
-              olderCursor,
-              turns: latestTurns,
-              pageLimitReached: reachedCap,
-            });
-            if (!nextCursor || reachedCap) break;
-            cursor = nextCursor;
-          }
-          if (!abort.signal.aborted) {
-            const completed: OutlineOlderScanState = {
-              sessionId,
-              provider,
-              clientId,
-              olderCursor,
-              turns: latestTurns,
-              pageLimitReached,
-            };
-            outlineScanCacheRef.current = completed;
-            setOlderOutline(completed);
-          }
+          const pageLimitReached = await scanOlderTranscriptPages({
+            provider,
+            sessionId,
+            clientId,
+            cursor: olderCursor,
+            truncatedLabel: '',
+            signal: abort.signal,
+            onPage: ({ messages, pageCapReached }) => {
+              latestTurns = extractManagedTurnOutlineSeeds(messages);
+              setOlderOutline({
+                sessionId,
+                provider,
+                clientId,
+                olderCursor,
+                turns: latestTurns,
+                pageLimitReached: pageCapReached,
+              });
+            },
+          });
+          if (pageLimitReached === undefined || abort.signal.aborted) return;
+          const completed: OutlineOlderScanState = {
+            sessionId,
+            provider,
+            clientId,
+            olderCursor,
+            turns: latestTurns,
+            pageLimitReached,
+          };
+          outlineScanCacheRef.current = completed;
+          setOlderOutline(completed);
         } catch {
           if (!abort.signal.aborted) setOutlineError(true);
         } finally {
@@ -500,15 +538,11 @@ export function ManagedConversationSearch({
     setLoading(true);
     const timer = setTimeout(() => {
       void (async () => {
-        let cursor = olderCursorRef.current;
+        const cursor = olderCursorRef.current;
         if (!cursor) {
           if (!abort.signal.aborted) setLoading(false);
           return;
         }
-        const seenCursors = new Set<string>();
-        let accumulatedEvents: ManagedAgentSessionEvent[] = [];
-        let itemPages = false;
-        let pagesScanned = 0;
         const pattern = compileConversationSearchPattern(needle);
         if (!pattern) {
           if (!abort.signal.aborted) setLoading(false);
@@ -516,59 +550,35 @@ export function ManagedConversationSearch({
         }
         const hitCache: SearchHitCache = new Map();
         try {
-          while (cursor && !abort.signal.aborted) {
-            if (
-              seenCursors.has(cursor) ||
-              pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES
-            ) {
-              break;
-            }
-            seenCursors.add(cursor);
-            const page = await provider.getTranscript(sessionId, {
-              clientId,
-              before: cursor,
-              limit: MANAGED_CONVERSATION_SEARCH_PAGE_LIMIT,
-              signal: abort.signal,
-            });
-            if (abort.signal.aborted) return;
-            pagesScanned += 1;
-            if (page.history === 'items') itemPages = true;
-            accumulatedEvents = mergeManagedEvents(
-              accumulatedEvents,
-              page.events,
-              itemPages,
-            );
-            const projected = managedEventsToMessages(
-              accumulatedEvents,
-              truncatedLabel,
-            );
-            const allHits = extractSearchResults(projected, pattern, hitCache);
-            const unloadedHits = allHits.filter(
-              (hit) => !loadedIdsRef.current.has(hit.messageId),
-            );
-            const nextCursor = page.olderCursor;
-            const reachedHitCap =
-              unloadedHits.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS ||
-              (unloadedHits.length >= MANAGED_CONVERSATION_SEARCH_MAX_RESULTS &&
-                Boolean(nextCursor));
-            const reachedPageCap =
-              !reachedHitCap &&
-              nextCursor !== undefined &&
-              nextCursor.length > 0 &&
-              (pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES ||
-                seenCursors.has(nextCursor));
-            const hits = unloadedHits.slice(
-              0,
-              MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
-            );
-            setScanned({
-              hits,
-              truncated: reachedHitCap,
-              pageLimitReached: reachedPageCap,
-            });
-            if (!nextCursor || reachedHitCap || reachedPageCap) break;
-            cursor = nextCursor;
-          }
+          await scanOlderTranscriptPages({
+            provider,
+            sessionId,
+            clientId,
+            cursor,
+            truncatedLabel,
+            signal: abort.signal,
+            onPage: ({ messages, nextCursor, pageCapReached }) => {
+              const allHits = extractSearchResults(messages, pattern, hitCache);
+              const unloadedHits = allHits.filter(
+                (hit) => !loadedIdsRef.current.has(hit.messageId),
+              );
+              const reachedHitCap =
+                unloadedHits.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS ||
+                (unloadedHits.length >=
+                  MANAGED_CONVERSATION_SEARCH_MAX_RESULTS &&
+                  Boolean(nextCursor));
+              const reachedPageCap = !reachedHitCap && pageCapReached;
+              setScanned({
+                hits: unloadedHits.slice(
+                  0,
+                  MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
+                ),
+                truncated: reachedHitCap,
+                pageLimitReached: reachedPageCap,
+              });
+              return reachedHitCap;
+            },
+          });
         } catch {
           if (!abort.signal.aborted) setError(true);
         } finally {

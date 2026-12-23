@@ -260,11 +260,13 @@ public class JdbcHarnessPlacementStore
         // Only Sessions reserveClaim would admit, so demand no claim can satisfy never holds a place in the
         // batch: no head, a sealed release, or a lapsed writer whose activation is known and settled; and a
         // Session pending close, archive or delete only while its operation's claim lasts.
+        // The head is joined by its unique key, which holds the same id as session_id. Joined by session_id, MySQL
+        // with outdated statistics matched only the tenant and read all of its heads for each candidate.
         return jdbc.query("SELECT " + JOIN_COLUMNS + ", CASE WHEN h.session_id IS NULL OR m.status <> 'ACTIVE'"
                 + " THEN 0 ELSE 1 END, o.operation_id, o.operation_kind, o.claim_generation, o.claim_owner,"
                 + " o.lifecycle_protocol_version"
                 + " FROM ma_session m LEFT JOIN ma_session_head h"
-                + " ON h.tenant_id = m.tenant_id AND h.session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
+                + " ON h.tenant_id = m.tenant_id AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
                 + " LEFT JOIN ma_operation o ON o.tenant_id = m.tenant_id AND o.session_id = m.session_id"
                 + " AND o.operation_kind = CASE m.status WHEN 'CLOSING' THEN 'CLOSE' WHEN 'ARCHIVING'"
                 + " THEN 'ARCHIVE' WHEN 'DELETING' THEN 'DELETE' END AND o.delivery_state = 'LEASED'"
@@ -299,6 +301,9 @@ public class JdbcHarnessPlacementStore
                 + " AND h.head_kind = 'MANAGED_SESSION') THEN 1 ELSE 0 END FROM ma_session m"
                 + " WHERE m.harness_instance_id = ? AND m.harness_owner_boot_id = ? AND m.harness_placement_state = 'ACTIVE'"
                 + " AND m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
+                // A claim keeps its demand until its writer acquires, so without it the Turn that wanted the claim
+                // ended first and the claim must not count against the poller's slots.
+                + " AND (m.harness_claim_requested_at IS NOT NULL OR m.status <> 'ACTIVE')"
                 + " ORDER BY m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Claim(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8),

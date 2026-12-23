@@ -97,7 +97,10 @@ S2 不碰 UI 文件（`App.tsx`、`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx
 - **工具执行起点没有记录。** `requestedAt` 是准入时刻而非执行起点；历史工具
   计时帧省略 `startedAt`。实时 ended 帧只在「观测到的 `tool_started` 时间戳 +
   执行器实测时长」两者齐备时才组合发出。
-- **子代理身份不投影进主转录。** 子会话是独立的 Managed 会话；轨迹行深度恒 0。
+- **子代理层级（S2 基线，已由 [2026-12-22-managed-trajectory-subagent-hierarchy.zh-CN.md](./2026-12-22-managed-trajectory-subagent-hierarchy.zh-CN.md) 补齐）。**
+  子会话仍是独立的 Managed 会话，现已通过工具活动中的 `taskId` 与现有已鉴权读面
+  （`session-agent-trace/query`、`tasks.get` 及有界的子会话转录/活动/统计读取），
+  将直接子运行（`child_agent` 与 `workflow`）以深度 1 投影到父发起工具调用之下。
 
 ## 契约（S3 消费面）
 
