@@ -626,7 +626,7 @@ describe('routes share the approval snapshot', () => {
     await classify(
       auto,
       messages,
-      'Bash',
+      'PowerShell',
       { command: 'ls' },
       lookup,
       new AbortController().signal,
@@ -637,7 +637,7 @@ describe('routes share the approval snapshot', () => {
       transcriptOf(fast.userPrompt),
     );
     expect(transcriptOf(fast.userPrompt)).toBe(
-      '{"user":"go"}\n{"Bash":{"command":"ls"}}\n',
+      '{"user":"go"}\n{"PowerShell":{"command":"ls"}}\n',
     );
   });
 
@@ -657,7 +657,7 @@ describe('routes share the approval snapshot', () => {
     const result = await classify(
       auto,
       messages,
-      'Bash',
+      'PowerShell',
       { command: 'ls' },
       lookup,
       new AbortController().signal,
@@ -668,8 +668,57 @@ describe('routes share the approval snapshot', () => {
       { role: 'user', content: [{ type: 'text', text: 'go' }] },
     ]);
     expect(transcriptOf(llm.mock.calls[0][0].userPrompt)).toBe(
-      '{"user":"go"}\n{"Bash":{"command":"ls"}}\n',
+      '{"user":"go"}\n{"PowerShell":{"command":"ls"}}\n',
     );
+  });
+
+  it('a cancelled fallback does not save approval history or continue requests', async () => {
+    const auto = new TestClassifier();
+    const controller = new AbortController();
+    const llm = vi.fn().mockResolvedValue({ shouldBlock: false, reason: 'ok' });
+    llm.mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        shouldBlock: true,
+        reason: 'no',
+        responseText: '{"shouldBlock":true,"reason":"no"}',
+      };
+    });
+    auto.setInvokeFn(llm);
+    const judge = vi.fn().mockRejectedValue(new Error('HTTP 503'));
+    auto.setJudgeProvider(
+      async () => ({ label: 'test/model', judge }) as Judge,
+      '/workspace',
+    );
+    const session = sessionFor(auto);
+    const conversation = auto.getView(session.getSessionId(), '').conversation;
+    const run = (signal: AbortSignal) =>
+      auto.classify(
+        session,
+        [{ role: 'user', content: 'go' }],
+        'PowerShell',
+        { command: 'ls' },
+        lookup,
+        signal,
+        conversation,
+      );
+
+    await expect(run(controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(judge).toHaveBeenCalledOnce();
+    expect(llm).toHaveBeenCalledOnce();
+    expect(llm.mock.calls[0][0].stage).toBe('fast');
+    expect(transcriptOf(llm.mock.calls[0][0].userPrompt)).toBe(
+      '{"user":"go"}\n{"PowerShell":{"command":"ls"}}\n',
+    );
+    expect(await run(new AbortController().signal)).toMatchObject({
+      shouldBlock: false,
+      route: 'jev_fallback_llm',
+    });
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(llm).toHaveBeenCalledTimes(2);
+    expect(llm.mock.calls[1][0].history).toEqual([]);
   });
 
   it('the fallback sends the action Jev saw, even if tools change mid-approval', async () => {
@@ -708,7 +757,7 @@ describe('routes share the approval snapshot', () => {
     await classify(
       auto,
       messages,
-      'Bash',
+      'PowerShell',
       input,
       liveLookup,
       new AbortController().signal,
@@ -716,11 +765,11 @@ describe('routes share the approval snapshot', () => {
 
     const jevAction = judge.mock.calls[0][0].state.action;
     const prompt = llm.mock.calls[0][0].userPrompt as string;
-    expect(jevAction).toBe('Bash git push\n');
+    expect(jevAction).toBe('PowerShell git push\n');
     expect(prompt).not.toContain('<action>');
     expect(transcriptOf(prompt)).toBe(
       '{"user":"go"}\n{"Bash":"ls","id":"b1"}\n{"outcome":"ok","id":"b1"}\n' +
-        '{"Bash":"git push"}\n',
+        '{"PowerShell":"git push"}\n',
     );
   });
 });

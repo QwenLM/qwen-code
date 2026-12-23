@@ -187,7 +187,7 @@ class HarnessCoordinatorDeadlockTest {
     }
 
     private static HarnessCoordinator coordinator(AgentStateStore store, HarnessConnector harness) {
-        return new HarnessCoordinator(store, harness, new HarnessEventProjector(), mock(RuntimeWarmer.class),
+        return new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
                 new DirectExecutorService(), Clock.systemUTC(), new ManagedAgentProperties());
     }
 
