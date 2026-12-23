@@ -6,14 +6,19 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     private WorkspaceFileStore.Locator session(String id) {
@@ -195,6 +201,143 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             var read = files.read("tenant", "actor", workspace, ".", "a.txt", page.scopeRevision());
             assertThat(read.text()).isEqualTo(text);
             assertThat(read.scopeRevision()).isEqualTo(page.scopeRevision());
+        }
+    }
+
+    @Test
+    void pagesAreScopedAndAnOlderCliCannotSilentlyReplayTheFirstPage() {
+        var locator = session("session");
+        String cursor = "1." + "b".repeat(64);
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<?, ?> request = call.getArgument(2);
+                var fields = (Map<?, ?>) request.get("files");
+                assertThat(fields.get("scopeRevision")).isEqualTo(revision);
+                assertThat(fields.get("operation")).isEqualTo("query");
+                if (!fields.containsKey("cursor")) {
+                    return Map.of("files", Map.of("protocolVersion", 1, "entries", List.of(new WorkspaceFileStore.Entry("a", "a", "file")),
+                            "directory", ".", "truncated", true, "nextCursor", cursor, "maxEditBytes", 262144));
+                }
+                assertThat(fields.get("cursor")).isEqualTo(cursor);
+                return Map.of("files", Map.of("protocolVersion", 1, "entries", List.of(new WorkspaceFileStore.Entry("b", "b", "file")),
+                        "directory", ".", "truncated", false, "cursor", cursor, "maxEditBytes", "262144"));
+            });
+            var first = files.query("tenant", "actor", locator, ".", "", null);
+            assertThat(first.maxEditBytes()).isEqualTo(262144);
+            assertThat(first.nextCursor()).isEqualTo(cursor);
+            var second = files.query("tenant", "actor", locator, ".", "", first.scopeRevision(), first.nextCursor());
+            assertThat(second.entries()).containsExactly(new WorkspaceFileStore.Entry("b", "b", "file"));
+            assertThat(second.nextCursor()).isNull();
+            assertThat(second.maxEditBytes()).isNull();
+            process.reset();
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(result());
+            assertThat(files.query("tenant", "actor", locator, ".", "", null).maxEditBytes()).isNull();
+            assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", revision, cursor))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_unavailable"));
+            process.clearInvocations();
+            assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", null, cursor)).isInstanceOf(ManagedAgentException.class);
+            assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "a", revision, cursor)).isInstanceOf(ManagedAgentException.class);
+            jdbc.update("UPDATE ma_session SET context_revision = 8 WHERE session_id = ?", "session");
+            assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", revision, cursor))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
+            process.verifyNoInteractions();
+        }
+    }
+
+    private static Map<String, Object> frame(byte[] bytes, int offset) {
+        var chunk = Arrays.copyOfRange(bytes, offset, Math.min(offset + 40960, bytes.length));
+        return new LinkedHashMap<>(Map.of("protocolVersion", 1, "path", "nested/a.txt", "offset", offset,
+                "byteLength", bytes.length, "sha256", DigestUtils.sha256Hex(bytes), "snapshot", "c".repeat(64),
+                "data", Base64.getEncoder().encodeToString(chunk)));
+    }
+
+    @Test
+    void editorAssemblesBytesAcrossCodePointsAndPreservesEmptyFilesWithoutWideningReferences() {
+        var locator = session("session");
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        String text = "\uFEFF" + "x".repeat(40956) + "你好\r\n" + "y".repeat(262144 - 40967);
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                Map<?, ?> request = call.getArgument(2);
+                assertThat(request.get("cwdRelative")).isEqualTo("src");
+                var fields = (Map<?, ?>) request.get("files");
+                assertThat(fields.get("operation")).isEqualTo("read-editor");
+                assertThat(fields.get("path")).isEqualTo("nested/a.txt");
+                int offset = (int) fields.get("offset");
+                assertThat(fields.get("snapshot")).isEqualTo(offset == 0 ? null : "c".repeat(64));
+                return Map.of("files", frame(bytes, offset));
+            });
+            var file = files.readEditor("tenant", "actor", locator, "nested/a.txt", revision);
+            assertThat(file).isEqualTo(new WorkspaceFileStore.FileResult(revision, "nested/a.txt", "a.txt", "text/plain",
+                    text, 262144, DigestUtils.sha256Hex(bytes)));
+            process.reset();
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(Map.of("files", frame(new byte[0], 0)));
+            assertThat(files.readEditor("tenant", "actor", locator, "nested/a.txt", revision).text()).isEmpty();
+            for (String reference : List.of("", "x".repeat(24577))) {
+                process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(Map.of("files",
+                        Map.of("protocolVersion", 1, "path", "nested/a.txt", "text", reference, "sha256", DigestUtils.sha256Hex(reference))));
+                assertThatThrownBy(() -> files.read("tenant", "actor", locator, "nested/a.txt", revision)).isInstanceOf(ManagedAgentException.class);
+            }
+        }
+    }
+
+    @Test
+    void refusesMalformedIncompleteAndMixedEditorSnapshotsAndRechecksTheLastGrant() {
+        var locator = session("session");
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        byte[] bytes = "x".repeat(40961).getBytes(StandardCharsets.UTF_8);
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            for (byte[] invalid : List.of(new byte[] {0}, new byte[] {(byte) 255}, new byte[262145])) {
+                process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(Map.of("files", frame(invalid, 0)));
+                assertThatThrownBy(() -> files.readEditor("tenant", "actor", locator, "nested/a.txt", revision))
+                        .isInstanceOf(ManagedAgentException.class);
+            }
+            for (var change : List.of(Map.entry("offset", 0), Map.entry("path", "other"), Map.entry("snapshot", "d".repeat(64)),
+                    Map.entry("byteLength", 40962), Map.entry("sha256", "a".repeat(64)), Map.entry("data", ""),
+                    Map.entry("data", "!!!!"), Map.entry("data", "eQ=="))) {
+                var last = frame(bytes, 40960);
+                last.put(change.getKey(), change.getValue());
+                process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any()))
+                        .thenReturn(Map.of("files", frame(bytes, 0))).thenReturn(Map.of("files", last));
+                assertThatThrownBy(() -> files.readEditor("tenant", "actor", locator, "nested/a.txt", revision))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_unavailable"));
+            }
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any()))
+                    .thenReturn(Map.of("files", frame(bytes, 0))).thenAnswer(call -> {
+                        jdbc.update("DELETE FROM ma_workspace_access");
+                        return Map.of("files", frame(bytes, 40960));
+                    });
+            assertThatThrownBy(() -> files.readEditor("tenant", "actor", locator, "nested/a.txt", revision))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+        }
+    }
+
+    @Test
+    void editorUsesThePinnedSshBindingAndDoesNotFallBackToLocalStorage() {
+        var locator = session("session");
+        var remote = properties.getRuntimeBroker().getSsh();
+        remote.setEnabled(true);
+        remote.setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "mac", "/node", "/qwen.js", "/state",
+                List.of("/work"), 33222, "0.25.1", List.of(new SshRuntimeSettings.Access("tenant", "actor")))));
+        registry.configureSsh(properties);
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
+        String revision = files.readScope("tenant", "actor", locator).revision();
+        byte[] bytes = "y".repeat(40961).getBytes(StandardCharsets.UTF_8);
+        when(ssh.files(any(), any())).thenAnswer(call -> {
+            assertThat(call.<ContextBinding>getArgument(0).getCwdRelative()).isEqualTo("src");
+            Map<String, Object> request = call.getArgument(1);
+            assertThat(request.get("operation")).isEqualTo("read-editor");
+            return Map.of("files", frame(bytes, (int) request.get("offset")));
+        });
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            assertThat(files.readEditor("tenant", "actor", locator, "nested/a.txt", revision).byteLength()).isEqualTo(bytes.length);
+            remote.setEnabled(false);
+            assertThatThrownBy(() -> files.readEditor("tenant", "actor", locator, "nested/a.txt", revision))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("runtime_node_forbidden"));
+            process.verifyNoInteractions();
         }
     }
 

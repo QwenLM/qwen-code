@@ -9,6 +9,9 @@ import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 
 export const MAX_WORKSPACE_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_EDIT_BYTES = 256 * 1024;
+// Leave room for base64 expansion, the path and the 64 KiB bootstrap envelope.
+const EDIT_CHUNK_BYTES = 40 * 1024;
 
 export class WorkspaceFileError extends Error {
   constructor(readonly code: string) {
@@ -117,6 +120,7 @@ export async function workspaceFileDirectories(
   cwdRelative: string,
   expected: { device: string; inode: string },
   sessionScope?: SessionWorkspaceFileScope,
+  readOnly = false,
 ) {
   const scope = sessionWorkspaceFileScope(sessionScope, cwdRelative);
   const cwd = scope?.cwdRelative ?? workspaceFilePath(cwdRelative);
@@ -124,6 +128,12 @@ export async function workspaceFileDirectories(
     ? path.join(root, '.qwen-managed-worktrees', scope.worktreeId)
     : undefined;
   const anchors = new Map<string, string>();
+  // Reads must detect a renamed-and-restored ancestor around opendir. Uploads
+  // intentionally change their parent and can only compare its identity.
+  const anchor = (stat: BigIntStats) =>
+    readOnly
+      ? signature(stat)
+      : [stat.dev, stat.ino, stat.birthtimeNs].join(':');
   async function directory(relative: string): Promise<string> {
     const segments = relative === '.' ? [] : relative.split('/');
     let current = root;
@@ -146,7 +156,7 @@ export async function workspaceFileDirectories(
       )
         refuse('changed');
       const prior = anchors.get(current);
-      const identity = [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+      const identity = anchor(stat);
       if (prior && prior !== identity) refuse('changed');
       anchors.set(current, identity);
     }
@@ -158,7 +168,7 @@ export async function workspaceFileDirectories(
       if (
         !stat.isDirectory() ||
         (await fs.realpath(name)) !== name ||
-        [stat.dev, stat.ino, stat.birthtimeNs].join(':') !== identity
+        anchor(stat) !== identity
       )
         refuse('changed');
     }
@@ -169,6 +179,7 @@ export async function workspaceFileDirectories(
   return {
     base,
     directory: (relative: string) => directory(rooted(relative)),
+    directoryVersion: (dir: string) => anchors.get(dir)!,
     verify,
   };
 }
@@ -269,6 +280,53 @@ function fitInstructionFiles(
   return capped(low);
 }
 
+interface WorkspaceEntry {
+  path: string;
+  name: string;
+  kind: 'file' | 'directory';
+}
+
+function directoryPage(
+  entries: WorkspaceEntry[],
+  truncated: boolean,
+  directoryVersion: string,
+  scopeRevision: unknown,
+  cursor: unknown,
+) {
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (entries.some((entry, i) => entry.name === entries[i - 1]?.name))
+    refuse('changed');
+  const snapshot = createHash('sha256')
+    .update(
+      JSON.stringify([scopeRevision, directoryVersion, truncated, entries]),
+    )
+    .digest('hex');
+  const token = (index: number) =>
+    `${index}.${createHash('sha256').update(`${snapshot}:${index}`).digest('hex')}`;
+  let start = 0;
+  if (cursor !== undefined) {
+    if (typeof cursor !== 'string' || cursor.length > 2048)
+      refuse('invalid_request');
+    start = Number.parseInt(cursor, 10);
+    if (!(start > 0 && start < entries.length) || cursor !== token(start))
+      refuse('changed');
+  }
+  let end = start;
+  let bytes = 2;
+  while (end < entries.length && end - start < 50) {
+    bytes +=
+      Buffer.byteLength(JSON.stringify(entries[end])) + (end > start ? 1 : 0);
+    if (bytes > 24 * 1024) break;
+    end++;
+  }
+  return {
+    entries: entries.slice(start, end),
+    truncated: truncated || end < entries.length,
+    ...(cursor !== undefined && { cursor }),
+    ...(end < entries.length && { nextCursor: token(end) }),
+  };
+}
+
 export async function readWorkspaceFiles(
   root: string,
   cwdRelative: string,
@@ -280,13 +338,16 @@ export async function readWorkspaceFiles(
     refuse('invalid_request');
   const request = value as Record<string, unknown>;
   if (request['protocolVersion'] !== 1) refuse('unsupported');
-  const { base, directory, verify } = await workspaceFileDirectories(
-    root,
-    cwdRelative,
-    expected,
-    sessionScope,
-  );
-  if (request['operation'] === 'read') {
+  const editor = request['operation'] === 'read-editor';
+  const { base, directory, directoryVersion, verify } =
+    await workspaceFileDirectories(
+      root,
+      cwdRelative,
+      expected,
+      sessionScope,
+      editor || request['operation'] === 'query',
+    );
+  if (request['operation'] === 'read' || editor) {
     const relative = workspaceFilePath(request['path']);
     if (relative === '.') refuse('invalid_path');
     const parent = path.posix.dirname(relative);
@@ -298,9 +359,17 @@ export async function readWorkspaceFiles(
     );
     try {
       const before = await handle.stat({ bigint: true });
-      if (!before.isFile() || before.size === 0n || before.size > 24n * 1024n)
+      if (
+        !before.isFile() ||
+        (!editor && before.size === 0n) ||
+        before.size > BigInt(editor ? MAX_EDIT_BYTES : 24 * 1024)
+      )
         refuse('unsupported_content');
-      const bytes = Buffer.alloc(24 * 1024 + 1);
+      if (editor) {
+        await verify();
+        if ((await fs.realpath(filename)) !== filename) refuse('changed');
+      }
+      const bytes = Buffer.alloc(Number(before.size) + 1);
       let size = 0;
       while (size < bytes.length) {
         const read = await handle.read(bytes, size, bytes.length - size, size);
@@ -323,8 +392,38 @@ export async function readWorkspaceFiles(
       } catch {
         return refuse('unsupported_content');
       }
-      if (!text || text.includes('\0')) refuse('unsupported_content');
+      if ((!editor && !text) || text.includes('\0'))
+        refuse('unsupported_content');
       await verify();
+      const content = bytes.subarray(0, size);
+      const sha256 = createHash('sha256').update(content).digest('hex');
+      if (editor) {
+        const offset = request['offset'];
+        if (
+          typeof offset !== 'number' ||
+          !Number.isSafeInteger(offset) ||
+          offset < 0 ||
+          offset % EDIT_CHUNK_BYTES !== 0 ||
+          (offset !== 0 && offset >= size)
+        )
+          refuse('invalid_request');
+        // Each bootstrap runs in a fresh process. Pin both identity and bytes.
+        const snapshot = createHash('sha256')
+          .update(JSON.stringify([filename, signature(before), sha256]))
+          .digest('hex');
+        if (offset !== 0 && request['snapshot'] !== snapshot) refuse('changed');
+        return {
+          protocolVersion: 1,
+          path: relative,
+          byteLength: size,
+          sha256,
+          snapshot,
+          offset,
+          data: content
+            .subarray(offset, offset + EDIT_CHUNK_BYTES)
+            .toString('base64'),
+        };
+      }
       const result = {
         protocolVersion: 1,
         path: relative,
@@ -332,9 +431,7 @@ export async function readWorkspaceFiles(
         mimeType: 'text/plain',
         text,
         byteLength: size,
-        sha256: createHash('sha256')
-          .update(bytes.subarray(0, size))
-          .digest('hex'),
+        sha256,
       };
       if (Buffer.byteLength(JSON.stringify(result)) > 48 * 1024)
         refuse('too_large');
@@ -359,14 +456,12 @@ export async function readWorkspaceFiles(
   if (
     typeof query !== 'string' ||
     query.length > 256 ||
-    /[\p{Cc}\p{Cs}]/u.test(query)
+    /[\p{Cc}\p{Cs}]/u.test(query) ||
+    (query && request['cursor'] !== undefined)
   )
     refuse('invalid_request');
-  const entries: Array<{
-    path: string;
-    name: string;
-    kind: 'file' | 'directory';
-  }> = [];
+  const entries: WorkspaceEntry[] = [];
+  let version = '';
   let scanned = 0;
   let truncated = false;
   const deadline = Date.now() + 2000;
@@ -374,9 +469,14 @@ export async function readWorkspaceFiles(
   while (queue.length) {
     const next = queue.shift()!;
     const dir = await directory(next.relative);
+    if (!query) version = directoryVersion(dir);
     const stream = await fs.opendir(dir);
     for await (const entry of stream) {
-      if (++scanned > 4096 || Date.now() > deadline || entries.length >= 50) {
+      if (
+        ++scanned > 4096 ||
+        Date.now() > deadline ||
+        (query && entries.length >= 50)
+      ) {
         truncated = true;
         break;
       }
@@ -404,23 +504,36 @@ export async function readWorkspaceFiles(
         name: entry.name,
         kind: entry.isDirectory() ? ('directory' as const) : ('file' as const),
       };
-      if (Buffer.byteLength(JSON.stringify([...entries, item])) > 24 * 1024) {
+      if (
+        query &&
+        Buffer.byteLength(JSON.stringify([...entries, item])) > 24 * 1024
+      ) {
         truncated = true;
         break;
       }
       entries.push(item);
     }
+    if (!query) break;
     if (scanned > 4096 || Date.now() > deadline || entries.length >= 50) {
       truncated = true;
       break;
     }
   }
   await verify();
+  const page = query
+    ? { entries, truncated }
+    : directoryPage(
+        entries,
+        truncated,
+        version,
+        request['scopeRevision'],
+        request['cursor'],
+      );
   return {
     protocolVersion: 1,
     directory: relative,
-    entries,
-    truncated,
+    ...page,
     maxUploadBytes: MAX_WORKSPACE_UPLOAD_BYTES,
+    maxEditBytes: MAX_EDIT_BYTES,
   };
 }
