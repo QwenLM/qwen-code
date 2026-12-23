@@ -740,23 +740,25 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const freshPromise = request(app)
       .get('/workspaces/primary/github/prs/43/decision')
       .then((res) => res);
-    await vi
-      .waitFor(
-        () =>
-          expect(
-            fetchWorkspaceDecision.mock.calls.length,
-          ).toBeGreaterThanOrEqual(4),
-        { timeout: 500 },
-      )
-      .catch(() => {});
-    resolveOld({
-      kind: 'ok',
-      decision: sampleDecision({ number: 43, title: 'gen2-slow' }),
-    });
-    const [, fresh] = await Promise.all([oldPromise, freshPromise]);
-    expect(fresh.status).toBe(200);
-    expect(fresh.body.decision.title).toBe('gen3');
-    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4);
+    const releaseOld = () =>
+      resolveOld({
+        kind: 'ok',
+        decision: sampleDecision({ number: 43, title: 'gen2-slow' }),
+      });
+    try {
+      await vi.waitFor(
+        () => expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4),
+        { timeout: 2000 },
+      );
+      releaseOld();
+      const fresh = await freshPromise;
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.decision.title).toBe('gen3');
+      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4);
+    } finally {
+      releaseOld();
+      await Promise.allSettled([oldPromise, freshPromise]);
+    }
   });
 
   it('does not reuse discussion cache entries or in-flight loads from a replaced runtime', async () => {
@@ -814,19 +816,20 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const freshPromise = request(app)
       .get('/workspaces/primary/github/prs/43/discussion')
       .then((res) => res);
-    await vi
-      .waitFor(
-        () =>
-          expect(
-            fetchWorkspaceDiscussion.mock.calls.length,
-          ).toBeGreaterThanOrEqual(4),
-        { timeout: 500 },
-      )
-      .catch(() => {});
-    resolveOld(sampleDiscussion('gen2-slow'));
-    const [, fresh] = await Promise.all([oldPromise, freshPromise]);
-    expect(fresh.status).toBe(200);
-    expect(fresh.body.discussion.comments[0].body).toBe('gen3');
-    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4);
+    const releaseOld = () => resolveOld(sampleDiscussion('gen2-slow'));
+    try {
+      await vi.waitFor(
+        () => expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4),
+        { timeout: 2000 },
+      );
+      releaseOld();
+      const fresh = await freshPromise;
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.discussion.comments[0].body).toBe('gen3');
+      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4);
+    } finally {
+      releaseOld();
+      await Promise.allSettled([oldPromise, freshPromise]);
+    }
   });
 });

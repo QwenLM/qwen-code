@@ -500,6 +500,15 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     result: FetchGitHubPullRequestFilesResult;
     storedAt: number;
   }
+  interface ViewedFilesResolution {
+    rootKey: string;
+    envFingerprint: string;
+    repo: string | undefined;
+    prNumber: number;
+    url: string;
+    host: string;
+    prNodeId: string;
+  }
   interface PrFilesInflightEntry {
     rootKey: string;
     runtime: WorkspaceRuntime;
@@ -813,15 +822,20 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       promise: Promise.resolve({ kind: 'not_a_repo' }),
     };
     prFilesInflight.set(key, entry);
-    let rawPromise: Promise<FetchGitHubPullRequestFilesResult>;
+    let rawPromise: Promise<{
+      result: FetchGitHubPullRequestFilesResult;
+      viewedResolution?: ViewedFilesResolution;
+    }>;
     try {
       rawPromise = (async () => {
         const startedAt = Date.now();
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
-        if (base.kind !== 'ok') return base;
+        if (base.kind !== 'ok') return { result: base };
         const { prUrl: rawPrUrl, ...publicFiles } = base.files;
         if (publicFiles.viewedStateStatus !== undefined) {
-          return { kind: 'ok' as const, files: publicFiles };
+          return {
+            result: { kind: 'ok' as const, files: publicFiles },
+          };
         }
         const remainingMs = viewedEnrichmentBudgetMs - (Date.now() - startedAt);
         if (remainingMs <= 0) {
@@ -832,10 +846,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             },
           );
           return {
-            kind: 'ok' as const,
-            files: {
-              ...publicFiles,
-              viewedStateStatus: 'unavailable' as const,
+            result: {
+              kind: 'ok' as const,
+              files: {
+                ...publicFiles,
+                viewedStateStatus: 'unavailable' as const,
+              },
             },
           };
         }
@@ -874,18 +890,21 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               viewed.snapshot,
             );
             const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
-            if (target) {
-              deps.onViewedFilesResolved?.({
-                rootKey,
-                envFingerprint: envFingerprintForGh(env),
-                repo,
-                prNumber: number,
-                url: viewed.snapshot.url,
-                host: target.host,
-                prNodeId: viewed.snapshot.prNodeId,
-              });
-            }
-            return { kind: 'ok' as const, files: merged };
+            const viewedResolution: ViewedFilesResolution | undefined = target
+              ? {
+                  rootKey,
+                  envFingerprint: envFingerprintForGh(env),
+                  repo,
+                  prNumber: number,
+                  url: viewed.snapshot.url,
+                  host: target.host,
+                  prNodeId: viewed.snapshot.prNodeId,
+                }
+              : undefined;
+            return {
+              result: { kind: 'ok' as const, files: merged },
+              ...(viewedResolution !== undefined ? { viewedResolution } : {}),
+            };
           }
           debugLogger.debug('PR viewed-files lookup unavailable', {
             prNumber: number,
@@ -900,10 +919,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           clearTimeout(timer);
         }
         return {
-          kind: 'ok' as const,
-          files: {
-            ...publicFiles,
-            viewedStateStatus: 'unavailable' as const,
+          result: {
+            kind: 'ok' as const,
+            files: {
+              ...publicFiles,
+              viewedStateStatus: 'unavailable' as const,
+            },
           },
         };
       })();
@@ -911,10 +932,20 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       rawPromise = Promise.reject(err);
     }
     entry.promise = rawPromise.then(
-      (result) => {
+      ({ result, viewedResolution }) => {
         if (prFilesInflight.get(key) === entry) {
           prFilesInflight.delete(key);
           if (result.kind === 'ok' && canCommit()) {
+            if (viewedResolution !== undefined) {
+              try {
+                deps.onViewedFilesResolved?.(viewedResolution);
+              } catch (err) {
+                debugLogger.debug('PR viewed-files resolution callback threw', {
+                  prNumber: number,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
             storePrFilesCached(
               key,
               rootKey,

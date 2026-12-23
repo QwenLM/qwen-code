@@ -492,18 +492,20 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     const freshPromise = request(app)
       .get('/workspaces/primary/github/prs')
       .then((res) => res);
-    await vi
-      .waitFor(
-        () => expect(fetchPrsMock.mock.calls.length).toBeGreaterThanOrEqual(2),
-        { timeout: 500 },
-      )
-      .catch(() => {});
-    resolveOld({ kind: 'ok', pullRequests: [PR_V1] });
-    const fresh = await freshPromise;
-    expect(fresh.status).toBe(200);
-    expect(fresh.body.pullRequests).toEqual([PR_V2]);
-    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
-    await oldPromise;
+    const releaseOld = () => resolveOld({ kind: 'ok', pullRequests: [PR_V1] });
+    try {
+      await vi.waitFor(() => expect(fetchPrsMock).toHaveBeenCalledTimes(2), {
+        timeout: 2000,
+      });
+      releaseOld();
+      const fresh = await freshPromise;
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.pullRequests).toEqual([PR_V2]);
+      expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseOld();
+      await Promise.allSettled([oldPromise, freshPromise]);
+    }
   });
 
   it('does not serve cached /files from a replaced runtime generation', async () => {
@@ -582,19 +584,20 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     const freshPromise = request(app)
       .get('/workspaces/primary/github/prs/42/files')
       .then((res) => res);
-    await vi
-      .waitFor(
-        () =>
-          expect(fetchFilesMock.mock.calls.length).toBeGreaterThanOrEqual(2),
-        { timeout: 500 },
-      )
-      .catch(() => {});
-    resolveOld(makeFilesResult('1'));
-    const fresh = await freshPromise;
-    expect(fresh.status).toBe(200);
-    expect(fresh.body.headSha).toBe('2'.repeat(40));
-    expect(fetchFilesMock).toHaveBeenCalledTimes(2);
-    await oldPromise;
+    const releaseOld = () => resolveOld(makeFilesResult('1'));
+    try {
+      await vi.waitFor(() => expect(fetchFilesMock).toHaveBeenCalledTimes(2), {
+        timeout: 2000,
+      });
+      releaseOld();
+      const fresh = await freshPromise;
+      expect(fresh.status).toBe(200);
+      expect(fresh.body.headSha).toBe('2'.repeat(40));
+      expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseOld();
+      await Promise.allSettled([oldPromise, freshPromise]);
+    }
   });
 
   it('does not cache a files background refresh after its generation closes before commit', async () => {

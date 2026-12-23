@@ -14,6 +14,7 @@ import {
   fetchGitHubPullRequestFiles,
   type FetchGitHubPullRequestFilesResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { FetchGitHubPullRequestViewedFilesResult } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -135,7 +136,7 @@ function makeApp(overrides?: {
     ...overrides?.deps,
   });
 
-  return { app, prNodeIdCache, mutateCalls };
+  return { app, prNodeIdCache, mutateCalls, workspaceRegistry };
 }
 
 describe('workspace GitHub PR viewed files routes', () => {
@@ -254,6 +255,102 @@ describe('workspace GitHub PR viewed files routes', () => {
       },
     );
     expect(mutateCalls).toContainEqual({ strict: true });
+  });
+
+  it('does not let a superseded generation viewed lookup overwrite a newer PR node id', async () => {
+    const filesFor = (prUrl: string): FetchGitHubPullRequestFilesResult => ({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 2,
+        deletions: 0,
+        headSha: HEAD_SHA,
+        prUrl,
+      },
+    });
+    fetchGitHubPullRequestFilesMock
+      .mockResolvedValueOnce(filesFor('https://github.com/org/a/pull/42'))
+      .mockResolvedValueOnce(filesFor('https://github.com/org/b/pull/42'));
+    let resolveOldViewed!: (v: FetchGitHubPullRequestViewedFilesResult) => void;
+    const fetchViewedFiles = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestViewedFilesResult>((resolve) => {
+            resolveOldViewed = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        snapshot: {
+          prNodeId: 'PR_kwDOB',
+          url: 'https://github.com/org/b/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+          truncated: false,
+        },
+      });
+    const setFileViewedState = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      path: 'src/a.ts',
+      viewed: true,
+      viewedState: 'VIEWED',
+      prNodeId: 'PR_kwDOB',
+    });
+    const resolvePullRequestUrl = vi.fn();
+
+    const { app, workspaceRegistry } = makeApp({
+      fetchViewedFiles,
+      deps: { setFileViewedState, resolvePullRequestUrl },
+    });
+
+    const oldPromise = request(app)
+      .get('/workspaces/primary/github/prs/42/files')
+      .then((res) => res)
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(fetchViewedFiles).toHaveBeenCalledTimes(1));
+
+    const entry = workspaceRegistry.getEntryByWorkspaceId('primary')!;
+    expect(workspaceRegistry.beginReplacement(entry, 'rev-b')).toBe(true);
+    workspaceRegistry.activateReplacement(
+      entry,
+      makeRuntime('primary', '/work/main', true),
+      'rev-b',
+    );
+    const fresh = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.prNodeId).toBe('PR_kwDOB');
+
+    resolveOldViewed({
+      kind: 'ok',
+      snapshot: {
+        prNodeId: 'PR_kwDOA',
+        url: 'https://github.com/org/a/pull/42',
+        headSha: HEAD_SHA,
+        files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+        truncated: false,
+      },
+    });
+    await oldPromise;
+
+    const postRes = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(postRes.status).toBe(200);
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+    expect(setFileViewedState).toHaveBeenCalledWith(
+      'https://github.com/org/b/pull/42',
+      '/work/main',
+      {
+        path: 'src/a.ts',
+        viewed: true,
+        prNodeId: 'PR_kwDOB',
+        env: {},
+      },
+    );
   });
 
   it('degrades GET /files gracefully to viewedStateStatus=unavailable on viewed-state failure or headSha mismatch', async () => {
