@@ -59,7 +59,9 @@ import { MANAGED_LOCAL_OPS_MESSAGES_JA } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_JA } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_JA } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_JA } from './components/workspaces/workspace-removal-messages.js';
@@ -1360,7 +1362,26 @@ ${v.url}`
   'assistant.copyMarkdownSource': 'Markdown ソースをコピー',
   'artifact.selectionPromptPlaceholder': '選択範囲について Qwen に質問…',
   'artifact.selectionPromptLabel': '選択テキストへの指示',
+  'artifact.selectionMenuLabel': '選択範囲の操作',
   'artifact.selectionAddToChat': 'チャットに追加',
+  'artifact.selectionAddNote': 'メモを保存',
+  'artifact.selectionAddNoteHint':
+    'まとめて送信するには、まずメモを入力してください',
+  'artifact.selectionNotesCountOne': 'メモ 1 件',
+  'artifact.selectionNotesCount': (v) => `メモ ${v?.count ?? 0} 件`,
+  'artifact.selectionNotesShow': 'メモを表示',
+  'artifact.selectionNotesHide': 'メモを隠す',
+  'artifact.selectionNotesInsertAll': 'すべてチャットに挿入',
+  'artifact.selectionNotesClearAll': 'すべてクリア',
+  'artifact.selectionNoteOutdated': '変更済み',
+  'artifact.selectionNoteOutdatedTitle':
+    'この箇所はドキュメント内で変更されました',
+  'artifact.selectionNoteLocate': '該当箇所へ移動',
+  'artifact.selectionNoteInsert': 'チャットに挿入',
+  'artifact.selectionNoteEdit': 'メモを編集',
+  'artifact.selectionNoteSave': '保存',
+  'artifact.selectionNoteCancel': 'キャンセル',
+  'artifact.selectionNoteDelete': 'メモを削除',
   'artifact.selectionActionRemove': 'これを削除',
   'artifact.selectionActionRemovePrefix': 'この部分を削除してください: ',
   'artifact.selectionActionGoDeeper': 'さらに詳しく',
@@ -6288,7 +6309,9 @@ ${v?.facts ?? ''}`,
   ...WORKTREE_LOCK_MESSAGES_JA,
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
+  ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
+  ...CHAT_NOISE_MODE_MESSAGES_JA,
 };

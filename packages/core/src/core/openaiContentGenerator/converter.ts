@@ -2220,10 +2220,15 @@ export function convertOpenAIChunkToLlm(
       requestContext.pendingThinkingTagCandidate = undefined;
     }
 
+    const ignoreTrailingNamelessOnLength =
+      choice.finish_reason === 'length' &&
+      toolCallWithoutName &&
+      toolCallParser.hasOnlyTrailingNamelessToolCall();
+
     if (
       choice.finish_reason &&
       (toolCallParser.hasInvalidToolCallIndex() ||
-        toolCallWithoutName ||
+        (toolCallWithoutName && !ignoreTrailingNamelessOnLength) ||
         (choice.finish_reason === 'tool_calls' &&
           completedToolCalls.length === 0))
     ) {
