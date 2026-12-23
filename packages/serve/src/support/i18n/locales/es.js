@@ -2566,6 +2566,18 @@ export default {
   "Set up Qwen Code's status line UI":
     'Configurar la IU de la línea de estado de Qwen Code',
   'Open the memory manager.': 'Abrir el gestor de memoria.',
+  'Print the combined memory content the session carries.':
+    'Imprime el contenido de memoria combinado que carga la sesión.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Uso: /memory show, /memory migrate-team o /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'La memoria jerárquica (QWEN.md u otros archivos de contexto) está cargada, pero su contenido está vacío.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'No hay ninguna memoria jerárquica (QWEN.md u otros archivos de contexto) cargada actualmente.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Memoria cargada desde {{count}} archivo(s) de contexto.\n\nContenido de memoria combinado actual:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Contenido de memoria combinado actual:\n```markdown\n{{content}}\n```',
   'Show current process memory diagnostics':
     'Mostrar diagnósticos de memoria del proceso actual',
   'Record a CPU profile for Chrome DevTools analysis':
