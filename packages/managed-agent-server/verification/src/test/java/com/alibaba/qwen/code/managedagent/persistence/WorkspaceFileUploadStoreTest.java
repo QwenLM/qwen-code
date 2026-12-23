@@ -483,9 +483,12 @@ class WorkspaceFileUploadStoreTest {
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(413));
             assertThatThrownBy(() -> upload(UUID.randomUUID().toString(), "../escape", revision, new byte[0]))
                     .isInstanceOf(ManagedAgentException.class);
-            for (String reserved : List.of(".git", ".qwen-managed-cache", ".qwen-child-workspaces")) {
+            for (String reserved : List.of(".git", ".GIT", ".qwen-managed-cache", ".QWEN-MANAGED-STORAGE.JSON", ".qwen-child-workspaces", ".QWEN-CHILD-WORKSPACES")) {
                 assertThatThrownBy(() -> uploads.upload("tenant", "actor", workspace, reserved, "file.bin", revision,
                         UUID.randomUUID().toString(), InputStream.nullInputStream(), 0)).isInstanceOf(ManagedAgentException.class);
+                assertThatThrownBy(() -> uploads.save("tenant", "actor", new WorkspaceFileStore.Locator(null, workspace, "."),
+                        reserved, revision, "a".repeat(64), UUID.randomUUID().toString(), ""))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
             }
             jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
             String csiRevision = revision();

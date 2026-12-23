@@ -121,6 +121,7 @@ export async function cleanWorkspaceSave(parent: string, uploadId: string) {
 
 export async function replaceWorkspaceFile(
   file: string,
+  expectedParentIdentity: string,
   uploadId: string,
   expectedSha256: string,
   bytes: Buffer,
@@ -139,8 +140,9 @@ export async function replaceWorkspaceFile(
     await verify();
     const pinned = await directory.stat({ bigint: true });
     if (
+      saveIdentity(pinned) !== expectedParentIdentity ||
       saveIdentity(pinned) !==
-      saveIdentity(await fs.lstat(parent, { bigint: true }))
+        saveIdentity(await fs.lstat(parent, { bigint: true }))
     )
       refuse('changed');
     // On Linux anchor both sides of rename to the verified directory even if
@@ -152,6 +154,7 @@ export async function replaceWorkspaceFile(
     const lock = path.join(base, '.qwen-managed-save.lock');
     const before = await fs.lstat(destination, { bigint: true });
     if (!before.isFile()) refuse('unsupported_content');
+    if ((await fs.realpath(file)) !== file) refuse('changed');
     await fs.mkdir(staging, { mode: 0o700 });
     owned = staging;
     const output = await fs.open(path.join(staging, uploadId), 'wx', 0o600);
@@ -183,6 +186,7 @@ export async function replaceWorkspaceFile(
         refuse('changed');
       if (!unchanged(original, await fs.lstat(destination, { bigint: true })))
         refuse('hash_mismatch');
+      if ((await fs.realpath(file)) !== file) refuse('changed');
       publishing = true;
       await fs.rename(source, destination);
     } finally {

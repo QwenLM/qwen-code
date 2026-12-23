@@ -29,17 +29,17 @@ export function workspaceFilePath(value: unknown): string {
     typeof value !== 'string' ||
     value.length > 1024 ||
     /[\\\p{Cc}\p{Cs}]/u.test(value) ||
-    value
-      .split('/')
-      .some(
-        (part) =>
-          !part ||
-          part === '.' ||
-          part === '..' ||
-          part === '.git' ||
-          part === '.qwen-child-workspaces' ||
-          part.startsWith('.qwen-managed-'),
-      )
+    value.split('/').some((part) => {
+      const lower = part.toLowerCase();
+      return (
+        !part ||
+        part === '.' ||
+        part === '..' ||
+        lower === '.git' ||
+        lower === '.qwen-child-workspaces' ||
+        lower.startsWith('.qwen-managed-')
+      );
+    })
   )
     refuse('invalid_path');
   return value;
@@ -89,7 +89,9 @@ export function sessionWorkspaceFileScope(
   const prefix = `.qwen-managed-worktrees/${scope['worktreeId']}`;
   if (cwdRelative !== prefix && !cwdRelative.startsWith(`${prefix}/`))
     refuse('invalid_path');
-  workspaceFilePath(cwdRelative.slice(prefix.length + 1) || '.');
+  if (cwdRelative !== prefix) {
+    workspaceFilePath(cwdRelative.slice(prefix.length + 1));
+  }
   const identity = scope['worktreeRootIdentity'];
   if (!identity || typeof identity !== 'object' || Array.isArray(identity))
     refuse('invalid_request');
@@ -327,6 +329,26 @@ function directoryPage(
   };
 }
 
+async function openPinnedDirectory(
+  dir: string,
+  expectedVersion: string,
+  verify: () => Promise<void>,
+): Promise<fs.FileHandle> {
+  const handle = await fs.open(
+    dir,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    await verify();
+    const stat = await handle.stat({ bigint: true });
+    if (signature(stat) !== expectedVersion) refuse('changed');
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 export async function readWorkspaceFiles(
   root: string,
   cwdRelative: string,
@@ -345,18 +367,32 @@ export async function readWorkspaceFiles(
       cwdRelative,
       expected,
       sessionScope,
-      editor || request['operation'] === 'query',
+      true,
     );
   if (request['operation'] === 'read' || editor) {
     const relative = workspaceFilePath(request['path']);
     if (relative === '.') refuse('invalid_path');
-    const parent = path.posix.dirname(relative);
-    await directory(parent);
+    const parent = await directory(path.posix.dirname(relative));
     const filename = path.join(base, relative);
-    const handle = await fs.open(
-      filename,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const parentHandle =
+      process.platform === 'linux'
+        ? await openPinnedDirectory(parent, directoryVersion(parent), verify)
+        : undefined;
+    let handle: fs.FileHandle;
+    try {
+      const target = parentHandle
+        ? path.join(
+            `/proc/self/fd/${parentHandle.fd}`,
+            path.posix.basename(relative),
+          )
+        : filename;
+      handle = await fs.open(
+        target,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+    } finally {
+      await parentHandle?.close();
+    }
     try {
       const before = await handle.stat({ bigint: true });
       if (
@@ -365,10 +401,8 @@ export async function readWorkspaceFiles(
         before.size > BigInt(editor ? MAX_EDIT_BYTES : 24 * 1024)
       )
         refuse('unsupported_content');
-      if (editor) {
-        await verify();
-        if ((await fs.realpath(filename)) !== filename) refuse('changed');
-      }
+      await verify();
+      if ((await fs.realpath(filename)) !== filename) refuse('changed');
       const bytes = Buffer.alloc(Number(before.size) + 1);
       let size = 0;
       while (size < bytes.length) {
@@ -469,52 +503,70 @@ export async function readWorkspaceFiles(
   while (queue.length) {
     const next = queue.shift()!;
     const dir = await directory(next.relative);
-    if (!query) version = directoryVersion(dir);
-    const stream = await fs.opendir(dir);
-    for await (const entry of stream) {
-      if (
-        ++scanned > 4096 ||
-        Date.now() > deadline ||
-        (query && entries.length >= 50)
-      ) {
-        truncated = true;
-        break;
+    const dirVersion = directoryVersion(dir);
+    if (!query) version = dirVersion;
+    const dirHandle =
+      process.platform === 'linux'
+        ? await openPinnedDirectory(dir, dirVersion, verify)
+        : undefined;
+    try {
+      const stream = await fs.opendir(
+        dirHandle ? `/proc/self/fd/${dirHandle.fd}` : dir,
+      );
+      for await (const entry of stream) {
+        if (
+          ++scanned > 4096 ||
+          Date.now() > deadline ||
+          (query && entries.length >= 50)
+        ) {
+          truncated = true;
+          break;
+        }
+        const name =
+          next.relative === '.' ? entry.name : `${next.relative}/${entry.name}`;
+        try {
+          workspaceFilePath(name);
+        } catch {
+          continue;
+        }
+        if (!entry.isFile() && !entry.isDirectory()) continue;
+        if (query && entry.isDirectory()) {
+          if (next.depth < 32)
+            queue.push({ relative: name, depth: next.depth + 1 });
+          else truncated = true;
+        }
+        if (
+          query &&
+          (entry.isDirectory() ||
+            !name.toLowerCase().includes(query.toLowerCase()))
+        )
+          continue;
+        const item = {
+          path: name,
+          name: entry.name,
+          kind: entry.isDirectory()
+            ? ('directory' as const)
+            : ('file' as const),
+        };
+        if (
+          query &&
+          Buffer.byteLength(JSON.stringify([...entries, item])) > 24 * 1024
+        ) {
+          truncated = true;
+          break;
+        }
+        entries.push(item);
       }
-      const name =
-        next.relative === '.' ? entry.name : `${next.relative}/${entry.name}`;
-      try {
-        workspaceFilePath(name);
-      } catch {
-        continue;
-      }
-      if (!entry.isFile() && !entry.isDirectory()) continue;
-      if (query && entry.isDirectory()) {
-        if (next.depth < 32)
-          queue.push({ relative: name, depth: next.depth + 1 });
-        else truncated = true;
-      }
-      if (
-        query &&
-        (entry.isDirectory() ||
-          !name.toLowerCase().includes(query.toLowerCase()))
-      )
-        continue;
-      const item = {
-        path: name,
-        name: entry.name,
-        kind: entry.isDirectory() ? ('directory' as const) : ('file' as const),
-      };
-      if (
-        query &&
-        Buffer.byteLength(JSON.stringify([...entries, item])) > 24 * 1024
-      ) {
-        truncated = true;
-        break;
-      }
-      entries.push(item);
+    } finally {
+      await dirHandle?.close();
     }
     if (!query) break;
-    if (scanned > 4096 || Date.now() > deadline || entries.length >= 50) {
+    if (
+      truncated ||
+      scanned > 4096 ||
+      Date.now() > deadline ||
+      entries.length >= 50
+    ) {
       truncated = true;
       break;
     }

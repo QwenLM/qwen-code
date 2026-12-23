@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -36,12 +37,14 @@ const caps: DaemonCapabilities = {
     owner,
   ],
 };
+const digest = (raw: string | Buffer) =>
+  `sha256:${createHash('sha256').update(raw).digest('hex')}`;
 const cwd = '/second/.qwen/worktrees/test & #';
 const scope = resolveDaemonFileScope(caps, owner.cwd, 's', cwd, true)!;
-const hash = `sha256:${'a'.repeat(64)}`;
-const nextHash = `sha256:${'b'.repeat(64)}`;
 const path = 'sub/文 & #.txt';
-const snapshot = { text: '\uFEFF文\r\ntext\n', hash };
+const snapshotText = '\uFEFF文\r\ntext\n';
+const hash = digest(snapshotText);
+const snapshot = { text: snapshotText, hash };
 const bytes = (raw: Buffer) => ({
   kind: 'file_bytes',
   path,
@@ -50,7 +53,7 @@ const bytes = (raw: Buffer) => ({
   returnedBytes: raw.length,
   truncated: false,
   contentBase64: raw.toString('base64'),
-  hash,
+  hash: digest(raw),
 });
 const signal = new AbortController().signal;
 
@@ -124,6 +127,7 @@ describe('daemon workspace Files', () => {
     const initial = await edit.read(path, signal);
     expect(initial).toEqual(snapshot);
     const text = '\uFEFFnew\r\n文\n';
+    const nextHash = digest(text);
     request.mockResolvedValueOnce({
       kind: 'file_write',
       path,
@@ -170,12 +174,13 @@ describe('daemon workspace Files', () => {
     }
   });
 
-  it('accepts empty and exactly 256 KiB, refuses partial, invalid, binary or oversized snapshots', async () => {
+  it('accepts empty and exactly 256 KiB, refuses partial, invalid, binary, mismatched-hash or oversized snapshots', async () => {
     const { request, edit } = setup();
     for (const size of [0, 262144]) {
-      request.mockResolvedValueOnce(bytes(Buffer.alloc(size, 97)));
+      const raw = Buffer.alloc(size, 97);
+      request.mockResolvedValueOnce(bytes(raw));
       await expect(edit.read(path, signal)).resolves.toEqual({
-        hash,
+        hash: digest(raw),
         text: 'a'.repeat(size),
       });
     }
@@ -185,6 +190,7 @@ describe('daemon workspace Files', () => {
       { offset: 1 },
       { hash: undefined },
       { hash: 'wrong' },
+      { hash: digest('tampered') },
       { path: 'other' },
       { returnedBytes: 1 },
       { sizeBytes: 3, returnedBytes: 3 },
@@ -201,7 +207,7 @@ describe('daemon workspace Files', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('drops an aborted response and rejects an unrelated write receipt', async () => {
+  it('drops an aborted response and rejects an unrelated or mismatched-hash write receipt', async () => {
     const { request, edit } = setup();
     const controller = new AbortController();
     request.mockResolvedValueOnce(bytes(Buffer.from('ok')));
@@ -212,11 +218,22 @@ describe('daemon workspace Files', () => {
       kind: 'file_write',
       mode: 'replace',
       path: 'other',
-      hash: nextHash,
+      hash: digest(''),
       created: false,
       sizeBytes: 0,
     });
     await expect(edit.save(path, snapshot, '')).rejects.toThrow(
+      'not confirmed',
+    );
+    request.mockResolvedValueOnce({
+      kind: 'file_write',
+      mode: 'replace',
+      path,
+      hash: digest('ab'),
+      created: false,
+      sizeBytes: 2,
+    });
+    await expect(edit.save(path, snapshot, 'cd')).rejects.toThrow(
       'not confirmed',
     );
   });

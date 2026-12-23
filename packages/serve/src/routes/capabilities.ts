@@ -62,6 +62,7 @@ interface RegisterCapabilitiesRoutesDeps {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
   hostedHarness?: HostedHarnessCapabilities;
+  executionSandboxEnabled?: boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -146,6 +147,7 @@ export function registerCapabilitiesRoutes(
         scopedFiles: Boolean(
           trusted &&
             !deps.hostedHarness &&
+            !deps.executionSandboxEnabled &&
             features.includes('workspace_file_write') &&
             activeRuntime?.generationGuard?.id &&
             activeRuntime.provenance !== 'live-conversation' &&

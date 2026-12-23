@@ -36,6 +36,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -508,9 +509,12 @@ public class WorkspaceFileUploadStore {
         validateId(uploadId);
         if (revision == null || !revision.matches("[a-f0-9]{64}") || path == null || path.length() > 1024
                 || path.codePoints().anyMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
-                || path.contains("\\") || Arrays.stream(path.split("/", -1)).anyMatch(part -> part.isEmpty()
-                        || part.equals(".") || part.equals("..") || part.equals(".git") || part.equals(".qwen-child-workspaces")
-                        || part.startsWith(".qwen-managed-"))) {
+                || path.contains("\\") || Arrays.stream(path.split("/", -1)).anyMatch(part -> {
+                    String lower = part.toLowerCase(Locale.ROOT);
+                    return part.isEmpty() || part.equals(".") || part.equals("..")
+                            || lower.equals(".git") || lower.equals(".qwen-child-workspaces")
+                            || lower.startsWith(".qwen-managed-");
+                })) {
             throw invalid();
         }
     }

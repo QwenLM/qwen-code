@@ -343,4 +343,108 @@ describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
     expect(await run(info)).toEqual(result);
     expect(await fs.readFile(file, 'utf8')).toBe(original);
   });
+
+  it('blocks a double ancestor symlink swap from pinning an external parent directory', async () => {
+    const insideDir = path.join(root, 'a', 'b');
+    const outsideBase = path.join(base, 'outside');
+    const outsideDir = path.join(outsideBase, 'b');
+    await fs.mkdir(insideDir, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(insideDir, 'file'), original);
+    await fs.writeFile(path.join(outsideDir, 'file'), original);
+    const aPath = path.join(root, 'a');
+    const aBackup = path.join(root, 'a-backup');
+    const realOpen = fs.open.bind(fs);
+    const realLstat = fs.lstat.bind(fs);
+    let openSwapped = false;
+    let lstatSwapped = false;
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      if (!openSwapped && String(target) === insideDir) {
+        openSwapped = true;
+        await fs.rename(aPath, aBackup);
+        await fs.symlink(outsideBase, aPath);
+        try {
+          return await realOpen(target, flags, mode);
+        } finally {
+          await fs.unlink(aPath);
+          await fs.rename(aBackup, aPath);
+        }
+      }
+      return realOpen(target, flags, mode);
+    });
+    vi.spyOn(fs, 'lstat').mockImplementation((async (
+      target: Parameters<typeof fs.lstat>[0],
+      options?: Parameters<typeof fs.lstat>[1],
+    ) => {
+      if (openSwapped && !lstatSwapped && String(target) === insideDir) {
+        lstatSwapped = true;
+        await fs.rename(aPath, aBackup);
+        await fs.symlink(outsideBase, aPath);
+        try {
+          return await realLstat(target, options as never);
+        } finally {
+          await fs.unlink(aPath);
+          await fs.rename(aBackup, aPath);
+        }
+      }
+      return realLstat(target, options as never);
+    }) as typeof fs.lstat);
+    const result = await run({ ...save('overwritten'), path: 'a/b/file' });
+    expect(result).toMatchObject({
+      state: 'failed',
+      code: 'ssh_runtime_file_changed',
+    });
+    expect(await fs.readFile(path.join(outsideDir, 'file'), 'utf8')).toBe(
+      original,
+    );
+    expect(await fs.readFile(path.join(insideDir, 'file'), 'utf8')).toBe(
+      original,
+    );
+  });
+
+  it('rejects case-folded reserved paths and releases stale locks when target becomes unreadable', async () => {
+    for (const reserved of [
+      '.GIT',
+      '.Git/config',
+      '.QWEN-MANAGED-STORAGE.JSON',
+      '.QWEN-CHILD-WORKSPACES/a',
+    ]) {
+      expect(() =>
+        workspaceUploadRequest({ ...save('x'), path: reserved }),
+      ).toThrow();
+    }
+    const info = save('updated');
+    const sibling = path.join(root, 'b.txt');
+    await fs.writeFile(sibling, 'before-b');
+    const rmdir = fs.rmdir.bind(fs);
+    const failCleanup = vi
+      .spyOn(fs, 'rmdir')
+      .mockImplementation(async (directory) => {
+        if (String(directory).endsWith('.qwen-managed-save.lock'))
+          throw Object.assign(new Error('crash'), { code: 'EACCES' });
+        await rmdir(directory);
+      });
+    await expect(run(info)).rejects.toThrow('crash');
+    failCleanup.mockRestore();
+    await fs.unlink(path.join(receipt(info), 'staged.json'));
+    await fs.chmod(file, 0o000);
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    });
+    try {
+      expect(await run(status(info))).toMatchObject({
+        state: 'failed',
+        code: 'ssh_runtime_file_upload_incomplete',
+      });
+      expect(
+        await run({
+          ...save('after-b', 'before-b'),
+          path: 'b.txt',
+        }),
+      ).toMatchObject({ state: 'completed' });
+      expect(await fs.readFile(sibling, 'utf8')).toBe('after-b');
+    } finally {
+      await fs.chmod(file, 0o600);
+    }
+  });
 });

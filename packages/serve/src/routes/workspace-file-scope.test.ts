@@ -314,4 +314,38 @@ describe('scoped Files REST', () => {
     await save('wrong', hash('draft'), filename, scope).expect(403);
     expect(fs.readFileSync(primary, 'utf8')).toBe('draft');
   });
+
+  it('reports 409 hash_mismatch after external binary/oversized swaps, saves control-char UTF-8, and sanitizes post-read deletion races', async () => {
+    const { query, read, save, file } = h;
+    const ansi = '\x1b[31mA\x1b[0m';
+    fs.writeFileSync(file, ansi);
+    await save('plain', hash(ansi)).expect(200);
+    const plainHash = hash('plain');
+    fs.writeFileSync(file, Buffer.from([0, 1, 2, 3]));
+    const binaryConflict = await save('retry', plainHash).expect(409);
+    expect(binaryConflict.body.errorKind).toBe('hash_mismatch');
+    fs.writeFileSync(file, Buffer.alloc(300 * 1024, 97));
+    const largeConflict = await save('retry', plainHash).expect(409);
+    expect(largeConflict.body.errorKind).toBe('hash_mismatch');
+    fs.writeFileSync(file, 'ok');
+    const realOpen = fs.promises.open;
+    const spy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(async (p, flags, mode) => {
+        const handle = await realOpen(p, flags, mode);
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await realClose();
+          fs.unlinkSync(file);
+        };
+        return handle;
+      });
+    try {
+      const raced = await read('file', filename, query).expect(403);
+      expect(raced.body.errorKind).toBe('permission_denied');
+      expect(JSON.stringify(raced.body)).not.toContain(query.cwd);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

@@ -1448,7 +1448,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         p as string,
         async () => {
           const existingMeta =
-            opts.mode === 'replace'
+            opts.mode === 'replace' && !this.deps.scoped
               ? await readExistingTextMeta(p, opts.expectedHash)
               : undefined;
           if (opts.mode === 'create') {

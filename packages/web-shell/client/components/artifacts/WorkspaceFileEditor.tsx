@@ -140,6 +140,7 @@ export function WorkspaceFileEditor({
       view.current = editor;
       setDraft(editor.state);
       setBaseline(file);
+      setConfirm(undefined);
       setPhase('ready');
     } catch {
       if (!controller.signal.aborted) setPhase('readFailed');
@@ -261,7 +262,8 @@ export function WorkspaceFileEditor({
               (event.ctrlKey || event.metaKey) &&
               !event.altKey &&
               !event.shiftKey &&
-              (event.key.toLowerCase() === 's' || event.code === 'KeyS')
+              (event.key.toLowerCase() === 's' ||
+                (!/^[a-z]$/i.test(event.key) && event.code === 'KeyS'))
             ) {
               event.preventDefault();
               event.stopPropagation();

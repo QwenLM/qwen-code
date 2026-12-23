@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
@@ -160,8 +161,12 @@ public class WorkspaceFileStore {
     private static boolean validPath(String path) {
         return path != null && path.length() <= 1024 && !path.contains("\\")
                 && path.codePoints().noneMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
-                && Arrays.stream(path.split("/", -1)).noneMatch(part -> part.isEmpty() || part.equals(".") || part.equals("..")
-                        || part.equals(".git") || part.equals(".qwen-child-workspaces") || part.startsWith(".qwen-managed-"));
+                && Arrays.stream(path.split("/", -1)).noneMatch(part -> {
+                    String lower = part.toLowerCase(Locale.ROOT);
+                    return part.isEmpty() || part.equals(".") || part.equals("..")
+                            || lower.equals(".git") || lower.equals(".qwen-child-workspaces")
+                            || lower.startsWith(".qwen-managed-");
+                });
     }
 
     public FileResult read(String tenant, String actor, String workspace, String cwd, String path, String revision) {

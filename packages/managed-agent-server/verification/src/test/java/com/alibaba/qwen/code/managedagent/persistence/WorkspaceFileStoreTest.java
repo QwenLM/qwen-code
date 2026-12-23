@@ -419,6 +419,11 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(Map.of("qwenVersion", "old"));
             process.when(WorkspaceFileProcess::unsupported).thenCallRealMethod();
             assertThatThrownBy(this::query).hasMessageContaining("updated CLI");
+            for (String reserved : List.of(".GIT", ".Git/config", ".QWEN-MANAGED-STORAGE.JSON", ".QWEN-CHILD-WORKSPACES/a")) {
+                assertThatThrownBy(() -> files.readEditor("tenant", "actor", new WorkspaceFileStore.Locator(null, workspace, "."),
+                        reserved, revision))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+            }
         }
     }
 }

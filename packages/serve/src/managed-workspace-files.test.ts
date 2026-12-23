@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readWorkspaceFiles,
+  sessionWorkspaceFileScope,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
 
@@ -463,5 +464,69 @@ describe('Managed Workspace file snapshots', () => {
       'unavailable',
     );
     expect(await fs.readdir(root)).toHaveLength(61);
+  });
+
+  it('rejects case-folded reserved paths, trailing-slash worktree scopes, and same-tick symlink swaps', async () => {
+    for (const reserved of [
+      '.GIT',
+      '.Git/config',
+      '.QWEN-MANAGED-STORAGE.JSON',
+      '.QWEN-CHILD-WORKSPACES/a',
+    ]) {
+      await expect(request('read', { path: reserved })).rejects.toMatchObject({
+        code: 'ssh_runtime_file_invalid_path',
+      });
+    }
+    expect(() =>
+      sessionWorkspaceFileScope(
+        {
+          sessionId: 's1',
+          contextDigest: `sha256:${'a'.repeat(64)}`,
+          worktreeId: 'wt1',
+          worktreeRevision: 1,
+          cwdRelative: '.qwen-managed-worktrees/wt1/',
+          worktreeRootIdentity: { device: '1', inode: '2' },
+        },
+        '.qwen-managed-worktrees/wt1/',
+      ),
+    ).toThrow();
+    const parent = path.join(root, 'same-tick');
+    const outside = path.join(root, '.qwen-managed-outside');
+    await fs.mkdir(path.join(parent, 'sub'), { recursive: true });
+    await fs.mkdir(path.join(outside, 'sub'), { recursive: true });
+    await fs.writeFile(path.join(parent, 'sub', 'file.txt'), 'inside');
+    await fs.writeFile(path.join(outside, 'sub', 'file.txt'), 'outside');
+    const realOpen = fs.open.bind(fs);
+    for (const op of ['query', 'read'] as const) {
+      let swapped = false;
+      const spy = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (target, flags, mode) => {
+          if (!swapped && String(target).startsWith(path.join(parent, 'sub'))) {
+            swapped = true;
+            await fs.rename(parent, `${parent}-old`);
+            await fs.symlink(outside, parent);
+            try {
+              return await realOpen(target, flags, mode);
+            } finally {
+              await fs.unlink(parent);
+              await fs.rename(`${parent}-old`, parent);
+            }
+          }
+          return realOpen(target, flags, mode);
+        });
+      try {
+        await expect(
+          request(
+            op,
+            op === 'query'
+              ? { directory: 'same-tick/sub' }
+              : { path: 'same-tick/sub/file.txt' },
+          ),
+        ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 });

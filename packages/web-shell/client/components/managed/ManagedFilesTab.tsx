@@ -61,7 +61,12 @@ export function ManagedFilesTab({
     );
     return () => controller.abort();
   }, [api, sessionId, clientId]);
-  if (files?.api !== api) return null;
+  if (
+    files?.api !== api ||
+    files.sessionId !== sessionId ||
+    files.clientId !== clientId
+  )
+    return null;
   return (
     <ErrorBoundary fallback={<p role="alert">{t('files.loadFailed')}</p>}>
       <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
@@ -73,7 +78,7 @@ export function ManagedFilesTab({
             <ManagedFilePreview
               key={`${path}:${source}:${version}`}
               path={path}
-              read={files.edit.read}
+              read={files.preview}
             />
           )}
         />

@@ -6,7 +6,7 @@
 
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import {
   MAX_WORKSPACE_UPLOAD_BYTES,
@@ -186,6 +186,7 @@ export async function writeWorkspaceUpload(
     };
     const failure = await replaceWorkspaceFile(
       destination,
+      directories.directoryVersion(parent),
       metadata.uploadId,
       metadata.expectedSha256,
       bytes,
@@ -245,63 +246,112 @@ export async function inspectWorkspaceUpload(
     sessionScope,
   );
   const parent = await directories.directory(path.posix.dirname(metadata.path));
-  const destination = path.join(directories.base, metadata.path);
-  let completed = false;
-  try {
-    const handle = await fs.open(
-      destination,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const before = await handle.stat({ bigint: true });
-      if (before.isFile() && before.size === BigInt(metadata.sizeBytes)) {
-        const bytes = Buffer.alloc(metadata.sizeBytes + 1);
-        let size = 0;
-        while (size < bytes.length) {
-          const read = await handle.read(
-            bytes,
-            size,
-            bytes.length - size,
-            size,
-          );
-          if (!read.bytesRead) break;
-          size += read.bytesRead;
-        }
-        const after = await handle.stat({ bigint: true });
-        const current = await fs.lstat(destination, { bigint: true });
-        completed =
-          size === metadata.sizeBytes &&
-          (metadata.expectedSha256 === undefined ||
-            stagedIdentity === saveIdentity(before)) &&
-          before.dev === current.dev &&
-          before.ino === current.ino &&
-          before.mtimeNs === after.mtimeNs &&
-          before.ctimeNs === after.ctimeNs &&
-          before.size === after.size &&
-          after.ctimeNs === current.ctimeNs &&
-          createHash('sha256').update(bytes.subarray(0, size)).digest('hex') ===
-            metadata.sha256;
-      }
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    if (
-      !['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')
-    )
-      throw error;
-  }
-  await directories.verify();
-  await verifyStorage();
-  if (metadata.expectedSha256 === undefined) {
-    await removeTemporary(temporaryPath(parent, metadata));
-  } else {
-    await cleanWorkspaceSave(parent, metadata.uploadId);
-  }
-  await syncDirectory(parent);
-  return workspaceUploadResult(
-    metadata,
-    completed ? 'completed' : 'failed',
-    completed ? undefined : 'ssh_runtime_file_upload_incomplete',
+  const expectedParent = directories.directoryVersion(parent);
+  const directory = await fs.open(
+    parent,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   );
+  try {
+    await directories.verify();
+    await verifyStorage();
+    const pinned = await directory.stat({ bigint: true });
+    if (
+      saveIdentity(pinned) !== expectedParent ||
+      saveIdentity(pinned) !==
+        saveIdentity(await fs.lstat(parent, { bigint: true }))
+    )
+      refuse('changed');
+    const base =
+      process.platform === 'linux' ? `/proc/self/fd/${directory.fd}` : parent;
+    const destination = path.join(base, path.posix.basename(metadata.path));
+    let completed = false;
+    const canMatchStaged =
+      metadata.expectedSha256 === undefined ||
+      typeof stagedIdentity === 'string';
+    if (canMatchStaged) {
+      let targetStat: BigIntStats | undefined;
+      try {
+        targetStat = await fs.lstat(destination, { bigint: true });
+      } catch (error) {
+        if (
+          !['ENOENT', 'ENOTDIR'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          throw error;
+      }
+      if (
+        targetStat?.isFile() &&
+        targetStat.size === BigInt(metadata.sizeBytes) &&
+        (metadata.expectedSha256 === undefined ||
+          stagedIdentity === saveIdentity(targetStat))
+      ) {
+        try {
+          const handle = await fs.open(
+            destination,
+            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+          );
+          try {
+            const before = await handle.stat({ bigint: true });
+            if (
+              before.isFile() &&
+              before.size === BigInt(metadata.sizeBytes) &&
+              (metadata.expectedSha256 === undefined ||
+                stagedIdentity === saveIdentity(before))
+            ) {
+              const bytes = Buffer.alloc(metadata.sizeBytes + 1);
+              let size = 0;
+              while (size < bytes.length) {
+                const read = await handle.read(
+                  bytes,
+                  size,
+                  bytes.length - size,
+                  size,
+                );
+                if (!read.bytesRead) break;
+                size += read.bytesRead;
+              }
+              const after = await handle.stat({ bigint: true });
+              const current = await fs.lstat(destination, { bigint: true });
+              completed =
+                size === metadata.sizeBytes &&
+                before.dev === current.dev &&
+                before.ino === current.ino &&
+                before.mtimeNs === after.mtimeNs &&
+                before.ctimeNs === after.ctimeNs &&
+                before.size === after.size &&
+                after.ctimeNs === current.ctimeNs &&
+                createHash('sha256')
+                  .update(bytes.subarray(0, size))
+                  .digest('hex') === metadata.sha256;
+            }
+          } finally {
+            await handle.close();
+          }
+        } catch (error) {
+          if (
+            !['ENOENT', 'ELOOP', 'EACCES', 'EPERM'].includes(
+              (error as NodeJS.ErrnoException).code ?? '',
+            )
+          )
+            throw error;
+        }
+      }
+    }
+    await directories.verify();
+    await verifyStorage();
+    if (metadata.expectedSha256 === undefined) {
+      await removeTemporary(temporaryPath(base, metadata));
+    } else {
+      await cleanWorkspaceSave(base, metadata.uploadId);
+    }
+    await directory.sync();
+    return workspaceUploadResult(
+      metadata,
+      completed ? 'completed' : 'failed',
+      completed ? undefined : 'ssh_runtime_file_upload_incomplete',
+    );
+  } finally {
+    await directory.close();
+  }
 }

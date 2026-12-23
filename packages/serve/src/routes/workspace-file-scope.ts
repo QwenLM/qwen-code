@@ -90,6 +90,7 @@ export async function resolveFileScope(
         throw stale;
     };
     assertOwner();
+    const cwdStat = lstatSync(cwd, { bigint: true });
     const evidence =
       worktree && sessions
         ? [
@@ -100,15 +101,23 @@ export async function resolveFileScope(
         : [];
     const assertCurrent = (resolved?: string) => {
       assertOwner();
-      if (resolved && realpathSync.native(resolved) !== resolved) throw stale;
-      for (const { file, before } of evidence) {
-        const now = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-        if (
-          now?.ino !== before.ino ||
-          now.dev !== before.dev ||
-          now.ctimeNs !== before.ctimeNs
-        )
+      try {
+        const nowCwd = lstatSync(cwd, { bigint: true, throwIfNoEntry: false });
+        if (nowCwd?.ino !== cwdStat.ino || nowCwd.dev !== cwdStat.dev)
           throw stale;
+        if (resolved && realpathSync.native(resolved) !== resolved) throw stale;
+        for (const { file, before } of evidence) {
+          const now = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+          if (
+            now?.ino !== before.ino ||
+            now.dev !== before.dev ||
+            now.ctimeNs !== before.ctimeNs
+          )
+            throw stale;
+        }
+      } catch (error) {
+        if (error === stale) throw error;
+        throw stale;
       }
     };
     if (worktree) {

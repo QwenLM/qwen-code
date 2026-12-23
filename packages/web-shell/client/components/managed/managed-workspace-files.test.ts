@@ -49,7 +49,7 @@ function setup() {
     queryUpload: vi.fn(),
   };
   const setEditable = vi.fn();
-  const { edit, actions } = createManagedWorkspaceFiles(
+  const { edit, actions, preview } = createManagedWorkspaceFiles(
     api,
     'session',
     'client',
@@ -57,7 +57,7 @@ function setup() {
     setEditable,
     (kind) => `${kind} failed`,
   );
-  return { lifetime, api, actions, edit, setEditable };
+  return { lifetime, api, actions, preview, edit, setEditable };
 }
 
 describe('Managed workspace file adapter', () => {
@@ -340,5 +340,50 @@ describe('Managed workspace file adapter', () => {
     });
     expect(api.save).toHaveBeenCalledTimes(1);
     expect(api.queryUpload).not.toHaveBeenCalled();
+  });
+
+  it('clears pending state on terminal queryUpload errors or missing queryUpload, omits editor on legacy preview, and recovers root refresh after scope drift', async () => {
+    const { api, actions, preview, edit } = setup();
+    api.query.mockResolvedValueOnce({ ...page, maxEditBytes: undefined });
+    await actions.listDirectory('.');
+    await preview(path, new AbortController().signal);
+    expect(api.read).toHaveBeenLastCalledWith(
+      { sessionId: 'session', path, expectedScopeRevision: scopeRevision },
+      expect.anything(),
+    );
+
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce(pending);
+    api.queryUpload.mockRejectedValueOnce({ status: 404, code: 'not_found' });
+    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
+      'save failed',
+    );
+    await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
+      hash: hash('draft'),
+    });
+    expect(api.save).toHaveBeenCalledTimes(2);
+
+    api.query
+      .mockRejectedValueOnce({
+        status: 409,
+        code: 'workspace_file_scope_changed',
+      })
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
+    await expect(actions.listDirectory('.')).resolves.toMatchObject({
+      entries: [{ name: 'src', kind: 'directory', ignored: false }],
+    });
+    await expect(edit.save(path, snapshot, 'stale')).rejects.toThrow(
+      'save failed',
+    );
+    await expect(
+      edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
+    ).rejects.toThrow('save failed');
+    api.save.mockImplementationOnce(async ({ uploadId, text }) => ({
+      ...receipt(uploadId, text),
+      scopeRevision: 'scope-2',
+    }));
+    await expect(
+      edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
+    ).resolves.toEqual({ hash: hash('fresh') });
   });
 });

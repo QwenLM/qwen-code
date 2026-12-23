@@ -428,4 +428,37 @@ describe('WorkspaceFileEditor', () => {
     }
     expect(read).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores non-S Latin keys on physical KeyS and clears a mid-reload close prompt once reload finishes', async () => {
+    const reload = deferred<WorkspaceFileSnapshot>();
+    read.mockResolvedValueOnce(original).mockReturnValueOnce(reload.promise);
+    save.mockRejectedValueOnce(new WorkspaceFileConflict());
+    await render();
+    change('draft');
+    await act(async () => {
+      editor().contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'o',
+          code: 'KeyS',
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(save).not.toHaveBeenCalled();
+    await click('Save');
+    await click('Reload');
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>(
+          '[role="alertdialog"] button[data-slot="alert-dialog-action"]',
+        )!
+        .click(),
+    );
+    await click('Close');
+    expect(portal.textContent).toContain('Discard unsaved changes');
+    await act(async () => reload.resolve({ text: 'fresh', hash: 'h2' }));
+    expect(portal.textContent).not.toContain('Discard unsaved changes');
+    expect(editor().state.doc.toString()).toBe('fresh');
+  });
 });

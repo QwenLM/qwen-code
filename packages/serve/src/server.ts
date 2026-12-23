@@ -3296,6 +3296,7 @@ export function createServeApp(
   }
   registerCapabilitiesRoutes(app, {
     hostedHarness,
+    executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,

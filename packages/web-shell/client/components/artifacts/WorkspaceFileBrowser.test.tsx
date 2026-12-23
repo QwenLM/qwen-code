@@ -465,3 +465,28 @@ it('invalidates old pages on refresh and old previews even when replacement prov
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.textContent).toContain('Empty folder');
 });
+
+it('keeps the tree mounted across localized display-label changes and clears stale editing state when edit disappears', async () => {
+  const listDirectory = vi.fn<ListDirectory>(async () => ({
+    entries: [file('notes.txt')],
+    truncated: false,
+  }));
+  const actions = { listDirectory };
+  const edit = {
+    read: vi.fn(async () => ({ text: 'hello', hash: 'h1' })),
+    save: vi.fn(async () => ({ hash: 'h2' })),
+  };
+  await mount({ workspaceCwd: 'Workspace', actions, edit });
+  act(() => tree().getItem('notes.txt')!.select());
+  await click('Edit file');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
+  );
+  await mount({ workspaceCwd: '工作区', actions, edit });
+  expect(listDirectory).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  await mount({ workspaceCwd: '工作区', actions, edit: undefined });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await mount({ workspaceCwd: '工作区', actions, edit });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});

@@ -1068,7 +1068,11 @@ function ManagedSessionsContent({
       ? knownCapabilities.capabilities
       : undefined);
   const filesSummary =
-    sessionEnded || detail.signals?.session ? undefined : summary;
+    sessionEnded ||
+    detail.signals?.session?.final ||
+    detail.signals?.session?.authFailure
+      ? undefined
+      : summary;
   const panelFiles = useMemo(
     () => managedPanelFiles(provider, sessionId, filesSummary),
     [provider, sessionId, filesSummary],

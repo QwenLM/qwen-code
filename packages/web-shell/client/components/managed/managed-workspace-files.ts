@@ -21,8 +21,14 @@ export function createManagedWorkspaceFiles(
 ) {
   const options = { clientId, signal };
   let revision: string | undefined;
+  let fullRead = false;
   let editable = false;
   let latestQuery = 0;
+  // A retry of an unconfirmed save polls its receipt, even after a draft edit.
+  const pending = new Map<
+    string,
+    { uploadId: string; expectedHash: string; hash: string }
+  >();
   const actions = {
     async listDirectory(
       path: string,
@@ -35,16 +41,39 @@ export function createManagedWorkspaceFiles(
       const directory = path || '.';
       const request = ++latestQuery;
       try {
-        const result = await api.query(
-          {
-            sessionId,
-            directory,
-            query: '',
-            ...(revision && { expectedScopeRevision: revision }),
-            ...(page?.cursor && { cursor: page.cursor }),
-          },
-          { clientId, signal: combined },
-        );
+        let result;
+        try {
+          result = await api.query(
+            {
+              sessionId,
+              directory,
+              query: '',
+              ...(revision && { expectedScopeRevision: revision }),
+              ...(page?.cursor && { cursor: page.cursor }),
+            },
+            { clientId, signal: combined },
+          );
+        } catch (error) {
+          combined.throwIfAborted();
+          const scopeChanged =
+            request === latestQuery &&
+            directory === '.' &&
+            !page?.cursor &&
+            revision !== undefined &&
+            error &&
+            typeof error === 'object' &&
+            'status' in error &&
+            'code' in error &&
+            error.status === 409 &&
+            error.code === 'workspace_file_scope_changed';
+          if (!scopeChanged) throw error;
+          revision = undefined;
+          pending.clear();
+          result = await api.query(
+            { sessionId, directory, query: '' },
+            { clientId, signal: combined },
+          );
+        }
         combined.throwIfAborted();
         if (
           !result.scopeRevision ||
@@ -59,9 +88,8 @@ export function createManagedWorkspaceFiles(
           throw new Error();
         revision = result.scopeRevision;
         if (request === latestQuery) {
-          editable =
-            result.maxEditBytes === MAX_EDIT_BYTES &&
-            typeof api.save === 'function';
+          fullRead = result.maxEditBytes === MAX_EDIT_BYTES;
+          editable = fullRead && typeof api.save === 'function';
           setEditable(editable);
         }
         return {
@@ -80,38 +108,47 @@ export function createManagedWorkspaceFiles(
     },
   };
 
-  // A retry of an unconfirmed save polls its receipt, even after a draft edit.
-  const pending = new Map<
-    string,
-    { uploadId: string; expectedHash: string; hash: string }
-  >();
-  const edit: WorkspaceFileEdit = {
-    async read(path, readSignal) {
-      const combined = composeSignals([signal, readSignal]);
+  async function readSnapshot(
+    path: string,
+    readSignal: AbortSignal,
+    useEditor: boolean,
+  ) {
+    const combined = composeSignals([signal, readSignal]);
+    combined.throwIfAborted();
+    if (!revision) throw new Error(message('load'));
+    try {
+      const file = await api.read(
+        {
+          sessionId,
+          path,
+          ...(useEditor && { editor: true }),
+          expectedScopeRevision: revision,
+        },
+        { clientId, signal: combined },
+      );
       combined.throwIfAborted();
-      if (!revision) throw new Error(message('load'));
-      try {
-        const file = await api.read(
-          { sessionId, path, editor: true, expectedScopeRevision: revision },
-          { clientId, signal: combined },
-        );
-        combined.throwIfAborted();
-        const bytes = new TextEncoder().encode(file.text);
-        if (
-          file.scopeRevision !== revision ||
-          file.path !== path ||
-          file.byteLength !== bytes.length ||
-          bytes.length > MAX_EDIT_BYTES ||
-          file.text.includes('\0') ||
-          bytesToHex(sha256(bytes)) !== file.sha256
-        )
-          throw new Error();
-        return { text: file.text, hash: file.sha256, scopeRevision: revision };
-      } catch {
-        combined.throwIfAborted();
-        throw new Error(message('load'));
-      }
-    },
+      const bytes = new TextEncoder().encode(file.text);
+      if (
+        file.scopeRevision !== revision ||
+        file.path !== path ||
+        file.byteLength !== bytes.length ||
+        bytes.length > MAX_EDIT_BYTES ||
+        file.text.includes('\0') ||
+        bytesToHex(sha256(bytes)) !== file.sha256
+      )
+        throw new Error();
+      return { text: file.text, hash: file.sha256, scopeRevision: revision };
+    } catch {
+      combined.throwIfAborted();
+      throw new Error(message('load'));
+    }
+  }
+
+  const preview: WorkspaceFileEdit['read'] = (path, readSignal) =>
+    readSnapshot(path, readSignal, fullRead);
+
+  const edit: WorkspaceFileEdit = {
+    read: (path, readSignal) => readSnapshot(path, readSignal, true),
     async save(path, snapshot, text) {
       signal.throwIfAborted();
       const bytes = new TextEncoder().encode(text);
@@ -154,13 +191,30 @@ export function createManagedWorkspaceFiles(
             throw new WorkspaceFileConflict();
           if (error.status !== 503 || error.code !== 'workspace_upload_pending')
             throw new Error(message('save'));
-          pending.set(path, { uploadId, expectedHash: snapshot.hash, hash });
+          if (typeof api.queryUpload === 'function') {
+            pending.set(path, { uploadId, expectedHash: snapshot.hash, hash });
+          }
         }
       }
       if (!result) {
-        const status = await api
-          .queryUpload?.(uploadId, options)
-          .catch(() => undefined);
+        let status;
+        if (typeof api.queryUpload === 'function') {
+          try {
+            status = await api.queryUpload(uploadId, options);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (
+              error &&
+              typeof error === 'object' &&
+              'status' in error &&
+              (error.status === 403 ||
+                error.status === 404 ||
+                error.status === 409)
+            ) {
+              pending.delete(path);
+            }
+          }
+        }
         signal.throwIfAborted();
         if (
           !status ||
@@ -191,5 +245,5 @@ export function createManagedWorkspaceFiles(
       return { hash: result.sha256 };
     },
   };
-  return { api, actions, edit };
+  return { api, sessionId, clientId, actions, preview, edit };
 }

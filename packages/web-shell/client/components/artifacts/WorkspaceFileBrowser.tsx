@@ -139,9 +139,18 @@ export function WorkspaceFileBrowser(props: WorkspaceFileBrowserProps) {
   const { actions, workspaceCwd } = props;
   // A label can stay the same across bindings. Never reuse a preview or upload
   // queue with a replacement provider, even before the tree effect runs.
-  const [target, setTarget] = useState({ actions, workspaceCwd, key: 0 });
-  if (target.actions !== actions || target.workspaceCwd !== workspaceCwd) {
-    setTarget({ actions, workspaceCwd, key: target.key + 1 });
+  // Keep pure display labels (e.g. localized Managed labels) from remounting
+  // the tree and discarding an open editor draft on language changes.
+  const hasPathBinding = Boolean(
+    actions.stat ||
+      actions.readFileBytes ||
+      actions.uploadWorkspaceFile ||
+      /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(workspaceCwd),
+  );
+  const bindingCwd = hasPathBinding ? workspaceCwd : '';
+  const [target, setTarget] = useState({ actions, bindingCwd, key: 0 });
+  if (target.actions !== actions || target.bindingCwd !== bindingCwd) {
+    setTarget({ actions, bindingCwd, key: target.key + 1 });
   }
   return <WorkspaceFileTree key={target.key} {...props} />;
 }
@@ -209,6 +218,9 @@ function WorkspaceFileTree({
   const [selectedPath, setSelectedPath] = useState<string>();
   const [regularFile, setRegularFile] = useState(false);
   const [editing, setEditing] = useState<string>();
+  useEffect(() => {
+    if (!edit) setEditing(undefined);
+  }, [edit]);
   const [previewRevision, setPreviewRevision] = useState(0);
   const hasPreview = selectedPath !== undefined;
   const [source, setSource] = useState(false);

@@ -5,6 +5,8 @@
  */
 
 import { useLayoutEffect, useMemo, useRef } from 'react';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import type {
   DaemonCapabilities,
   DaemonClient,
@@ -104,10 +106,13 @@ function decodeSnapshot(path: string, bytes: DaemonWorkspaceFileBytes) {
   const raw = atob(bytes.contentBase64);
   if (raw.length !== bytes.sizeBytes || raw.includes('\0'))
     throw new Error('Invalid workspace text');
+  const data = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+  if (`sha256:${bytesToHex(sha256(data))}` !== bytes.hash)
+    throw new Error('Invalid workspace text');
   const text = new TextDecoder('utf-8', {
     fatal: true,
     ignoreBOM: true,
-  }).decode(Uint8Array.from(raw, (ch) => ch.charCodeAt(0)));
+  }).decode(data);
   return { text, hash: bytes.hash };
 }
 
@@ -165,7 +170,8 @@ export function createDaemonFileActions(
       return decodeSnapshot(path, bytes);
     },
     async save(path, snapshot, text) {
-      const size = new TextEncoder().encode(text).length;
+      const encoded = new TextEncoder().encode(text);
+      const size = encoded.length;
       if (
         !HASH.test(snapshot.hash) ||
         size > MAX_BYTES ||
@@ -173,6 +179,7 @@ export function createDaemonFileActions(
         /[\uD800-\uDFFF]/u.test(text)
       )
         throw new Error('Invalid workspace text');
+      const expectedNextHash = `sha256:${bytesToHex(sha256(encoded))}`;
       let result: DaemonWorkspaceFileWriteResult;
       try {
         result = await request<DaemonWorkspaceFileWriteResult>(
@@ -208,7 +215,7 @@ export function createDaemonFileActions(
         result.created !== false ||
         result.path !== path ||
         result.sizeBytes !== size ||
-        !HASH.test(result.hash)
+        result.hash !== expectedNextHash
       ) {
         throw new Error('Workspace write was not confirmed');
       }

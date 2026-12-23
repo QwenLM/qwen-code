@@ -78,6 +78,8 @@ class WorkspaceFileSaveControllerTest {
                 "{\"sessionId\":\"s\",\"text\":1}", "{\"sessionId\":\"s\",\"text\":\"a\",\"text\":\"b\"}")) {
             mvc.perform(request(body)).andExpect(status().isBadRequest());
         }
+        mvc.perform(request("{}").header("Content-Encoding", "identity").header("Content-Encoding", "gzip"))
+                .andExpect(status().isUnsupportedMediaType());
         verifyNoInteractions(store);
     }
 }

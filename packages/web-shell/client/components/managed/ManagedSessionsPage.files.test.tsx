@@ -290,4 +290,44 @@ describe('Managed session Files contribution', () => {
     });
     expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
   });
+  it('keeps Files mounted across a transient getSession polling failure but stays dropped after 403 even if a later retry gets 503', async () => {
+    const provider = makeProvider(session);
+    let advance!: () => void;
+    vi.mocked(provider.subscribeEvents).mockImplementation(async function* (
+      sessionId,
+      { signal },
+    ) {
+      for (const id of [1, 2, 3, 4]) {
+        await new Promise<void>((resolve) => {
+          advance = resolve;
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        if (signal?.aborted) return;
+        yield {
+          id,
+          at: id,
+          type: 'context_changed',
+          sessionId,
+          turnId: 'p1',
+        };
+      }
+    });
+    await render(provider, true);
+    await act(async () => folder()!.click());
+    expect(browser()).toBeTruthy();
+    const before = actions;
+    vi.mocked(provider.getSession).mockRejectedValueOnce({ status: 503 });
+    await act(async () => advance());
+    expect(browser()).toBeTruthy();
+    expect(actions).toBe(before);
+    vi.mocked(provider.getSession)
+      .mockRejectedValueOnce({ status: 403 })
+      .mockRejectedValueOnce({ status: 503 });
+    await act(async () => advance());
+    expect(folder()).toBeNull();
+    expect(browser()).toBeNull();
+    await act(async () => advance());
+    expect(folder()).toBeNull();
+    expect(browser()).toBeNull();
+  });
 });
