@@ -604,7 +604,8 @@ export async function openRestrictedThread(
       store.get(caseId).case.state === 'dispatching' &&
       store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
     ) {
-      if (isRestrictedNotDeliveredError(error)) store.notDelivered(caseId, key);
+      if (isRestrictedNotDeliveredError(error))
+        store.notDeliveredInternal(caseId, key);
       else store.uncertain(caseId, key);
     }
     throw error;

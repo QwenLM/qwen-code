@@ -1645,6 +1645,8 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
   );
 }
 
+const TOOL_CALL_ARGS_PARSE_FAILED = Symbol('toolCallArgsParseFailed');
+
 /**
  * Convert OpenAI response to Gemini format.
  */
@@ -1697,12 +1699,20 @@ export function convertOpenAIResponseToLlm(
     parts.push(...textParts);
 
     // Handle tool calls
+    let unparsedToolCallArguments = false;
     if (choice.message.tool_calls) {
       for (const toolCall of choice.message.tool_calls) {
         if (toolCall.function) {
           let args: Record<string, unknown> = {};
           if (toolCall.function.arguments) {
-            args = safeJsonParse(toolCall.function.arguments, {});
+            const parsedArgs = safeJsonParse<
+              Record<string, unknown> | typeof TOOL_CALL_ARGS_PARSE_FAILED
+            >(toolCall.function.arguments, TOOL_CALL_ARGS_PARSE_FAILED);
+            if (parsedArgs === TOOL_CALL_ARGS_PARSE_FAILED) {
+              unparsedToolCallArguments = true;
+            } else {
+              args = parsedArgs;
+            }
           }
           const thoughtSignature = readThoughtSignature(toolCall);
 
@@ -1739,6 +1749,7 @@ export function convertOpenAIResponseToLlm(
         rawFinishReason.trim().length > 0,
       toolCallOutput,
       ...(hiddenToolCallOutput ? { hiddenToolCallOutput: true } : {}),
+      ...(unparsedToolCallArguments ? { unparsedToolCallArguments: true } : {}),
     };
 
     response.candidates = [

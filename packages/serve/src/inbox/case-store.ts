@@ -289,6 +289,18 @@ export function createInboxCaseStore(deps: Dependencies) {
     if (original.case.state === 'analyzing')
       save(structuredClone(original), 'pending', 'analysis_interrupted');
   }
+  function settleUndelivered(row: Entry, key: string) {
+    const intent = row.intents.at(-1);
+    check(intent && intent.key === key && !intent.receipt && !intent.failure);
+    // Only a proven negative can release the slot. Never fabricate a receipt.
+    row.intents.pop();
+    record(row, 'result', 'not_delivered');
+    return save(
+      row,
+      row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
+      'not_delivered',
+    );
+  }
   for (const original of rows.values()) recover(original);
   return {
     recoverInterrupted(id: string) {
@@ -649,17 +661,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       return { fresh: true, key };
     },
     notDelivered(caseId: string, key: string) {
-      const row = structuredClone(lookup(caseId));
-      const intent = row.intents.at(-1);
-      check(intent && intent.key === key && !intent.receipt && !intent.failure);
-      // Only a proven negative can release the slot. Never fabricate a receipt.
-      row.intents.pop();
-      record(row, 'result', 'not_delivered');
-      return save(
-        row,
-        row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
-        'not_delivered',
-      );
+      return settleUndelivered(structuredClone(lookup(caseId)), key);
+    },
+    notDeliveredInternal(caseId: string, key: string) {
+      const row = rows.get(caseId);
+      check(row);
+      return settleUndelivered(structuredClone(row), key);
     },
     recordFailure(caseId: string, key: string, value: z.input<typeof failure>) {
       const row = structuredClone(lookup(caseId));

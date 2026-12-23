@@ -220,4 +220,52 @@ describe('convertOpenAIResponseToLlm provider completion facts', () => {
         ?.hiddenToolCallOutput,
     ).toBe(true);
   });
+
+  it('flags unparseable tool-call arguments while preserving the empty-object fallback', () => {
+    for (const rawArgs of [
+      '{"path":"src"} listing',
+      '{"path":"src"}{"path":"docs"}',
+    ]) {
+      const response = convert({
+        message: {
+          role: 'assistant',
+          content: 'x',
+          tool_calls: [
+            {
+              id: 'call_bad_args',
+              type: 'function',
+              function: { name: 'list_directory', arguments: rawArgs },
+            },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      });
+      expect(response.functionCalls?.[0]?.args).toEqual({});
+      expect(response.providerCompletion).toEqual({
+        explicitFinishReason: true,
+        toolCallOutput: true,
+        unparsedToolCallArguments: true,
+      });
+    }
+    for (const rawArgs of ['{"path":"src"}', '{}']) {
+      const response = convert({
+        message: {
+          role: 'assistant',
+          content: 'x',
+          tool_calls: [
+            {
+              id: 'call_ok_args',
+              type: 'function',
+              function: { name: 'list_directory', arguments: rawArgs },
+            },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      });
+      expect(response.providerCompletion).toEqual({
+        explicitFinishReason: true,
+        toolCallOutput: true,
+      });
+    }
+  });
 });

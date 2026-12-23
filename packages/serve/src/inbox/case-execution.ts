@@ -645,7 +645,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             );
             if (audit?.status === 'failed') {
               check(key);
-              store.notDelivered(id, key);
+              store.notDeliveredInternal(id, key);
               return;
             }
             check(
@@ -776,9 +776,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             action !== 'archive_session' &&
             isRestrictedNotDeliveredError(error)
           ) {
-            store.notDelivered(id, key);
+            store.notDeliveredInternal(id, key);
           } else if (key && !attempted && action !== 'archive_session')
-            store.notDelivered(id, key);
+            store.notDeliveredInternal(id, key);
           else if (key) {
             const state = store.get(id).case.state;
             if (state === 'dispatching' || state === 'cancelled') {
@@ -834,7 +834,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       )
         return;
       if (audit?.status === 'failed') {
-        if (!intent.receipt) store.notDelivered(id, key);
+        if (!intent.receipt) store.notDeliveredInternal(id, key);
         return;
       }
       if (!intent.receipt && audit)
