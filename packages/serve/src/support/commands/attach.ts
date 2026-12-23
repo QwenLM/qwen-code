@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { commandMetadata } from './command-metadata.js';
+import { serveCommandMetadata } from './serve-command-metadata.js';
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
 import type { CommandModule, Argv } from 'yargs';
@@ -20,7 +20,7 @@ import {
   readDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '@qwen-code/serve/daemon-discovery.js';
+} from '../../daemon-discovery.js';
 import {
   listenerIdentityVerified,
   pidResolvableHere,
@@ -365,7 +365,7 @@ async function handleAttach(argv: AttachArgs): Promise<void> {
 }
 
 export const attachCommand: CommandModule<unknown, AttachArgs> = {
-  ...commandMetadata.attach,
+  ...serveCommandMetadata.attach,
   builder: (yargs: Argv) =>
     yargs
       .option('port', {

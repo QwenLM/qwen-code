@@ -133,6 +133,11 @@ export function createCliVideoHost(
       const { notified } = await session(task.sessionId);
       if (notified.has(taskId)) return;
       const recorder = recorderFor(task.sessionId);
+      if (
+        task.outputs.some((o) => o.role === 'video' && o.state === 'registered')
+      ) {
+        message += '\nBrowse files with /artifacts.';
+      }
       await recorder.recordNotificationStrict([{ text: message }], message, {
         kind: 'video',
         status: event,

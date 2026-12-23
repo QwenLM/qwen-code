@@ -998,6 +998,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'docx.invalid': 'تعذرت معاينة مستند DOCX هذا. يمكنك تنزيل الملف الأصلي.',
   'docx.timeout':
     'استغرقت معاينة هذا المستند وقتًا طويلًا جدًا. نزّل الملف الأصلي أو حاول مرة أخرى.',
+  'artifact.openWith': 'فتح باستخدام',
+  'artifact.openFolder': 'فتح المجلد المحتوي',
+  'artifact.saveAs': 'حفظ باسم…',
+  'artifact.videoDecodeFailed': 'تعذّر تشغيل الفيديو في المتصفح.',
   'artifact.openLink': 'فتح الرابط',
   'artifact.longDocument': 'الملف كبير. يُعرض المصدر افتراضيًا.',
   'artifact.renderFullPreview': 'عرض المعاينة الكاملة',

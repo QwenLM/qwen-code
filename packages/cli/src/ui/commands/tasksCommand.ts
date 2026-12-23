@@ -182,14 +182,18 @@ export const tasksCommand: SlashCommand = {
     const retry = /^retry\s+(\S+)$/.exec(args?.trim() ?? '');
     if (retry) {
       const task = videos.find((item) => item.taskId === retry[1]);
-      if (!task?.canRetry || !manager)
-        return {
-          type: 'message',
-          messageType: 'error',
-          content: 'No failed video download to retry.',
-        };
       try {
-        await manager.retryDownload(task.taskId);
+        if (
+          !task?.canRetry ||
+          !manager ||
+          !(await manager.retryDownload(task.taskId))
+        ) {
+          return {
+            type: 'message',
+            messageType: 'error',
+            content: 'No failed video download to retry.',
+          };
+        }
         return {
           type: 'message',
           messageType: 'info',

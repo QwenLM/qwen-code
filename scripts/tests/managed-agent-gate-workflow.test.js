@@ -75,7 +75,7 @@ describe('Managed Agent gate scope', () => {
     'packages/serve/src/support/runtime/workspace-remember-errors.ts',
     'packages/serve/src/server.ts',
     'packages/serve/src/support/commands/channel/managed-channel-client.ts',
-    'packages/cli/src/commands/serve.ts',
+    'packages/serve/src/support/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
   ])('selects daemon checks for %s', (path) => {
