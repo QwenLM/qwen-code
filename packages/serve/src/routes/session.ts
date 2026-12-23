@@ -2729,13 +2729,14 @@ export function registerSessionRoutes(
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
         isWebShellSessionSource(source.sourceType) &&
-        runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv
       ) {
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
           modelPolicyEnv,
+          undefined,
+          { workspaceTrusted: runtime.trusted },
         );
         if (startupConfig) modelServiceId = undefined;
         assertRuntimeGenerationOpen?.();
