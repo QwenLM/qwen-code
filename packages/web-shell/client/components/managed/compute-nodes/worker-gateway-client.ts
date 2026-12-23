@@ -8,12 +8,6 @@ export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
 export type WorkspaceIsolationClass = 'session' | 'workspace';
 
-export type DeviceCodePollStatus =
-  | 'pending'
-  | 'approved'
-  | 'denied'
-  | 'expired';
-
 export interface WorkerGatewayNodeCapacity {
   readonly cpuCores?: number | null;
   readonly memoryFreeBytes?: number | null;
@@ -56,30 +50,6 @@ export interface WorkerGatewayNode {
   readonly draining?: boolean;
   readonly lastProbeAt?: number | null;
   readonly capacity?: WorkerGatewayNodeCapacity | null;
-}
-
-export interface DeviceCodeStartRequest {
-  readonly displayName?: string;
-  readonly platform?: string;
-  readonly clientVersion?: string;
-  readonly protocolVersion?: number;
-}
-
-export interface DeviceCodeStartResponse {
-  readonly pairingId: string;
-  readonly deviceCode: string;
-  readonly userCode: string;
-  readonly verificationPath: string;
-  readonly pollIntervalSeconds: number;
-  readonly expiresAt: number;
-}
-
-export interface DeviceCodePollResponse {
-  readonly status: DeviceCodePollStatus;
-  readonly nodeId?: string;
-  readonly deviceToken?: string;
-  readonly displayName: string;
-  readonly expiresAt: number;
 }
 
 export interface DeviceCodeApproveRequest {
@@ -196,14 +166,6 @@ export interface WorkerGatewayClientOptions {
 
 export interface WorkerGatewayClient {
   readonly baseUrl: string;
-  startDeviceCode(
-    request?: DeviceCodeStartRequest,
-    signal?: AbortSignal,
-  ): Promise<DeviceCodeStartResponse>;
-  pollDeviceCode(
-    deviceCode: string,
-    signal?: AbortSignal,
-  ): Promise<DeviceCodePollResponse>;
   approveDeviceCode(
     request: DeviceCodeApproveRequest,
     signal?: AbortSignal,
@@ -360,6 +322,14 @@ function optionalNumber(value: unknown): number | null | undefined {
 }
 
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
+  const readString = (key: string): string =>
+    typeof raw[key] === 'string' ? (raw[key] as string) : '';
+  const readStringArray = (key: string): string[] =>
+    Array.isArray(raw[key])
+      ? (raw[key] as unknown[]).filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+      : [];
   const cap = isRecord(raw['capacity']) ? raw['capacity'] : undefined;
   const pick = (key: string): number | null | undefined => {
     const flat = optionalNumber(raw[key]);
@@ -377,8 +347,30 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   const activeTurns = pick('activeTurns');
   const maxTurns = pick('maxTurns');
   const weight = pick('weight');
+  const nodeId = readString('nodeId');
+  const rawOnline = raw['online'];
+  const rawOnlineState = readString('onlineState');
+  const onlineState =
+    rawOnlineState || (rawOnline === true ? 'ONLINE' : 'OFFLINE');
+  const online =
+    typeof rawOnline === 'boolean' ? rawOnline : onlineState === 'ONLINE';
   return {
     ...(raw as unknown as WorkerGatewayNode),
+    nodeId,
+    displayName: readString('displayName') || nodeId,
+    status: readString('status') || 'ACTIVE',
+    onlineState,
+    online,
+    tokenGeneration: optionalNumber(raw['tokenGeneration']) ?? 0,
+    protocolVersion: optionalNumber(raw['protocolVersion']) ?? 1,
+    clientVersion: readString('clientVersion'),
+    platform: readString('platform'),
+    capabilities: readStringArray('capabilities'),
+    allowedRoots: readStringArray('allowedRoots'),
+    lastHeartbeatAt: optionalNumber(raw['lastHeartbeatAt']) ?? 0,
+    revokedAt: optionalNumber(raw['revokedAt']) ?? null,
+    createdAt: optionalNumber(raw['createdAt']) ?? 0,
+    updatedAt: optionalNumber(raw['updatedAt']) ?? 0,
     ...(cpuCores !== undefined ? { cpuCores } : {}),
     ...(memoryFreeBytes !== undefined ? { memoryFreeBytes } : {}),
     ...(memoryTotalBytes !== undefined ? { memoryTotalBytes } : {}),
@@ -584,28 +576,6 @@ export function createWorkerGatewayClient(
 
   return {
     baseUrl,
-
-    async startDeviceCode(request = {}, signal) {
-      return requestJson<DeviceCodeStartResponse>(
-        `${API_BASE_PATH}/device-codes`,
-        {
-          method: 'POST',
-          body: request as Record<string, unknown>,
-          signal,
-        },
-      );
-    },
-
-    async pollDeviceCode(deviceCode, signal) {
-      return requestJson<DeviceCodePollResponse>(
-        `${API_BASE_PATH}/device-codes/poll`,
-        {
-          method: 'POST',
-          body: { deviceCode },
-          signal,
-        },
-      );
-    },
 
     async approveDeviceCode(request, signal) {
       return requestJson<DeviceCodeApproveResponse>(

@@ -387,11 +387,12 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     ).not.toBeNull();
   });
 
-  it('completes Device Code pairing (start, countdown, approve/deny, poll) and Enrollment Token generation inside WebShell portal root', async () => {
+  it('approves or denies a CLI-shown device code without polling and generates an Enrollment Token inside WebShell portal root', async () => {
     let nodes: WorkerGatewayNode[] = [];
-    let pollState: 'pending' | 'approved' | 'denied' = 'pending';
+    const requestedPaths: string[] = [];
 
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      requestedPaths.push(`${init?.method ?? 'GET'} ${path}`);
       const body =
         typeof init?.body === 'string'
           ? (JSON.parse(init.body) as Record<string, unknown>)
@@ -402,41 +403,15 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       if (path === '/v1/personal-workers/workspaces') {
         return jsonResponse({ workspaces: [] });
       }
-      if (path === '/v1/personal-workers/device-codes') {
-        return jsonResponse({
-          pairingId: 'pair-100',
-          deviceCode: 'dc-100',
-          userCode: 'QWEN-2026',
-          verificationPath: '/personal-workers/pair?code=QWEN-2026',
-          pollIntervalSeconds: 5,
-          expiresAt: Date.now() + 120_000,
-        });
-      }
       if (path === '/v1/personal-workers/device-codes/approve') {
-        pollState = 'approved';
-        nodes = [
-          makeNode({
-            nodeId: 'node-paired-1',
-            displayName: String(body['displayName'] || 'Paired Mac'),
-          }),
-        ];
         return jsonResponse({
           pairingId: 'pair-100',
-          displayName: 'Paired Mac',
+          displayName: String(body['displayName'] || 'Paired Mac'),
           status: 'approved',
         });
       }
       if (path === '/v1/personal-workers/device-codes/deny') {
-        pollState = 'denied';
         return jsonResponse({ status: 'denied' });
-      }
-      if (path === '/v1/personal-workers/device-codes/poll') {
-        return jsonResponse({
-          status: pollState,
-          ...(pollState === 'approved' ? { nodeId: 'node-paired-1' } : {}),
-          displayName: 'Paired Mac',
-          expiresAt: Date.now() + 120_000,
-        });
       }
       if (path === '/v1/personal-workers/enrollment-tokens') {
         return jsonResponse({
@@ -467,43 +442,55 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       '[data-testid="worker-pairing-dialog"]',
     );
     expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain('qwen worker connect');
+    // The browser never initiates or polls a device-code session; the CLI owns that flow.
+    expect(findButtonByText(dialog!, 'Generate device code')).toBeUndefined();
 
-    // Test Deny on manual code input
     const codeInput = dialog!.querySelector<HTMLInputElement>(
       '#worker-pairing-user-code',
     )!;
+    const displayNameInput = dialog!.querySelector<HTMLInputElement>(
+      '#worker-pairing-display-name',
+    )!;
+
+    // Approve the code shown by the worker CLI
+    await act(async () => {
+      setInputValue(codeInput, 'qwen-2026');
+      setInputValue(displayNameInput, 'Paired Mac');
+    });
+    expect(codeInput.value).toBe('QWEN-2026');
+    await act(async () => {
+      findButtonByText(dialog!, 'Approve')!.click();
+    });
+    expect(
+      dialog!.querySelector('[data-testid="pairing-approval-feedback"]')
+        ?.textContent,
+    ).toContain('Approved pairing for "Paired Mac".');
+    // No browser-initiated start or poll endpoint may be called.
+    expect(
+      requestedPaths.some(
+        (entry) =>
+          entry.endsWith('/v1/personal-workers/device-codes') ||
+          entry.endsWith('/v1/personal-workers/device-codes/poll'),
+      ),
+    ).toBe(false);
+
+    // Deny another CLI-shown code
     await act(async () => {
       setInputValue(codeInput, 'DENY-0001');
     });
     await act(async () => {
       findButtonByText(dialog!, 'Deny')!.click();
     });
-    expect(dialog!.textContent).toContain('Pairing request denied.');
-
-    // Generate browser-monitored device code session
-    await act(async () => {
-      findButtonByText(dialog!, 'Generate device code')!.click();
-    });
     expect(
-      dialog!.querySelector('[data-testid="device-code-value"]')?.textContent,
-    ).toBe('QWEN-2026');
-    expect(
-      dialog!.querySelector('[data-testid="device-code-countdown"]')
+      dialog!.querySelector('[data-testid="pairing-approval-feedback"]')
         ?.textContent,
-    ).toMatch(/Expires in \d{2}:\d{2}/);
+    ).toContain('Pairing request denied.');
 
-    // Approve directly from session panel -> triggers poll -> refreshes node list
-    const sessionPanel = dialog!.querySelector(
-      '[data-testid="device-code-session-panel"]',
-    )!;
+    // Simulate the CLI claiming the approved pairing and refreshing nodes.
+    nodes = [makeNode({ nodeId: 'node-paired-1', displayName: 'Paired Mac' })];
     await act(async () => {
-      findButtonByText(sessionPanel, 'Approve')!.click();
-    });
-    await vi.waitFor(() => {
-      expect(
-        dialog!.querySelector('[data-testid="device-code-paired-result"]')
-          ?.textContent,
-      ).toContain('node-paired-1');
+      findButtonByText(container, 'Refresh nodes')!.click();
     });
     await vi.waitFor(() => {
       expect(
@@ -672,6 +659,104 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     ).toContain('/srv/repos/app');
   });
 
+  it('ignores a stale delayed directory probe response and submits the current input path when creating a workspace', async () => {
+    let resolveProbe!: (response: Response) => void;
+    const probeResponse = new Promise<Response>((resolve) => {
+      resolveProbe = resolve;
+    });
+    const createBodies: Array<Record<string, unknown>> = [];
+
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({
+          nodes: [makeNode({ allowedRoots: ['/srv/repos/A', '/srv/repos/B'] })],
+        });
+      }
+      if (
+        path === '/v1/personal-workers/workspaces' &&
+        init?.method === 'GET'
+      ) {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/v1/personal-workers/probe-directory') {
+        return probeResponse;
+      }
+      if (
+        path === '/v1/personal-workers/workspaces' &&
+        init?.method === 'POST'
+      ) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        createBodies.push(body);
+        return jsonResponse({
+          workspaceId: 'ws-current-path',
+          nodeId: String(body['nodeId']),
+          canonicalRoot: String(body['path']),
+          virtualMountRoot: '/mnt/ws-current-path',
+          aliasPath: '/mnt/ws-current-path',
+          displayName: String(body['displayName'] || 'B'),
+          isolationClass: 'session',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    await renderWithShell(<RemoteComputeNodesCard request={request} />);
+    await vi.waitFor(() => {
+      expect(findButtonByText(container, 'Bind workspace')).toBeDefined();
+    });
+    await act(async () => {
+      findButtonByText(container, 'Bind workspace')!.click();
+    });
+    const dialog = portalRoot.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    const pathInput = dialog.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+
+    // Probe A, then switch to root B before A's response arrives.
+    await act(async () => {
+      setInputValue(pathInput, '/srv/repos/A');
+    });
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+    });
+    expect(findButtonByText(dialog, 'Probing…')).toBeDefined();
+
+    await act(async () => {
+      findButtonByText(dialog, '/srv/repos/B')!.click();
+    });
+    expect(pathInput.value).toBe('/srv/repos/B');
+    expect(findButtonByText(dialog, 'Probe directory')).toBeDefined();
+
+    // Delayed A response arrives after the path changed and must be ignored.
+    await act(async () => {
+      resolveProbe(
+        jsonResponse({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/srv/repos/A',
+        }),
+      );
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      dialog.querySelector('[data-testid="directory-probe-result"]'),
+    ).toBeNull();
+
+    // Create workspace must submit the current input path, not A's canonicalPath.
+    await act(async () => {
+      findButtonByText(dialog, 'Create workspace')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(createBodies).toHaveLength(1);
+    });
+    expect(createBodies[0]?.['path']).toBe('/srv/repos/B');
+    expect(createBodies[0]?.['path']).not.toBe('/srv/repos/A');
+  });
+
   it('renders localized Chinese copy cleanly and keeps responsive narrow-viewport layout classes', async () => {
     const request = vi.fn(async (path: string) => {
       if (path === '/v1/personal-workers/nodes') {
@@ -749,82 +834,40 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(portalRoot.contains(bindRef.current)).toBe(true);
   });
 
-  it('auto-polls a started device code session on pollIntervalSeconds until approved and stops polling', async () => {
-    vi.useFakeTimers();
-    let pollCalls = 0;
-    const onNodePaired = vi.fn();
-    const client = createWorkerGatewayClient({
-      fetch: vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.endsWith('/v1/personal-workers/device-codes')) {
-          return jsonResponse({
-            pairingId: 'pair-auto',
-            deviceCode: 'dc-auto',
-            userCode: 'AUTO-9999',
-            verificationPath: '/personal-workers/pair?code=AUTO-9999',
-            pollIntervalSeconds: 3,
-            expiresAt: Date.now() + 60_000,
-          });
+  it('keeps the loaded node list visible when a manual refresh fails with a network error', async () => {
+    let calls = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse({ nodes: [makeNode()] });
         }
-        if (url.endsWith('/v1/personal-workers/device-codes/poll')) {
-          pollCalls += 1;
-          if (pollCalls === 1) {
-            return jsonResponse({
-              status: 'pending',
-              displayName: 'Auto Host',
-              expiresAt: Date.now() + 60_000,
-            });
-          }
-          return jsonResponse({
-            status: 'approved',
-            nodeId: 'node-auto-1',
-            displayName: 'Auto Host',
-            expiresAt: Date.now() + 60_000,
-          });
-        }
-        return jsonResponse({}, 404);
-      }),
+        throw new Error('offline');
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      return jsonResponse({}, 404);
     });
 
-    await renderWithShell(
-      <WorkerPairingDialog
-        open={true}
-        onOpenChange={() => {}}
-        client={client}
-        onNodePaired={onNodePaired}
-      />,
-    );
+    await renderWithShell(<RemoteComputeNodesCard request={request} />);
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="compute-node-row-node-alpha"]'),
+      ).not.toBeNull();
+    });
 
-    const dialog = portalRoot.querySelector(
-      '[data-testid="worker-pairing-dialog"]',
-    )!;
     await act(async () => {
-      findButtonByText(dialog, 'Generate device code')!.click();
+      findButtonByText(container, 'Refresh nodes')!.click();
     });
-
-    // Advance 1s at a time (flushing countdown re-renders each second) so
-    // any bug that resets the 3s poll interval on countdown ticks would fail.
-    for (let sec = 0; sec < 3; sec += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_000);
-      });
-    }
-    expect(pollCalls).toBe(1);
-    expect(onNodePaired).not.toHaveBeenCalled();
-
-    for (let sec = 0; sec < 3; sec += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_000);
-      });
-    }
-    expect(pollCalls).toBe(2);
-    expect(onNodePaired).toHaveBeenCalledWith('node-auto-1');
-
-    // No further polling after approval
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(9_000);
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not reach the worker gateway',
+      );
     });
-    expect(pollCalls).toBe(2);
+    expect(
+      container.querySelector('[data-testid="compute-node-row-node-alpha"]'),
+    ).not.toBeNull();
   });
 
   it('refetches when refreshKey increments and surfaces gateway errors when alwaysVisible is set', async () => {

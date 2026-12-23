@@ -5,7 +5,7 @@
  */
 
 import * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import {
@@ -51,9 +51,11 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   const [isolationClass, setIsolationClass] =
     useState<WorkspaceIsolationClass>('session');
   const [probeBusy, setProbeBusy] = useState(false);
-  const [probeResult, setProbeResult] = useState<DirectoryProbeResult | null>(
-    null,
-  );
+  const [probeState, setProbeState] = useState<{
+    readonly nodeId: string;
+    readonly path: string;
+    readonly result: DirectoryProbeResult;
+  } | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createdWorkspace, setCreatedWorkspace] =
     useState<PersonalWorkspaceRecord | null>(null);
@@ -61,67 +63,145 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
 
   const nodeId = node?.nodeId;
   const defaultRoot = node?.allowedRoots[0] ?? '';
+  const cleanTargetPath = targetPath.trim();
+  const currentPathRef = useRef(cleanTargetPath);
+  currentPathRef.current = cleanTargetPath;
+  const currentNodeIdRef = useRef(nodeId);
+  currentNodeIdRef.current = nodeId;
+  const probeSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlightProbe = useCallback(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeBusy(false);
+    setProbeState(null);
+  }, []);
 
   useEffect(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeBusy(false);
+    setProbeState(null);
     if (!open || !nodeId) return;
     setTargetPath(defaultRoot);
     setDisplayName('');
     setIsolationClass('session');
-    setProbeResult(null);
     setCreatedWorkspace(null);
     setError(null);
   }, [open, nodeId, defaultRoot]);
 
+  useEffect(
+    () => () => {
+      probeSeqRef.current += 1;
+      probeAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  const handlePathChange = (nextPath: string) => {
+    setTargetPath(nextPath);
+    setError(null);
+    setCreatedWorkspace(null);
+    cancelInFlightProbe();
+  };
+
   const handleProbe = async () => {
-    if (!node || !targetPath.trim()) return;
+    if (!node || !cleanTargetPath) return;
+    const requestNodeId = node.nodeId;
+    const requestPath = cleanTargetPath;
+    const seq = (probeSeqRef.current += 1);
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
     setProbeBusy(true);
     setError(null);
-    setProbeResult(null);
+    setProbeState(null);
     try {
       const result = await client.probeDirectory(
-        node.nodeId,
-        targetPath.trim(),
+        requestNodeId,
+        requestPath,
+        controller.signal,
       );
-      setProbeResult(result);
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        currentPathRef.current !== requestPath
+      ) {
+        return;
+      }
+      setProbeState({ nodeId: requestNodeId, path: requestPath, result });
     } catch (failure) {
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        currentPathRef.current !== requestPath
+      ) {
+        return;
+      }
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
-      setProbeBusy(false);
+      if (seq === probeSeqRef.current) {
+        setProbeBusy(false);
+        if (probeAbortRef.current === controller) {
+          probeAbortRef.current = null;
+        }
+      }
     }
   };
 
   const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!node || !targetPath.trim()) return;
+    if (!node || !cleanTargetPath) return;
+    const requestNodeId = node.nodeId;
+    const requestPath = cleanTargetPath;
     setCreateBusy(true);
     setError(null);
     try {
       const workspace = await client.createWorkspace({
-        nodeId: node.nodeId,
-        path: probeResult?.canonicalPath || targetPath.trim(),
+        nodeId: requestNodeId,
+        path: requestPath,
         ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
         isolationClass,
       });
-      setCreatedWorkspace(workspace);
       onWorkspaceCreated?.(workspace);
+      if (
+        currentNodeIdRef.current === requestNodeId &&
+        currentPathRef.current === requestPath
+      ) {
+        setCreatedWorkspace(workspace);
+      }
     } catch (failure) {
-      setError(formatWorkerGatewayError(failure, copy));
+      if (
+        currentNodeIdRef.current === requestNodeId &&
+        currentPathRef.current === requestPath
+      ) {
+        setError(formatWorkerGatewayError(failure, copy));
+      }
     } finally {
       setCreateBusy(false);
     }
   };
 
+  const activeProbe =
+    probeState !== null &&
+    probeState.nodeId === nodeId &&
+    probeState.path === cleanTargetPath
+      ? probeState.result
+      : null;
   const probeAllowed =
-    probeResult !== null &&
-    probeResult.exists &&
-    probeResult.isDirectory &&
-    probeResult.allowed;
+    activeProbe !== null &&
+    activeProbe.exists &&
+    activeProbe.isDirectory &&
+    activeProbe.allowed;
 
   const probeReason =
-    probeResult?.reason ||
-    (probeResult && !probeResult.exists
+    activeProbe?.reason ||
+    (activeProbe && !activeProbe.exists
       ? 'not_found'
-      : probeResult && !probeResult.isDirectory
+      : activeProbe && !activeProbe.isDirectory
         ? 'not_a_directory'
         : 'local_policy_denied');
 
@@ -156,10 +236,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                       size="sm"
                       variant="outline"
                       className="h-6 max-w-full px-2 font-mono text-xs"
-                      onClick={() => {
-                        setTargetPath(root);
-                        setProbeResult(null);
-                      }}
+                      onClick={() => handlePathChange(root)}
                     >
                       <span className="truncate">{root}</span>
                     </Button>
@@ -177,10 +254,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   id="worker-workspace-path"
                   required
                   value={targetPath}
-                  onChange={(event) => {
-                    setTargetPath(event.target.value);
-                    setProbeResult(null);
-                  }}
+                  onChange={(event) => handlePathChange(event.target.value)}
                   placeholder={copy.workspacePathPlaceholder}
                   className="min-w-0 flex-1 font-mono text-xs"
                 />
@@ -196,7 +270,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
               </div>
             </div>
 
-            {probeResult && (
+            {activeProbe && (
               <div
                 role="status"
                 data-testid="directory-probe-result"
@@ -207,7 +281,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                 }
               >
                 {probeAllowed
-                  ? copy.workspaceProbeAllowed(probeResult.canonicalPath)
+                  ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
                   : copy.workspaceProbeBlocked(probeReason)}
               </div>
             )}

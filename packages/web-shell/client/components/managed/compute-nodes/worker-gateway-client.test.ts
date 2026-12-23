@@ -51,7 +51,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('worker-gateway-client', () => {
-  it('calls all device-code pairing and enrollment token endpoints with expected payloads and headers', async () => {
+  it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -60,16 +60,6 @@ describe('worker-gateway-client', () => {
         expect(headers.get('X-Qwen-Actor-Id')).toBe('actor-1');
         expect(headers.get('X-Qwen-Management-Token')).toBe('mgmt-secret');
 
-        if (url === 'https://gw.example.com/v1/personal-workers/device-codes') {
-          return jsonResponse({
-            pairingId: 'pair-1',
-            deviceCode: 'dev-code-1',
-            userCode: 'ABCD-EFGH',
-            verificationPath: '/personal-workers/pair?code=ABCD-EFGH',
-            pollIntervalSeconds: 3,
-            expiresAt: 1_700_000_600_000,
-          });
-        }
         if (
           url ===
           'https://gw.example.com/v1/personal-workers/device-codes/approve'
@@ -78,17 +68,6 @@ describe('worker-gateway-client', () => {
             pairingId: 'pair-1',
             displayName: 'Laptop',
             status: 'approved',
-          });
-        }
-        if (
-          url === 'https://gw.example.com/v1/personal-workers/device-codes/poll'
-        ) {
-          return jsonResponse({
-            status: 'approved',
-            nodeId: 'node-new',
-            deviceToken: 'qw_dev_secret',
-            displayName: 'Laptop',
-            expiresAt: 1_700_000_600_000,
           });
         }
         if (
@@ -121,8 +100,8 @@ describe('worker-gateway-client', () => {
       managementToken: 'mgmt-secret',
     });
 
-    const started = await client.startDeviceCode({ displayName: 'Laptop' });
-    expect(started.userCode).toBe('ABCD-EFGH');
+    expect('startDeviceCode' in client).toBe(false);
+    expect('pollDeviceCode' in client).toBe(false);
 
     const approved = await client.approveDeviceCode({
       userCode: 'ABCD-EFGH',
@@ -130,15 +109,12 @@ describe('worker-gateway-client', () => {
     });
     expect(approved.status).toBe('approved');
 
-    const polled = await client.pollDeviceCode('dev-code-1');
-    expect(polled.nodeId).toBe('node-new');
-
     const denied = await client.denyDeviceCode('WXYZ-1234');
     expect(denied.status).toBe('denied');
 
     const enrolled = await client.createEnrollmentToken('GPU Host');
     expect(enrolled.enrollmentToken).toBe('qw_enr_once');
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('calls node lifecycle, Step 2b probe/drain/enable, directory probe, workspace creation, and placement preview routes', async () => {
@@ -342,6 +318,25 @@ describe('worker-gateway-client', () => {
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
     ).toBe(false);
+  });
+
+  it('normalizes minimal node payloads without required display fields', async () => {
+    const request = vi.fn(async () =>
+      jsonResponse({ nodeId: 'node-minimal', onlineState: 'ONLINE' }),
+    );
+    const client = createWorkerGatewayClient({ request });
+    const node = await client.getNode('node-minimal');
+    expect(node).toMatchObject({
+      nodeId: 'node-minimal',
+      displayName: 'node-minimal',
+      status: 'ACTIVE',
+      onlineState: 'ONLINE',
+      online: true,
+      clientVersion: '',
+      platform: '',
+      capabilities: [],
+      allowedRoots: [],
+    });
   });
 
   it('normalizes nested Step 2b node.capacity payloads and sends nodeIds for placement:preview', async () => {

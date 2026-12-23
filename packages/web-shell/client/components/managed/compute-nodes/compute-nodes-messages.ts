@@ -5,10 +5,7 @@
  */
 
 import { useI18n, type WebShellLanguage } from '../../../i18n';
-import {
-  isWorkerGatewayClientError,
-  type DeviceCodePollStatus,
-} from './worker-gateway-client';
+import { isWorkerGatewayClientError } from './worker-gateway-client';
 
 export interface ComputeNodesMessages {
   title: string;
@@ -40,7 +37,6 @@ export interface ComputeNodesMessages {
   confirmRemove: string;
   cancel: string;
   close: string;
-  copy: string;
   copied: string;
   nodeActionUnsupported: (action: string) => string;
   workspacesTitle: (count: number) => string;
@@ -65,6 +61,7 @@ export interface ComputeNodesMessages {
   pairingDescription: string;
   pairingTabDeviceCode: string;
   pairingTabEnrollmentToken: string;
+  pairingDeviceCodeHint: string;
   pairingApproveSectionTitle: string;
   pairingUserCodeLabel: string;
   pairingUserCodePlaceholder: string;
@@ -76,15 +73,8 @@ export interface ComputeNodesMessages {
   pairingDenying: string;
   pairingApprovedFeedback: (displayName: string) => string;
   pairingDeniedFeedback: string;
-  pairingGenerateSectionTitle: string;
-  pairingStartDeviceCode: string;
-  pairingStarting: string;
   pairingExpiresIn: (countdown: string) => string;
   pairingExpired: string;
-  pairingPollNow: string;
-  pairingPolling: string;
-  pairingPairedNode: (nodeId: string, displayName: string) => string;
-  pairingPollStatus: (status: DeviceCodePollStatus) => string;
   enrollmentTokenDescription: string;
   enrollmentGenerate: string;
   enrollmentGenerating: string;
@@ -156,7 +146,6 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   confirmRemove: 'Confirm remove',
   cancel: 'Cancel',
   close: 'Close',
-  copy: 'Copy',
   copied: 'Copied',
   nodeActionUnsupported: (action) =>
     `${action} is not enabled on this worker gateway yet.`,
@@ -180,9 +169,11 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   placementEmptyCandidates: 'No candidate nodes returned.',
   pairingTitle: 'Pair remote worker device',
   pairingDescription:
-    'Approve a device code shown on your machine or generate a one-time enrollment token.',
+    'Approve or deny a device code shown by the worker CLI, or generate a one-time enrollment token for a new device.',
   pairingTabDeviceCode: 'Device code',
   pairingTabEnrollmentToken: 'Enrollment token',
+  pairingDeviceCodeHint:
+    'Start pairing by running qwen worker connect on the remote device, then enter and approve the code shown in its terminal. The CLI claims the pairing session and stores the device credentials.',
   pairingApproveSectionTitle: 'Approve or deny a device code',
   pairingUserCodeLabel: 'User code',
   pairingUserCodePlaceholder: 'ABCD-EFGH',
@@ -195,27 +186,8 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   pairingApprovedFeedback: (displayName) =>
     `Approved pairing for "${displayName}".`,
   pairingDeniedFeedback: 'Pairing request denied.',
-  pairingGenerateSectionTitle: 'Start a browser-monitored device code session',
-  pairingStartDeviceCode: 'Generate device code',
-  pairingStarting: 'Generating…',
   pairingExpiresIn: (countdown) => `Expires in ${countdown}`,
   pairingExpired: 'Expired',
-  pairingPollNow: 'Poll now',
-  pairingPolling: 'Polling…',
-  pairingPairedNode: (nodeId, displayName) =>
-    `Device paired: ${displayName} (${nodeId})`,
-  pairingPollStatus: (status) => {
-    switch (status) {
-      case 'approved':
-        return 'Approved';
-      case 'denied':
-        return 'Denied';
-      case 'expired':
-        return 'Expired';
-      default:
-        return 'Waiting for approval';
-    }
-  },
   enrollmentTokenDescription:
     'Issue a short-lived one-time token and run the command on your remote host.',
   enrollmentGenerate: 'Generate enrollment token',
@@ -292,7 +264,6 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   confirmRemove: '确认移除',
   cancel: '取消',
   close: '关闭',
-  copy: '复制',
   copied: '已复制',
   nodeActionUnsupported: (action) =>
     `当前 Worker 网关暂未开启「${action}」接口。`,
@@ -316,9 +287,11 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   placementEmptyCandidates: '网关未返回候选节点。',
   pairingTitle: '配对远端 Worker 设备',
   pairingDescription:
-    '批准终端展示的设备配对码，或生成一次性注册令牌接入设备。',
+    '批准或拒绝 Worker CLI 展示的设备配对码，或生成一次性注册令牌接入新设备。',
   pairingTabDeviceCode: '设备码配对',
   pairingTabEnrollmentToken: '注册令牌',
+  pairingDeviceCodeHint:
+    '请在远端设备执行 qwen worker connect 发起配对，然后在下方填入并批准终端显示的配对码。设备凭据由 CLI 完成认领并保存。',
   pairingApproveSectionTitle: '批准或拒绝设备配对码',
   pairingUserCodeLabel: '设备配对码',
   pairingUserCodePlaceholder: 'ABCD-EFGH',
@@ -331,27 +304,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   pairingApprovedFeedback: (displayName) =>
     `已批准设备「${displayName}」配对。`,
   pairingDeniedFeedback: '已拒绝该设备配对请求。',
-  pairingGenerateSectionTitle: '发起并轮询新的设备码会话',
-  pairingStartDeviceCode: '生成设备码',
-  pairingStarting: '生成中…',
   pairingExpiresIn: (countdown) => `${countdown} 后过期`,
   pairingExpired: '已过期',
-  pairingPollNow: '立即轮询',
-  pairingPolling: '轮询中…',
-  pairingPairedNode: (nodeId, displayName) =>
-    `设备已配对：${displayName}（${nodeId}）`,
-  pairingPollStatus: (status) => {
-    switch (status) {
-      case 'approved':
-        return '已批准';
-      case 'denied':
-        return '已拒绝';
-      case 'expired':
-        return '已过期';
-      default:
-        return '等待批准';
-    }
-  },
   enrollmentTokenDescription:
     '生成短时效一次性令牌，并在目标主机上执行以下命令完成注册。',
   enrollmentGenerate: '生成一次性令牌',

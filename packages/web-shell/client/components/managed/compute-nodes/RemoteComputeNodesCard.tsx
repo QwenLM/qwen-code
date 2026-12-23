@@ -274,6 +274,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     useState<PlacementPreviewResponse | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const supportedRef = useRef(supported);
+  supportedRef.current = supported;
 
   const loadData = useCallback(async () => {
     abortRef.current?.abort();
@@ -308,14 +310,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setNodes([]);
         return;
       }
-      if (alwaysVisible) {
-        setSupported(true);
-        setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
-      } else if (
+      const knownGatewayError =
         isWorkerGatewayClientError(failure) &&
         failure.code !== 'network_error' &&
-        !failure.code.startsWith('http_')
-      ) {
+        !failure.code.startsWith('http_');
+      if (alwaysVisible || supportedRef.current === true || knownGatewayError) {
         setSupported(true);
         setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
       } else {
@@ -835,7 +834,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         onOpenChange={setPairingOpen}
         client={client}
         gatewayOrigin={gatewayOrigin}
-        onNodePaired={() => {
+        onPairingChanged={() => {
           void loadData();
         }}
       />

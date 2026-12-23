@@ -5,14 +5,12 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckIcon, CopyIcon } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../../utils/clipboard';
-import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import {
   Dialog,
@@ -32,8 +30,6 @@ import {
 import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
-  type DeviceCodePollResponse,
-  type DeviceCodeStartResponse,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
 } from './worker-gateway-client';
@@ -43,22 +39,14 @@ export interface WorkerPairingDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly client: WorkerGatewayClient;
   readonly gatewayOrigin?: string;
-  readonly onNodePaired?: (nodeId?: string) => void;
-}
-
-function pollBadgeVariant(
-  status: DeviceCodePollResponse['status'],
-): 'default' | 'secondary' | 'destructive' | 'outline' {
-  if (status === 'approved') return 'default';
-  if (status === 'denied' || status === 'expired') return 'destructive';
-  return 'secondary';
+  readonly onPairingChanged?: () => void;
 }
 
 export const WorkerPairingDialog = React.forwardRef<
   HTMLDivElement,
   WorkerPairingDialogProps
 >(function WorkerPairingDialog(
-  { open, onOpenChange, client, gatewayOrigin, onNodePaired },
+  { open, onOpenChange, client, gatewayOrigin, onPairingChanged },
   ref,
 ) {
   const copy = useComputeNodesMessages();
@@ -66,7 +54,6 @@ export const WorkerPairingDialog = React.forwardRef<
     'device-code',
   );
 
-  // Approve / Deny existing user code state
   const [userCodeInput, setUserCodeInput] = useState('');
   const [approveDisplayName, setApproveDisplayName] = useState('');
   const [approveBusy, setApproveBusy] = useState<'approve' | 'deny' | null>(
@@ -75,16 +62,6 @@ export const WorkerPairingDialog = React.forwardRef<
   const [approveFeedback, setApproveFeedback] = useState<string | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
 
-  // Browser-initiated Device Code session + polling state
-  const [startBusy, setStartBusy] = useState(false);
-  const [session, setSession] = useState<DeviceCodeStartResponse | null>(null);
-  const [pollResult, setPollResult] = useState<DeviceCodePollResponse | null>(
-    null,
-  );
-  const [pollBusy, setPollBusy] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
-
-  // Enrollment token state
   const [enrollName, setEnrollName] = useState('');
   const [enrollBusy, setEnrollBusy] = useState(false);
   const [enrollment, setEnrollment] = useState<EnrollmentTokenResponse | null>(
@@ -93,32 +70,20 @@ export const WorkerPairingDialog = React.forwardRef<
   const [enrollError, setEnrollError] = useState<string | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [codeCopied, flashCodeCopied] = useCopiedFlash();
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
-
-  const abortRef = useRef<AbortController | null>(null);
-  const notifiedNodeRef = useRef<string | null>(null);
-  const sessionStatus = pollResult?.status ?? 'pending';
-  const sessionExpired = session !== null && nowMs >= session.expiresAt;
   const enrollmentExpired =
     enrollment !== null && nowMs >= enrollment.expiresAt;
 
   useEffect(() => {
-    if (!open) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      return;
-    }
+    if (!open) return;
     setNowMs(Date.now());
-    const hasActiveCountdown =
-      (session !== null && sessionStatus === 'pending') || enrollment !== null;
-    if (!hasActiveCountdown) return;
+    if (!enrollment || enrollmentExpired) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [open, session, sessionStatus, enrollment]);
+  }, [open, enrollment, enrollmentExpired]);
 
   const handleCopy = useCallback(async (text: string, onFlash: () => void) => {
     try {
@@ -129,54 +94,8 @@ export const WorkerPairingDialog = React.forwardRef<
     }
   }, []);
 
-  const runPollOnce = useCallback(
-    async (deviceCode: string) => {
-      setPollBusy(true);
-      setSessionError(null);
-      const controller = new AbortController();
-      abortRef.current?.abort();
-      abortRef.current = controller;
-      try {
-        const result = await client.pollDeviceCode(
-          deviceCode,
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        setPollResult(result);
-        if (
-          result.status === 'approved' &&
-          result.nodeId &&
-          notifiedNodeRef.current !== result.nodeId
-        ) {
-          notifiedNodeRef.current = result.nodeId;
-          onNodePaired?.(result.nodeId);
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setSessionError(formatWorkerGatewayError(error, copy));
-      } finally {
-        if (!controller.signal.aborted) setPollBusy(false);
-      }
-    },
-    [client, copy, onNodePaired],
-  );
-
-  // Automatic polling while a browser-started device code is pending and unexpired.
-  useEffect(() => {
-    if (!open || !session) return;
-    if (sessionStatus !== 'pending' || sessionExpired) return;
-    const intervalMs = Math.max(1, session.pollIntervalSeconds) * 1000;
-    const timer = window.setInterval(() => {
-      void runPollOnce(session.deviceCode);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [open, session, sessionStatus, sessionExpired, runPollOnce]);
-
-  const handleApproveCode = async (
-    targetCode: string,
-    targetDisplayName?: string,
-  ) => {
-    const cleanCode = targetCode.trim();
+  const handleApproveCode = async () => {
+    const cleanCode = userCodeInput.trim();
     if (!cleanCode) return;
     setApproveBusy('approve');
     setApproveError(null);
@@ -184,16 +103,12 @@ export const WorkerPairingDialog = React.forwardRef<
     try {
       const approved = await client.approveDeviceCode({
         userCode: cleanCode,
-        ...(targetDisplayName?.trim()
-          ? { displayName: targetDisplayName.trim() }
+        ...(approveDisplayName.trim()
+          ? { displayName: approveDisplayName.trim() }
           : {}),
       });
       setApproveFeedback(copy.pairingApprovedFeedback(approved.displayName));
-      if (session && session.userCode === cleanCode) {
-        await runPollOnce(session.deviceCode);
-      } else {
-        onNodePaired?.();
-      }
+      onPairingChanged?.();
     } catch (error) {
       setApproveError(formatWorkerGatewayError(error, copy));
     } finally {
@@ -201,8 +116,8 @@ export const WorkerPairingDialog = React.forwardRef<
     }
   };
 
-  const handleDenyCode = async (targetCode: string) => {
-    const cleanCode = targetCode.trim();
+  const handleDenyCode = async () => {
+    const cleanCode = userCodeInput.trim();
     if (!cleanCode) return;
     setApproveBusy('deny');
     setApproveError(null);
@@ -210,34 +125,10 @@ export const WorkerPairingDialog = React.forwardRef<
     try {
       await client.denyDeviceCode(cleanCode);
       setApproveFeedback(copy.pairingDeniedFeedback);
-      if (session && session.userCode === cleanCode) {
-        await runPollOnce(session.deviceCode);
-      }
     } catch (error) {
       setApproveError(formatWorkerGatewayError(error, copy));
     } finally {
       setApproveBusy(null);
-    }
-  };
-
-  const handleStartDeviceCode = async () => {
-    setStartBusy(true);
-    setSessionError(null);
-    setPollResult(null);
-    notifiedNodeRef.current = null;
-    try {
-      const started = await client.startDeviceCode({
-        ...(approveDisplayName.trim()
-          ? { displayName: approveDisplayName.trim() }
-          : {}),
-        protocolVersion: 1,
-      });
-      setSession(started);
-      setNowMs(Date.now());
-    } catch (error) {
-      setSessionError(formatWorkerGatewayError(error, copy));
-    } finally {
-      setStartBusy(false);
     }
   };
 
@@ -293,7 +184,10 @@ export const WorkerPairingDialog = React.forwardRef<
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="device-code" className="mt-3 min-w-0 space-y-4">
+          <TabsContent value="device-code" className="mt-3 min-w-0 space-y-3">
+            <p className="text-xs text-muted-foreground">
+              {copy.pairingDeviceCodeHint}
+            </p>
             <section className="space-y-2.5 rounded-lg border border-border p-3">
               <h4 className="text-xs font-semibold text-foreground">
                 {copy.pairingApproveSectionTitle}
@@ -333,9 +227,7 @@ export const WorkerPairingDialog = React.forwardRef<
                   type="button"
                   size="sm"
                   disabled={approveBusy !== null || !userCodeInput.trim()}
-                  onClick={() =>
-                    void handleApproveCode(userCodeInput, approveDisplayName)
-                  }
+                  onClick={() => void handleApproveCode()}
                 >
                   {approveBusy === 'approve'
                     ? copy.pairingApproving
@@ -346,7 +238,7 @@ export const WorkerPairingDialog = React.forwardRef<
                   size="sm"
                   variant="outline"
                   disabled={approveBusy !== null || !userCodeInput.trim()}
-                  onClick={() => void handleDenyCode(userCodeInput)}
+                  onClick={() => void handleDenyCode()}
                 >
                   {approveBusy === 'deny'
                     ? copy.pairingDenying
@@ -356,6 +248,7 @@ export const WorkerPairingDialog = React.forwardRef<
               {approveFeedback && (
                 <p
                   role="status"
+                  data-testid="pairing-approval-feedback"
                   className="rounded border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-foreground"
                 >
                   {approveFeedback}
@@ -368,142 +261,6 @@ export const WorkerPairingDialog = React.forwardRef<
                 >
                   {approveError}
                 </p>
-              )}
-            </section>
-
-            <section className="space-y-2.5 rounded-lg border border-border p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold text-foreground">
-                  {copy.pairingGenerateSectionTitle}
-                </h4>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={startBusy}
-                  onClick={() => void handleStartDeviceCode()}
-                >
-                  {startBusy
-                    ? copy.pairingStarting
-                    : copy.pairingStartDeviceCode}
-                </Button>
-              </div>
-
-              {sessionError && (
-                <p
-                  role="alert"
-                  className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-                >
-                  {sessionError}
-                </p>
-              )}
-
-              {session && (
-                <div
-                  data-testid="device-code-session-panel"
-                  className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <code
-                        data-testid="device-code-value"
-                        className="rounded bg-background px-2.5 py-1 font-mono text-base font-semibold tracking-widest text-foreground ring-1 ring-border"
-                      >
-                        {session.userCode}
-                      </code>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        aria-label={copy.copy}
-                        onClick={() =>
-                          void handleCopy(session.userCode, flashCodeCopied)
-                        }
-                      >
-                        {codeCopied ? (
-                          <CheckIcon className="size-3.5" />
-                        ) : (
-                          <CopyIcon className="size-3.5" />
-                        )}
-                        <span>{codeCopied ? copy.copied : copy.copy}</span>
-                      </Button>
-                    </div>
-                    <Badge variant={pollBadgeVariant(sessionStatus)}>
-                      {copy.pairingPollStatus(
-                        sessionExpired && sessionStatus === 'pending'
-                          ? 'expired'
-                          : sessionStatus,
-                      )}
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span
-                      data-testid="device-code-countdown"
-                      className="tabular-nums"
-                    >
-                      {sessionExpired
-                        ? copy.pairingExpired
-                        : copy.pairingExpiresIn(
-                            formatCountdownMmSs(session.expiresAt, nowMs),
-                          )}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {sessionStatus === 'pending' && !sessionExpired && (
-                        <>
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={approveBusy !== null}
-                            onClick={() =>
-                              void handleApproveCode(
-                                session.userCode,
-                                approveDisplayName,
-                              )
-                            }
-                          >
-                            {copy.pairingApprove}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={approveBusy !== null}
-                            onClick={() =>
-                              void handleDenyCode(session.userCode)
-                            }
-                          >
-                            {copy.pairingDeny}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={pollBusy}
-                            onClick={() => void runPollOnce(session.deviceCode)}
-                          >
-                            {pollBusy
-                              ? copy.pairingPolling
-                              : copy.pairingPollNow}
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {pollResult?.status === 'approved' && pollResult.nodeId && (
-                    <p
-                      role="status"
-                      data-testid="device-code-paired-result"
-                      className="rounded border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground"
-                    >
-                      {copy.pairingPairedNode(
-                        pollResult.nodeId,
-                        pollResult.displayName,
-                      )}
-                    </p>
-                  )}
-                </div>
               )}
             </section>
           </TabsContent>
