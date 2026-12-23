@@ -209,6 +209,13 @@ export function EventInboxPanel({
   const [manualHandoff, setManualHandoff] = useState<
     InboxAskManualHandoff & { seq: number }
   >();
+  const analysisSequenceRef = useRef(0);
+  const [analysisSequence, setAnalysisSequence] = useState(0);
+  const commitAnalysis = useCallback(() => {
+    analysisSequenceRef.current += 1;
+    setAnalysisSequence(analysisSequenceRef.current);
+    return analysisSequenceRef.current;
+  }, []);
   const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
   const [agentViewContext, setAgentViewContext] = useState<{
     bucket: Bucket;
@@ -221,6 +228,8 @@ export function EventInboxPanel({
     setAskOpen(false);
     setManualTrigger(0);
     setManualHandoff(undefined);
+    analysisSequenceRef.current = 0;
+    setAnalysisSequence(0);
     setSelectedCase(undefined);
   }, [workspace.client, scope]);
   useEffect(() => {
@@ -1187,6 +1196,8 @@ export function EventInboxPanel({
           onViewContextChange={handleViewContextChange}
           manualTrigger={manualTrigger}
           manualHandoff={manualHandoff}
+          analysisSequence={analysisSequence}
+          onAnalysisCommitted={commitAnalysis}
           attention={
             alerts.length || prAlerts.length ? (
               <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1254,12 +1265,13 @@ export function EventInboxPanel({
           scopeDefault={askScopeDefault}
           target={askTarget}
           narrow={isNarrow}
+          analysisSequence={analysisSequence}
+          onAnalysisCommitted={commitAnalysis}
           onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');
             setManualHandoff((prev) => ({
-              result: handoff.result,
-              model: handoff.model,
+              ...handoff,
               seq: (prev?.seq ?? 0) + 1,
             }));
             setManualTrigger((value) => value + 1);

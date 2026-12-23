@@ -50,6 +50,8 @@ export interface InboxAskDrawerProps {
   scopeDefault?: InboxAskScope;
   target?: InboxAskTarget;
   narrow: boolean;
+  analysisSequence?: number;
+  onAnalysisCommitted?: () => number;
   onOpenManual?: (handoff: InboxAskManualHandoff) => void;
 }
 
@@ -171,6 +173,8 @@ export function InboxAskDrawer({
   scopeDefault,
   target,
   narrow,
+  analysisSequence,
+  onAnalysisCommitted,
   onOpenManual,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
@@ -192,6 +196,7 @@ export function InboxAskDrawer({
   const [question, setQuestion] = useState('');
   const [askedQuestion, setAskedQuestion] = useState<string | null>(null);
   const [result, setResult] = useState<DaemonInboxAnalysis>();
+  const [resultModel, setResultModel] = useState('');
   const [source, setSource] = useState<DaemonInboxEvent>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -207,12 +212,27 @@ export function InboxAskDrawer({
   openRef.current = open;
   const wasOpenRef = useRef(open);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousSelectedModelRef = useRef<string | null>(null);
+  const resultSequenceRef = useRef<number | undefined>(undefined);
+  const latestSequenceRef = useRef(analysisSequence ?? 0);
+  latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
 
   const abortInFlight = useCallback(() => {
     requestGenRef.current += 1;
     pendingRef.current?.abort();
     pendingRef.current = null;
     if (mountedRef.current) setBusy(false);
+  }, []);
+
+  const clearResult = useCallback(() => {
+    setResult(undefined);
+    setResultModel('');
+    resultSequenceRef.current = undefined;
+    setAskedQuestion(null);
+    setSource(undefined);
+    setFailed(false);
+    setExpandedGroupKeys(new Set());
+    setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
   }, []);
 
   useOverlayLayer({
@@ -244,13 +264,8 @@ export function InboxAskDrawer({
 
   useEffect(() => {
     abortInFlight();
-    setResult(undefined);
-    setAskedQuestion(null);
-    setSource(undefined);
-    setFailed(false);
-    setExpandedGroupKeys(new Set());
-    setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
-  }, [abortInFlight, client]);
+    clearResult();
+  }, [abortInFlight, clearResult, client]);
 
   useEffect(() => {
     const stillValid = Boolean(
@@ -276,6 +291,24 @@ export function InboxAskDrawer({
   const hasModels = initial.models.length > 0;
   const canSubmit = Boolean(selectedModel && question.trim());
 
+  useEffect(() => {
+    if (previousSelectedModelRef.current === null) {
+      previousSelectedModelRef.current = selectedModel;
+      return;
+    }
+    if (previousSelectedModelRef.current === selectedModel) return;
+    previousSelectedModelRef.current = selectedModel;
+    abortInFlight();
+    clearResult();
+  }, [abortInFlight, clearResult, selectedModel]);
+
+  useEffect(() => {
+    if (analysisSequence === undefined) return;
+    if (resultSequenceRef.current === analysisSequence) return;
+    abortInFlight();
+    clearResult();
+  }, [abortInFlight, clearResult, analysisSequence]);
+
   const contextKey = buildInboxAskContextKey(effectiveScope, target);
   const contextKeyRef = useRef(contextKey);
   contextKeyRef.current = contextKey;
@@ -284,13 +317,8 @@ export function InboxAskDrawer({
     if (previousContextKeyRef.current === contextKey) return;
     previousContextKeyRef.current = contextKey;
     abortInFlight();
-    setResult(undefined);
-    setAskedQuestion(null);
-    setSource(undefined);
-    setFailed(false);
-    setExpandedGroupKeys(new Set());
-    setActionsLimit(DEFAULT_VISIBLE_ACTIONS);
-  }, [abortInFlight, contextKey]);
+    clearResult();
+  }, [abortInFlight, clearResult, contextKey]);
 
   const handleClose = useCallback(() => {
     abortInFlight();
@@ -300,6 +328,7 @@ export function InboxAskDrawer({
   const submit = useCallback(
     async (rawQuestion: string) => {
       if (!selectedModel) return;
+      const submittedModel = selectedModel;
       const trimmed = rawQuestion.trim();
       const prompt = buildInboxAskPrompt(trimmed, effectiveScope, target);
       if (!prompt) return;
@@ -319,7 +348,7 @@ export function InboxAskDrawer({
 
       try {
         const reply = await client.analyzeInbox(
-          { modelServiceId: selectedModel, question: prompt },
+          { modelServiceId: submittedModel, question: prompt },
           controller.signal,
         );
         if (
@@ -331,6 +360,12 @@ export function InboxAskDrawer({
         ) {
           return;
         }
+        const committedSequence = onAnalysisCommitted?.();
+        resultSequenceRef.current =
+          committedSequence ??
+          (analysisSequence !== undefined
+            ? latestSequenceRef.current
+            : undefined);
         const turn = [
           { role: 'user' as const, text: trimmed },
           { role: 'assistant' as const, text: reply.answer },
@@ -338,6 +373,7 @@ export function InboxAskDrawer({
         if (reply.reset) initial.replace?.(turn);
         else initial.append?.(turn);
         setResult(reply);
+        setResultModel(submittedModel);
         setAskedQuestion(trimmed);
         setQuestion((current) => (current === rawQuestion ? '' : current));
         setExpandedGroupKeys(new Set());
@@ -359,7 +395,15 @@ export function InboxAskDrawer({
         }
       }
     },
-    [client, effectiveScope, initial, selectedModel, target],
+    [
+      analysisSequence,
+      client,
+      effectiveScope,
+      initial,
+      onAnalysisCommitted,
+      selectedModel,
+      target,
+    ],
   );
 
   const eventsById = useMemo(
@@ -712,7 +756,15 @@ export function InboxAskDrawer({
                         className={styles.wrapButton}
                         data-testid="inbox-ask-open-manual"
                         onClick={() =>
-                          onOpenManual({ result, model: selectedModel })
+                          onOpenManual({
+                            result,
+                            model: resultModel || selectedModel,
+                            ...(resultSequenceRef.current !== undefined
+                              ? {
+                                  analysisSequence: resultSequenceRef.current,
+                                }
+                              : {}),
+                          })
                         }
                       >
                         {ask('openManual')}
