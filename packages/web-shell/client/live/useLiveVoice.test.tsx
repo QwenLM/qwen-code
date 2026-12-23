@@ -226,6 +226,29 @@ describe('useLiveVoice', () => {
       });
       expect(mocks.liveStatus).toHaveBeenCalledTimes(4);
     });
+
+    it('forces a fresh open check instead of joining a stale in-flight poll', async () => {
+      let finishFirst!: (value: unknown) => void;
+      mocks.liveStatus
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishFirst = resolve;
+          }),
+        )
+        .mockResolvedValue({ ...idle, state: 'listening' });
+      await act(async () => root.render(<Harness />));
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => live.refresh(true));
+      expect(mocks.liveStatus).toHaveBeenCalledTimes(2);
+      expect(live.status?.state).toBe('listening');
+
+      await act(async () => {
+        finishFirst(idle);
+        await Promise.resolve();
+      });
+      expect(live.status?.state).toBe('listening');
+    });
   });
 
   it('parks offline polling, localizes the warning and ignores an old read after recovery', async () => {

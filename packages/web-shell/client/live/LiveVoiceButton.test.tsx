@@ -78,6 +78,13 @@ function click(element: Element): void {
   });
 }
 
+async function flushRefresh(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 function buttonNamed(name: string): HTMLButtonElement {
   const button = [...document.querySelectorAll('button')].find(
     (candidate) => candidate.textContent === name,
@@ -202,7 +209,7 @@ describe('LiveVoiceButton', () => {
     expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
-  it('starts a new conversation as soon as the dialog opens while ready', () => {
+  it('waits for the open status check, then starts a new conversation when ready', async () => {
     mocks.result.status = {
       v: 1,
       available: true,
@@ -216,11 +223,18 @@ describe('LiveVoiceButton', () => {
         provider: 'ready',
       },
     };
+    let finishRefresh!: () => void;
+    mocks.result.refresh.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishRefresh = resolve)),
+    );
     const container = mount();
     const trigger = container.querySelector('button');
     if (!trigger) throw new Error('Live trigger was not rendered');
     click(trigger);
 
+    expect(mocks.result.refresh).toHaveBeenCalledWith(true);
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    await act(async () => finishRefresh());
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
     expect(mocks.result.begin).toHaveBeenCalledOnce();
@@ -238,7 +252,7 @@ describe('LiveVoiceButton', () => {
     expect(mocks.result.start).toHaveBeenCalledOnce();
   });
 
-  it('opens a new conversation again after the previous one stopped', () => {
+  it('opens a new conversation again after the previous one stopped', async () => {
     mocks.result.status = {
       v: 1,
       available: true,
@@ -247,11 +261,42 @@ describe('LiveVoiceButton', () => {
     };
     const container = mount();
     click(container.querySelector('button')!);
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledTimes(1);
     click(document.querySelector('[data-slot="dialog-close"]')!);
     click(container.querySelector('button')!);
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledTimes(2);
     expect(mocks.result.start).toHaveBeenNthCalledWith(2, 'new');
+  });
+
+  it('does not replace a call found active by the open status check', async () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'native' },
+    };
+    let finishRefresh!: () => void;
+    mocks.result.refresh.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishRefresh = resolve)),
+    );
+    const container = mount();
+    click(container.querySelector('button')!);
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'listening',
+      callId: 'external-call',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await act(async () => finishRefresh());
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    // Ending the external call later must not resurrect the discarded open.
+    mocks.result.status = { ...mocks.result.status, state: 'idle' };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -378,7 +423,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledWith();
   });
 
-  it('drives the call from this tab once it holds the lease', () => {
+  it('drives the call from this tab once it holds the lease', async () => {
     mocks.result.browserHost.phase = 'connected';
     mocks.result.status = {
       v: 1,
@@ -388,6 +433,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { version: 'web-shell', protocolVersion: 9, kind: 'browser' },
     };
     openDialog();
+    await flushRefresh();
 
     expect(document.body.textContent).toContain(
       'live.browser.readyDescription',
@@ -410,6 +456,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { kind: 'browser' },
     };
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
 
@@ -438,7 +485,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.body.textContent).toContain('live.providerConfig');
   });
 
-  it('cancels a local start on dismiss but not a remote start', () => {
+  it('cancels a local start on dismiss but not a remote start', async () => {
     openDialog();
     mocks.result.browserHost.phase = 'connected';
     mocks.result.status = {
@@ -451,6 +498,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     const rerender = () =>
       act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
     rerender();
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledOnce();
     mocks.result.status = { ...mocks.result.status, state: 'starting' };
     rerender();
@@ -490,34 +538,56 @@ describe('LiveVoiceButton as a browser Host', () => {
     await act(async () => finishStop());
   });
 
-  it('waits for the old browser microphone to close before a quick restart', async () => {
+  it('keeps the restart intent through an immediate disconnect and a pending stop', async () => {
     let finishStop!: () => void;
     mocks.result.stop.mockImplementationOnce(
       () => new Promise<void>((resolve) => (finishStop = resolve)),
     );
     mocks.result.browserHost.phase = 'connected';
+    mocks.result.browserHost.disconnect.mockImplementationOnce(() => {
+      mocks.result.browserHost.phase = 'idle';
+    });
     mocks.result.status = {
       v: 1,
       available: true,
       state: 'listening',
+      callId: 'call-1',
       shortcut: '',
       host: { kind: 'browser' },
     };
     const container = mount();
     click(container.querySelector('button')!);
+    await flushRefresh();
     click(buttonNamed('live.stop'));
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    expect(mocks.result.browserHost.phase).toBe('idle');
+    mocks.result.mutating = true;
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+
+    // Reopen before the stop response: reconnect now, but do not start twice.
     click(container.querySelector('button')!);
-    mocks.result.status = { ...mocks.result.status, state: 'idle' };
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.browserHost.phase = 'connected';
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    // The new socket reports idle while the previous stop still holds mutating.
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      callId: undefined,
+    };
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
     expect(mocks.result.start).not.toHaveBeenCalled();
 
-    await act(async () => finishStop());
-    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
-    mocks.result.browserHost.phase = 'idle';
+    await act(async () => {
+      mocks.result.mutating = false;
+      finishStop();
+      await Promise.resolve();
+    });
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
     expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
-    mocks.result.browserHost.phase = 'connected';
-    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
   });
@@ -774,7 +844,7 @@ describe('LiveVoiceButton as a browser Host', () => {
 
   it.each([false, true])(
     'offers takeover of an idle browser host before starting (controlled: %s)',
-    (controlled) => {
+    async (controlled) => {
       mocks.result.status = {
         v: 1,
         available: true,
@@ -785,6 +855,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       const props = controlled ? { open: true } : {};
       const container = mount(props);
       if (!controlled) click(container.querySelector('button')!);
+      await flushRefresh();
 
       expect(document.querySelector('[data-live-establishing]')).toBeNull();
       expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
@@ -793,6 +864,11 @@ describe('LiveVoiceButton as a browser Host', () => {
       expect(mocks.result.browserHost.connect).toHaveBeenCalledWith({
         takeover: true,
       });
+      // A status refresh can still report the old active call while the host
+      // reconnects; an explicit takeover must keep its pending start.
+      mocks.result.browserHost.phase = 'connecting';
+      mocks.result.status = { ...mocks.result.status };
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
 
       mocks.result.browserHost.phase = 'connected';
       mocks.result.status.state = 'stopping';
@@ -800,6 +876,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       expect(mocks.result.start).not.toHaveBeenCalled();
       mocks.result.status = { ...mocks.result.status, state: 'idle' };
       act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
+      await flushRefresh();
       expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new');
     },
   );
@@ -842,7 +919,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.body.textContent).toContain('No microphone found.');
   });
 
-  it('stays a plain remote control while a native Host is attached', () => {
+  it('stays a plain remote control while a native Host is attached', async () => {
     mocks.result.nativeSupported = true;
     mocks.result.status = {
       v: 1,
@@ -852,6 +929,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { version: '1.0.0', protocolVersion: 9 },
     };
     openDialog();
+    await flushRefresh();
 
     expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
     expect(document.body.textContent).toContain('live.readyDescription');

@@ -696,6 +696,11 @@ export function useLiveBrowserHost({
 
         // A new lease can initially see the *previous* host's stopping call.
         let carriedCall = false;
+        // The daemon sends welcome and then the same initial snapshot as a
+        // host.state. Do not let that lagging duplicate outrank a start or
+        // stop response, but still forward terminal states after a call.
+        let welcomeSnapshot: string | undefined;
+        let skipDuplicateWelcomeState = false;
         ws.onmessage = (event: MessageEvent) => {
           if (!isCurrent()) return;
           if (typeof event.data !== 'string') {
@@ -715,6 +720,19 @@ export function useLiveBrowserHost({
             case 'host.welcome':
             case 'host.state': {
               const status = message['status'] as DaemonLiveStatus | undefined;
+              if (message['type'] === 'host.welcome') {
+                welcomeSnapshot = status ? JSON.stringify(status) : undefined;
+                skipDuplicateWelcomeState = status !== undefined;
+              } else if (skipDuplicateWelcomeState) {
+                skipDuplicateWelcomeState = false;
+                if (
+                  !carriedCall &&
+                  status &&
+                  JSON.stringify(status) === welcomeSnapshot
+                ) {
+                  return;
+                }
+              }
               if (
                 carriedCall &&
                 status &&

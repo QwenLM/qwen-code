@@ -6420,7 +6420,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'live.feed.error': '畫面連線失敗，請重新共享。',
   'live.more': '更多',
   'live.captions': '字幕',
-  'live.captions.you': '你',
   'live.feed.keepOpen': '實時共享畫面時，請保持頁面和通話開啟。',
   'live.title': '實時語音',
   'live.open': '開啟實時語音',

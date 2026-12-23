@@ -223,51 +223,6 @@
   color: var(--muted-foreground);
 }
 
-.roundControl[data-live-captions-toggle][aria-pressed='true'] {
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.captionRegion {
-  min-width: 0;
-}
-
-/* Keep the live region mounted without adding an empty dialog grid row. */
-.captionRegion:empty {
-  position: absolute;
-}
-
-.captions {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--muted);
-  color: var(--foreground);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.captionRow {
-  display: grid;
-  grid-template-columns: 3.5em minmax(0, 1fr);
-  gap: 8px;
-}
-
-.captionText {
-  /* Keep the newest line in view while still allowing scrollback. */
-  display: flex;
-  flex-direction: column-reverse;
-  max-height: min(6em, 12dvh);
-  overflow-y: auto;
-  white-space: pre-wrap;
-}
-
-.captionText:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
 .dialog .shareButton {
   width: 100%;
   height: 36px;

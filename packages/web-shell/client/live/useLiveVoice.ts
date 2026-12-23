@@ -39,7 +39,7 @@ export interface UseLiveVoiceResult {
   status: DaemonLiveStatus | undefined;
   loading: boolean;
   mutating: boolean;
-  refresh: () => Promise<void>;
+  refresh: (force?: boolean) => Promise<void>;
   begin: () => void;
   cancelPending: () => void;
   start: (mode?: 'resume' | 'new') => Promise<void>;
@@ -96,55 +96,63 @@ export function useLiveVoice(): UseLiveVoiceResult {
     };
   }, []);
 
-  const refresh = useCallback(async (): Promise<void> => {
-    if (
-      !supported ||
-      (availabilityController &&
-        availabilityController.getSnapshot() !== 'available')
-    )
-      return;
-    // A mutation in flight delivers its own status; polling now would race it.
-    if (mutationRef.current !== undefined) return;
-    // Dedupe on the in-flight request itself. The poll generation cannot key
-    // this: every push bumps it (to retire stale answers), so under a chatty
-    // Host each interval would stack another identical liveStatus request.
-    if (requestRef.current) return await requestRef.current;
-    const generation = pollGenerationRef.current;
-    // Not an IIFE: a self-referencing one fails `tsc` definite assignment
-    // (TS2454), since the `finally` below names `request` mid-initializer.
-    const run = async (): Promise<void> => {
-      setLoading(true);
-      try {
-        const next = await workspace.client.liveStatus();
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          setStatus(next);
-        }
-      } catch (error) {
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          const message = isDaemonUnavailableError(error)
-            ? translateRef.current('daemon.connection.unavailable')
-            : error instanceof Error
-              ? error.message
-              : String(error);
-          setStatus((previous) =>
-            previous?.callId
-              ? { ...previous, message }
-              : unavailableStatus(message),
-          );
-        }
-      } finally {
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          setLoading(false);
-        }
-        if (requestRef.current === request) {
-          requestRef.current = undefined;
-        }
+  const refresh = useCallback(
+    async (force = false): Promise<void> => {
+      if (
+        !supported ||
+        (availabilityController &&
+          availabilityController.getSnapshot() !== 'available')
+      )
+        return;
+      // A mutation in flight delivers its own status; polling now would race it.
+      if (mutationRef.current !== undefined) return;
+      // Dedupe on the in-flight request itself. The poll generation cannot key
+      // this: every push bumps it (to retire stale answers), so under a chatty
+      // Host each interval would stack another identical liveStatus request.
+      // A forced check (dialog open) must not reuse a read that predates it.
+      if (!force && requestRef.current) return await requestRef.current;
+      if (force) {
+        pollGenerationRef.current += 1;
+        requestRef.current = undefined;
       }
-    };
-    const request = run();
-    requestRef.current = request;
-    return await request;
-  }, [supported, workspace.client, availabilityController]);
+      const generation = pollGenerationRef.current;
+      // Not an IIFE: a self-referencing one fails `tsc` definite assignment
+      // (TS2454), since the `finally` below names `request` mid-initializer.
+      const run = async (): Promise<void> => {
+        setLoading(true);
+        try {
+          const next = await workspace.client.liveStatus();
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            setStatus(next);
+          }
+        } catch (error) {
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            const message = isDaemonUnavailableError(error)
+              ? translateRef.current('daemon.connection.unavailable')
+              : error instanceof Error
+                ? error.message
+                : String(error);
+            setStatus((previous) =>
+              previous?.callId
+                ? { ...previous, message }
+                : unavailableStatus(message),
+            );
+          }
+        } finally {
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            setLoading(false);
+          }
+          if (requestRef.current === request) {
+            requestRef.current = undefined;
+          }
+        }
+      };
+      const request = run();
+      requestRef.current = request;
+      return await request;
+    },
+    [supported, workspace.client, availabilityController],
+  );
 
   useEffect(() => {
     if (

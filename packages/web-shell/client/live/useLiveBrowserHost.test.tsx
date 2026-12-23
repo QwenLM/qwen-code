@@ -1038,6 +1038,34 @@ describe('useLiveBrowserHost', () => {
     expect(MockAudioContext.sources).toHaveLength(2);
   });
 
+  it('ignores the duplicate initial host.state but reports a call terminal state', async () => {
+    await render();
+    const ws = await connected();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 0, status: status('idle') });
+    });
+    expect(onStatus).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      ws.receive({
+        type: 'host.state',
+        epoch: 1,
+        status: status('starting', { callId: 'call-1' }),
+      });
+    });
+    act(() => {
+      ws.receive({ type: 'host.state', epoch: 2, status: status('idle') });
+    });
+    expect(onStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        state: 'idle',
+        available: false,
+        blocker: 'host_disconnected',
+      }),
+    );
+  });
+
   it('keeps a fresh lease while the previous host finishes stopping', async () => {
     await render();
     const ws = await connected({ takeover: true });
