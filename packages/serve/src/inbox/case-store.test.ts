@@ -462,9 +462,29 @@ it('batches startup recovery for multiple interrupted cases into one write', () 
   expect(reopened.get(c3.id).case.state).toBe('pending');
 });
 it('names the blocked session and case on reserve -> cancel -> turn ingest and unblocks on notDelivered', () => {
-  const p = dispatch();
-  const cancelled = store.decide(p.id, {
-    revision: store.get(p.id).case.revision,
+  const c = store.ingest(signal).case;
+  const a = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    a.revision,
+    {
+      action: 'resume_session',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+      targetSessionId: 'sess-blocked-42',
+    },
+    ['p'],
+    'automatic',
+  );
+  const { key, fresh } = store.reserve(
+    c.id,
+    proposed.revision,
+    proposed.decision!.id,
+  );
+  expect(fresh).toBe(true);
+  const cancelled = store.decide(c.id, {
+    revision: store.get(c.id).case.revision,
     choice: 'cancel',
   });
   expect(cancelled.state).toBe('cancelled');
@@ -472,7 +492,7 @@ it('names the blocked session and case on reserve -> cancel -> turn ingest and u
   const turn = {
     ...signal,
     event: { id: 'turn', version: 'v' },
-    source: { sessionId: 's', turnId: 't' },
+    source: { sessionId: 'sess-blocked-42', turnId: 't' },
   };
   let err: unknown;
   try {
@@ -482,8 +502,8 @@ it('names the blocked session and case on reserve -> cancel -> turn ingest and u
   }
   expect(err).toBeInstanceOf(Error);
   expect(String(err)).toContain('409');
-  expect(String(err)).toContain('s');
-  expect(String(err)).toContain(p.id);
-  expect(store.notDelivered(p.id, p.key).state).toBe('cancelled');
+  expect(String(err)).toContain('sess-blocked-42');
+  expect(String(err)).toContain(c.id);
+  expect(store.notDelivered(c.id, key).state).toBe('cancelled');
   expect(store.ingest(turn).accepted).toBe(true);
 });

@@ -140,6 +140,258 @@ it('keeps multi-event undo suppression restorable at default capacity', async ()
   expect(archiveSession).not.toHaveBeenCalled();
 });
 
+const bigPad = (tag: string) => (tag + '\u0001'.repeat(256)).slice(0, 256);
+function bigCandidate(
+  workspaceId: string,
+  index: number,
+  sessionId: string = randomUUID(),
+  actionId: string = randomUUID(),
+): InboxActionCandidate {
+  const refs = Array.from({ length: 17 }, (_, j) => ({
+    eventId: bigPad(`e-${index}-${j}-`),
+    eventVersion: bigPad(`v-${index}-${j}-`),
+  }));
+  return {
+    actionId,
+    kind: 'archive_session',
+    workspaceId,
+    sessionId,
+    eventId: refs[0]!.eventId,
+    eventVersion: refs[0]!.eventVersion,
+    mergedEvents: refs.slice(1),
+    source: 'autopilot',
+    title: 'Archive',
+    reason: 'Verified',
+    issuedAt: 10_000,
+  };
+}
+function bigDeps(
+  auditFilePath: string,
+  runtime: { workspaceId: string },
+  archiveSession: InboxExecutorDeps<{ workspaceId: string }>['archiveSession'],
+): InboxExecutorDeps<{ workspaceId: string }> {
+  return {
+    auditFilePath,
+    maxAuditEntries: 128,
+    maxSuppressionEntries: 1,
+    getTrustedRuntime: () => runtime,
+    isEventVersionCurrent: () => true,
+    isSessionIdle: async () => true,
+    hasActivePrWatch: async () => false,
+    archiveSession,
+    unarchiveSession: async () => ({ ok: true as const }),
+    dispatchPrompt: async () => ({ ok: true as const }),
+    now: () => 10_000,
+  };
+}
+
+it('rejects a second concurrent target archive when in-flight reservation fills capacity', async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-capacity-concurrent-'));
+  dirs.push(dir);
+  const auditFilePath = join(dir, 'audit.json');
+  const runtime = { workspaceId: 'ws-1234567890abc' };
+  let moves = 0;
+  let gateActive = false;
+  let releaseGate!: () => void;
+  let enteredFirst!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    enteredFirst = resolve;
+  });
+  const deps = bigDeps(auditFilePath, runtime, async () => {
+    moves++;
+    if (gateActive && moves === 1) {
+      enteredFirst();
+      await gate;
+    }
+    return { ok: true as const };
+  });
+  const ex = createInboxActionExecutor(deps);
+  for (let i = 0; i < 18; i++) {
+    const candidate = bigCandidate(runtime.workspaceId, i);
+    let entry: InboxAuditEntry | undefined;
+    await ex.withTargetLock(
+      runtime.workspaceId,
+      candidate.sessionId,
+      candidate.actionId,
+      async (doArchive) => {
+        entry = await doArchive(
+          candidate,
+          () => true,
+          () => {},
+        );
+      },
+    );
+    expect(entry?.status).toBe('succeeded');
+  }
+  moves = 0;
+  gateActive = true;
+  const first = bigCandidate(runtime.workspaceId, 100);
+  const second = bigCandidate(runtime.workspaceId, 101);
+  const firstDone = ex.withTargetLock(
+    runtime.workspaceId,
+    first.sessionId,
+    first.actionId,
+    async (doArchive) => {
+      await doArchive(
+        first,
+        () => true,
+        () => {},
+      );
+    },
+  );
+  await entered;
+  const reserveSecond = vi.fn(() => true);
+  let error: unknown;
+  await ex.withTargetLock(
+    runtime.workspaceId,
+    second.sessionId,
+    second.actionId,
+    async (doArchive) => {
+      try {
+        await doArchive(second, reserveSecond, () => {});
+      } catch (e) {
+        error = e;
+      }
+    },
+  );
+  releaseGate();
+  await firstDone;
+  expect(String(error)).toContain('Audit snapshot exceeds capacity');
+  expect(reserveSecond).not.toHaveBeenCalled();
+  expect(moves).toBe(1);
+  expect(ex.listAudit()).toHaveLength(19);
+  expect(createInboxActionExecutor(deps).listAudit()).toHaveLength(19);
+});
+
+it('re-archives the same target at capacity by demoting its prior entry and keeps multibyte detail', async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-capacity-rearchive-'));
+  dirs.push(dir);
+  const auditFilePath = join(dir, 'audit.json');
+  const runtime = { workspaceId: 'ws-1234567890abc' };
+  const archiveSession = vi.fn(async () => ({
+    ok: true as const,
+    maintenanceError: '汉'.repeat(200),
+  }));
+  const deps = bigDeps(auditFilePath, runtime, archiveSession);
+  const ex = createInboxActionExecutor(deps);
+  const opened: Array<{ sessionId: string; actionId: string }> = [];
+  for (let i = 0; i < 19; i++) {
+    const candidate = bigCandidate(runtime.workspaceId, i);
+    opened.push({
+      sessionId: candidate.sessionId,
+      actionId: candidate.actionId,
+    });
+    let entry: InboxAuditEntry | undefined;
+    await ex.withTargetLock(
+      runtime.workspaceId,
+      candidate.sessionId,
+      candidate.actionId,
+      async (doArchive) => {
+        entry = await doArchive(
+          candidate,
+          () => true,
+          () => {},
+        );
+      },
+    );
+    expect(entry?.status).toBe('succeeded');
+    expect(entry?.detail).toHaveLength(200);
+  }
+  const fresh = bigCandidate(runtime.workspaceId, 100);
+  const reserveFresh = vi.fn(() => true);
+  let error: unknown;
+  await ex.withTargetLock(
+    runtime.workspaceId,
+    fresh.sessionId,
+    fresh.actionId,
+    async (doArchive) => {
+      try {
+        await doArchive(fresh, reserveFresh, () => {});
+      } catch (e) {
+        error = e;
+      }
+    },
+  );
+  expect(String(error)).toContain('Audit snapshot exceeds capacity');
+  expect(reserveFresh).not.toHaveBeenCalled();
+
+  const target = opened[0]!;
+  const again = bigCandidate(runtime.workspaceId, 101, target.sessionId);
+  let reArchived: InboxAuditEntry | undefined;
+  await ex.withTargetLock(
+    runtime.workspaceId,
+    again.sessionId,
+    again.actionId,
+    async (doArchive) => {
+      reArchived = await doArchive(
+        again,
+        () => true,
+        () => {},
+      );
+    },
+  );
+  expect(reArchived?.status).toBe('succeeded');
+  expect(reArchived?.detail).toHaveLength(200);
+  expect(
+    ex.listAudit().find((e) => e.actionId === target.actionId)?.canUndo,
+  ).toBe(false);
+  expect(fs.statSync(auditFilePath).size).toBeLessThanOrEqual((128 + 3) * 8192);
+  const restarted = createInboxActionExecutor(deps);
+  expect(restarted.listAudit()).toHaveLength(ex.listAudit().length);
+});
+
+it('allows undo at snapshot capacity by evicting the oldest non-pending entry', async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-capacity-undo-'));
+  dirs.push(dir);
+  const auditFilePath = join(dir, 'audit.json');
+  const runtime = { workspaceId: 'ws-1234567890abc' };
+  const deps = bigDeps(auditFilePath, runtime, async () => ({
+    ok: true as const,
+  }));
+  const ex = createInboxActionExecutor(deps);
+  const entries: InboxAuditEntry[] = [];
+  for (let i = 0; i < 19; i++) {
+    const candidate = bigCandidate(runtime.workspaceId, i);
+    let entry: InboxAuditEntry | undefined;
+    await ex.withTargetLock(
+      runtime.workspaceId,
+      candidate.sessionId,
+      candidate.actionId,
+      async (doArchive) => {
+        entry = await doArchive(
+          candidate,
+          () => true,
+          () => {},
+        );
+      },
+    );
+    entries.push(entry!);
+  }
+  const snapshot = JSON.parse(fs.readFileSync(auditFilePath, 'utf8'));
+  snapshot.entries.push({
+    ...snapshot.entries[0],
+    executionId: randomUUID(),
+    actionId: randomUUID(),
+    sessionId: randomUUID(),
+    executedAt: 9999,
+  });
+  fs.writeFileSync(auditFilePath, JSON.stringify(snapshot), { mode: 0o600 });
+  const reopened = createInboxActionExecutor(deps);
+  const target = reopened
+    .listAudit()
+    .find((entry) => entry.actionId === entries[0]!.actionId);
+  expect(target?.canUndo).toBe(true);
+  const undone = await reopened.undo(target!.executionId);
+  expect(undone.status).toBe('undone');
+  expect(fs.statSync(auditFilePath).size).toBeLessThanOrEqual((128 + 3) * 8192);
+  expect(
+    createInboxActionExecutor(deps).archiveProof(target!.actionId)?.status,
+  ).toBe('undone');
+});
+
 it('rejects over-capacity archive before reserve and archiveSession when all entries remain undoable', async () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-pre-reserve-cap-'));
   dirs.push(dir);

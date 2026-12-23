@@ -320,6 +320,11 @@ function sanitizeDetail(raw: string | undefined, fallback: string): string {
   return sanitizeSingleLine(firstLine, MAX_DETAIL_LENGTH) || fallback;
 }
 
+function auditCapacityProbeDetail(): string {
+  // Worst-case JSON payload per UTF-16 code unit is a 6-byte escape.
+  return '\ud800'.repeat(MAX_DETAIL_LENGTH);
+}
+
 function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
   if (!candidate || typeof candidate !== 'object') {
     throw new InboxExecutionError('Invalid action candidate', 400);
@@ -662,6 +667,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   const inFlightTargets = new Set<string>();
   const activeDecisions = new Set<string>();
   const inFlightUndos = new Set<string>();
+  const inFlightArchiveReservations: InboxAuditEntry[] = [];
   const restoredAudit = auditFilePath
     ? restoreAudit(
         auditFilePath,
@@ -777,78 +783,115 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     });
   }
 
-  function planAuditSnapshot(entries: readonly InboxAuditEntry[]): {
-    entries: InboxAuditEntry[];
-    serialized: string;
-  } {
-    let serialized = serializeAuditSnapshot(entries);
-    if (Buffer.byteLength(serialized, 'utf8') <= maxAuditFileBytes) {
-      return { entries: [...entries], serialized };
-    }
-    // Evict oldest completed entries first so pending and confirmed undo
-    // suppression records always fit within the restorable snapshot limit.
+  function fitAuditSnapshot(
+    entries: readonly InboxAuditEntry[],
+    reserved: readonly InboxAuditEntry[] = [],
+    allowEvictUndoable = true,
+  ): { entries: InboxAuditEntry[]; serialized: string } {
+    const sizeOf = (list: readonly InboxAuditEntry[]) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          version: 1,
+          entries: reserved.length > 0 ? [...list, ...reserved] : list,
+          suppressions: suppressionEntries,
+          lifts: [...liftedSessions],
+          pending: pendingUndos,
+        }),
+        'utf8',
+      );
     const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
     const trimmed = [...entries];
-    for (let i = trimmed.length - 1; i >= 0; i--) {
-      const entry = trimmed[i]!;
-      if (entry.canUndo || pendingIds.has(entry.executionId)) continue;
-      trimmed.splice(i, 1);
-      serialized = serializeAuditSnapshot(trimmed);
-      if (Buffer.byteLength(serialized, 'utf8') <= maxAuditFileBytes) {
-        return { entries: trimmed, serialized };
+    let size = sizeOf(trimmed);
+    if (size <= maxAuditFileBytes) {
+      return { entries: trimmed, serialized: serializeAuditSnapshot(trimmed) };
+    }
+    // Evict oldest completed entries first; writes may also evict oldest
+    // non-pending undoable entries when needed, while capacity prechecks
+    // refuse to plan on evicting undoable entries.
+    const passes = allowEvictUndoable ? 2 : 1;
+    for (let evictUndoable = 0; evictUndoable < passes; evictUndoable++) {
+      for (let i = trimmed.length - 1; i >= 0; i--) {
+        const entry = trimmed[i]!;
+        if (pendingIds.has(entry.executionId)) continue;
+        if (evictUndoable === 0 && entry.canUndo) continue;
+        trimmed.splice(i, 1);
+        size = sizeOf(trimmed);
+        if (size <= maxAuditFileBytes) {
+          return {
+            entries: trimmed,
+            serialized: serializeAuditSnapshot(trimmed),
+          };
+        }
       }
     }
     throw new Error('Audit snapshot exceeds capacity');
   }
 
-  function ensureArchiveAuditCapacity(candidate: StoredCandidate): void {
+  function checkArchiveAuditCapacity(
+    candidate: StoredCandidate,
+  ): InboxAuditEntry {
     const probe = makeAuditEntry(
       candidate,
       'succeeded',
       now(),
-      '\\'.repeat(MAX_DETAIL_LENGTH),
+      auditCapacityProbeDetail(),
     );
-    const projected = [
-      probe,
-      ...auditEntries.map((existing) =>
-        existing.canUndo &&
-        existing.kind === 'archive_session' &&
-        existing.workspaceId === probe.workspaceId &&
-        existing.sessionId === probe.sessionId
-          ? { ...existing, canUndo: false }
-          : existing,
-      ),
-    ];
     const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    const demoted = auditEntries.map((existing) =>
+      existing.canUndo &&
+      existing.kind === 'archive_session' &&
+      existing.workspaceId === probe.workspaceId &&
+      existing.sessionId === probe.sessionId
+        ? { ...existing, canUndo: false }
+        : existing,
+    );
+    const reservedCount = inFlightArchiveReservations.length + 1;
     let normalCount = 0;
-    for (const entry of projected) {
+    for (const entry of demoted) {
       if (!pendingIds.has(entry.executionId)) normalCount++;
     }
     for (
-      let i = projected.length - 1;
-      i >= 0 && normalCount > maxAuditEntries;
+      let i = demoted.length - 1;
+      i >= 0 && normalCount + reservedCount > maxAuditEntries;
       i--
     ) {
-      if (!pendingIds.has(projected[i]!.executionId)) {
-        projected.splice(i, 1);
+      if (!pendingIds.has(demoted[i]!.executionId)) {
+        demoted.splice(i, 1);
         normalCount--;
       }
     }
-    planAuditSnapshot(projected);
+    // Reserve one worst-case entry of headroom for a concurrent cross-target
+    // undo pending/suppression copy that starts while archiveSession is awaited.
+    fitAuditSnapshot(
+      demoted,
+      [
+        ...inFlightArchiveReservations,
+        probe,
+        { ...probe, executionId: randomUUID() },
+      ],
+      false,
+    );
+    return probe;
+  }
+
+  function releaseArchiveAuditCapacity(probe: InboxAuditEntry): void {
+    const index = inFlightArchiveReservations.indexOf(probe);
+    if (index >= 0) inFlightArchiveReservations.splice(index, 1);
   }
 
   function writeAuditSnapshot(): void {
     if (!auditFilePath) return;
-    const planned = planAuditSnapshot(auditEntries);
-    if (planned.entries.length !== auditEntries.length) {
-      auditEntries.splice(0, auditEntries.length, ...planned.entries);
-    }
+    const planned = fitAuditSnapshot(auditEntries, inFlightArchiveReservations);
     mkdirSync(dirname(auditFilePath), { recursive: true, mode: 0o700 });
     atomicWriteFileSync(auditFilePath, planned.serialized, {
       mode: 0o600,
       forceMode: true,
       noFollow: true,
     });
+    if (planned.entries.length !== auditEntries.length) {
+      auditEntries.splice(0, auditEntries.length, ...planned.entries);
+      invalidateSuppressionIndex();
+    }
     proofCache = undefined;
   }
 
@@ -1442,28 +1485,34 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             )
           )
             return;
-          ensureArchiveAuditCapacity(candidate);
-          writeAuditSnapshot();
-          if (reserve() !== true) return;
-          const result = await deps.archiveSession(
-            runtime,
-            sessionId,
-            assertCurrent,
-          );
-          return recordAudit(
-            makeAuditEntry(
-              candidate,
-              result.ok ? 'succeeded' : 'failed',
-              now(),
-              result.ok && result.maintenanceError
-                ? sanitizeDetail(
-                    result.maintenanceError,
-                    'Archive maintenance failed',
-                  )
-                : undefined,
-            ),
-            true,
-          );
+          const reservation = checkArchiveAuditCapacity(candidate);
+          try {
+            writeAuditSnapshot();
+            if (reserve() !== true) return;
+            inFlightArchiveReservations.push(reservation);
+            const result = await deps.archiveSession(
+              runtime,
+              sessionId,
+              assertCurrent,
+            );
+            releaseArchiveAuditCapacity(reservation);
+            return recordAudit(
+              makeAuditEntry(
+                candidate,
+                result.ok ? 'succeeded' : 'failed',
+                now(),
+                result.ok && result.maintenanceError
+                  ? sanitizeDetail(
+                      result.maintenanceError,
+                      'Archive maintenance failed',
+                    )
+                  : undefined,
+              ),
+              true,
+            );
+          } finally {
+            releaseArchiveAuditCapacity(reservation);
+          }
         });
         return true;
       } finally {
