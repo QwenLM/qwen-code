@@ -490,11 +490,15 @@ function convertGeminiParameters(
  *
  * Converted `function.parameters` objects are reused across turns via a
  * bounded content-addressed LRU cache (up to 512 distinct schemas, <=16 KiB
- * each) and are deeply frozen (`Object.freeze`) to prevent cross-turn cache
- * pollution without per-turn deep cloning. Callers and providers must copy
- * rather than mutate `tool.function.parameters` in place; the returned tools
- * array and per-tool `{ type, function }` wrapper objects are freshly created
- * on every call.
+ * JSON each). Each cached entry retains the JSON key, its compiled snapshot
+ * tree, and up to 8 mode-partitioned frozen outputs (`{json,gemini}` x
+ * `{auto,openapi_30}` x `{0,1}`), so filling all 512 slots near the 16 KiB
+ * cap retains roughly ~31 MB with one mode and ~89 MB with all eight (typical
+ * sessions use far less). Cached parameter trees are deeply frozen
+ * (`Object.freeze`) to prevent cross-turn cache pollution without per-turn
+ * deep cloning. Callers and providers must copy rather than mutate
+ * `tool.function.parameters` in place; the returned tools array and per-tool
+ * `{ type, function }` wrapper objects are freshly created on every call.
  */
 export async function convertLlmToolsToOpenAI(
   llmTools: ToolListUnion,
@@ -1648,12 +1652,34 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const toolCallOutput = rawChoices.some((rawChoice) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
+    const rawFinishReason = choice.finish_reason;
+    response.providerCompletion = {
+      explicitFinishReason:
+        typeof rawFinishReason === 'string' &&
+        rawFinishReason.trim().length > 0,
+      toolCallOutput,
+    };
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(

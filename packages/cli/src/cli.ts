@@ -615,7 +615,7 @@ export async function runCliEntry(
         ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
   ) {
     const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
+      '@qwen-code/serve/managed-runtime-bootstrap.js'
     );
     await runManagedRuntimeBootstrap(
       rawArgv[1] === '--help',
@@ -628,7 +628,7 @@ export async function runCliEntry(
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
     const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
+      '@qwen-code/serve/managed-runtime-ssh-worker.js'
     );
     await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
     return;
@@ -643,7 +643,7 @@ export async function runCliEntry(
   // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
   if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
     const { runWorkspaceRecoveryWorker } = await import(
-      './serve/workspace-recovery-worker.js'
+      '@qwen-code/serve/workspace-recovery-worker.js'
     );
     await runWorkspaceRecoveryWorker();
     return;
@@ -724,7 +724,9 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const { tryRunServeFastPath } = await import(
+      '@qwen-code/serve/fast-path.js'
+    );
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -736,7 +738,7 @@ export async function runCliEntry(
     return;
   } else if (route === 'managed-runtime-worker') {
     const { parseManagedRuntimeWorkerOptions } = await import(
-      './serve/managed-runtime-worker-options.js'
+      '@qwen-code/serve/managed-runtime-worker-options.js'
     );
     const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
     if (!options) {
@@ -745,7 +747,7 @@ export async function runCliEntry(
       return;
     }
     const { runManagedRuntimeAttestationWorker } = await import(
-      './serve/managed-runtime-attestation-worker.js'
+      '@qwen-code/serve/managed-runtime-attestation-worker.js'
     );
     if (options.standby) {
       await runManagedRuntimeAttestationWorker(undefined, undefined, {

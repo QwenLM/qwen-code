@@ -188,6 +188,7 @@ export async function runToolFreePrompt(
   );
   if (signal.aborted) return { stopReason: 'cancelled' };
   if (
+    response.providerCompletion?.toolCallOutput ||
     response.functionCalls?.length ||
     response.candidates?.some((item) =>
       item.content?.parts?.some((part) => part.functionCall),
@@ -196,7 +197,10 @@ export async function runToolFreePrompt(
     throw new RequestError(-32000, 'Tool calls are disabled for this prompt');
   }
   const candidate = response.candidates?.[0];
-  if (candidate?.finishReason !== FinishReason.STOP) {
+  if (
+    response.providerCompletion?.explicitFinishReason === false ||
+    candidate?.finishReason !== FinishReason.STOP
+  ) {
     throw new RequestError(
       -32000,
       'Expected a normally completed text response',

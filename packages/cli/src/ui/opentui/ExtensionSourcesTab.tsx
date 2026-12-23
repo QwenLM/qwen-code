@@ -669,7 +669,7 @@ export function OpenTuiExtensionSourcesTab({
             <text fg={C.accent}>{'> '}</text>
             {before ? <text fg={C.text}>{before}</text> : null}
             {isActive ? (
-              <text bg={C.accent}>
+              <text fg={C.hover} bg={C.accent}>
                 {stripUnsafeCharacters(spans.at) || ' '}
               </text>
             ) : (
