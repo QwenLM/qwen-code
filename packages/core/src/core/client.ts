@@ -1331,6 +1331,11 @@ export class LlmClient {
     return chat.getHistoryShallow?.(curated) ?? chat.getHistory(curated);
   }
 
+  /** The live history, for synchronous read-only scans; see `LlmChat`. */
+  private peekHistory(): readonly Content[] {
+    return this.getChat().peekHistory?.() ?? this.getHistoryShallow();
+  }
+
   getHistoryForForkWindow(): Content[] {
     return this.getChat().getHistoryForForkWindow();
   }
@@ -1926,6 +1931,7 @@ export class LlmClient {
 
   /** @internal */
   captureCacheSafeParams(): void {
+    if (this.config.isCacheSafeParamsCaptureDisabled?.()) return;
     try {
       const chat = this.getChat();
       const cachedHistory = slimCompactionInput(
@@ -3612,7 +3618,6 @@ export class LlmClient {
     ) {
       const projectRoot = this.config.getProjectRoot();
       const sessionId = this.config.getSessionId();
-      const history = this.getHistoryShallow();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
 
@@ -3620,7 +3625,7 @@ export class LlmClient {
         const skillReviewResult = mgr.scheduleSkillReview({
           projectRoot,
           sessionId,
-          history,
+          history: this.getHistoryShallow(),
           config: this.config,
           toolCallCount: this.toolCallCount,
           skillsModified: this.skillsModifiedInSession,
@@ -3886,7 +3891,8 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
-      const history = this.getHistoryShallow();
+      // Microcompaction replaces the entries it clears and keeps the rest.
+      const history = [...this.peekHistory()];
       const mcResult = microcompactHistory(
         history,
         lastCompletionTimestamp,
@@ -5481,7 +5487,7 @@ export class LlmClient {
         // compaction rebuilds the startup context in front of earlier turns.
         // The reminder part carries its date as part metadata, which the next
         // turn reads back.
-        const dateReminder = buildDateReminder(this.getHistoryShallow());
+        const dateReminder = buildDateReminder(this.peekHistory());
         if (dateReminder) systemReminders.push(dateReminder);
 
         // add plan mode system reminder if approval mode is plan
@@ -5948,7 +5954,7 @@ export class LlmClient {
               this.config
                 .getMemoryManager()
                 .reconcileMemoryBodiesPresentInHistory(
-                  collectResidentMemoryBodies(this.getHistoryShallow()),
+                  collectResidentMemoryBodies(this.peekHistory()),
                 );
             }
           }
