@@ -43,9 +43,9 @@ the delivery-unit view has broad scope but no diffs.
 - Pure Web Shell frontend consolidation; no new daemon routes, capabilities, or
   SDK methods are added.
 - Read-only; no stage, commit, push, or PR mutation controls are added.
-- Per-file line diffs for `PR` and `Commit` scopes remain out of scope because
-  no single-file diff routes exist for those scopes today; `PR` retains `Open PR`
-  and `Commit` offers workspace file preview when safe.
+- Per-file line diffs for `PR` and `Commit` scopes remain out of scope for this
+  unified panel; `PR` retains `Open PR` (the PR panel's own Changes tab renders
+  per-file PR diffs) and `Commit` offers workspace file preview when safe.
 
 ## Design
 

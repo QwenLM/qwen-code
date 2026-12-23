@@ -34,8 +34,9 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 
 - 纯 Web Shell 前端整合；不新增 daemon 路由、capability 标签或 SDK 方法。
 - 保持只读；不新增 stage、commit、push 或 PR 变更操作。
-- `PR` 与 `Commit` 的单文件逐行 diff 暂不纳入（当前后端无对应单文件 diff 路由）；
-  `PR` 保留 `Open PR` 外链，`Commit` 在安全前提下支持打开工作区文件预览。
+- `PR` 与 `Commit` 的单文件逐行 diff 在本统一面板暂不纳入；`PR` 保留 `Open PR`
+  外链（PR 面板自身的 Changes 标签页会渲染 PR 单文件 diff），`Commit` 在安全前提下
+  支持打开工作区文件预览。
 
 ## 设计方案
 
