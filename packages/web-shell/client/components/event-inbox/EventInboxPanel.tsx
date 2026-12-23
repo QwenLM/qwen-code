@@ -225,10 +225,17 @@ export function EventInboxPanel({
   }, []);
   const analysisRequestGate = useMemo<InboxAnalysisRequestGate>(() => {
     let latest = 0;
+    const active = new Set<AbortController>();
     return {
-      begin: () => {
+      begin: (controller) => {
+        for (const previous of active) previous.abort();
+        active.clear();
+        active.add(controller);
         latest += 1;
         return latest;
+      },
+      end: (token) => {
+        if (token === latest) active.clear();
       },
       isCurrent: (token) => token === latest,
     };

@@ -540,6 +540,50 @@ describe('EventInboxPanel Ask AI integration', () => {
     expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
   });
 
+  it('aborts an older manual request when the drawer starts and after the drawer stops', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const manual = Promise.withResolvers<DaemonInboxAnalysis>();
+    const drawer = Promise.withResolvers<DaemonInboxAnalysis>();
+    mockClient.analyzeInbox
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(drawer.promise);
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
+    const manualSignal = mockClient.analyzeInbox.mock
+      .calls[0]?.[1] as AbortSignal;
+    expect(manualSignal.aborted).toBe(false);
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Drawer request that will stop' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    const drawerSignal = mockClient.analyzeInbox.mock
+      .calls[1]?.[1] as AbortSignal;
+    expect(manualSignal.aborted).toBe(true);
+    expect(drawerSignal.aborted).toBe(false);
+    fireEvent.click(screen.getByTestId('inbox-ask-stop'));
+    expect(drawerSignal.aborted).toBe(true);
+
+    await act(async () => {
+      manual.resolve(
+        makeAnalysis({
+          answer: 'Late manual answer',
+          actions: [action('act-late-manual')],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/Late manual answer/)).toBeNull();
+    expect(screen.queryByTestId('inbox-agent-approve-run')).toBeNull();
+    fireEvent.click(screen.getByTestId('inbox-ask-close'));
+    expect(screen.getByRole('button', { name: 'Analyze' })).toBeTruthy();
+    expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
+  });
+
   it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {
     mocks.scopedSessions = [
       makeSession({

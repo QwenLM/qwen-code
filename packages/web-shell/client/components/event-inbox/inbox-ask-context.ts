@@ -15,7 +15,8 @@ export interface InboxAskManualHandoff {
 }
 
 export interface InboxAnalysisRequestGate {
-  begin(): number;
+  begin(controller: AbortController): number;
+  end(token: number): void;
   isCurrent(token: number): boolean;
 }
 

@@ -511,6 +511,7 @@ export function InboxAgent({
     const undoMap = undoingRefs.current;
     return () => {
       pending.current?.abort();
+      pending.current = null;
       executingRef.current?.abort();
       for (const controller of undoMap.values()) controller.abort();
       undoMap.clear();
@@ -569,7 +570,7 @@ export function InboxAgent({
   async function submit() {
     if (!selectedModel || pending.current || executingRef.current) return;
     const controller = new AbortController();
-    const requestToken = analysisRequestGate?.begin();
+    const requestToken = analysisRequestGate?.begin(controller);
     pending.current = controller;
     setBusy(true);
     setFailed(false);
@@ -639,9 +640,10 @@ export function InboxAgent({
         setFailed(true);
       }
     } finally {
+      if (requestToken !== undefined) analysisRequestGate?.end(requestToken);
       if (pending.current === controller) {
         pending.current = null;
-        if (!controller.signal.aborted) setBusy(false);
+        setBusy(false);
       }
     }
   }

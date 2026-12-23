@@ -346,7 +346,7 @@ export function InboxAskDrawer({
       );
 
       const controller = new AbortController();
-      const requestToken = analysisRequestGate?.begin();
+      const requestToken = analysisRequestGate?.begin(controller);
       pendingRef.current = controller;
       setBusy(true);
       setFailed(false);
@@ -398,6 +398,9 @@ export function InboxAskDrawer({
           setFailed(true);
         }
       } finally {
+        if (requestToken !== undefined) {
+          analysisRequestGate?.end(requestToken);
+        }
         if (pendingRef.current === controller) {
           pendingRef.current = null;
           if (mountedRef.current) setBusy(false);
