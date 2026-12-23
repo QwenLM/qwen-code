@@ -1202,6 +1202,8 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /** Host policy: read model streams in batches; the host shows text in windows. */
+  streamReadBatching?: boolean;
   /**
    * Host policy: do not save the history of each finished turn for suggestions,
    * speculation and memory extraction, because this host runs none of them.
@@ -2772,6 +2774,7 @@ export class Config {
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly localToolsDisabled: boolean;
+  private readonly streamReadBatching: boolean;
   private readonly cacheSafeParamsCaptureDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
@@ -3415,6 +3418,7 @@ export class Config {
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
+    this.streamReadBatching = params.streamReadBatching === true;
     this.cacheSafeParamsCaptureDisabled =
       params.cacheSafeParamsCaptureDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
@@ -6045,6 +6049,10 @@ export class Config {
 
   getSessionId(): string {
     return this.sessionId;
+  }
+
+  batchesStreamReads(): boolean {
+    return this.streamReadBatching;
   }
 
   getSessionExecutionEngine(): SessionExecutionEngine | undefined {
