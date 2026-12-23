@@ -445,6 +445,53 @@ describe('daemon-managed worker-gateway wiring', () => {
         stderrSpy.mockRestore();
       }
     });
+
+    it('validates the default worker-gateway dbPath under the persisted managed-local data directory before stop', async () => {
+      const dataDirectory = await makeTempDir('restart-default-dbpath-');
+      await writeFile(
+        path.join(dataDirectory, 'state.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          installationId: '12345678-1234-4123-8123-123456789abc',
+          publicToken: 'a'.repeat(64),
+          signingKey: 'a'.repeat(64),
+          harnessToken: 'a'.repeat(64),
+          brokerToken: 'a'.repeat(64),
+          writerBindingKey: 'a'.repeat(64),
+          runtimeCredentialKey: `${'A'.repeat(43)}=`,
+          capabilityDigest: `sha256:${'b'.repeat(64)}`,
+          javaPort: 18880,
+          harnessPort: 18881,
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(path.join(dataDirectory, 'worker-gateway'), 'x');
+      const record = makeManagedRecord({
+        managedLocal: {
+          enabled: true,
+          dataDirectory,
+          approvalMode: 'default',
+        },
+      });
+      const plan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+            VALID_PROVIDER_TOKEN,
+        },
+      );
+      expect('error' in plan).toBe(false);
+      if (!('error' in plan)) {
+        await expect(
+          validateManagedLocalRestartDatabase(record, plan),
+        ).rejects.toThrow(/dbPath parent is not a directory/);
+      }
+    });
   });
 
   describe('ops detail workerGateway schema and display', () => {

@@ -531,6 +531,38 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
+  it('rejects an invalid default managed-local data directory dbPath before resetting storage or opening state', async () => {
+    const qwenHome = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-default-dbpath-'),
+    );
+    try {
+      const dataDirectory = path.join(qwenHome, 'managed-local');
+      await mkdir(dataDirectory, { mode: 0o700 });
+      await writeFile(path.join(dataDirectory, 'worker-gateway'), 'x');
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      });
+      stubWorkerGatewayEnv({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18996',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18997',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18998',
+      });
+      await expect(
+        runManagedLocalServe({ port: 0, resetLocalStorage: true }),
+      ).rejects.toThrow(/dbPath parent is not a directory/);
+      expect(mocks.resetStorage).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      await rm(qwenHome, { recursive: true, force: true });
+    }
+  });
+
   it('rejects worker-gateway port collisions with public and persisted private ports before reset or opening state', async () => {
     const runtime = {
       java: '/package/jre/bin/java',

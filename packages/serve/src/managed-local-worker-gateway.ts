@@ -6,7 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
@@ -392,11 +392,43 @@ function validateEntryFile(entryPath: string, cwd: string): void {
   }
 }
 
-function validateWorkerGatewayDbPath(rawPath: string, cwd: string): string {
-  if (rawPath === ':memory:' || rawPath.startsWith('file:')) {
+function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
+  if (rawPath === ':memory:') {
     return rawPath;
   }
-  const resolved = path.resolve(cwd, rawPath);
+  const isFileUri = rawPath.startsWith('file:');
+  let filePath = rawPath;
+  if (isFileUri) {
+    let rest = rawPath.slice('file:'.length);
+    const suffixIndex = rest.search(/[?#]/);
+    if (suffixIndex !== -1) {
+      rest = rest.slice(0, suffixIndex);
+    }
+    if (rest.startsWith('//')) {
+      const slashIndex = rest.indexOf('/', 2);
+      const authority =
+        slashIndex === -1 ? rest.slice(2) : rest.slice(2, slashIndex);
+      if (authority && authority.toLowerCase() !== 'localhost') {
+        throw new Error(
+          `Invalid worker gateway dbPath file URI: "${rawPath}".`,
+        );
+      }
+      rest = slashIndex === -1 ? '' : rest.slice(slashIndex);
+    }
+    try {
+      filePath = decodeURIComponent(rest);
+    } catch {
+      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+    }
+    if (!filePath) {
+      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+    }
+  }
+  if (filePath.includes('\0')) {
+    throw new Error(`Invalid worker gateway dbPath: "${rawPath}".`);
+  }
+  const resolved = path.resolve(cwd, filePath);
+  const returnPath = isFileUri ? rawPath : resolved;
   let target;
   try {
     target = statSync(resolved);
@@ -417,7 +449,21 @@ function validateWorkerGatewayDbPath(rawPath: string, cwd: string): string {
         `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
       );
     }
-    return resolved;
+    return returnPath;
+  }
+  let link;
+  try {
+    link = lstatSync(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      throw error;
+    }
+  }
+  if (link?.isSymbolicLink()) {
+    throw new Error(
+      `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
+    );
   }
   let ancestor = path.dirname(resolved);
   for (;;) {
@@ -426,7 +472,26 @@ function validateWorkerGatewayDbPath(rawPath: string, cwd: string): string {
       info = statSync(ancestor);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') {
+        throw new Error(
+          `Worker gateway dbPath parent is not a directory: "${rawPath}" (ancestor "${ancestor}").`,
+        );
+      }
       if (code === 'ENOENT') {
+        let ancestorLink;
+        try {
+          ancestorLink = lstatSync(ancestor);
+        } catch (lstatError) {
+          const lstatCode = (lstatError as NodeJS.ErrnoException).code;
+          if (lstatCode !== 'ENOENT') {
+            throw lstatError;
+          }
+        }
+        if (ancestorLink?.isSymbolicLink()) {
+          throw new Error(
+            `Worker gateway dbPath parent is not a directory: "${rawPath}" (ancestor "${ancestor}").`,
+          );
+        }
         const parent = path.dirname(ancestor);
         if (parent === ancestor) {
           break;
@@ -443,7 +508,7 @@ function validateWorkerGatewayDbPath(rawPath: string, cwd: string): string {
     }
     break;
   }
-  return resolved;
+  return returnPath;
 }
 
 /**
@@ -630,7 +695,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     (input.dataDirectory
       ? path.join(input.dataDirectory, 'worker-gateway', 'worker-gateway.db')
       : 'worker-gateway.db');
-  const dbPath = validateWorkerGatewayDbPath(rawDbPath, cwd);
+  const dbPath = resolveWorkerGatewayDbPath(rawDbPath, cwd);
 
   const providerToken = validateProviderToken(
     readTrimmed(input.providerToken) ??

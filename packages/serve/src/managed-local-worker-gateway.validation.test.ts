@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -155,6 +155,61 @@ describe('managed-local worker-gateway config validation edge cases', () => {
       expect(relativeConfig.dbPath).toBe(
         path.join(root, 'nested', 'worker-gateway.db'),
       );
+      for (const fileUri of [
+        `file:${directoryTarget}?mode=rwc`,
+        `file:${path.join(fileParent, 'worker-gateway.db')}?mode=rwc`,
+      ]) {
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: fileUri,
+          }),
+        ).toThrow(
+          /dbPath (target is not a regular file|parent is not a directory)/,
+        );
+      }
+      const danglingLink = path.join(root, 'dangling.db');
+      await symlink(path.join(root, 'missing-dir', 'x.db'), danglingLink);
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: danglingLink,
+        }),
+      ).toThrow(/dbPath target is not a regular file/);
+      const danglingDirLink = path.join(root, 'dangling-dir');
+      await symlink(path.join(root, 'missing-dir'), danglingDirLink);
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: path.join(danglingDirLink, 'worker-gateway.db'),
+        }),
+      ).toThrow(/dbPath parent is not a directory/);
+      const validFileUri = `file:${path.join(root, 'ok.db')}?mode=rwc`;
+      const fileUriConfig = resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: process.execPath,
+        dbPath: validFileUri,
+      });
+      expect(fileUriConfig.mode).toBe('spawn');
+      if (fileUriConfig.mode !== 'spawn') {
+        throw new Error('Expected spawn config');
+      }
+      expect(fileUriConfig.dbPath).toBe(validFileUri);
+      for (const invalidFileUri of [
+        'file://remote.example.test/tmp/worker.db',
+        'file:%E0%A4%A',
+      ]) {
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: invalidFileUri,
+          }),
+        ).toThrow(/Invalid worker gateway dbPath file URI/);
+      }
       const memoryConfig = resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
         entryPath: process.execPath,
