@@ -47,15 +47,22 @@ interface Received {
 
 /**
  * A 2026-07-28 Streamable HTTP server with one poll-only event type. Every
- * poll returns the events after the cursor it was sent. It has no other methods,
- * except that `failing` answers with an internal error, after an optional
- * first page.
+ * poll returns the events after the cursor it was sent. An optional listing
+ * method returns an error, after an optional first page.
  */
-async function startServer(
-  extensions: object = { [EVENTS]: {} },
-  failing?: string,
-  firstPage?: object,
-) {
+async function startServer({
+  extensions = { [EVENTS]: {} },
+  capabilities = {},
+  failing,
+  firstPage,
+  failure = { code: -32603, message: 'Internal error' },
+}: {
+  extensions?: object;
+  capabilities?: object;
+  failing?: string;
+  firstPage?: object;
+  failure?: { code: number; message: string };
+} = {}) {
   const received: Received[] = [];
   let emitted = 0;
   const server = createServer(async (request, response) => {
@@ -75,7 +82,7 @@ async function startServer(
         return reply({
           result: {
             supportedVersions: ['2026-07-28'],
-            capabilities: { extensions },
+            capabilities: { ...capabilities, extensions },
             ttlMs: 0,
             cacheScope: 'private',
             ...complete,
@@ -137,7 +144,7 @@ async function startServer(
         return reply({
           error:
             message.method === failing
-              ? { code: -32603, message: 'Internal error' }
+              ? failure
               : { code: -32601, message: 'Method not found' },
         });
     }
@@ -223,7 +230,7 @@ describe('MCP Events with the SDK client', () => {
   ])(
     'still fails an empty server that %s',
     async (_name, extensions, failing, mcpEvents) => {
-      const server = await startServer(extensions, failing);
+      const server = await startServer({ extensions, failing });
       const { client } = newClient(server.url, { mcpEvents });
       await client.connect();
 
@@ -238,7 +245,10 @@ describe('MCP Events with the SDK client', () => {
     'fails an empty Events server when a later %s page fails',
     async (list) => {
       const method = `${list}/list`;
-      const server = await startServer(undefined, method, { [list]: [] });
+      const server = await startServer({
+        failing: method,
+        firstPage: { [list]: [] },
+      });
       const { client } = newClient(server.url, { mcpEvents: true });
       await client.connect();
 
@@ -254,6 +264,51 @@ describe('MCP Events with the SDK client', () => {
       expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
     },
   );
+
+  it.each([
+    { list: 'tools', advertised: false },
+    { list: 'tools', advertised: true },
+    { list: 'prompts', advertised: true },
+    { list: 'resources', advertised: true },
+  ])(
+    'rejects Method not found after the first $list page (advertised: $advertised)',
+    async ({ list, advertised }) => {
+      const method = `${list}/list`;
+      const server = await startServer({
+        capabilities: advertised ? { [list]: {} } : {},
+        failing: method,
+        firstPage: { [list]: [] },
+        failure: { code: -32601, message: 'Method not found' },
+      });
+      const { client } = newClient(server.url, { mcpEvents: true });
+      await client.connect();
+
+      await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+        'No prompts, tools, or resources found on the server.',
+      );
+      expect(
+        server.received.some(
+          (request) =>
+            request.method === method && request.params?.cursor === 'page-2',
+        ),
+      ).toBe(true);
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    },
+  );
+
+  it('uses the RPC error code when a listing error mentions Method not found', async () => {
+    const server = await startServer({
+      failing: 'prompts/list',
+      failure: { code: -32603, message: 'Upstream Method not found' },
+    });
+    const { client } = newClient(server.url, { mcpEvents: true });
+    await client.connect();
+
+    await expect(client.discoverAndReturn({} as Config)).rejects.toThrow(
+      'No prompts, tools, or resources found on the server.',
+    );
+    expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+  });
 
   it('delivers polled events and subscribes again from the cursor after a reconnect', async () => {
     const server = await startServer();

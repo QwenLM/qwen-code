@@ -2115,6 +2115,7 @@ async function discoverToolsWithMetadata(
     onFailure?: () => void;
   },
 ): Promise<ToolDiscoveryResult> {
+  let receivedToolPage = false;
   try {
     const { mcpToTool } = await import('@google/genai');
     const listedTools: Array<
@@ -2161,6 +2162,7 @@ async function discoverToolsWithMetadata(
         const result = await requestTools(
           cursor === undefined ? undefined : { cursor },
         );
+        receivedToolPage = true;
         for (const tool of result.tools) {
           tools.push(tool);
           declarationCounts.set(
@@ -2337,7 +2339,11 @@ async function discoverToolsWithMetadata(
     };
   } catch (error) {
     if (opts?.relist) throw error;
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      receivedToolPage ||
+      canUseModernTypedHelper(mcpClient, 'tools')
+    ) {
       opts?.onFailure?.();
       debugLogger.error(
         `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
@@ -2369,9 +2375,7 @@ function isMethodNotFound(error: unknown): boolean {
   // fall through to the message substring, which could hide a 401 or 503.
   if (isLegacyMcpTransportError(error)) return false;
   const code = (error as { code?: unknown } | null)?.code;
-  // Direct protocol errors reach discovery as request rejections rather than
-  // transport callbacks, so retain the numeric JSON-RPC fallback for them.
-  if (code === -32601) return true;
+  if (typeof code === 'number') return code === -32601;
   return error instanceof Error && error.message.includes('Method not found');
 }
 
@@ -2658,9 +2662,10 @@ export async function listMcpPrompts(
         invokeMcpPrompt(mcpServerName, mcpClient, prompt.name, params),
     }));
   } catch (error) {
-    // It's okay if this fails, not all servers will have prompts.
-    // Don't log an error if the method is not found, which is a common case.
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      canUseModernTypedHelper(mcpClient, 'prompts')
+    ) {
       options?.onFailure?.();
       debugLogger.error(
         `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
@@ -2796,10 +2801,10 @@ export async function listMcpResources(
       serverName: mcpServerName,
     }));
   } catch (error) {
-    // It's okay if this fails; not all servers expose resources. Don't log
-    // when the method is simply absent (the common case for tool-only
-    // servers).
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      canUseModernTypedHelper(mcpClient, 'resources')
+    ) {
       options?.onFailure?.();
       debugLogger.error(
         `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
