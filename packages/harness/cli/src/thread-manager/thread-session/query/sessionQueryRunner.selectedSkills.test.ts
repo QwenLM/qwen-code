@@ -114,8 +114,9 @@ class StaticSessionStateKeyProvider implements SessionStateKeyProvider {
   }
 }
 
-function createFakeProcessorConfig(): SessionQueryRunnerConfig['config'] {
+function createFakeProcessorConfig(sessionId: string): SessionQueryRunnerConfig['config'] {
   return {
+    getSessionId: () => sessionId,
     storage: {
       getProjectTempDir: () => os.tmpdir(),
       getPlansDir: () => os.tmpdir(),
@@ -171,7 +172,7 @@ function createRunnerConfig(sessionId: string): SessionQueryRunnerConfig {
     defaultModel: MODEL_KEY,
     maxTurns: 1,
     includePartialMessages: false,
-    config: createFakeProcessorConfig(),
+    config: createFakeProcessorConfig(sessionId),
     hookCoordinator,
     toolRegistryFactory,
     permissionMode: 'acceptEdits',
@@ -227,6 +228,13 @@ describe('SessionQueryRunner submitMessage 的 selectedSkills 透传', () => {
   it('未选择 Skill 时合成命令不携带 selectedSkills', async () => {
     const command = await submitAndCapture({});
     expect(command.selectedSkills).toBeUndefined();
+  });
+
+  it('keeps the source UUID and selected skills on the same queued command', async () => {
+    const selectedSkills = [{ name: 'inspect' }];
+    const userMessage = { uuid: 'queued-message', source_uuid: 'original-message' };
+    const command = await submitAndCapture({ userMessage, selectedSkills });
+    expect(command).toMatchObject({ ...userMessage, selectedSkills });
   });
 
   it('passes the per-query model to attachments without modifying the session model', async () => {
