@@ -134,15 +134,17 @@ export function useComposerVoiceBridge({
   prepareVoiceSubmitRef.current = async () => {
     const startSessionId = sessionIdRef.current;
     const startWorkspaceCwd = atWorkspaceCwdRef.current;
-    const text = await voiceButtonRef.current?.flush();
+    const trimmed = (await voiceButtonRef.current?.flush())?.trim();
     if (
+      !trimmed ||
+      !voiceButtonRef.current ||
       sessionIdRef.current !== startSessionId ||
       atWorkspaceCwdRef.current !== startWorkspaceCwd
     ) {
-      return;
+      // Resolving would let the composer submit the existing draft alone.
+      throw new Error('No current dictation transcript for submission.');
     }
-    const trimmed = text?.trim();
-    if (trimmed) insertVoiceText(trimmed, !voicePortalContainerRef.current);
+    insertVoiceText(trimmed, !voicePortalContainerRef.current);
   };
 
   useLayoutEffect(() => {
