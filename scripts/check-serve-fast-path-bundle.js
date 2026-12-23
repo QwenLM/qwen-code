@@ -348,6 +348,27 @@ const FORBIDDEN_EAGER_CORE_TOOL_INPUTS = [
       'packages/core/dist/src/tools/web-fetch.js',
     ],
   },
+  {
+    label: 'Core todoWrite tool runtime',
+    suffixes: [
+      'packages/core/src/tools/todoWrite.ts',
+      'packages/core/dist/src/tools/todoWrite.js',
+    ],
+  },
+  {
+    label: 'Core record-artifact tool runtime',
+    suffixes: [
+      'packages/core/src/tools/record-artifact.ts',
+      'packages/core/dist/src/tools/record-artifact.js',
+    ],
+  },
+  {
+    label: 'Managed automation-gate tool runtime',
+    suffixes: [
+      'packages/serve/src/managed-automation-gate-tool.ts',
+      'packages/serve/dist/managed-automation-gate-tool.js',
+    ],
+  },
 ];
 
 const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [

@@ -1,0 +1,377 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
+import {
+  MANAGED_MCP_TOOL,
+  type ManagedMcpCatalog,
+  type ManagedMcpConfigure,
+  type ManagedMcpControl,
+  type ManagedMcpInvoke,
+  type ManagedMcpOperationView,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
+import {
+  ManagedMcpRuntime,
+  type ManagedMcpDefinition,
+  type ManagedMcpManifest,
+} from './managed-mcp-runtime.js';
+import {
+  ManagedMcpToolUnknownError,
+  ManagedToolExecutor,
+} from './managed-runtime-tool-executor.js';
+
+const sessionKey = {
+  tenantId: 'tenant-ret',
+  workspaceId: 'workspace-ret',
+  sessionId: 'session-ret',
+};
+const runtimeSessionId = 'mcp:session-ret';
+const definitionDigest = 'c'.repeat(64);
+
+const countingServerCode = String.raw`
+import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+const send = (id, result) => process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\n');
+createInterface({input:process.stdin}).on('line', line => {
+  const req = JSON.parse(line);
+  if (req.id === undefined) return;
+  if (req.method === 'initialize') {
+    send(req.id, {protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'counter',version:'1'}});
+  } else if (req.method === 'tools/list') {
+    send(req.id, {tools:[{name:'count',inputSchema:{type:'object'}}]});
+  } else if (req.method === 'resources/list') {
+    send(req.id, {resources:[]});
+  } else if (req.method === 'prompts/list') {
+    send(req.id, {prompts:[]});
+  } else if (req.method === 'tools/call') {
+    appendFileSync(process.env.COUNTER, 'tools/call:' + (req.params.arguments?.tag ?? '') + '\n');
+    send(req.id, {content:[{type:'text',text:'ok:' + (req.params.arguments?.tag ?? '')}]});
+  }
+});
+`;
+
+let directory: string;
+let runtimes: ManagedMcpRuntime[];
+
+beforeEach(async () => {
+  directory = await mkdtemp(path.join(os.tmpdir(), 'qwen-managed-mcp-ret-'));
+  runtimes = [];
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  await Promise.all(runtimes.map((runtime) => runtime.close()));
+  await rm(directory, { recursive: true, force: true });
+});
+
+function grant(
+  operationId: string,
+  domain: OperationGrant['domain'] = 'mcp_configuration',
+): OperationGrant {
+  return {
+    sessionKey,
+    operationId,
+    domain,
+    operationRevision: 1,
+    ownerId: 'harness-ret',
+    workspaceGeneration: '1',
+    resourceScope: {
+      recordRef: {
+        resourceId: `record:${operationId}`,
+        kind: `managed-${domain}`,
+        schemaVersion: 1,
+        byteLength: 1,
+        digest: 'b'.repeat(64),
+      },
+      phases: ['configure', 'discover', 'invoke', 'release'],
+    },
+    leaseDurationMs: 300_000,
+    expiresAt: Date.now() + 300_000,
+  };
+}
+
+function definition(
+  serverId: string,
+  counterFile: string,
+  serverRevision = 1,
+): ManagedMcpDefinition {
+  return {
+    tenantId: sessionKey.tenantId,
+    workspaceId: sessionKey.workspaceId,
+    serverId,
+    serverRevision,
+    definitionDigest,
+    transport: 'stdio',
+    command: process.execPath,
+    args: ['--input-type=module', '-e', countingServerCode],
+    env: { COUNTER: counterFile },
+  };
+}
+
+function createRuntime(
+  servers: readonly ManagedMcpDefinition[],
+): ManagedMcpRuntime {
+  const instance = new ManagedMcpRuntime(
+    { ...sessionKey, workspaceGeneration: '1' },
+    async (id) => (id === runtimeSessionId ? directory : undefined),
+    { version: 1, servers } satisfies ManagedMcpManifest,
+  );
+  runtimes.push(instance);
+  return instance;
+}
+
+async function settled(
+  instance: ManagedMcpRuntime,
+  control: ManagedMcpControl,
+): Promise<ManagedMcpOperationView> {
+  let view = await instance.control(runtimeSessionId, control);
+  await vi.waitFor(
+    async () => {
+      view = await instance.control(runtimeSessionId, {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: `${control.operationId}-status`,
+        targetOperationId: control.operationId,
+      });
+      expect(view.state).not.toBe('running');
+    },
+    { timeout: 15_000 },
+  );
+  return view;
+}
+
+function invoke(
+  catalog: ManagedMcpCatalog,
+  operationId: string,
+  tag: string,
+  grantOpId = 'cfg-1',
+): ManagedMcpInvoke {
+  return {
+    kind: 'mcp-invoke',
+    sessionKey,
+    operationId,
+    serverId: catalog.serverId,
+    serverRevision: catalog.serverRevision,
+    configRevision: catalog.configRevision,
+    connectionGeneration: catalog.connectionGeneration,
+    catalogRevision: catalog.catalogRevision,
+    request: { kind: 'tool_call', name: 'count', arguments: { tag } },
+    grant: grant(grantOpId),
+  };
+}
+
+describe('ManagedMcpRuntime bounded operation retention', () => {
+  it('never re-executes an evicted MCP tool call on retry through ManagedToolExecutor across 1,024 calls', async () => {
+    const counterFile = path.join(directory, 'calls.log');
+    await writeFile(counterFile, '');
+    const instance = createRuntime([definition('server-1', counterFile)]);
+    const configured = await settled(instance, {
+      kind: 'mcp-configure',
+      sessionKey,
+      operationId: 'cfg-1',
+      serverId: 'server-1',
+      serverRevision: 1,
+      configRevision: 1,
+      definitionDigest,
+      grant: grant('cfg-1'),
+    } satisfies ManagedMcpConfigure);
+    const catalog = configured.catalog!;
+
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        sessionId: runtimeSessionId,
+        directory,
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      instance,
+    );
+
+    const firstInput = invoke(catalog, 'call-0', 'origin') as unknown as Record<
+      string,
+      unknown
+    >;
+    const firstRef = {
+      sessionId: runtimeSessionId,
+      promptId: 'prompt-0',
+      callId: 'call-0',
+      argsDigest: `sha256:${'a'.repeat(64)}`,
+    };
+
+    const firstResult = await executor.execute(
+      firstRef,
+      MANAGED_MCP_TOOL,
+      firstInput,
+    );
+    expect(firstResult.executionStatus).toBe('success');
+    // Immediate retry before eviction returns the cached result without re-sending.
+    expect(
+      await executor.execute(firstRef, MANAGED_MCP_TOOL, firstInput),
+    ).toEqual(firstResult);
+
+    // Execute 1,024 newer settled calls to push `call-0` past MAX_OPERATIONS.
+    for (let i = 1; i <= 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, `call-${i}`, `n-${i}`),
+      );
+      expect(view.state).toBe('settled');
+    }
+
+    // Heavy receipt is evicted so status reports outcome_unknown...
+    expect(
+      await instance.control(runtimeSessionId, {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: 'status-0',
+        targetOperationId: 'call-0',
+      }),
+    ).toEqual({ operationId: 'call-0', state: 'outcome_unknown' });
+
+    // ...but retrying the original callId through ManagedToolExecutor must NOT
+    // re-execute the MCP tool; it fails closed with ManagedMcpToolUnknownError.
+    await expect(
+      executor.execute(firstRef, MANAGED_MCP_TOOL, firstInput),
+    ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+
+    // Retrying with mutated arguments or from another runtimeSessionId still conflicts.
+    await expect(
+      instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, 'call-0', 'mutated'),
+      ),
+    ).rejects.toMatchObject({ code: 'managed_mcp_operation_conflict' });
+    await expect(
+      instance.invokeTool(
+        'other-runtime-session',
+        invoke(catalog, 'call-0', 'origin'),
+      ),
+    ).rejects.toMatchObject({ code: 'managed_mcp_operation_conflict' });
+
+    const lines = (await readFile(counterFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    expect(lines.filter((line) => line === 'tools/call:origin')).toHaveLength(
+      1,
+    );
+    expect(lines).toHaveLength(1025);
+  }, 30_000);
+
+  it('retains an unsettled slow mcp-release across 1,024 settled operations until physical close finishes', async () => {
+    const counter1 = path.join(directory, 'calls-1.log');
+    const counter2 = path.join(directory, 'calls-2.log');
+    await writeFile(counter1, '');
+    await writeFile(counter2, '');
+    const instance = createRuntime([
+      definition('server-1', counter1, 1),
+      definition('server-2', counter2, 1),
+    ]);
+
+    const first = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-1',
+        serverId: 'server-1',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-1'),
+      })
+    ).catalog!;
+    const second = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-2',
+        serverId: 'server-2',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-2'),
+      })
+    ).catalog!;
+
+    let finishClose!: () => void;
+    const closing = new Promise<void>((resolve) => {
+      finishClose = resolve;
+    });
+    const physicalClose = Client.prototype.close;
+    vi.spyOn(Client.prototype, 'close').mockImplementationOnce(async function (
+      this: Client,
+    ) {
+      await closing;
+      await physicalClose.call(this);
+    });
+
+    const release: ManagedMcpControl = {
+      kind: 'mcp-release',
+      sessionKey,
+      operationId: 'slow-release',
+      serverId: first.serverId,
+      serverRevision: first.serverRevision,
+      connectionGeneration: first.connectionGeneration,
+      grant: grant('cfg-1'),
+    };
+    const releaseStatus: ManagedMcpControl = {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'slow-release-status',
+      targetOperationId: release.operationId,
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    expect((await instance.control(runtimeSessionId, release)).state).toBe(
+      'running',
+    );
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(
+      await instance.control(runtimeSessionId, releaseStatus),
+    ).toMatchObject({
+      state: 'outcome_unknown',
+      error: { code: 'managed_mcp_drain_unknown' },
+    });
+    vi.useRealTimers();
+
+    // Cross MAX_OPERATIONS on the second connection while server-1 is still closing.
+    for (let i = 1; i <= 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(second, `s2-call-${i}`, `s2-${i}`, 'cfg-2'),
+      );
+      expect(view.state).toBe('settled');
+    }
+
+    // Slow-release receipt must not have been pruned while physical close is pending.
+    expect(instance.hasPendingWork(runtimeSessionId)).toBe(true);
+    expect(instance.hasUnsettledExtensionOperations()).toBe(true);
+    expect(
+      await instance.control(runtimeSessionId, releaseStatus),
+    ).toMatchObject({
+      operationId: release.operationId,
+      state: 'outcome_unknown',
+    });
+
+    // Complete physical close and confirm original release settles cleanly.
+    finishClose();
+    await vi.waitFor(async () => {
+      expect(await instance.control(runtimeSessionId, releaseStatus)).toEqual({
+        operationId: release.operationId,
+        state: 'settled',
+        response: { released: true },
+      });
+    });
+    expect(instance.hasUnsettledExtensionOperations()).toBe(false);
+  }, 30_000);
+});

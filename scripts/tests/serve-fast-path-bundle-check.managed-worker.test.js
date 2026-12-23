@@ -137,6 +137,15 @@ describe('Managed Runtime worker bundle closure check', () => {
     ['Core edit tool runtime', 'packages/core/src/tools/edit.ts'],
     ['Core glob tool runtime', 'packages/core/src/tools/glob.ts'],
     ['Core web-fetch tool runtime', 'packages/core/src/tools/web-fetch.ts'],
+    ['Core todoWrite tool runtime', 'packages/core/src/tools/todoWrite.ts'],
+    [
+      'Core record-artifact tool runtime',
+      'packages/core/src/tools/record-artifact.ts',
+    ],
+    [
+      'Managed automation-gate tool runtime',
+      'packages/serve/src/managed-automation-gate-tool.ts',
+    ],
     [
       'Managed CSI worker runtime',
       'packages/serve/src/managed-csi-file-worker.ts',
@@ -226,6 +235,9 @@ describe('Managed Runtime worker bundle closure check', () => {
         inputs: [
           'packages/core/src/config/config.ts',
           'packages/core/src/tools/shell.ts',
+          'packages/core/src/tools/todoWrite.ts',
+          'packages/core/src/tools/record-artifact.ts',
+          'packages/serve/src/managed-automation-gate-tool.ts',
           'node_modules/openai/index.mjs',
         ],
       }),
@@ -246,6 +258,18 @@ describe('Managed Runtime worker bundle closure check', () => {
         expect.objectContaining({
           label: 'Core shell tool runtime',
           matchedInput: 'packages/core/src/tools/shell.ts',
+        }),
+        expect.objectContaining({
+          label: 'Core todoWrite tool runtime',
+          matchedInput: 'packages/core/src/tools/todoWrite.ts',
+        }),
+        expect.objectContaining({
+          label: 'Core record-artifact tool runtime',
+          matchedInput: 'packages/core/src/tools/record-artifact.ts',
+        }),
+        expect.objectContaining({
+          label: 'Managed automation-gate tool runtime',
+          matchedInput: 'packages/serve/src/managed-automation-gate-tool.ts',
         }),
         expect.objectContaining({
           label: 'OpenAI SDK',

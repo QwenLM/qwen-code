@@ -296,6 +296,13 @@ export class ManagedMcpRuntime {
   private readonly sessionDefinitions = new Map<string, ManagedMcpManifest>();
   private readonly connections = new Map<string, Connection>();
   private readonly operations = new Map<string, Operation>();
+  // Keep lightweight dedupe tombstones (64-byte SHA-256 fingerprint + session)
+  // when heavy settled receipts are evicted past MAX_OPERATIONS so retrying an
+  // already-executed call never re-invokes the underlying MCP tool.
+  private readonly evictedOperations = new Map<
+    string,
+    { readonly runtimeSessionId: string; readonly fingerprint: string }
+  >();
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
   private generation = 0;
@@ -580,6 +587,19 @@ export class ManagedMcpRuntime {
         throw new ManagedMcpError('managed_mcp_operation_conflict');
       return structuredClone(existing.view);
     }
+    const evicted = this.evictedOperations.get(key);
+    if (evicted) {
+      if (
+        evicted.runtimeSessionId !== runtimeSessionId ||
+        evicted.fingerprint !== content
+      )
+        throw new ManagedMcpError('managed_mcp_operation_conflict');
+      return {
+        operationId: control.operationId,
+        state: 'outcome_unknown',
+        error: { code: 'managed_mcp_outcome_evicted' },
+      };
+    }
     if (this.fileHistorySessions.has(runtimeSessionId))
       throw new ManagedMcpError('managed_mcp_file_history_active');
     if (this.closing) throw new ManagedMcpError('managed_mcp_closed');
@@ -644,7 +664,7 @@ export class ManagedMcpRuntime {
     if (!directory && control.kind !== 'mcp-release')
       throw new ManagedMcpError('managed_mcp_session_unavailable');
     // Another identical request may have entered while its directory was checked.
-    if (this.operations.has(key))
+    if (this.operations.has(key) || this.evictedOperations.has(key))
       return this.control(runtimeSessionId, control, allowTool);
     this.assertAdmission(control);
     if (
@@ -700,10 +720,11 @@ export class ManagedMcpRuntime {
     const control = parseManagedMcpControl(input);
     if (control.kind !== 'mcp-invoke' || control.request.kind !== 'tool_call')
       throw new ManagedMcpError('managed_mcp_invalid');
-    await this.control(runtimeSessionId, control, true);
+    const initial = await this.control(runtimeSessionId, control, true);
     const operation = this.operations.get(
       `${scope(control.sessionKey)}\0${control.operationId}`,
-    )!;
+    );
+    if (!operation) return initial;
     await operation.done;
     return structuredClone(operation.view);
   }
@@ -1364,8 +1385,13 @@ export class ManagedMcpRuntime {
     for (const [opKey, entry] of this.operations) {
       if (this.operations.size < MAX_OPERATIONS) break;
       // Only evict settled receipts; running and outcome_unknown entries may
-      // still represent unsettled extension holds or in-flight connection work.
+      // still represent unsettled extension holds or slow-release closes.
+      // Preserve a compact fingerprint tombstone so retries never re-execute.
       if (entry.view.state === 'settled') {
+        this.evictedOperations.set(opKey, {
+          runtimeSessionId: entry.runtimeSessionId,
+          fingerprint: entry.fingerprint,
+        });
         this.operations.delete(opKey);
       }
     }

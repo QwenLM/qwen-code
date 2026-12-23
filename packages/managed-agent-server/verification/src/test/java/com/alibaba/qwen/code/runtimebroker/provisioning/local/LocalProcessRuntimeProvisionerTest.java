@@ -69,26 +69,43 @@ public class LocalProcessRuntimeProvisionerTest {
     }
 
     @Test
-    void appliesWorkerNodeMemoryDefaultsWithoutOverridingExplicitHeapLimit() {
-        Map<String, String> empty = new HashMap<>();
-        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(empty);
-        assertEquals(LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG, empty.get("NODE_OPTIONS"));
+    void buildsWorkerCommandWithNodeMemoryFlagsWithoutMutatingNodeOptions() {
+        List<String> base = List.of("/usr/bin/node", "/opt/qwen/cli.js", "managed-runtime-worker");
+        Map<String, String> emptyEnv = new HashMap<>();
+        assertEquals(
+                List.of("/usr/bin/node", LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                        "/opt/qwen/cli.js", "managed-runtime-worker"),
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, emptyEnv, true, false));
+        assertFalse(emptyEnv.containsKey("NODE_OPTIONS"));
+
+        assertEquals(
+                List.of("/usr/bin/node", LocalProcessRuntimeProvisioner.WORKER_OPTIMIZE_FOR_SIZE_FLAG,
+                        LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                        "/opt/qwen/cli.js", "managed-runtime-worker"),
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, emptyEnv, true, true));
 
         Map<String, String> existingOther = new HashMap<>();
         existingOther.put("NODE_OPTIONS", "--dns-result-order=ipv4first");
-        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(existingOther);
-        assertEquals("--dns-result-order=ipv4first " + LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
-                existingOther.get("NODE_OPTIONS"));
+        assertEquals(
+                List.of("/usr/bin/node", LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                        "/opt/qwen/cli.js", "managed-runtime-worker"),
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, existingOther, true, false));
+        assertEquals("--dns-result-order=ipv4first", existingOther.get("NODE_OPTIONS"));
 
         Map<String, String> explicitLimit = new HashMap<>();
         explicitLimit.put("NODE_OPTIONS", "--max-old-space-size=1024");
-        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(explicitLimit);
-        assertEquals("--max-old-space-size=1024", explicitLimit.get("NODE_OPTIONS"));
+        assertEquals(base,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, explicitLimit, true, false));
 
         Map<String, String> explicitUnderscoreLimit = new HashMap<>();
         explicitUnderscoreLimit.put("NODE_OPTIONS", "--max_old_space_size=1024");
-        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(explicitUnderscoreLimit);
-        assertEquals("--max_old_space_size=1024", explicitUnderscoreLimit.get("NODE_OPTIONS"));
+        assertEquals(base,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(base, explicitUnderscoreLimit, true, false));
+
+        List<String> explicitCommandLimit = List.of("/usr/bin/node", "--max-old-space-size=2048",
+                "/opt/qwen/cli.js", "managed-runtime-worker");
+        assertEquals(explicitCommandLimit,
+                LocalProcessRuntimeProvisioner.buildWorkerCommand(explicitCommandLimit, emptyEnv, true, false));
     }
 
     @Test
