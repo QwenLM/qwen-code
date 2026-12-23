@@ -626,6 +626,119 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     expect(partition(newItem).snoozed).toHaveLength(1);
   });
 
+  it('still evaluates local time and the recorded idle session against an older snapshot row', () => {
+    const oldRow = makeCase({
+      id: 'stale-row',
+      revision: 6,
+      updatedAt: 2_000,
+      sessionId: 'old-session',
+    });
+    const newRow = makeCase({
+      id: 'stale-row',
+      revision: 7,
+      updatedAt: 4_000,
+      sessionId: 'target-session',
+    });
+    const key = caseWakeKey(oldRow.workspaceId, oldRow.id);
+    const untilEntry = setCaseWake(
+      newRow,
+      { kind: 'until', until: 50_000 },
+      10_000,
+    )!;
+    expect(evaluateCaseWake(oldRow, untilEntry, { now: 49_999 })).toEqual({
+      awake: false,
+    });
+    expect(evaluateCaseWake(oldRow, untilEntry, { now: 50_000 })).toEqual({
+      awake: true,
+      reason: 'until_reached',
+    });
+    const expired = partitionSnoozedCases(
+      [oldRow],
+      { [key]: untilEntry },
+      { now: 50_000 },
+    );
+    expect(expired.active).toEqual([oldRow]);
+    expect(expired.resolvedWakes).toHaveLength(1);
+
+    const sessionEntry = setCaseWake(
+      newRow,
+      {
+        kind: 'session_idle',
+        sessionId: newRow.sessionId!,
+        workspaceId: newRow.workspaceId,
+      },
+      10_000,
+    )!;
+    const seen: string[] = [];
+    const idle = evaluateCaseWake(oldRow, sessionEntry, {
+      getSessionStatus: (workspaceId, sessionId) => {
+        seen.push(`${workspaceId}:${sessionId}`);
+        return 'idle';
+      },
+    });
+    expect(seen).toEqual([`${newRow.workspaceId}:${newRow.sessionId}`]);
+    expect(idle).toEqual({ awake: true, reason: 'session_idle' });
+    expect(
+      evaluateCaseWake(oldRow, sessionEntry, {
+        getSessionStatus: () => 'busy',
+      }),
+    ).toEqual({ awake: false });
+    const idleWake = partitionSnoozedCases(
+      [oldRow],
+      { [key]: sessionEntry },
+      {
+        getSessionStatus: () => 'idle',
+      },
+    );
+    expect(idleWake.active).toEqual([oldRow]);
+    expect(idleWake.resolvedWakes).toHaveLength(1);
+  });
+
+  it('does not let an older same-revision row clear a next-update reminder', () => {
+    const oldRow = makeCase({
+      id: 'updated-row',
+      revision: 7,
+      updatedAt: 7_000,
+      eventRefs: [{ id: 'event', version: 'v1' }],
+    });
+    const newRow = makeCase({
+      id: 'updated-row',
+      revision: 7,
+      updatedAt: 8_000,
+      eventRefs: [{ id: 'event', version: 'v2' }],
+    });
+    const key = caseWakeKey(oldRow.workspaceId, oldRow.id);
+    const entry = setCaseWake(
+      newRow,
+      {
+        kind: 'case_updated',
+        updatedAt: 8_000,
+        eventVersions: getCaseEventVersions(newRow),
+      },
+      10_000,
+    )!;
+    expect(evaluateCaseWake(oldRow, entry)).toEqual({ awake: false });
+    const partitioned = partitionSnoozedCases(
+      [oldRow],
+      { [key]: entry },
+      { now: 20_000 },
+    );
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    expect(partitioned.resolvedWakes).toEqual([]);
+
+    const newerRow = makeCase({
+      id: 'updated-row',
+      revision: 7,
+      updatedAt: 9_000,
+      eventRefs: [{ id: 'event', version: 'v3' }],
+    });
+    expect(evaluateCaseWake(newerRow, entry)).toEqual({
+      awake: true,
+      reason: 'case_updated',
+    });
+  });
+
   it('clears a confirmed session-idle reminder once without deleting a replaced reminder', () => {
     const item = makeCase({ id: 'idle-case' });
     const key = caseWakeKey(item.workspaceId, item.id);

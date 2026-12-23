@@ -120,9 +120,41 @@ class DecisionStore {
   }
 
   private retryableFailure() {
-    if (this.snapshot.available) return;
-    if (this.snapshot.reason === 'failed' && !this.snapshot.available) return;
+    if (this.snapshot.available) {
+      if (this.snapshot.reason === 'failed') return;
+      this.publish(this.snapshot.cases, true, 'failed');
+      return;
+    }
+    if (this.snapshot.reason === 'failed') return;
     this.publish([], false, 'failed');
+  }
+
+  private mergeSyncedCases(
+    incoming: readonly DaemonInboxCase[],
+  ): DaemonInboxCase[] {
+    const currentByIdentity = new Map<string, DaemonInboxCase>();
+    for (const existing of this.snapshot.cases) {
+      const identity = JSON.stringify([existing.workspaceId, existing.id]);
+      const previous = currentByIdentity.get(identity);
+      if (!previous || isCaseAtLeastAsNew(existing, previous)) {
+        currentByIdentity.set(identity, existing);
+      }
+    }
+    const merged: DaemonInboxCase[] = [];
+    const indexByIdentity = new Map<string, number>();
+    for (const row of incoming) {
+      const identity = JSON.stringify([row.workspaceId, row.id]);
+      const synced = currentByIdentity.get(identity);
+      const chosen = synced && isCaseAtLeastAsNew(synced, row) ? synced : row;
+      const index = indexByIdentity.get(identity);
+      if (index === undefined) {
+        indexByIdentity.set(identity, merged.length);
+        merged.push(chosen);
+      } else if (isCaseAtLeastAsNew(chosen, merged[index]!)) {
+        merged[index] = chosen;
+      }
+    }
+    return merged;
   }
 
   private refresh = () => {
@@ -146,7 +178,7 @@ class DecisionStore {
           return;
         }
         this.sourceUnavailable = false;
-        this.publish(result.cases, true);
+        this.publish(this.mergeSyncedCases(result.cases), true);
       })
       .catch(() => {
         if (signal.aborted) return;
@@ -159,6 +191,7 @@ class DecisionStore {
     if (!this.listeners.size || this.request || this.sourceUnavailable) {
       return false;
     }
+    if (this.snapshot.reason === 'failed') return true;
     if (this.snapshot.available) {
       return hasPendingCaseWakes(this.snapshot.cases);
     }
@@ -196,14 +229,28 @@ class DecisionStore {
       if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
     }
     if (!isCaseAtLeastAsNew(item, latest)) return;
-    const nextCases = this.snapshot.cases.filter(
-      (candidate) =>
-        !(
-          candidate.workspaceId === item.workspaceId && candidate.id === item.id
-        ),
-    );
-    if (item.state === 'awaiting_user') nextCases.push(item);
-    this.publish(nextCases, true);
+    if (
+      matches.length === 1 &&
+      JSON.stringify(matches[0]) === JSON.stringify(item)
+    ) {
+      return;
+    }
+    const nextCases: DaemonInboxCase[] = [];
+    let placed = false;
+    for (const candidate of this.snapshot.cases) {
+      if (
+        candidate.workspaceId === item.workspaceId &&
+        candidate.id === item.id
+      ) {
+        if (item.state === 'awaiting_user' && !placed) {
+          nextCases.push(item);
+          placed = true;
+        }
+        continue;
+      }
+      nextCases.push(candidate);
+    }
+    this.publish(nextCases, true, this.snapshot.reason);
   }
 
   snapshot: InboxDecisionSnapshot = {
