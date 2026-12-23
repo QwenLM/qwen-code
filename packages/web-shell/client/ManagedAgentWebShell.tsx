@@ -134,7 +134,7 @@ export interface ManagedAgentWebShellProps
   markdownTableMode?: MarkdownTableMode;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
-  language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
+  language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa' | 'ja-jp';
   theme?: WebShellTheme;
   themePresets?: WebShellThemePresets;
   brand?: WebShellBrand;
