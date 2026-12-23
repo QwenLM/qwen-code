@@ -579,6 +579,84 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
+  it('keeps the edited prompt open after a save failure and allows retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    const filled: string[] = [];
+    const onSaveTemplate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce(undefined);
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default template' }}
+          onFill={(p) => {
+            filled.push(p);
+            return true;
+          }}
+          onSaveTemplate={onSaveTemplate}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const input = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      )!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(input, 'Retry %repo% #%pr%');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        stage.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        )?.value,
+      ).toBe('Retry %repo% #%pr%');
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-save-error]',
+        )?.textContent,
+      ).toBe('Network down');
+      await act(async () => {
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      expect(onSaveTemplate).toHaveBeenCalledTimes(2);
+      expect(filled.at(-1)).toBe('Retry owner/repo #66');
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).toBeNull();
+    } finally {
+      stage.cleanup();
+    }
+  });
   it('asks for confirmation before switching PR watch delivery to template-mapped mode', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));

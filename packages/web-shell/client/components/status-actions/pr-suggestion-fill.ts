@@ -221,11 +221,17 @@ export function isDerivedFromPrSuggestionFill(
   if (!trimmed || /^[!/]/.test(trimmed)) return false;
   if (!record.prompt.trim()) return false;
   if (submittedText.includes(record.prompt)) return true;
-  if (record.prUrl && submittedText.includes(record.prUrl)) return true;
   const promptLines = record.prompt
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
+  if (
+    record.prUrl &&
+    submittedText.includes(record.prUrl) &&
+    promptLines.some((line) => submittedText.includes(line))
+  ) {
+    return true;
+  }
   if (promptLines.length < 2) return false;
   const matchedLines = promptLines.filter((line) =>
     submittedText.includes(line),

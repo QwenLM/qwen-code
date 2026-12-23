@@ -234,6 +234,55 @@ describe('PrActionTemplatesEditor standalone behavior', () => {
     expect(ci.value).toBe('Edited CI');
     expect(def.value).toBe('Edited default');
   });
+  it('keeps the edited draft and surfaces a commit failure so retry can succeed', async () => {
+    const onCommit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce(true);
+    const container = render(
+      <I18nProvider language="en">
+        <PrActionTemplatesEditor
+          value={{ 'fix:ci_failure': 'Old CI' }}
+          onCommit={onCommit}
+        />
+      </I18nProvider>,
+    );
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-pr-action-template-input="fix:ci_failure"]',
+    )!;
+    act(() => setTextareaValue(input, 'Edited CI draft'));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-pr-action-template-save="fix:ci_failure"]',
+        )!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-pr-action-template-input="fix:ci_failure"]',
+      )?.value,
+    ).toBe('Edited CI draft');
+    expect(
+      container.querySelector('[data-pr-action-templates-error]')?.textContent,
+    ).toBe('Network down');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-pr-action-template-save="fix:ci_failure"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onCommit).toHaveBeenLastCalledWith({
+      'fix:ci_failure': 'Edited CI draft',
+    });
+    expect(
+      container.querySelector('[data-pr-action-templates-error]'),
+    ).toBeNull();
+  });
   it('adds a new template, prevents double submission while in flight, and blocks over-limit text', async () => {
     let resolveCommit!: (ok: boolean) => void;
     const onCommit = vi.fn(

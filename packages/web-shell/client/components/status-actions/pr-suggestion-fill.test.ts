@@ -202,13 +202,20 @@ describe('isDerivedFromPrSuggestionFill', () => {
         analyzeRecord,
       ),
     ).toBe(true);
-    // User trimmed trailing instruction line but kept the PR URL.
+    // User trimmed the trailing instruction but kept the PR URL and one prompt line.
     expect(
       isDerivedFromPrSuggestionFill(
-        `Check only lint on ${PR_URL}`,
+        `Summarize issues\nCheck only lint on ${PR_URL}`,
         analyzeRecord,
       ),
     ).toBe(true);
+    // A fully rewritten unrelated prompt that only mentions the URL must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Deploy a release tomorrow ${PR_URL}`,
+        analyzeRecord,
+      ),
+    ).toBe(false);
     // A single generic line alone must not suppress the bar; two kept lines still match.
     expect(
       isDerivedFromPrSuggestionFill('Summarize issues please', analyzeRecord),

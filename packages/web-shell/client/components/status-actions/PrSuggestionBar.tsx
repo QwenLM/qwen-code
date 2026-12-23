@@ -14,7 +14,13 @@ import {
   RotateCwIcon,
   XIcon,
 } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 import { cn } from '../../lib/utils';
 import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
@@ -64,6 +70,65 @@ function getNarrowBar(): boolean {
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia(NARROW_BAR_QUERY).matches
+  );
+}
+
+function useBarActionGate() {
+  const stateRef = useRef({
+    alive: true,
+    generation: 0,
+    locks: new Set<string>(),
+    keyGenerations: new Map<string, number>(),
+  });
+  useEffect(() => {
+    const state = stateRef.current;
+    state.alive = true;
+    return () => {
+      state.alive = false;
+      state.generation += 1;
+      state.locks.clear();
+      state.keyGenerations.clear();
+    };
+  }, []);
+  return useMemo(
+    () => ({
+      begin(key: string) {
+        const state = stateRef.current;
+        if (state.locks.has(key)) return undefined;
+        state.locks.add(key);
+        const generation = state.generation;
+        const keyGeneration = state.keyGenerations.get(key) ?? 0;
+        const isCurrent = () => {
+          const current = stateRef.current;
+          return (
+            current.alive &&
+            current.generation === generation &&
+            (current.keyGenerations.get(key) ?? 0) === keyGeneration
+          );
+        };
+        return {
+          isCurrent,
+          finish() {
+            if (isCurrent()) stateRef.current.locks.delete(key);
+          },
+        };
+      },
+      cancel(key: string) {
+        const state = stateRef.current;
+        state.keyGenerations.set(key, (state.keyGenerations.get(key) ?? 0) + 1);
+        state.locks.delete(key);
+      },
+      isLocked(key: string) {
+        return stateRef.current.locks.has(key);
+      },
+      reset() {
+        const state = stateRef.current;
+        state.generation += 1;
+        state.locks.clear();
+        state.keyGenerations.clear();
+      },
+    }),
+    [],
   );
 }
 
@@ -183,15 +248,7 @@ export function PrSuggestionBar({
     | undefined
   >();
 
-  const aliveRef = useRef(true);
-  const genRef = useRef(0);
-  const startingWatchRef = useRef(false);
-  const openingWatchRef = useRef(false);
-  const refreshingRef = useRef(false);
-  const updatingBranchRef = useRef(false);
-  const rerunningCiRef = useRef(false);
-  const savingTemplateRef = useRef(false);
-  const saveGenRef = useRef(0);
+  const actionGate = useBarActionGate();
   const stateKeyRef = useRef(effectiveStateKey);
   stateKeyRef.current = effectiveStateKey;
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -244,30 +301,13 @@ export function PrSuggestionBar({
   );
 
   useEffect(() => {
-    aliveRef.current = true;
     return () => {
-      aliveRef.current = false;
-      genRef.current += 1;
-      saveGenRef.current += 1;
-      startingWatchRef.current = false;
-      openingWatchRef.current = false;
-      refreshingRef.current = false;
-      updatingBranchRef.current = false;
-      rerunningCiRef.current = false;
-      savingTemplateRef.current = false;
       pendingMenuActionRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    genRef.current += 1;
-    saveGenRef.current += 1;
-    startingWatchRef.current = false;
-    openingWatchRef.current = false;
-    refreshingRef.current = false;
-    updatingBranchRef.current = false;
-    rerunningCiRef.current = false;
-    savingTemplateRef.current = false;
+    actionGate.reset();
     pendingMenuActionRef.current = null;
     openingEditorRef.current = false;
     setMenuOpen(false);
@@ -286,7 +326,7 @@ export function PrSuggestionBar({
     setModeSwitchConfirm(false);
     closeFocusRef.current = 'trigger';
     setEdit(undefined);
-  }, [prNumber, reasonSummary, effectiveStateKey]);
+  }, [prNumber, reasonSummary, effectiveStateKey, actionGate]);
 
   useEffect(() => {
     if (!hasStartWatch) {
@@ -341,65 +381,71 @@ export function PrSuggestionBar({
   };
 
   const handleWatch = () => {
-    if (!onWatch || watchDisabled || startingWatchRef.current) return;
-    const gen = genRef.current;
-    startingWatchRef.current = true;
+    if (!onWatch || watchDisabled) return;
+    const guard = actionGate.begin('watch');
+    if (!guard) return;
     setStartingWatch(true);
     setLocalWatchError(null);
     setRefreshError(null);
     setDirectFeedback(null);
     setFillBlocked(false);
-    void onWatch()
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(onWatch());
+    } catch (error: unknown) {
+      pending = Promise.reject(error);
+    }
+    void pending
       .then((error) => {
-        if (!aliveRef.current || genRef.current !== gen) return;
-        if (error) setLocalWatchError(error);
+        if (!guard.isCurrent()) return;
+        if (typeof error === 'string' && error) setLocalWatchError(error);
       })
       .catch(() => {
-        if (aliveRef.current && genRef.current === gen) {
-          setLocalWatchError(text.bar.watchFailed);
-        }
+        if (guard.isCurrent()) setLocalWatchError(text.bar.watchFailed);
       })
       .finally(() => {
-        if (genRef.current === gen) {
-          startingWatchRef.current = false;
-          if (aliveRef.current) setStartingWatch(false);
-        }
+        const current = guard.isCurrent();
+        guard.finish();
+        if (current) setStartingWatch(false);
       });
   };
 
   const handleOpenWatch = () => {
-    if (!onOpenWatch || openWatchDisabled || openingWatchRef.current) return;
-    const gen = genRef.current;
-    openingWatchRef.current = true;
+    if (!onOpenWatch || openWatchDisabled) return;
+    const guard = actionGate.begin('openWatch');
+    if (!guard) return;
     setOpeningWatch(true);
     setFillBlocked(false);
     let result: Promise<void> | void;
     try {
       result = onOpenWatch();
     } catch {
-      openingWatchRef.current = false;
+      // openAutofixPrWatch reports failures via reportError and degrades
+      // listScheduledTasks failures to opening the watches dialog.
+      guard.finish();
       setOpeningWatch(false);
       return;
     }
     if (result && typeof result.then === 'function') {
       void Promise.resolve(result)
-        .catch(() => {})
+        .catch(() => {
+          // Failures are surfaced upstream by openAutofixPrWatch.
+        })
         .finally(() => {
-          if (genRef.current === gen) {
-            openingWatchRef.current = false;
-            if (aliveRef.current) setOpeningWatch(false);
-          }
+          const current = guard.isCurrent();
+          guard.finish();
+          if (current) setOpeningWatch(false);
         });
     } else {
-      openingWatchRef.current = false;
+      guard.finish();
       setOpeningWatch(false);
     }
   };
 
   const handleRefresh = () => {
-    if (!onRefresh || refreshDisabled || refreshingRef.current) return;
-    const gen = genRef.current;
-    refreshingRef.current = true;
+    if (!onRefresh || refreshDisabled) return;
+    const guard = actionGate.begin('refresh');
+    if (!guard) return;
     setRefreshing(true);
     setRefreshError(null);
     setDirectFeedback(null);
@@ -412,7 +458,7 @@ export function PrSuggestionBar({
     }
     void pending
       .catch((error: unknown) => {
-        if (!aliveRef.current || genRef.current !== gen) return;
+        if (!guard.isCurrent()) return;
         const detail =
           error == null ? '' : extractPrActionErrorMessage(error).trim();
         setRefreshError(
@@ -422,22 +468,21 @@ export function PrSuggestionBar({
         );
       })
       .finally(() => {
-        if (genRef.current === gen) {
-          refreshingRef.current = false;
-          if (aliveRef.current) setRefreshing(false);
-        }
+        const current = guard.isCurrent();
+        guard.finish();
+        if (current) setRefreshing(false);
       });
   };
 
   const runDirectAction = (
+    key: string,
     run: () => Promise<PrBarDirectActionResult>,
-    lockRef: { current: boolean },
     setBusy: (busy: boolean) => void,
     fallbackError: string,
   ) => {
-    if (disabled || lockRef.current) return;
-    const gen = genRef.current;
-    lockRef.current = true;
+    if (disabled) return;
+    const guard = actionGate.begin(key);
+    if (!guard) return;
     setBusy(true);
     setDirectFeedback(null);
     setRefreshError(null);
@@ -445,11 +490,11 @@ export function PrSuggestionBar({
     setFillBlocked(false);
     void run()
       .then((result) => {
-        if (!aliveRef.current || genRef.current !== gen) return;
+        if (!guard.isCurrent()) return;
         setDirectFeedback(result);
       })
       .catch((error: unknown) => {
-        if (!aliveRef.current || genRef.current !== gen) return;
+        if (!guard.isCurrent()) return;
         const detail = extractPrActionErrorMessage(error).trim();
         setDirectFeedback({
           kind: 'error',
@@ -457,18 +502,17 @@ export function PrSuggestionBar({
         });
       })
       .finally(() => {
-        if (genRef.current === gen) {
-          lockRef.current = false;
-          if (aliveRef.current) setBusy(false);
-        }
+        const current = guard.isCurrent();
+        guard.finish();
+        if (current) setBusy(false);
       });
   };
 
   const executeUpdateBranch = () => {
     if (!directUpdateBranch) return;
     runDirectAction(
+      'updateBranch',
       directUpdateBranch.run,
-      updatingBranchRef,
       setUpdatingBranch,
       text.bar.updateBranchFailed,
     );
@@ -477,7 +521,7 @@ export function PrSuggestionBar({
   const handlePrimaryClick = () => {
     if (!effectivePrimaryAction) return;
     if (isDirectBehindPrimary && directUpdateBranch) {
-      if (disabled || updatingBranchRef.current) return;
+      if (disabled || actionGate.isLocked('updateBranch')) return;
       if (directUpdateBranch.requiresApprovalConfirmation) {
         setConfirmUpdateOpen(true);
         return;
@@ -491,8 +535,8 @@ export function PrSuggestionBar({
   const handleRerunFailedCi = () => {
     if (!directRerunCi) return;
     runDirectAction(
+      'rerunCi',
       directRerunCi.run,
-      rerunningCiRef,
       setRerunningCi,
       text.bar.rerunCiFailed,
     );
@@ -514,15 +558,9 @@ export function PrSuggestionBar({
     }
   };
 
-  const saveTemplateAndFill = () => {
+  const saveTemplateAndFill = (modeSwitchConfirmed = false) => {
     const templateKey = activeEdit?.action.templateKey;
-    if (
-      !activeEdit ||
-      !onSaveTemplate ||
-      !templateKey ||
-      disabled ||
-      savingTemplateRef.current
-    ) {
+    if (!activeEdit || !onSaveTemplate || !templateKey || disabled) {
       return;
     }
     const trimmed = activeEdit.text.trim();
@@ -531,10 +569,15 @@ export function PrSuggestionBar({
       setSaveError(text.bar.templateTooLong);
       return;
     }
+    if (requiresTemplateModeConfirmation && !modeSwitchConfirmed) {
+      setModeSwitchConfirm(true);
+      return;
+    }
+    setModeSwitchConfirm(false);
+    const guard = actionGate.begin('saveTemplate');
+    if (!guard) return;
     const { action } = activeEdit;
     const targetStateKey = effectiveStateKey;
-    const gen = (saveGenRef.current += 1);
-    savingTemplateRef.current = true;
     setSavingTemplate(true);
     setSaveError(undefined);
     let pending: Promise<void>;
@@ -545,11 +588,7 @@ export function PrSuggestionBar({
     }
     void pending
       .then(() => {
-        if (
-          !aliveRef.current ||
-          saveGenRef.current !== gen ||
-          stateKeyRef.current !== targetStateKey
-        ) {
+        if (!guard.isCurrent() || stateKeyRef.current !== targetStateKey) {
           return;
         }
         const rendered = action.renderDraft
@@ -566,52 +605,25 @@ export function PrSuggestionBar({
         }
       })
       .catch((error: unknown) => {
-        if (
-          !aliveRef.current ||
-          saveGenRef.current !== gen ||
-          stateKeyRef.current !== targetStateKey
-        ) {
+        if (!guard.isCurrent() || stateKeyRef.current !== targetStateKey) {
           return;
         }
         const detail = error instanceof Error ? error.message.trim() : '';
         setSaveError(detail || text.bar.saveTemplateFailed);
       })
       .finally(() => {
-        if (saveGenRef.current !== gen) return;
-        savingTemplateRef.current = false;
-        if (aliveRef.current) setSavingTemplate(false);
+        const current = guard.isCurrent();
+        guard.finish();
+        if (current) setSavingTemplate(false);
       });
   };
 
   const handleSaveTemplateAndFill = () => {
-    if (
-      !activeEdit ||
-      !onSaveTemplate ||
-      !activeEdit.action.templateKey ||
-      disabled ||
-      savingTemplateRef.current
-    ) {
-      return;
-    }
-    if (!activeEdit.text.trim()) return;
-    if (
-      countCodePoints(activeEdit.text.trim()) >
-      PR_ACTION_TEMPLATE_MAX_CODE_POINTS
-    ) {
-      setSaveError(text.bar.templateTooLong);
-      return;
-    }
-    if (requiresTemplateModeConfirmation && !modeSwitchConfirm) {
-      setModeSwitchConfirm(true);
-      return;
-    }
-    setModeSwitchConfirm(false);
     saveTemplateAndFill();
   };
 
   const handleConfirmSaveTemplateAndFill = () => {
-    setModeSwitchConfirm(false);
-    saveTemplateAndFill();
+    saveTemplateAndFill(true);
   };
 
   const runPendingMenuAction = (pending: PendingMenuAction): boolean => {
@@ -1213,7 +1225,7 @@ export function PrSuggestionBar({
           text={text}
           onOpenChange={setConfirmUpdateOpen}
           onConfirm={() => {
-            if (disabled || updatingBranchRef.current) return;
+            if (disabled || actionGate.isLocked('updateBranch')) return;
             setConfirmUpdateOpen(false);
             executeUpdateBranch();
           }}
@@ -1233,8 +1245,7 @@ export function PrSuggestionBar({
         text={text}
         onOpenChange={(open) => {
           if (!open) {
-            saveGenRef.current += 1;
-            savingTemplateRef.current = false;
+            actionGate.cancel('saveTemplate');
             closeFocusRef.current = 'trigger';
             setSavingTemplate(false);
             setModeSwitchConfirm(false);
