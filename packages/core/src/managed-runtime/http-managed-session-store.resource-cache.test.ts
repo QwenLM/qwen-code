@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpManagedSessionStores } from './http-managed-session-store.js';
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
@@ -46,6 +46,11 @@ function messageRef(
 }
 
 describe('VerifiedResourceCache', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
   it('holds a small resource in its own exact-size memory, not a shared pool slab', () => {
     const cache = new VerifiedResourceCache();
     const { ref, bytes } = messageRef('res-small', 'a small cached body');
@@ -56,6 +61,34 @@ describe('VerifiedResourceCache', () => {
     expect(cached.byteOffset).toBe(0);
     expect(cached.buffer).not.toBe(bytes.buffer);
   });
+
+  it.each([
+    [undefined, 256],
+    ['64', 64],
+    ['0', 256],
+    ['many', 256],
+  ])(
+    'with the entry limit set to %s, keeps the %i most recently used resources',
+    async (value, limit) => {
+      vi.stubEnv('QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES', value);
+      vi.resetModules();
+      const { VerifiedResourceCache: Cache } = await import(
+        './http-managed-session-store-resource-cache.js'
+      );
+      const cache = new Cache();
+      const add = (index: number) => {
+        const { ref, bytes } = messageRef(`res-${index}`, `body ${index}`);
+        cache.set(ref, bytes);
+      };
+      for (let index = 0; index < limit; index++) add(index);
+      expect(cache.get('res-0')).toBeDefined();
+      add(limit);
+      expect(cache.peek('res-0')).toBeDefined();
+      expect(cache.peek('res-1')).toBeUndefined();
+      expect(cache.peek('res-2')).toBeDefined();
+      expect(cache.peek(`res-${limit}`)).toBeDefined();
+    },
+  );
 });
 
 describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {

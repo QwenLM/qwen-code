@@ -6,15 +6,12 @@
 
 import {
   RemoteOAuthFlowError,
+  type FetchOAuthJson,
   type ResolvedDingTalkOAuthProvider,
   type VerifiedOAuthIdentity,
 } from './types.js';
 
-export type FetchOAuthJson = (
-  url: string,
-  init: RequestInit,
-  label: string,
-) => Promise<Record<string, unknown>>;
+export type { FetchOAuthJson };
 
 export function buildDingTalkAuthorizationUrl(params: {
   provider: ResolvedDingTalkOAuthProvider;

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonModRowAnswer,
@@ -16,6 +17,7 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { sanitizeControlChars } from './toolFormatting';
+import { VideoTasksContext } from './VideoTaskRow';
 import {
   WebShellCustomizationProvider,
   type MarkdownRenderContext,
@@ -89,6 +91,32 @@ function makeTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
     ...overrides,
   };
 }
+
+it('matches video receipts when two turns share a provider call ID', () => {
+  const tasks = ['a', 'b'].map((key) => ({
+    sessionId: 'session',
+    taskId: 'vid_' + key.repeat(32),
+    toolCallId: 'call-1',
+    operation: 'text',
+    phase: 'failed' as const,
+    createdAt: 1,
+    outputs: [],
+    active: false,
+    canRetry: false,
+    error: key + '-only',
+  }));
+  const rawOutput = `Video task ${tasks[1]!.taskId} is queued.`;
+  const tool = makeTool({ toolName: 'video_gen', rawOutput });
+  const html = renderToStaticMarkup(
+    <I18nProvider language="en">
+      <VideoTasksContext.Provider value={{ tasks, refresh: vi.fn() }}>
+        <ToolLine tool={tool} />
+      </VideoTasksContext.Provider>
+    </I18nProvider>,
+  );
+  expect(html).toContain('b-only');
+  expect(html).not.toContain('a-only');
+});
 
 describe('ReadFile output availability', () => {
   it.each(['failed', 'completed'] as const)(
