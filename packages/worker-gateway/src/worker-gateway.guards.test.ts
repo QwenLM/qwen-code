@@ -121,6 +121,7 @@ describe('Worker Gateway guard & regression pins', () => {
     let registerStatus: unknown = 200;
     let observeReply: Record<string, unknown> = { state: 'alive' };
     let observeStatus: unknown = 200;
+    let provisionStatus: unknown = 200;
     const seenProxyPaths: string[] = [];
 
     const worker = await connectSimulatedWorker({
@@ -145,7 +146,9 @@ describe('Worker Gateway guard & regression pins', () => {
         if (req['kind'] === 'PROVISION') {
           const bootObj = bodyObj['boot'] as Record<string, unknown>;
           return {
-            status: 200,
+            ...(provisionStatus !== undefined
+              ? { status: provisionStatus }
+              : {}),
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               type: 'ready',
@@ -222,6 +225,21 @@ describe('Worker Gateway guard & regression pins', () => {
     }
     registerStatus = 200;
 
+    // Valid worker error statuses (404/503) are preserved rather than collapsed to 502.
+    for (const validErrorStatus of [404, 503]) {
+      registerStatus = validErrorStatus;
+      const preservedErr = await postJson(
+        `${gateway.publicUrl}/v1/personal-workers/workspaces`,
+        { nodeId, path: '/home/alice/repo' },
+        actorHeaders('tenant-g', 'alice', 'mgmt-secret'),
+      );
+      expect(preservedErr.status).toBe(validErrorStatus);
+      expect(
+        (preservedErr.json['error'] as Record<string, unknown>)['code'],
+      ).toBe('personal_worker_register_failed');
+    }
+    registerStatus = 200;
+
     // Hostile canonical roots returned by worker are rejected with 502.
     for (const badRoot of [
       '//attacker/share',
@@ -252,6 +270,36 @@ describe('Worker Gateway guard & regression pins', () => {
 
     // Provision handle A and verify __proto__ handle does not collide with it.
     const handleA = { requestId: 'proto-probe' };
+    // Missing or non-2xx worker provision statuses fail closed to 502.
+    for (const badProvisionStatus of [undefined, 502]) {
+      provisionStatus = badProvisionStatus;
+      const provFailed = await postJson(
+        `${gateway.providerUrl}/provision`,
+        {
+          ...buildJavaProvisionBody({
+            tenantId: 'tenant-g',
+            workspaceId,
+            virtualMountRoot,
+            physicalKey,
+            handle: 'placeholder',
+            leaseId: 'lease-proto-a',
+            leaseToken: 'lease-tok-proto-a',
+            leaseEpoch: 1,
+            runtimeInstanceId: 'rt-proto-a',
+            runtimeIncarnation: 'inc-proto-a',
+            provisionRequestId: 'prov-proto-a',
+          }),
+          handle: handleA,
+        },
+        { Authorization: 'Bearer java-provider-secret' },
+      );
+      expect(provFailed.status).toBe(502);
+      expect(
+        (provFailed.json['error'] as Record<string, unknown>)['code'],
+      ).toBe('personal_worker_provision_failed');
+    }
+    provisionStatus = 200;
+
     const provA = await postJson(
       `${gateway.providerUrl}/provision`,
       {

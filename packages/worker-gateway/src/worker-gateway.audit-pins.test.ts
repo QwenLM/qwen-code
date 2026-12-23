@@ -122,6 +122,8 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
       'bad\u2029id',
       'bad\u202eid',
       'bad\ud800id',
+      // ZWJ-composed emoji contains U+200D (Format, \p{Cf}) and is rejected by policy.
+      'conn-👨‍👩‍👧',
     ]) {
       expect(isValidConnectionId(bad)).toBe(false);
     }
@@ -222,6 +224,72 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
       body: string;
     };
     expect(payload.body).toBe('listener-cleanup-check');
+    for (const ev of events) {
+      expect(payload.after[ev]).toBe(payload.before[ev]);
+    }
+  });
+
+  it('removes all listeners from readBoundedBody after a failed read', async () => {
+    const events = ['data', 'end', 'error', 'aborted', 'close'] as const;
+    const server = await startHttpServer((req, res) => {
+      const before = Object.fromEntries(
+        events.map((ev) => [ev, req.listenerCount(ev)]),
+      );
+      void readBoundedBody(req, 2).catch((error: unknown) => {
+        const after = Object.fromEntries(
+          events.map((ev) => [ev, req.listenerCount(ev)]),
+        );
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            before,
+            after,
+            code:
+              error && typeof error === 'object' && 'code' in error
+                ? (error as { code?: unknown }).code
+                : undefined,
+          }),
+        );
+      });
+    });
+    cleanups.push(() => server.close());
+
+    const payload = await new Promise<{
+      before: Record<string, number>;
+      after: Record<string, number>;
+      code?: unknown;
+    }>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: server.port,
+          path: '/',
+          method: 'POST',
+          headers: { 'transfer-encoding': 'chunked' },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            try {
+              resolve(
+                JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                  before: Record<string, number>;
+                  after: Record<string, number>;
+                  code?: unknown;
+                },
+              );
+            } catch (err) {
+              reject(err);
+            }
+          });
+        },
+      );
+      req.once('error', reject);
+      req.write('too-long');
+      req.end();
+    });
+    expect(payload.code).toBe('payload_too_large');
     for (const ev of events) {
       expect(payload.after[ev]).toBe(payload.before[ev]);
     }
