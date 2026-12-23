@@ -7,6 +7,7 @@
 import { posix, win32 } from 'node:path';
 import { resolveBuiltinToolName, ToolNames } from '../tools/tool-names.js';
 import { isTerminalImageDisplay, type ToolArtifact } from '../tools/tools.js';
+import { unescapeShellSpecials } from '../utils/paths.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRestorablePersistedArtifact,
@@ -118,12 +119,17 @@ export function portableArtifactJournal(
 
 type Notice = { title: string; artifactId: string; reason: string };
 
-function pathKey(value: string, cwd: string): string {
+function pathKey(value: string, cwd: string, tool?: string): string {
+  const input = tool ? value.trim() : value;
   if (/^(?:[a-z]:[\\/]|\\\\)/i.test(cwd)) {
-    return win32.relative(cwd, win32.resolve(cwd, value)).replaceAll('\\', '/');
+    return win32.relative(cwd, win32.resolve(cwd, input)).replaceAll('\\', '/');
   }
-  const base = posix.resolve('/', cwd.replaceAll('\\', '/'));
-  return posix.relative(base, posix.resolve(base, value.replaceAll('\\', '/')));
+  const base = posix.resolve('/', cwd);
+  const path =
+    tool && tool !== ToolNames.RECORD_ARTIFACT
+      ? unescapeShellSpecials(input)
+      : input;
+  return posix.relative(base, posix.resolve(base, path));
 }
 
 function portableToolName(name: string): string {
@@ -317,7 +323,7 @@ export class PortableArtifactReferences {
     const value = fields[field];
     const artifactId =
       typeof value === 'string'
-        ? this.byKey.get('workspace:' + pathKey(value, cwd))?.artifactId
+        ? this.byKey.get('workspace:' + pathKey(value, cwd, tool))?.artifactId
         : typeof exportedArtifactId === 'string'
           ? exportedArtifactId
           : undefined;

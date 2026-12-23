@@ -42,7 +42,9 @@ import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persist
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
 
-const PORTABLE_TOOL_ARTIFACT_METADATA = 'qwen-code:portable-tool-artifact-id';
+// Versioned references use the source tool's path rules to identify the file.
+const PORTABLE_TOOL_ARTIFACT_METADATA =
+  'qwen-code:portable-tool-artifact-id-v1';
 
 function pick<T extends object, K extends keyof T>(
   value: T,

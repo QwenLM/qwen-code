@@ -15,6 +15,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import { SessionTranscriptReader } from './session-transcript-reader.js';
+import { PortableArtifactReferences } from './portable-session-artifacts.js';
 import { preparePortableSession } from './portable-session.js';
 
 const source = '11111111-1111-4111-8111-111111111111';
@@ -390,9 +391,15 @@ describe('preparePortableSession', () => {
   });
 
   it.each([
-    ['the hook registered a different file', cwd + '/notes.txt'],
-    ['the older bundle carries no target', undefined],
-  ])('leaves the historical path omitted when %s', async (_, filePath) => {
+    ['the hook registered a different file', cwd + '/notes.txt', undefined],
+    [
+      'the tool targeted a filename with a literal POSIX backslash',
+      cwd + '/图表\\报告.md',
+      undefined,
+    ],
+    ['the older bundle carries no target', undefined, undefined],
+    ['the older bundle carries an unverified target', undefined, file.id],
+  ])('omits a tool path when %s', async (_, filePath, oldTarget) => {
     const destination = await temp();
     const hook = { ...file, source: 'hook' as const };
     const exported = preparePortableSession(
@@ -408,6 +415,11 @@ describe('preparePortableSession', () => {
                   ...model.message.parts[0]!.functionCall,
                   args: { file_path: filePath, content: 'hello' },
                 },
+                ...(oldTarget && {
+                  partMetadata: {
+                    'qwen-code:portable-tool-artifact-id': oldTarget,
+                  },
+                }),
               },
             ],
           },
@@ -422,7 +434,8 @@ describe('preparePortableSession', () => {
       id: stableSessionArtifactId(target, 'workspace:imports/' + workspacePath),
       workspacePath: 'imports/' + workspacePath,
     };
-    const imported = preparePortableSession(exported.jsonl, source, {
+    const normalized = preparePortableSession(exported.jsonl, source);
+    const imported = preparePortableSession(normalized.jsonl, source, {
       sessionId: target,
       cwd: destination,
       restoredArtifacts: new Map([[file.id, copy]]),
@@ -435,6 +448,23 @@ describe('preparePortableSession', () => {
       replay?.records.find((record) => record.uuid === tool.uuid)
         ?.toolCallResult?.artifacts,
     ).toMatchObject([{ workspacePath: copy.workspacePath }]);
+  });
+
+  it('matches a POSIX write with an escaped space to the registered path', () => {
+    const path = '图表/报告 1.md';
+    const id = stableSessionArtifactId(source, 'workspace:' + path);
+    const refs = new PortableArtifactReferences(
+      [{ ...file, id, workspacePath: path }],
+      source,
+    );
+    expect(
+      refs.toolArguments(
+        { file_path: cwd + '/图表/报告\\ 1.md' },
+        cwd,
+        'write_file',
+        'writer',
+      ),
+    ).toEqual({ args: {}, artifactId: id });
   });
 
   it.each(['both restored', 'write skipped'])(
