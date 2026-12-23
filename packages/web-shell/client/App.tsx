@@ -75,6 +75,8 @@ import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
   isSessionWriterBlockedCode,
+  resolveDraftSessionContext,
+  resolveCreationWorkspaceCwd,
   sessionContextKey,
 } from './daemon/session/session-context';
 import { TurnNotificationNavigationContext } from './daemon/session/turn-notification-context';
@@ -4775,8 +4777,20 @@ export function App({
         (entry) => entry.cwd === preferredCwd && entry.trusted !== false,
       )?.cwd;
     }
-    return trustedPrimaryWorkspaceCwd;
-  }, [lockedWorkspaceCwd, ordinaryWorkspaces, trustedPrimaryWorkspaceCwd]);
+    // Only daemons without a catalog may fall back to their own cwd.
+    return (
+      trustedPrimaryWorkspaceCwd ??
+      (workspace.capabilities?.workspaces === undefined
+        ? workspace.capabilities?.workspaceCwd
+        : undefined)
+    );
+  }, [
+    lockedWorkspaceCwd,
+    ordinaryWorkspaces,
+    trustedPrimaryWorkspaceCwd,
+    workspace.capabilities?.workspaceCwd,
+    workspace.capabilities?.workspaces,
+  ]);
   const projectFeaturesAvailable =
     ordinaryWorkspaces.length > 0 ||
     (workspace.capabilities?.workspaces === undefined &&
@@ -4869,7 +4883,9 @@ export function App({
     [],
   );
   const legacyWorkspaceContextCwd =
-    connection.workspaceCwd ||
+    (connection.sessionId || connection.sessionContext?.kind !== 'workspace'
+      ? connection.workspaceCwd
+      : undefined) ||
     lockedWorkspaceCwd ||
     selectedWorkspaceCwd ||
     trustedPrimaryWorkspaceCwd ||
@@ -5100,26 +5116,25 @@ export function App({
     workspace.capabilities,
     workspace.client,
   ]);
-  // Active workspace: the connected workspace session's workspace, else the
-  // workspace picked for the next workspace session. Maintenance views resolve
-  // their target separately and standalone sessions never borrow that repo.
-  const activeWorkspaceCwd = useMemo(() => {
-    if (!workspaceContextActive) return undefined;
-    const explicitContext = pendingSessionContext ?? connection.sessionContext;
-    if (explicitContext?.kind === 'workspace') {
-      return explicitContext.cwd;
-    }
-    return connection.sessionId
-      ? connection.workspaceCwd
-      : resolveWorkspaceMaintenanceTargetCwd();
-  }, [
-    connection.sessionId,
-    connection.workspaceCwd,
-    connection.sessionContext,
+  // A pending pick wins even while the outgoing session is attached.
+  // Never reuse a terminated session's workspace for a new draft.
+  const draftContext = resolveDraftSessionContext(
     pendingSessionContext,
-    resolveWorkspaceMaintenanceTargetCwd,
-    workspaceContextActive,
-  ]);
+    connection.sessionContext,
+    connection.sessionId,
+  );
+  const draftWorkspaceCwd =
+    connection.sessionId !== undefined ||
+    (draftContext && draftContext.kind !== 'workspace')
+      ? undefined
+      : (draftContext?.cwd ?? resolveWorkspaceMaintenanceTargetCwd());
+  const activeWorkspaceCwd = !workspaceContextActive
+    ? undefined
+    : draftContext?.kind === 'workspace'
+      ? draftContext.cwd
+      : connection.sessionId
+        ? connection.workspaceCwd
+        : resolveWorkspaceMaintenanceTargetCwd();
   const composerWorkspaceCwd = workspaceContextActive
     ? (ordinaryWorkspaces.find((entry) => entry.cwd === lockedWorkspaceCwd)
         ?.cwd ??
@@ -7302,7 +7317,9 @@ export function App({
   const openAttachmentPanel = useCallback(
     (
       file: AttachmentPreviewRequest,
-      workspaceCwd = connection.workspaceCwd,
+      workspaceCwd = connection.sessionId === undefined
+        ? draftWorkspaceCwd
+        : connection.workspaceCwd,
       sourceSessionId = connection.sessionId,
       sourcePreview = false,
       silentUnavailable = false,
@@ -7428,6 +7445,7 @@ export function App({
     [
       connection.workspaceCwd,
       connection.sessionId,
+      draftWorkspaceCwd,
       getDefaultReviewPanelWidth,
       onWorkspaceFileOpen,
       pushToast,
@@ -10864,7 +10882,9 @@ export function App({
   >(undefined);
   const skillsCatalogKey = useMemo(
     () => ({
-      cwd: connection.workspaceCwd,
+      cwd: skillsCatalogForNewSession
+        ? draftWorkspaceCwd
+        : connection.workspaceCwd,
       sessionId: skillsCatalogSessionId,
       forNewSession: skillsCatalogForNewSession,
       client: workspace.client,
@@ -10875,6 +10895,7 @@ export function App({
     [
       connection.workspaceCwd,
       skillsCatalogSessionId,
+      draftWorkspaceCwd,
       skillsCatalogForNewSession,
       workspace.client,
       workspaceEventSignals?.settingsVersion,
@@ -11102,6 +11123,7 @@ export function App({
   }, [
     skillsCatalogSessionId,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     workspaceContextActive,
     reloadLoadedSkills,
   ]);
@@ -11116,7 +11138,7 @@ export function App({
       return;
     if (skillsCatalogCacheRef.current?.key === skillsCatalogKey) return;
     const promise = reloadLoadedSkills(
-      connection.workspaceCwd,
+      skillsCatalogForNewSession ? draftWorkspaceCwd : connection.workspaceCwd,
       false,
       skillsCatalogForNewSession,
     );
@@ -11132,6 +11154,7 @@ export function App({
   }, [
     connected,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     reloadLoadedSkills,
     skillsCatalogActive,
     skillsCatalogForNewSession,
@@ -11201,49 +11224,52 @@ export function App({
     }
     pendingSkillTogglesByContextRef.current.set(contextKey, pendingToggles);
     const owner = sessionOwnerGuard.capture();
-    void reloadLoadedSkills(workspaceCwd, true, sessionId === undefined).then(
-      (status) => {
-        if (!owner.isCurrent() || !status) return;
-        markHandled();
-        if (!sessionId) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          return;
-        }
-        const availableWorkspaceSkillNames = new Set(
-          status.skills
-            .filter((skill) => skill.status === 'ok')
-            .map((skill) => skill.name.toLowerCase()),
-        );
-        const pendingForSession = pendingToggles.filter(
-          (toggle) =>
-            !toggle.enabled ||
-            availableWorkspaceSkillNames.has(toggle.name.toLowerCase()),
-        );
-        if (pendingForSession.length === 0) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          setLoadedSkillsFallback(undefined);
-          return;
-        }
-        pendingSkillTogglesByContextRef.current.set(
-          contextKey,
-          pendingForSession,
-        );
-        const currentSnapshot = connectionSkillSnapshotRef.current;
-        if (
-          currentSnapshot.sessionId === sessionId &&
-          sessionSkillsReflectToggle(currentSnapshot.skills, pendingForSession)
-        ) {
-          pendingSkillTogglesByContextRef.current.delete(contextKey);
-          setLoadedSkillsFallback(undefined);
-          return;
-        }
-        setLoadedSkillsFallback({ sessionId, workspaceCwd });
-      },
-    );
+    void reloadLoadedSkills(
+      sessionId === undefined ? draftWorkspaceCwd : workspaceCwd,
+      true,
+      sessionId === undefined,
+    ).then((status) => {
+      if (!owner.isCurrent() || !status) return;
+      markHandled();
+      if (!sessionId) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        return;
+      }
+      const availableWorkspaceSkillNames = new Set(
+        status.skills
+          .filter((skill) => skill.status === 'ok')
+          .map((skill) => skill.name.toLowerCase()),
+      );
+      const pendingForSession = pendingToggles.filter(
+        (toggle) =>
+          !toggle.enabled ||
+          availableWorkspaceSkillNames.has(toggle.name.toLowerCase()),
+      );
+      if (pendingForSession.length === 0) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        setLoadedSkillsFallback(undefined);
+        return;
+      }
+      pendingSkillTogglesByContextRef.current.set(
+        contextKey,
+        pendingForSession,
+      );
+      const currentSnapshot = connectionSkillSnapshotRef.current;
+      if (
+        currentSnapshot.sessionId === sessionId &&
+        sessionSkillsReflectToggle(currentSnapshot.skills, pendingForSession)
+      ) {
+        pendingSkillTogglesByContextRef.current.delete(contextKey);
+        setLoadedSkillsFallback(undefined);
+        return;
+      }
+      setLoadedSkillsFallback({ sessionId, workspaceCwd });
+    });
   }, [
     connected,
     connection.sessionId,
     connection.workspaceCwd,
+    draftWorkspaceCwd,
     reloadLoadedSkills,
     workspaceEventSignals?.lastSkillMutation,
     workspaceEventSignals?.skillMutationsByCwd,
@@ -13754,47 +13780,19 @@ export function App({
             : undefined;
         const modeId = executionModeRef.current;
         const planMode = currentModeRef.current === 'plan';
-        const requestedSessionContext =
-          pendingSessionContextRef.current ??
-          connectionRef.current.sessionContext;
-        const availableWorkspaces = workspacesRef.current;
-        const primaryWorkspaceCwd = availableWorkspaces.find(
-          (entry) => entry.primary && entry.trusted !== false,
-        )?.cwd;
-        const requestedWorkspaceCwd = selectedWorkspaceCwdRef.current;
-        const acceptedWorkspaceCwd = requestedWorkspaceCwd
-          ? availableWorkspaces.find(
-              (entry) =>
-                entry.cwd === requestedWorkspaceCwd && entry.trusted !== false,
-            )?.cwd
-          : undefined;
-        const targetWorkspaceCwd =
-          requestedSessionContext?.kind === 'workspace'
-            ? (availableWorkspaces.find(
-                (entry) =>
-                  entry.cwd === requestedSessionContext.cwd &&
-                  entry.trusted !== false,
-              )?.cwd ??
-              (requestedSessionContext.cwd ===
-                connectionRef.current.workspaceCwd &&
-              availableWorkspaces.find(
-                (entry) => entry.cwd === requestedSessionContext.cwd,
-              )?.trusted !== false
-                ? requestedSessionContext.cwd
-                : undefined))
-            : requestedSessionContext?.kind === 'standalone'
-              ? undefined
-              : (availableWorkspaces.find(
-                  (entry) => entry.cwd === lockedWorkspaceCwd,
-                )?.cwd ??
-                acceptedWorkspaceCwd ??
-                primaryWorkspaceCwd);
-        if (
-          requestedSessionContext?.kind === 'workspace' &&
-          !targetWorkspaceCwd
-        ) {
-          throw new Error('The selected workspace is unavailable or untrusted');
-        }
+        const requestedSessionContext = resolveDraftSessionContext(
+          pendingSessionContextRef.current,
+          connectionRef.current.sessionContext,
+          connectionRef.current.sessionId,
+        );
+        const targetWorkspaceCwd = resolveCreationWorkspaceCwd({
+          context: requestedSessionContext,
+          workspaces: workspacesRef.current,
+          selected: selectedWorkspaceCwdRef.current,
+          locked: lockedWorkspaceCwd,
+          connected: connectionRef.current.workspaceCwd,
+          capabilities: workspaceCapabilitiesRef.current,
+        });
         const creationSessionContext: DaemonProductSessionContext | undefined =
           requestedSessionContext ??
           (targetWorkspaceCwd
@@ -18627,10 +18625,17 @@ export function App({
       } else if (lockedWorkspaceCwd) {
         nextContext = { kind: 'workspace', cwd: lockedWorkspaceCwd };
       } else if (intent.kind === 'inherit') {
+        // A cwd-less New task inherits like any other draft (#16992): the
+        // leftover connection workspace of a terminated session is not
+        // part of the answer, so a cold draft stays on the primary it
+        // displays instead of moving onto it.
         nextContext =
-          pendingSessionContextRef.current ??
-          connectionRef.current.sessionContext ??
-          (connectionRef.current.workspaceCwd
+          resolveDraftSessionContext(
+            pendingSessionContextRef.current,
+            connectionRef.current.sessionContext,
+            connectionRef.current.sessionId,
+          ) ??
+          (connectionRef.current.sessionId && connectionRef.current.workspaceCwd
             ? {
                 kind: 'workspace',
                 cwd: connectionRef.current.workspaceCwd,
@@ -26347,16 +26352,22 @@ export function App({
   const welcomeHeaderProps = useMemo(
     () => ({
       version: connection.capabilities?.qwenCodeVersion || '',
-      cwd: workspaceContextActive ? connection.workspaceCwd || '' : '',
+      cwd: workspaceContextActive
+        ? connection.sessionId
+          ? connection.workspaceCwd || ''
+          : draftWorkspaceCwd || ''
+        : '',
       currentModel,
       currentMode,
       hideTips: hideTipsSetting?.values.effective === true,
     }),
     [
       connection.capabilities?.qwenCodeVersion,
+      connection.sessionId,
       connection.workspaceCwd,
       currentModel,
       currentMode,
+      draftWorkspaceCwd,
       hideTipsSetting?.values.effective,
       workspaceContextActive,
     ],
@@ -29325,6 +29336,7 @@ export function App({
                   mobileOpen={mobileDrawerOpen}
                   onMobileClose={closeMobileDrawer}
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
+                  draftWorkspaceCwd={draftWorkspaceCwd}
                   onSelectWorkspace={(workspaceCwd) => {
                     splitClassificationGenerationRef.current += 1;
                     const { targetCwd: targetWorkspaceCwd, sameTarget } =

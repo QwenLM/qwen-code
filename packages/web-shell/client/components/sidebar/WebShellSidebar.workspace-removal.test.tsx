@@ -353,6 +353,7 @@ function renderSidebar(
     activePage?: Parameters<typeof WebShellSidebar>[0]['activePage'];
     primaryNav?: Parameters<typeof WebShellSidebar>[0]['primaryNav'];
     selectedWorkspaceCwd?: string;
+    draftWorkspaceCwd?: string;
     onSelectWorkspace?: (cwd: string | undefined) => void;
     onError?: (error: unknown, message: string) => void;
     onOpenGoals?: () => void;
@@ -442,6 +443,7 @@ function renderSidebar(
           onStandaloneNotice={overrides.onStandaloneNotice}
           onError={overrides.onError ?? (() => {})}
           selectedWorkspaceCwd={overrides.selectedWorkspaceCwd}
+          draftWorkspaceCwd={overrides.draftWorkspaceCwd}
           onSelectWorkspace={overrides.onSelectWorkspace}
           onOpenAddWorkspace={overrides.onOpenAddWorkspace}
           onOpenWorkspacesOverview={overrides.onOpenWorkspacesOverview}
@@ -4807,6 +4809,30 @@ describe('WebShellSidebar workspace removal', () => {
     expect(invalidateSessionCatalog).toHaveBeenCalledWith('/tmp/danger');
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
   });
+
+  it.each([
+    [{ draftWorkspaceCwd: '/tmp/other' }, true],
+    [{ draftWorkspaceCwd: '/tmp/project' }, false],
+    [{}, false],
+    [{ selectedWorkspaceCwd: '/tmp/third' }, false],
+  ] as const)(
+    'removing a stale connection workspace with draft %j resets selection: %s',
+    async (draft, reset) => {
+      connection.sessionId = null;
+      connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
+      connection.workspaceCwd = '/tmp/other';
+      const onSelectWorkspace = vi.fn();
+      renderSidebar({ ...draft, onSelectWorkspace });
+      openRemoval('/tmp/other');
+      await act(async () => click(dialogButton('Remove workspace')));
+      expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith(
+        'secondary',
+        { force: false },
+      );
+      if (reset) expect(onSelectWorkspace).toHaveBeenCalledWith(undefined);
+      else expect(onSelectWorkspace).not.toHaveBeenCalled();
+    },
+  );
 
   it('surfaces a stale discovery record warning after removal', async () => {
     const onError = vi.fn();

@@ -15,11 +15,47 @@ import {
   isDaemonErrorExplicitlyNonRetryable,
   isStandaloneDaemonSession,
   resolveActionSessionContext,
+  resolveCreationWorkspaceCwd,
+  resolveDraftSessionContext,
   resolveLiveSessionWorkspaceCwd,
   resolveProviderSessionContext,
   restoreSessionContextMatches,
   sessionContextKey,
 } from './session-context.js';
+
+describe('workspace for session creation', () => {
+  const draft = {
+    context: { kind: 'workspace', cwd: '/old' },
+    selected: undefined,
+    locked: undefined,
+    connected: '/old',
+    capabilities: undefined,
+    workspaces: [],
+  } as const;
+
+  it('allows the connected cwd when missing from a legacy catalog', () => {
+    expect(resolveCreationWorkspaceCwd(draft)).toBe('/old');
+  });
+
+  it('rejects a missing workspace other than the connected cwd', () => {
+    expect(() =>
+      resolveCreationWorkspaceCwd({ ...draft, connected: '/other' }),
+    ).toThrow('unavailable or untrusted');
+  });
+
+  it('rejects an explicitly untrusted connected workspace', () => {
+    const entry = {
+      id: 'old',
+      cwd: '/old',
+      primary: true,
+      trusted: false,
+      removable: false,
+    };
+    expect(() =>
+      resolveCreationWorkspaceCwd({ ...draft, workspaces: [entry] }),
+    ).toThrow('unavailable or untrusted');
+  });
+});
 
 describe('session context', () => {
   it('normalizes legacy workspace inputs at the provider boundary', () => {
@@ -496,6 +532,62 @@ describe('session context', () => {
         },
         workspaceCwd: '',
       } as unknown as Parameters<typeof daemonClientSessionContext>[0]),
+    ).toBeUndefined();
+  });
+});
+
+describe('resolveDraftSessionContext', () => {
+  it('lets the pending pick win over the connection context', () => {
+    expect(
+      resolveDraftSessionContext(
+        { kind: 'workspace', cwd: '/picked' },
+        { kind: 'workspace', cwd: '/leftover' },
+        undefined,
+      ),
+    ).toEqual({ kind: 'workspace', cwd: '/picked' });
+    expect(
+      resolveDraftSessionContext(
+        { kind: 'standalone' },
+        { kind: 'workspace', cwd: '/work' },
+        'session-1',
+      ),
+    ).toEqual({ kind: 'standalone' });
+  });
+
+  it('keeps a live session on its own context', () => {
+    expect(
+      resolveDraftSessionContext(
+        undefined,
+        { kind: 'workspace', cwd: '/work' },
+        'session-1',
+      ),
+    ).toEqual({ kind: 'workspace', cwd: '/work' });
+    expect(
+      resolveDraftSessionContext(undefined, undefined, 'session-1'),
+    ).toBeUndefined();
+  });
+
+  it('drops the leftover workspace context of a session-less draft', () => {
+    // The #16992 rule: a terminated session's workspace context is not
+    // inherited into a draft that starts elsewhere.
+    expect(
+      resolveDraftSessionContext(
+        undefined,
+        { kind: 'workspace', cwd: '/leftover' },
+        undefined,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps non-workspace contexts for a session-less draft', () => {
+    expect(
+      resolveDraftSessionContext(undefined, { kind: 'standalone' }, undefined),
+    ).toEqual({ kind: 'standalone' });
+    expect(
+      resolveDraftSessionContext(undefined, { kind: 'live' }, undefined),
+    ).toEqual({ kind: 'live' });
+    expect(
+      resolveDraftSessionContext(undefined, undefined, undefined),
     ).toBeUndefined();
   });
 });
