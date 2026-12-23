@@ -1,0 +1,826 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
+export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
+export type WorkspaceIsolationClass = 'session' | 'workspace';
+
+export interface WorkerGatewayNodeCapacity {
+  readonly cpuCores?: number | null;
+  readonly memoryFreeBytes?: number | null;
+  readonly memoryTotalBytes?: number | null;
+  readonly diskFreeBytes?: number | null;
+  readonly activeSessions?: number | null;
+  readonly maxSessions?: number | null;
+  readonly activeTurns?: number | null;
+  readonly maxTurns?: number | null;
+  readonly weight?: number | null;
+  readonly reportedAt?: number | null;
+}
+
+export interface WorkerGatewayNode {
+  readonly nodeId: string;
+  readonly displayName: string;
+  readonly status: WorkerNodeStatus;
+  readonly onlineState: WorkerOnlineState;
+  readonly online: boolean;
+  readonly tokenGeneration: number;
+  readonly protocolVersion: number;
+  readonly clientVersion: string;
+  readonly platform: string;
+  readonly capabilities: readonly string[];
+  readonly allowedRoots: readonly string[];
+  readonly lastHeartbeatAt: number;
+  readonly revokedAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  // Step 2b optional capacity and drain fields (normalized from nested `capacity` or flat fields)
+  readonly cpuCores?: number | null;
+  readonly memoryFreeBytes?: number | null;
+  readonly memoryTotalBytes?: number | null;
+  readonly diskFreeBytes?: number | null;
+  readonly activeSessions?: number | null;
+  readonly maxSessions?: number | null;
+  readonly activeTurns?: number | null;
+  readonly maxTurns?: number | null;
+  readonly weight?: number | null;
+  readonly draining?: boolean;
+  readonly lastProbeAt?: number | null;
+  readonly capacity?: WorkerGatewayNodeCapacity | null;
+}
+
+export interface DeviceCodeApproveRequest {
+  readonly userCode: string;
+  readonly displayName?: string;
+}
+
+export interface DeviceCodeApproveResponse {
+  readonly pairingId: string;
+  readonly displayName: string;
+  readonly status: string;
+}
+
+export interface DeviceCodeDenyResponse {
+  readonly status: string;
+}
+
+export interface EnrollmentTokenResponse {
+  readonly pairingId: string;
+  readonly enrollmentToken: string;
+  readonly displayName: string;
+  readonly expiresAt: number;
+}
+
+export interface DirectoryProbeResult {
+  readonly exists: boolean;
+  readonly isDirectory: boolean;
+  readonly allowed: boolean;
+  readonly canonicalPath?: string;
+  readonly reason?: string;
+}
+
+export interface RegisterWorkspaceRequest {
+  readonly nodeId: string;
+  readonly path: string;
+  readonly displayName?: string;
+  readonly isolationClass?: WorkspaceIsolationClass;
+  readonly idempotencyKey?: string;
+}
+
+export interface PersonalWorkspaceRecord {
+  readonly tenantId?: string;
+  readonly actorId?: string;
+  readonly workspaceId: string;
+  readonly nodeId: string;
+  readonly canonicalRoot: string;
+  readonly virtualMountRoot: string;
+  readonly aliasPath: string;
+  readonly providerId?: string;
+  readonly physicalKey?: string;
+  readonly registrationRevision?: number;
+  readonly storageRef?: string;
+  readonly displayName: string;
+  readonly isolationClass: WorkspaceIsolationClass;
+  readonly markerId?: string | null;
+  readonly createdAt?: number;
+  readonly updatedAt?: number;
+}
+
+export interface PlacementPreviewRequest {
+  readonly workspaceId?: string;
+  readonly nodeId?: string;
+  readonly nodeIds?: readonly string[];
+  readonly requiredCapabilities?: readonly string[];
+  readonly preferredNodeIds?: readonly string[];
+}
+
+export interface PlacementPreviewCandidate {
+  readonly nodeId: string;
+  readonly displayName?: string;
+  readonly eligible?: boolean;
+  readonly score?: number | null;
+  readonly ineligibleReason?: string | null;
+  readonly activeSessions?: number | null;
+  readonly maxSessions?: number | null;
+  readonly activeTurns?: number | null;
+  readonly maxTurns?: number | null;
+  readonly weight?: number | null;
+  readonly cpuCores?: number | null;
+  readonly memoryFreeBytes?: number | null;
+  readonly diskFreeBytes?: number | null;
+}
+
+export interface PlacementPreviewResponse {
+  readonly selectedNodeId: string | null;
+  readonly selectedReason?: string | null;
+  readonly candidates: readonly PlacementPreviewCandidate[];
+}
+
+export interface ListNodesResult {
+  readonly supported: boolean;
+  readonly nodes: readonly WorkerGatewayNode[];
+}
+
+export interface ListWorkspacesResult {
+  readonly supported: boolean;
+  readonly workspaces: readonly PersonalWorkspaceRecord[];
+}
+
+export type WorkerGatewayRequester = (
+  path: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface WorkerGatewayClientOptions {
+  readonly baseUrl?: string;
+  readonly fetch?: typeof fetch;
+  readonly request?: WorkerGatewayRequester;
+  readonly getHeaders?: () => HeadersInit | undefined;
+  readonly tenantId?: string;
+  readonly actorId?: string;
+  readonly managementToken?: string;
+}
+
+export interface WorkerGatewayClient {
+  readonly baseUrl: string;
+  approveDeviceCode(
+    request: DeviceCodeApproveRequest,
+    signal?: AbortSignal,
+  ): Promise<DeviceCodeApproveResponse>;
+  denyDeviceCode(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<DeviceCodeDenyResponse>;
+  createEnrollmentToken(
+    displayName?: string,
+    signal?: AbortSignal,
+  ): Promise<EnrollmentTokenResponse>;
+  listNodes(options?: {
+    includeRevoked?: boolean;
+    signal?: AbortSignal;
+  }): Promise<ListNodesResult>;
+  getNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  renameNode(
+    nodeId: string,
+    displayName: string,
+    signal?: AbortSignal,
+  ): Promise<WorkerGatewayNode>;
+  removeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  probeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  drainNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  enableNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  probeDirectory(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryProbeResult>;
+  createWorkspace(
+    request: RegisterWorkspaceRequest,
+    signal?: AbortSignal,
+  ): Promise<PersonalWorkspaceRecord>;
+  listWorkspaces(signal?: AbortSignal): Promise<ListWorkspacesResult>;
+  previewPlacement(
+    request?: PlacementPreviewRequest,
+    signal?: AbortSignal,
+  ): Promise<PlacementPreviewResponse>;
+}
+
+const API_BASE_PATH = '/v1/personal-workers';
+
+interface RawGatewayErrorEnvelope {
+  error?:
+    | string
+    | {
+        code?: unknown;
+        message?: unknown;
+        details?: unknown;
+      };
+  code?: unknown;
+  message?: unknown;
+}
+
+export class WorkerGatewayClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
+    super(message);
+    this.name = 'WorkerGatewayClientError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+
+  get isNotFound(): boolean {
+    return this.status === 404;
+  }
+
+  get isUnsupported(): boolean {
+    return this.status === 404 || this.status === 405 || this.status === 501;
+  }
+}
+
+export function isWorkerGatewayClientError(
+  error: unknown,
+): error is WorkerGatewayClientError {
+  return error instanceof WorkerGatewayClientError;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeBaseUrl(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
+function parseErrorPayload(
+  status: number,
+  body: unknown,
+): WorkerGatewayClientError {
+  if (isRecord(body)) {
+    const envelope = body as RawGatewayErrorEnvelope;
+    if (isRecord(envelope.error)) {
+      const code =
+        typeof envelope.error.code === 'string' && envelope.error.code.trim()
+          ? envelope.error.code.trim()
+          : `http_${status}`;
+      const message =
+        typeof envelope.error.message === 'string' &&
+        envelope.error.message.trim()
+          ? envelope.error.message.trim()
+          : `Request failed (HTTP ${status})`;
+      const details = isRecord(envelope.error.details)
+        ? envelope.error.details
+        : undefined;
+      return new WorkerGatewayClientError(status, code, message, details);
+    }
+    if (typeof envelope.error === 'string' && envelope.error.trim()) {
+      const code =
+        typeof envelope.code === 'string' && envelope.code.trim()
+          ? envelope.code.trim()
+          : `http_${status}`;
+      return new WorkerGatewayClientError(status, code, envelope.error.trim());
+    }
+    if (typeof envelope.message === 'string' && envelope.message.trim()) {
+      const code =
+        typeof envelope.code === 'string' && envelope.code.trim()
+          ? envelope.code.trim()
+          : `http_${status}`;
+      return new WorkerGatewayClientError(
+        status,
+        code,
+        envelope.message.trim(),
+      );
+    }
+  }
+  return new WorkerGatewayClientError(
+    status,
+    status === 404 ? 'not_found' : `http_${status}`,
+    `Request failed (HTTP ${status})`,
+  );
+}
+
+function optionalNumber(value: unknown): number | null | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (value === null) {
+    return null;
+  }
+  return undefined;
+}
+
+function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
+  const readString = (key: string): string =>
+    typeof raw[key] === 'string' ? (raw[key] as string) : '';
+  const readStringArray = (key: string): string[] =>
+    Array.isArray(raw[key])
+      ? (raw[key] as unknown[]).filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+      : [];
+  const cap = isRecord(raw['capacity']) ? raw['capacity'] : undefined;
+  const pick = (key: string): number | null | undefined => {
+    const flat = optionalNumber(raw[key]);
+    if (flat !== undefined) {
+      return flat;
+    }
+    return cap ? optionalNumber(cap[key]) : undefined;
+  };
+  const cpuCores = pick('cpuCores');
+  const memoryFreeBytes = pick('memoryFreeBytes');
+  const memoryTotalBytes = pick('memoryTotalBytes');
+  const diskFreeBytes = pick('diskFreeBytes');
+  const activeSessions = pick('activeSessions');
+  const maxSessions = pick('maxSessions');
+  const activeTurns = pick('activeTurns');
+  const maxTurns = pick('maxTurns');
+  const weight = pick('weight');
+  const nodeId = readString('nodeId');
+  const rawOnline = raw['online'];
+  const rawOnlineState = readString('onlineState');
+  const onlineState =
+    rawOnlineState || (rawOnline === true ? 'ONLINE' : 'OFFLINE');
+  const online =
+    typeof rawOnline === 'boolean' ? rawOnline : onlineState === 'ONLINE';
+  return {
+    ...(raw as unknown as WorkerGatewayNode),
+    nodeId,
+    displayName: readString('displayName') || nodeId,
+    status: readString('status') || 'ACTIVE',
+    onlineState,
+    online,
+    tokenGeneration: optionalNumber(raw['tokenGeneration']) ?? 0,
+    protocolVersion: optionalNumber(raw['protocolVersion']) ?? 1,
+    clientVersion: readString('clientVersion'),
+    platform: readString('platform'),
+    capabilities: readStringArray('capabilities'),
+    allowedRoots: readStringArray('allowedRoots'),
+    lastHeartbeatAt: optionalNumber(raw['lastHeartbeatAt']) ?? 0,
+    revokedAt: optionalNumber(raw['revokedAt']) ?? null,
+    createdAt: optionalNumber(raw['createdAt']) ?? 0,
+    updatedAt: optionalNumber(raw['updatedAt']) ?? 0,
+    ...(cpuCores !== undefined ? { cpuCores } : {}),
+    ...(memoryFreeBytes !== undefined ? { memoryFreeBytes } : {}),
+    ...(memoryTotalBytes !== undefined ? { memoryTotalBytes } : {}),
+    ...(diskFreeBytes !== undefined ? { diskFreeBytes } : {}),
+    ...(activeSessions !== undefined ? { activeSessions } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(weight !== undefined ? { weight } : {}),
+  };
+}
+
+function normalizePlacementCandidate(
+  raw: unknown,
+): PlacementPreviewCandidate | null {
+  if (!isRecord(raw) || typeof raw['nodeId'] !== 'string') {
+    return null;
+  }
+  const cap = isRecord(raw['capacity']) ? raw['capacity'] : undefined;
+  const pick = (key: string): number | null | undefined => {
+    const flat = optionalNumber(raw[key]);
+    if (flat !== undefined) {
+      return flat;
+    }
+    return cap ? optionalNumber(cap[key]) : undefined;
+  };
+  const cpuCores = pick('cpuCores');
+  const memoryFreeBytes = pick('memoryFreeBytes');
+  const diskFreeBytes = pick('diskFreeBytes');
+  const activeSessions = pick('activeSessions');
+  const maxSessions = pick('maxSessions');
+  const activeTurns = pick('activeTurns');
+  const maxTurns = pick('maxTurns');
+  const weight = pick('weight');
+  return {
+    ...(raw as unknown as PlacementPreviewCandidate),
+    ...(cpuCores !== undefined ? { cpuCores } : {}),
+    ...(memoryFreeBytes !== undefined ? { memoryFreeBytes } : {}),
+    ...(diskFreeBytes !== undefined ? { diskFreeBytes } : {}),
+    ...(activeSessions !== undefined ? { activeSessions } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(weight !== undefined ? { weight } : {}),
+  };
+}
+
+function unwrapNodePayload(payload: unknown): WorkerGatewayNode {
+  if (isRecord(payload)) {
+    if (
+      isRecord(payload['node']) &&
+      typeof payload['node']['nodeId'] === 'string'
+    ) {
+      return normalizeWorkerNode(payload['node']);
+    }
+    if (typeof payload['nodeId'] === 'string') {
+      return normalizeWorkerNode(payload);
+    }
+  }
+  throw new WorkerGatewayClientError(
+    502,
+    'invalid_response',
+    'Worker gateway returned an invalid node payload.',
+  );
+}
+
+export function isCandidateEligible(
+  candidate: PlacementPreviewCandidate,
+): boolean {
+  if (typeof candidate.eligible === 'boolean') {
+    return candidate.eligible;
+  }
+  if (candidate.ineligibleReason) {
+    return false;
+  }
+  return (
+    typeof candidate.score === 'number' && Number.isFinite(candidate.score)
+  );
+}
+
+export function formatCapacityBytes(
+  bytes: number | null | undefined,
+): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return null;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KiB`;
+  }
+  const mib = bytes / (1024 * 1024);
+  if (mib < 1024) {
+    return `${mib >= 100 ? mib.toFixed(0) : mib.toFixed(1)} MiB`;
+  }
+  const gib = mib / 1024;
+  return `${gib >= 100 ? gib.toFixed(0) : gib.toFixed(1)} GiB`;
+}
+
+export function formatCountdownMmSs(expiresAt: number, now: number): string {
+  const remainingSec = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function buildWorkerEnrollCommand(
+  enrollmentToken: string,
+  gatewayOrigin?: string,
+): string {
+  const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
+  if (cleanOrigin) {
+    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --root <path> --start`;
+  }
+  return `qwen worker connect --token ${enrollmentToken} --root <path> --start`;
+}
+
+export function createWorkerGatewayClient(
+  options: WorkerGatewayClientOptions = {},
+): WorkerGatewayClient {
+  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+
+  const performFetch = async (
+    path: string,
+    init: RequestInit = {},
+  ): Promise<Response> => {
+    const headers = new Headers(options.getHeaders?.());
+    if (options.tenantId && !headers.has('X-Qwen-Tenant-Id')) {
+      headers.set('X-Qwen-Tenant-Id', options.tenantId);
+    }
+    if (options.actorId && !headers.has('X-Qwen-Actor-Id')) {
+      headers.set('X-Qwen-Actor-Id', options.actorId);
+    }
+    if (options.managementToken && !headers.has('X-Qwen-Management-Token')) {
+      headers.set('X-Qwen-Management-Token', options.managementToken);
+    }
+    if (init.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers.set(key, value);
+      });
+    }
+    if (!headers.has('Accept')) {
+      headers.set('Accept', 'application/json');
+    }
+
+    const requestInit: RequestInit = {
+      ...init,
+      headers,
+      cache: 'no-store',
+    };
+
+    try {
+      if (options.request) {
+        return await options.request(path, requestInit);
+      }
+      return await fetchImpl(`${baseUrl}${path}`, requestInit);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw error;
+      }
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw error;
+      }
+      throw new WorkerGatewayClientError(
+        0,
+        'network_error',
+        error instanceof Error ? error.message : 'Network request failed',
+      );
+    }
+  };
+
+  const readJsonSafe = async (response: Response): Promise<unknown> => {
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
+  };
+
+  const requestJson = async <T>(
+    path: string,
+    init: {
+      method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+      body?: Record<string, unknown>;
+      signal?: AbortSignal;
+    },
+  ): Promise<T> => {
+    const hasBody = init.body !== undefined;
+    const response = await performFetch(path, {
+      method: init.method,
+      headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+      body: hasBody ? JSON.stringify(init.body) : undefined,
+      signal: init.signal,
+    });
+    const parsed = await readJsonSafe(response);
+    if (!response.ok) {
+      throw parseErrorPayload(response.status, parsed);
+    }
+    return parsed as T;
+  };
+
+  const encodeNodePath = (nodeId: string, suffix = ''): string =>
+    `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
+
+  return {
+    baseUrl,
+
+    async approveDeviceCode(request, signal) {
+      return requestJson<DeviceCodeApproveResponse>(
+        `${API_BASE_PATH}/device-codes/approve`,
+        {
+          method: 'POST',
+          body: {
+            userCode: request.userCode,
+            ...(request.displayName
+              ? { displayName: request.displayName }
+              : {}),
+          },
+          signal,
+        },
+      );
+    },
+
+    async denyDeviceCode(userCode, signal) {
+      return requestJson<DeviceCodeDenyResponse>(
+        `${API_BASE_PATH}/device-codes/deny`,
+        {
+          method: 'POST',
+          body: { userCode },
+          signal,
+        },
+      );
+    },
+
+    async createEnrollmentToken(displayName, signal) {
+      return requestJson<EnrollmentTokenResponse>(
+        `${API_BASE_PATH}/enrollment-tokens`,
+        {
+          method: 'POST',
+          body: displayName?.trim() ? { displayName: displayName.trim() } : {},
+          signal,
+        },
+      );
+    },
+
+    async listNodes(listOptions = {}) {
+      const query = listOptions.includeRevoked ? '?includeRevoked=true' : '';
+      const response = await performFetch(`${API_BASE_PATH}/nodes${query}`, {
+        method: 'GET',
+        signal: listOptions.signal,
+      });
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 501
+      ) {
+        return { supported: false, nodes: [] };
+      }
+      const parsed = await readJsonSafe(response);
+      if (!response.ok) {
+        throw parseErrorPayload(response.status, parsed);
+      }
+      if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
+        return { supported: false, nodes: [] };
+      }
+      return {
+        supported: true,
+        nodes: parsed['nodes']
+          .filter(isRecord)
+          .filter((item) => typeof item['nodeId'] === 'string')
+          .map(normalizeWorkerNode),
+      };
+    },
+
+    async getNode(nodeId, signal) {
+      const parsed = await requestJson<unknown>(encodeNodePath(nodeId), {
+        method: 'GET',
+        signal,
+      });
+      return unwrapNodePayload(parsed);
+    },
+
+    async renameNode(nodeId, displayName, signal) {
+      const parsed = await requestJson<unknown>(encodeNodePath(nodeId), {
+        method: 'PATCH',
+        body: { displayName },
+        signal,
+      });
+      return unwrapNodePayload(parsed);
+    },
+
+    async removeNode(nodeId, signal) {
+      const parsed = await requestJson<unknown>(encodeNodePath(nodeId), {
+        method: 'DELETE',
+        signal,
+      });
+      return unwrapNodePayload(parsed);
+    },
+
+    async probeNode(nodeId, signal) {
+      const parsed = await requestJson<unknown>(
+        encodeNodePath(nodeId, '/probe'),
+        {
+          method: 'POST',
+          body: {},
+          signal,
+        },
+      );
+      return unwrapNodePayload(parsed);
+    },
+
+    async drainNode(nodeId, signal) {
+      const parsed = await requestJson<unknown>(
+        encodeNodePath(nodeId, '/drain'),
+        {
+          method: 'POST',
+          body: {},
+          signal,
+        },
+      );
+      return unwrapNodePayload(parsed);
+    },
+
+    async enableNode(nodeId, signal) {
+      const parsed = await requestJson<unknown>(
+        encodeNodePath(nodeId, '/enable'),
+        {
+          method: 'POST',
+          body: {},
+          signal,
+        },
+      );
+      return unwrapNodePayload(parsed);
+    },
+
+    async probeDirectory(nodeId, path, signal) {
+      return requestJson<DirectoryProbeResult>(
+        `${API_BASE_PATH}/probe-directory`,
+        {
+          method: 'POST',
+          body: { nodeId, path },
+          signal,
+        },
+      );
+    },
+
+    async createWorkspace(request, signal) {
+      return requestJson<PersonalWorkspaceRecord>(
+        `${API_BASE_PATH}/workspaces`,
+        {
+          method: 'POST',
+          body: {
+            nodeId: request.nodeId,
+            path: request.path,
+            ...(request.displayName?.trim()
+              ? { displayName: request.displayName.trim() }
+              : {}),
+            ...(request.isolationClass
+              ? { isolationClass: request.isolationClass }
+              : {}),
+            ...(request.idempotencyKey
+              ? { idempotencyKey: request.idempotencyKey }
+              : {}),
+          },
+          signal,
+        },
+      );
+    },
+
+    async listWorkspaces(signal) {
+      const response = await performFetch(`${API_BASE_PATH}/workspaces`, {
+        method: 'GET',
+        signal,
+      });
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 501
+      ) {
+        return { supported: false, workspaces: [] };
+      }
+      const parsed = await readJsonSafe(response);
+      if (!response.ok) {
+        throw parseErrorPayload(response.status, parsed);
+      }
+      if (!isRecord(parsed) || !Array.isArray(parsed['workspaces'])) {
+        return { supported: false, workspaces: [] };
+      }
+      return {
+        supported: true,
+        workspaces: parsed['workspaces'] as PersonalWorkspaceRecord[],
+      };
+    },
+
+    async previewPlacement(request = {}, signal) {
+      const body: Record<string, unknown> = {};
+      if (request.workspaceId?.trim()) {
+        body['workspaceId'] = request.workspaceId.trim();
+      }
+      if (request.nodeId?.trim()) {
+        body['nodeId'] = request.nodeId.trim();
+      }
+      if (
+        request.requiredCapabilities &&
+        request.requiredCapabilities.length > 0
+      ) {
+        body['requiredCapabilities'] = [...request.requiredCapabilities];
+      }
+      const requestedNodeIds =
+        request.nodeIds && request.nodeIds.length > 0
+          ? request.nodeIds
+          : request.preferredNodeIds && request.preferredNodeIds.length > 0
+            ? request.preferredNodeIds
+            : undefined;
+      if (requestedNodeIds) {
+        body['nodeIds'] = [...requestedNodeIds];
+      }
+      const parsed = await requestJson<unknown>(
+        `${API_BASE_PATH}/placement:preview`,
+        {
+          method: 'POST',
+          body,
+          signal,
+        },
+      );
+      if (!isRecord(parsed)) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid placement preview payload.',
+        );
+      }
+      const candidates = Array.isArray(parsed['candidates'])
+        ? parsed['candidates']
+            .map(normalizePlacementCandidate)
+            .filter((item): item is PlacementPreviewCandidate => item !== null)
+        : [];
+      const selectedNodeId =
+        typeof parsed['selectedNodeId'] === 'string' &&
+        parsed['selectedNodeId'].trim()
+          ? parsed['selectedNodeId']
+          : null;
+      const selectedReason =
+        typeof parsed['selectedReason'] === 'string'
+          ? parsed['selectedReason']
+          : null;
+      return {
+        selectedNodeId,
+        selectedReason,
+        candidates,
+      };
+    },
+  };
+}

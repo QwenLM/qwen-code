@@ -29,3 +29,19 @@ export interface ModelResolver {
 
   listModels(options?: ModelListOptions): Promise<Model[]>;
 }
+
+export interface MultimodalModelListOptions {
+  readonly skipCache?: boolean;
+  readonly cachedOnly?: boolean;
+}
+
+export interface MultimodalModelResolver {
+  getMultimodalModel(role: MultimodalRole): Promise<Model | undefined>;
+
+  listMultimodalModels(options?: MultimodalModelListOptions): Promise<Model[]>;
+}
+
+export type MultimodalRole =
+  | 'image_understanding'
+  | 'text_to_image'
+  | 'image_to_image';

@@ -18,7 +18,7 @@ import type { ManagedSessionDurableRef } from './managed-session-records.js';
 // H4d-b of #12827: the pure construction side of the session message
 // runtime. Every revision body the senders, the receivers and the control
 // plane's message relay commit is built here; the verb funnel in
-// packages/cli/src/serve/hosted-session-message-session.ts serializes them
+// packages/serve/src/hosted-session-message-session.ts serializes them
 // onto `commitExtensionRecord`. See
 // docs/design/2026-10-10-managed-session-message-runtime.md.
 

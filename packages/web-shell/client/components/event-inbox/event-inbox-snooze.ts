@@ -20,6 +20,8 @@ export interface StoredSnoozeEntry {
   snoozeUntil: number;
   /** Epoch ms when the user snoozed the item. */
   snoozedAt: number;
+  /** Fingerprint of the snoozed occurrence so a later occurrence is not hidden. */
+  fingerprint?: string;
 }
 
 export type EventInboxSnoozeMap = Record<string, StoredSnoozeEntry>;
@@ -54,7 +56,9 @@ function isValidStoredEntry(value: unknown): value is StoredSnoozeEntry {
     typeof candidate.snoozeUntil === 'number' &&
     Number.isFinite(candidate.snoozeUntil) &&
     typeof candidate.snoozedAt === 'number' &&
-    Number.isFinite(candidate.snoozedAt)
+    Number.isFinite(candidate.snoozedAt) &&
+    (candidate.fingerprint === undefined ||
+      typeof candidate.fingerprint === 'string')
   );
 }
 
@@ -95,6 +99,9 @@ function sanitizeParsedSnoozeMap(
     sanitized[key] = {
       snoozeUntil: value.snoozeUntil,
       snoozedAt: value.snoozedAt,
+      ...(value.fingerprint !== undefined
+        ? { fingerprint: value.fingerprint }
+        : {}),
     };
   }
   return pruneInboxSnoozeMap(sanitized, now);
@@ -153,11 +160,17 @@ export function isEventSnoozed(
   id: string,
   snoozeMap: Readonly<EventInboxSnoozeMap>,
   now: number,
+  fingerprint?: string,
 ): boolean {
   const entry = Object.prototype.hasOwnProperty.call(snoozeMap, id)
     ? snoozeMap[id]
     : undefined;
-  return entry !== undefined && entry.snoozeUntil > now;
+  if (entry === undefined || entry.snoozeUntil <= now) return false;
+  return (
+    fingerprint === undefined ||
+    entry.fingerprint === undefined ||
+    entry.fingerprint === fingerprint
+  );
 }
 
 export function hasExpiredSnoozes(

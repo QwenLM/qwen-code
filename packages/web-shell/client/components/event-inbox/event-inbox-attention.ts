@@ -49,6 +49,17 @@ export function selectEventInboxWorkspaceCwds(
     .map((entry) => entry.cwd);
 }
 
+export function resolveInboxDecisionScope(
+  workspaces: readonly { id: string; trusted: boolean }[] | undefined,
+): string | undefined {
+  return JSON.stringify(
+    workspaces
+      ?.filter((entry) => entry.trusted)
+      .map((entry) => entry.id)
+      .sort(),
+  );
+}
+
 export interface EventInboxAttentionSession {
   sessionId: string;
   workspaceCwd: string;
@@ -65,7 +76,13 @@ export interface EventInboxAttentionSession {
  * daemon issues, and PR watches needing human decisions. Completed turns,
  * merge-ready PRs, and ambient running activity stay out of the badge.
  */
-export function deriveEventInboxAttentionCount({
+export function deriveEventInboxAttentionCount(
+  input: Parameters<typeof deriveEventInboxAttention>[0],
+): number {
+  return deriveEventInboxAttention(input).count;
+}
+
+export function deriveEventInboxAttention({
   sessions,
   daemonIssues = [],
   prWatchNeedsHumanCount = 0,
@@ -79,30 +96,22 @@ export function deriveEventInboxAttentionCount({
   ackMap: EventInboxAckMap;
   snoozeMap?: Readonly<EventInboxSnoozeMap>;
   now?: number;
-}): number {
-  let count = 0;
+}) {
+  const eventIds = new Set<string>();
   const counted = new Set<string>();
   for (const session of sessions) {
     const identity = getSessionIdentity(session);
     if (counted.has(identity)) continue;
     if (session.isWaitingForPermission || session.isWaitingForUserQuestion) {
       counted.add(identity);
-      const unsnoozedPermission =
-        session.isWaitingForPermission &&
-        !isEventSnoozed(
-          makeEventInboxId(identity, 'permission_requested'),
-          snoozeMap,
-          now,
-        );
-      const unsnoozedQuestion =
-        session.isWaitingForUserQuestion &&
-        !isEventSnoozed(
-          makeEventInboxId(identity, 'question_asked'),
-          snoozeMap,
-          now,
-        );
-      if (unsnoozedPermission || unsnoozedQuestion) {
-        count += 1;
+      const eventId = makeEventInboxId(
+        identity,
+        session.isWaitingForPermission
+          ? 'permission_requested'
+          : 'question_asked',
+      );
+      if (!isEventSnoozed(eventId, snoozeMap, now)) {
+        eventIds.add(eventId);
       }
       continue;
     }
@@ -115,9 +124,9 @@ export function deriveEventInboxAttentionCount({
     );
     if (
       !isEventAcked({ id, ackable: true, fingerprint }, ackMap) &&
-      !isEventSnoozed(id, snoozeMap, now)
+      !isEventSnoozed(id, snoozeMap, now, fingerprint)
     ) {
-      count += 1;
+      eventIds.add(id);
     }
   }
   const countedIssues = new Set<string>();
@@ -127,12 +136,13 @@ export function deriveEventInboxAttentionCount({
     countedIssues.add(id);
     if (
       !isEventAcked({ id, ackable: true, fingerprint }, ackMap) &&
-      !isEventSnoozed(id, snoozeMap, now)
+      !isEventSnoozed(id, snoozeMap, now, fingerprint)
     ) {
-      count += 1;
+      eventIds.add(id);
     }
   }
-  return count + Math.max(0, Math.trunc(prWatchNeedsHumanCount));
+  const prWatchCount = Math.max(0, Math.trunc(prWatchNeedsHumanCount));
+  return { eventIds, prWatchCount, count: eventIds.size + prWatchCount };
 }
 
 function attentionSession(
@@ -152,7 +162,13 @@ function attentionSession(
   };
 }
 
-export function useEventInboxAttentionCount({
+export function useEventInboxAttentionCount(
+  input: Parameters<typeof useEventInboxAttention>[0],
+): number {
+  return useEventInboxAttention(input).count;
+}
+
+export function useEventInboxAttention({
   client,
   enabled,
   workspaceCwds,
@@ -170,7 +186,7 @@ export function useEventInboxAttentionCount({
   standaloneSessions?: readonly DaemonSessionSummary[];
   daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
-}): number {
+}) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const workspaceKey = useMemo(
     () => JSON.stringify(workspaceCwds),
@@ -216,7 +232,11 @@ export function useEventInboxAttentionCount({
 
   const derived = useMemo(() => {
     if (!enabled) {
-      return { version, count: 0, nextWakeAt: null as number | null };
+      return {
+        version,
+        attention: deriveEventInboxAttention({ sessions: [], ackMap: {} }),
+        nextWakeAt: null as number | null,
+      };
     }
     const now = Date.now();
     const snoozeMap = readInboxSnoozeMap(now);
@@ -258,7 +278,7 @@ export function useEventInboxAttentionCount({
     }
     return {
       version,
-      count: deriveEventInboxAttentionCount({
+      attention: deriveEventInboxAttention({
         sessions: [...byIdentity.values()],
         daemonIssues: stableDaemonIssues,
         prWatchNeedsHumanCount,
@@ -307,5 +327,5 @@ export function useEventInboxAttentionCount({
     };
   }, [enabled, derived.nextWakeAt, version]);
 
-  return derived.count;
+  return derived.attention;
 }

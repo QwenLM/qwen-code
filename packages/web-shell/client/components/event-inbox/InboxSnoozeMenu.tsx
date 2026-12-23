@@ -5,7 +5,7 @@
  */
 
 import * as React from 'react';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AlarmClockIcon, CalendarDaysIcon, Undo2Icon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -127,15 +127,32 @@ function SnoozePopoverBody({
 }) {
   const { t, language } = useI18n();
   const customInputId = useId();
-  const [openedAt] = useState(() => new Date());
+  const [now, setNow] = useState(() => new Date());
   const [customOpen, setCustomOpen] = useState(false);
   const [customValue, setCustomValue] = useState(() =>
-    formatDateTimeLocalInput(defaultCustomSnoozeDate(openedAt)),
+    formatDateTimeLocalInput(defaultCustomSnoozeDate(now)),
   );
   const [customError, setCustomError] = useState<string | null>(null);
+  const customToggleRef = useRef<HTMLButtonElement>(null);
+  const customInputRef = useRef<HTMLInputElement>(null);
+  const restoreToggleFocusRef = useRef(false);
 
-  const presets = buildSnoozePresets(openedAt);
-  const nowMs = openedAt.getTime();
+  useEffect(() => {
+    if (customOpen) {
+      customInputRef.current?.focus();
+    } else if (restoreToggleFocusRef.current) {
+      restoreToggleFocusRef.current = false;
+      customToggleRef.current?.focus();
+    }
+  }, [customOpen]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const presets = buildSnoozePresets(now);
+  const nowMs = now.getTime();
 
   const handleCustomSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -180,11 +197,14 @@ function SnoozePopoverBody({
           className={styles.snoozeMenuItem}
           data-testid={`event-inbox-snooze-preset-${preset.id}`}
           onClick={() => {
-            const targetMs =
-              preset.id === 'in_1_hour'
-                ? Math.max(preset.until.getTime(), Date.now() + 60 * 60 * 1000)
-                : preset.until.getTime();
-            if (targetMs <= Date.now()) return;
+            const liveNow = new Date();
+            setNow(liveNow);
+            const freshPreset = buildSnoozePresets(liveNow).find(
+              (candidate) => candidate.id === preset.id,
+            );
+            if (!freshPreset) return;
+            const targetMs = freshPreset.until.getTime();
+            if (targetMs <= liveNow.getTime()) return;
             onSnooze(targetMs);
           }}
         >
@@ -206,6 +226,7 @@ function SnoozePopoverBody({
 
       {!customOpen ? (
         <button
+          ref={customToggleRef}
           type="button"
           className={styles.snoozeMenuItem}
           data-testid="event-inbox-snooze-custom-toggle"
@@ -236,6 +257,7 @@ function SnoozePopoverBody({
             {t('eventInbox.snooze.customLabel')}
           </label>
           <input
+            ref={customInputRef}
             id={customInputId}
             type="datetime-local"
             className={styles.snoozeCustomInput}
@@ -263,6 +285,7 @@ function SnoozePopoverBody({
               size="xs"
               variant="ghost"
               onClick={() => {
+                restoreToggleFocusRef.current = true;
                 setCustomOpen(false);
                 setCustomError(null);
               }}

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +31,7 @@ describe('SessionStateStore', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
@@ -357,6 +358,134 @@ describe('SessionStateStore', () => {
       segments: {
         private: { totalTokens: 120 },
       },
+    });
+  });
+
+  it('falls back to direct write when atomic rename fails with EXDEV', async () => {
+    const store = createStore();
+    vi.spyOn(fs, 'rename').mockRejectedValue(
+      Object.assign(new Error('EXDEV: cross-device link not permitted'), {
+        code: 'EXDEV',
+        syscall: 'rename',
+      }),
+    );
+
+    await store.setSegment('private', { totalTokens: 120 });
+    nowMs += 1000;
+    await store.setSegment('artifacts', { count: 2 }, { encrypted: false });
+
+    const restored = await createStore().load();
+    expect(restored).toMatchObject({
+      revision: 2,
+      segments: {
+        private: { totalTokens: 120 },
+        artifacts: { count: 2 },
+      },
+    });
+    const files = await fs.readdir(path.dirname(store.getSessionStatePath()));
+    expect(files.filter((file) => file.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('rethrows non-fallback rename errors without truncating existing state', async () => {
+    const store = createStore();
+    await store.setSegment('private', { totalTokens: 120 });
+    const before = await fs.readFile(store.getSessionStatePath(), 'utf8');
+
+    const error = Object.assign(new Error('ENOSPC: no space left on device'), {
+      code: 'ENOSPC',
+      syscall: 'rename',
+    });
+    vi.spyOn(fs, 'rename').mockRejectedValueOnce(error);
+
+    await expect(
+      store.setSegment('private', { totalTokens: 999 }),
+    ).rejects.toBe(error);
+    expect(await fs.readFile(store.getSessionStatePath(), 'utf8')).toBe(before);
+    const files = await fs.readdir(path.dirname(store.getSessionStatePath()));
+    expect(files.filter((file) => file.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('quarantines truncated or 0-byte state.json and self-heals on subsequent segment updates', async () => {
+    const store = createStore();
+    const statePath = store.getSessionStatePath();
+    await fs.mkdir(path.dirname(statePath), { recursive: true });
+    await fs.writeFile(statePath, '{"sessionId":"session-123","broken', 'utf8');
+
+    await expect(store.load()).rejects.toBeInstanceOf(SessionStateCryptoError);
+
+    await store.setSegment('artifacts', { count: 1 }, { encrypted: false });
+    const entries = await fs.readdir(path.dirname(statePath));
+    expect(entries).toContain('state.json.corrupt.bak');
+    await expect(createStore().load()).resolves.toMatchObject({
+      sessionId: 'session-123',
+      revision: 1,
+      segments: { artifacts: { count: 1 } },
+    });
+
+    // Valid JSON with malformed shape ({} / missing items) or non-object root ("null") also heals cleanly, while mismatched sessionId remains a strict error.
+    await fs.writeFile(statePath, '{}', 'utf8');
+    await store.setSegment('artifacts', { count: 2 }, { encrypted: false });
+    await expect(createStore().load()).resolves.toMatchObject({
+      sessionId: 'session-123',
+      segments: { artifacts: { count: 2 } },
+    });
+
+    await fs.writeFile(statePath, 'null', 'utf8');
+    await store.setWorkspaceDirectories(['/workspace/demo']);
+    await expect(createStore().getWorkspaceDirectories()).resolves.toEqual([
+      '/workspace/demo',
+    ]);
+    await store.delete();
+    await expect(fs.readdir(path.dirname(statePath))).resolves.toEqual([]);
+
+    const foreignState = JSON.stringify({
+      sessionId: 'foreign-session',
+      revision: 1,
+      createdAt: '2026-04-24T00:00:00.000Z',
+      updatedAt: '2026-04-24T00:00:00.000Z',
+      data: {},
+      items: {},
+    });
+    await fs.writeFile(statePath, foreignState, 'utf8');
+    await expect(
+      store.setSegment('artifacts', { count: 3 }, { encrypted: false }),
+    ).rejects.toThrow('sessionId does not match store');
+    expect(await fs.readFile(statePath, 'utf8')).toBe(foreignState);
+  });
+
+  it('continues self-healing corrupt state.json when backup rename hits Windows lock or cross-extension errors', async () => {
+    const store = createStore();
+    const statePath = store.getSessionStatePath();
+    await fs.mkdir(path.dirname(statePath), { recursive: true });
+    await fs.writeFile(statePath, '{"corrupt', 'utf8');
+
+    const originalRename = fs.rename.bind(fs);
+    let quarantineAttempts = 0;
+    vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath).endsWith('.corrupt.bak')) {
+        quarantineAttempts++;
+        if (quarantineAttempts <= 2) {
+          throw Object.assign(new Error('EBUSY: resource busy'), {
+            code: 'EBUSY',
+            syscall: 'rename',
+          });
+        }
+        throw Object.assign(new Error('EXDEV: cross-extension blocked'), {
+          code: 'EXDEV',
+          syscall: 'rename',
+        });
+      }
+      return originalRename(oldPath, newPath);
+    });
+
+    await store.setSegment('artifacts', { healed: true }, { encrypted: false });
+    expect(quarantineAttempts).toBe(3);
+    expect(
+      await fs.readFile(`${statePath}.corrupt.bak`, 'utf8'),
+    ).toBe('{"corrupt');
+    await expect(createStore().load()).resolves.toMatchObject({
+      sessionId: 'session-123',
+      segments: { artifacts: { healed: true } },
     });
   });
 });

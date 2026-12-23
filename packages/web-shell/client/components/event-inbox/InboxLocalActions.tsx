@@ -41,13 +41,36 @@ export function restorableIds(
   });
 }
 
+function reuseUnchangedSnoozeEntries(
+  previous: Readonly<EventInboxSnoozeMap>,
+  next: Readonly<EventInboxSnoozeMap>,
+): EventInboxSnoozeMap {
+  const merged: EventInboxSnoozeMap = {};
+  for (const [id, entry] of Object.entries(next)) {
+    const prev = previous[id];
+    merged[id] =
+      prev &&
+      prev.snoozeUntil === entry.snoozeUntil &&
+      prev.snoozedAt === entry.snoozedAt &&
+      prev.fingerprint === entry.fingerprint
+        ? prev
+        : entry;
+  }
+  return merged;
+}
+
+interface InboxLocalBatchUndo {
+  patch: EventInboxAckMap;
+  clearedSnoozes?: Record<string, StoredSnoozeEntry>;
+}
+
 export function useInboxLocalActions() {
   const [ackMap, setAckMap] = useState(readInboxAckMap);
   const [snoozeMap, setSnoozeMap] = useState(() => readInboxSnoozeMap());
   const [engineState, setEngineState] = useState(
     createInitialEventInboxEngineState,
   );
-  const [batch, setBatch] = useState<EventInboxAckMap>({});
+  const [batch, setBatch] = useState<InboxLocalBatchUndo>({ patch: {} });
   const current = useRef({ ackMap, snoozeMap, engineState });
   current.current = { ackMap, snoozeMap, engineState };
 
@@ -82,7 +105,10 @@ export function useInboxLocalActions() {
         changed = true;
       }
       if (event.key === null || event.key === SNOOZE_STORAGE_KEY) {
-        nextSnooze = readInboxSnoozeMap(now);
+        nextSnooze = reuseUnchangedSnoozeEntries(
+          current.current.snoozeMap,
+          readInboxSnoozeMap(now),
+        );
         current.current.snoozeMap = nextSnooze;
         setSnoozeMap(nextSnooze);
         changed = true;
@@ -141,7 +167,7 @@ export function useInboxLocalActions() {
         saveSnoozes(nextSnoozes, now);
       }
 
-      if (bulk) setBatch(ackPatch);
+      if (bulk) setBatch({ patch: ackPatch, clearedSnoozes });
       return { ackPatch, clearedSnoozes };
     },
     [saveAcks, saveSnoozes],
@@ -225,6 +251,7 @@ export function useInboxLocalActions() {
         nextSnoozeInput[item.id] = {
           snoozeUntil,
           snoozedAt: now,
+          fingerprint: item.fingerprint,
         };
         touchedIds.push(item.id);
       }
@@ -363,7 +390,7 @@ export function useInboxLocalActions() {
     current.current.engineState = nextState;
     setEngineState(nextState);
     saveAcks({});
-    setBatch({});
+    setBatch({ patch: {} });
   }, [saveAcks]);
 
   return {
@@ -378,10 +405,10 @@ export function useInboxLocalActions() {
     rollbackSnooze,
     rollbackUnsnooze,
     pruneExpiredSnoozes,
-    undoCount: restorableIds(engineState, ackMap, batch).length,
+    undoCount: restorableIds(engineState, ackMap, batch.patch).length,
     undo: () => {
-      rollbackAck(batch);
-      setBatch({});
+      rollbackAck(batch.patch, batch.clearedSnoozes);
+      setBatch({ patch: {} });
     },
     clear,
     restoreButton: (item: EventInboxItem, onRestored?: (id: string) => void) =>

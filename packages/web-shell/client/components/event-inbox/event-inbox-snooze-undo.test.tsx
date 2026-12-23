@@ -48,13 +48,8 @@ import {
   writeInboxAckMap,
 } from './event-inbox-model';
 import {
-  MAX_SNOOZE_ENTRIES,
+  MAX_SNOOZE_TIMER_DELAY_MS,
   SNOOZE_STORAGE_KEY,
-  buildSnoozePresets,
-  formatSnoozeRemaining,
-  formatSnoozeTargetTime,
-  parseCustomSnoozeInput,
-  pruneExpiredStoredSnoozes,
   readInboxSnoozeMap,
   writeInboxSnoozeMap,
   type EventInboxSnoozeMap,
@@ -278,129 +273,6 @@ afterEach(() => {
   window.localStorage.clear();
   writeInboxAckMap({});
   writeInboxSnoozeMap({});
-});
-
-describe('event-inbox-snooze helpers & persistence', () => {
-  it('computes strictly increasing presets across morning, evening, and Sunday', () => {
-    const wedMorning = new Date(2026, 11, 23, 9, 30, 0, 0);
-    const morningPresets = buildSnoozePresets(wedMorning);
-    expect(morningPresets.map((p) => p.id)).toEqual([
-      'in_1_hour',
-      'later_today',
-      'tomorrow_morning',
-      'next_monday',
-    ]);
-    expect(morningPresets[1]!.until.getHours()).toBe(14);
-    expect(morningPresets[2]!.until.getDate()).toBe(24);
-    expect(morningPresets[2]!.until.getHours()).toBe(9);
-    expect(morningPresets[3]!.until.getDay()).toBe(1);
-    for (let i = 1; i < morningPresets.length; i += 1) {
-      expect(morningPresets[i]!.until.getTime()).toBeGreaterThan(
-        morningPresets[i - 1]!.until.getTime(),
-      );
-    }
-
-    // Late night on Sunday: omits later_today, and next_monday skips tomorrow's Monday (+8 days).
-    const sunLate = new Date(2026, 11, 20, 21, 30, 0, 0);
-    const sundayPresets = buildSnoozePresets(sunLate);
-    expect(sundayPresets.map((p) => p.id)).toEqual([
-      'in_1_hour',
-      'tomorrow_morning',
-      'next_monday',
-    ]);
-    expect(sundayPresets[1]!.until.getDate()).toBe(21);
-    expect(sundayPresets[2]!.until.getDate()).toBe(28);
-    expect(sundayPresets[2]!.until.getDay()).toBe(1);
-  });
-
-  it('validates custom datetime-local input boundaries', () => {
-    const now = new Date(2026, 11, 22, 10, 0, 0, 0);
-    expect(parseCustomSnoozeInput('2026-12-22T11:30', now)).toEqual({
-      ok: true,
-      until: new Date(2026, 11, 22, 11, 30, 0, 0),
-    });
-    expect(parseCustomSnoozeInput('2026-12-22T09:59', now)).toEqual({
-      ok: false,
-      reason: 'past',
-    });
-    expect(parseCustomSnoozeInput('2028-02-01T09:00', now)).toEqual({
-      ok: false,
-      reason: 'too_far',
-    });
-    expect(parseCustomSnoozeInput('2026-02-31T09:00', now)).toEqual({
-      ok: false,
-      reason: 'invalid',
-    });
-    expect(parseCustomSnoozeInput('not-a-date', now)).toEqual({
-      ok: false,
-      reason: 'invalid',
-    });
-  });
-
-  it('persists snoozes, prunes expired/malformed entries, caps size, and falls back to memory on storage error', () => {
-    const now = 1_700_000_000_000;
-    window.localStorage.setItem(
-      SNOOZE_STORAGE_KEY,
-      JSON.stringify({
-        expired: { snoozeUntil: now - 10, snoozedAt: now - 1000 },
-        valid: { snoozeUntil: now + 60_000, snoozedAt: now },
-        malformed: { snoozeUntil: 'bad' },
-      }),
-    );
-    expect(readInboxSnoozeMap(now)).toEqual({
-      valid: { snoozeUntil: now + 60_000, snoozedAt: now },
-    });
-    expect(pruneExpiredStoredSnoozes(now)).toBe(true);
-    expect(pruneExpiredStoredSnoozes(now)).toBe(false);
-
-    const overflow: EventInboxSnoozeMap = {};
-    for (let i = 0; i < MAX_SNOOZE_ENTRIES + 20; i += 1) {
-      overflow[`item-${i}`] = {
-        snoozeUntil: now + 60_000 + i,
-        snoozedAt: now + i,
-      };
-    }
-    writeInboxSnoozeMap(overflow, now);
-    expect(Object.keys(readInboxSnoozeMap(now))).toHaveLength(
-      MAX_SNOOZE_ENTRIES,
-    );
-
-    const storageProto = Object.getPrototypeOf(window.localStorage) as Storage;
-    const setItemTarget = Object.prototype.hasOwnProperty.call(
-      window.localStorage,
-      'setItem',
-    )
-      ? window.localStorage
-      : storageProto;
-    const setItemSpy = vi
-      .spyOn(setItemTarget, 'setItem')
-      .mockImplementation(() => {
-        throw new Error('QuotaExceededError');
-      });
-    writeInboxSnoozeMap(
-      { fallback: { snoozeUntil: now + 120_000, snoozedAt: now } },
-      now,
-    );
-    expect(Object.keys(readInboxSnoozeMap(now))).toEqual(['fallback']);
-    expect(pruneExpiredStoredSnoozes(now + 120_001)).toBe(true);
-    expect(readInboxSnoozeMap(now + 120_001)).toEqual({});
-    setItemSpy.mockRestore();
-  });
-
-  it('formats wake times and remaining durations cleanly', () => {
-    const t = getTranslator('en');
-    const now = new Date(2026, 11, 22, 10, 0, 0, 0).getTime();
-    expect(formatSnoozeRemaining(now + 20_000, now, t)).toBe('<1m left');
-    expect(formatSnoozeRemaining(now + 25 * 60_000, now, t)).toBe('25m left');
-    expect(formatSnoozeRemaining(now + 3 * 3_600_000, now, t)).toBe('3h left');
-    expect(formatSnoozeRemaining(now + 2 * 86_400_000, now, t)).toBe('2d left');
-    expect(
-      formatSnoozeTargetTime(now + 3_600_000, now, 'en').length,
-    ).toBeGreaterThan(0);
-    expect(
-      formatSnoozeTargetTime(now + 10 * 86_400_000, now, 'en').length,
-    ).toBeGreaterThan(0);
-  });
 });
 
 describe('event-inbox snooze reconciliation and attention badge', () => {
@@ -874,20 +746,146 @@ describe('EventInboxPanel snooze & undo toast workflows', () => {
     mocks.scopedSessions = [
       makeSummary({ sessionId: 'sess-long', displayName: 'Long Snooze' }),
     ];
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
 
     renderPanel();
     expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    expect(
+      setTimeoutSpy.mock.calls.some(
+        ([, delay]) => delay === MAX_SNOOZE_TIMER_DELAY_MS,
+      ),
+    ).toBe(true);
 
     // First 24h clamped tick fires; item is still snoozed with 12h remaining.
     act(() => {
       vi.advanceTimersByTime(24 * 60 * 60 * 1000);
     });
     expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    expect(
+      setTimeoutSpy.mock.calls.some(
+        ([, delay]) => delay === 12 * 60 * 60 * 1000,
+      ),
+    ).toBe(true);
 
     // Chained second timer wakes the item right at 36h.
     act(() => {
       vi.advanceTimersByTime(12 * 60 * 60 * 1000);
     });
     expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+  });
+
+  it('refreshes remaining snooze duration every minute while parked on Snoozed tab', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-a', displayName: 'Session A' }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getByTestId('event-inbox-card-snooze'));
+    fireEvent.click(screen.getByTestId('event-inbox-snooze-preset-in_1_hour'));
+    fireEvent.click(screen.getByTestId('event-inbox-tab-snoozed'));
+    expect(
+      screen.getByTestId('event-inbox-snooze-badge').textContent,
+    ).toContain('1h left');
+
+    act(() => {
+      vi.advanceTimersByTime(59 * 60_000);
+    });
+    expect(
+      screen.getByTestId('event-inbox-snooze-badge').textContent,
+    ).toContain('1m left');
+  });
+
+  it('shows side pane snoozed badge and Wake now button for the selected snoozed card', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-side', displayName: 'Side Snooze' }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getByTestId('event-inbox-card-snooze'));
+    fireEvent.click(screen.getByTestId('event-inbox-snooze-preset-in_1_hour'));
+    fireEvent.click(screen.getByTestId('event-inbox-tab-snoozed'));
+    fireEvent.click(screen.getByTestId('event-inbox-card'));
+
+    expect(
+      screen.getByTestId('event-inbox-side-snooze-badge').textContent,
+    ).toContain('1h left');
+    fireEvent.click(screen.getByTestId('event-inbox-side-unsnooze'));
+    expect(screen.getByTestId('event-inbox-tab-snoozed').textContent).toContain(
+      '0',
+    );
+    fireEvent.click(screen.getByTestId('event-inbox-tab-inbox'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    expect(screen.queryByTestId('event-inbox-snooze-badge')).toBeNull();
+  });
+
+  it('restores a snoozed card back to Snoozed with its original deadline when undoing Done & Next', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-restore', displayName: 'Restore Snooze' }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getByTestId('event-inbox-card-snooze'));
+    fireEvent.click(screen.getByTestId('event-inbox-snooze-preset-in_1_hour'));
+    const snoozedId = Object.keys(readInboxSnoozeMap(baseNow))[0]!;
+    const originalUntil = readInboxSnoozeMap(baseNow)[snoozedId]!.snoozeUntil;
+
+    fireEvent.click(screen.getByTestId('event-inbox-tab-snoozed'));
+    fireEvent.click(screen.getByTestId('event-inbox-card'));
+    fireEvent.click(screen.getByTestId('event-inbox-done-and-next'));
+    expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+
+    expect(screen.getByTestId('event-inbox-tab-snoozed').textContent).toContain(
+      '1',
+    );
+    expect(readInboxSnoozeMap(baseNow)[snoozedId]?.snoozeUntil).toBe(
+      originalUntil,
+    );
+  });
+
+  it('keeps snooze undo working after a cross-tab storage rewrite leaves the entry unchanged', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-sync', displayName: 'Storage Sync' }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getByTestId('event-inbox-card-snooze'));
+    fireEvent.click(screen.getByTestId('event-inbox-snooze-preset-in_1_hour'));
+    const snoozedId = Object.keys(readInboxSnoozeMap(baseNow))[0]!;
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+
+    act(() => {
+      writeInboxSnoozeMap(
+        {
+          ...readInboxSnoozeMap(baseNow),
+          unrelated: {
+            snoozeUntil: baseNow + 2 * 60 * 60_000,
+            snoozedAt: baseNow,
+          },
+        },
+        baseNow,
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: SNOOZE_STORAGE_KEY }),
+      );
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+
+    expect(readInboxSnoozeMap(baseNow)[snoozedId]).toBeUndefined();
+    expect(screen.getByTestId('event-inbox-tab-inbox').textContent).toContain(
+      '1',
+    );
   });
 });

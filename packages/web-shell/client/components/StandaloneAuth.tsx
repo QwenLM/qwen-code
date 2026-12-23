@@ -191,6 +191,68 @@ const EN_COPY: AuthCopy = {
   oauthErrorSessionUnavailable:
     'OAuth session could not be created. Try signing in again.',
 };
+const JA_COPY: AuthCopy = {
+  pairingFailed:
+    'ペアリングに失敗したか、QR コードの有効期限が切れました。新しい QR コードをスキャンするか、デーモントークンを入力してください。',
+  heading: 'Qwen Code に接続',
+  connecting: '接続中…',
+  starting: 'デーモンを起動中…',
+  unreachable: 'デーモンに接続できません。再試行中…',
+  remoteOriginDenied: (origin) =>
+    `対象のデーモンがこのページのオリジンを拒否しました: ${origin} (CORS)。対象の Daemon で“設定 → 接続”を開き、ブロックされたページオリジンの項目で“許可”をクリックしてください（または“詳細な接続設定 → 追加のページオリジン”に追加）。その後、再試行してください。`,
+  remoteCrossOriginBlocked: (origin) =>
+    `対象のデーモンには到達できますが、クロスオリジンリクエストがブロックされました（CORS/プリフライト）。通常、これは対象のデーモンがこのページのオリジンを許可していないことを意味します ${origin}、または接続先が古いバージョンです。接続先のデーモンで“設定 → 接続”を開き、このオリジンを許可してください。すでに許可されているのに失敗する場合は、接続先のデーモンをアップグレードしてください。`,
+  remoteNetworkOrCert:
+    '接続できません: ネットワークに到達できないか、対象の証明書がこのブラウザーで信頼されていません。新しいタブで対象のアドレスを開いて証明書の確認プロンプトを確認し、ネットワークを点検してから再試行してください。',
+  remoteAllowedProbeFailed:
+    '対象のデーモンには到達でき、このページのオリジンも許可されていますが、接続の確認に失敗しました。プロキシ設定または対象デーモンのバージョンを確認して、再試行してください。',
+  openTargetAddress: 'ターゲットを新しいタブで開く',
+  openTargetConnections: 'ターゲットの接続設定を開く',
+  notReady: 'デーモンの準備ができていません。再試行中…',
+  startFailed: 'デーモンの起動に失敗しました。',
+  invalidToken:
+    'トークンが無効か期限切れです。サーバーのリモート接続設定または起動時の出力から現在のトークンをコピーしてください。',
+  enterToken:
+    'サーバーのリモート接続設定または起動時の出力に表示されるベアラートークンを入力してください。',
+  policyBlocked:
+    'サーバーまたはプロキシがリクエストを拒否しました (HTTP 403)。アクセスルール、Host ポリシー、リモート接続設定で許可されているページオリジンを確認してください。',
+  invalidAddress:
+    'デーモンのアドレスが不正です。HTTP または HTTPS のオリジンを入力してください。',
+  mixedContent:
+    'このHTTPSページはリモートのHTTPデーモンに接続できません。リモートサービスにはHTTPSアドレスを使用してください。',
+  addressChanged:
+    '接続は一時停止中です。入力したアドレスを使用するには「接続」を選択してください。',
+  confirmTarget:
+    'このページは、このブラウザがこれまで接続したことのないデーモンを指しています。信頼できる場合のみ接続してください。',
+  remoteHint:
+    'トークンは上記のアドレスに送信されます。そのデーモンが発行したトークンのみを入力してください。',
+  switchUnavailable:
+    'ブラウザのストレージが利用できないため、トークンをそのデーモンに引き継げませんでした。',
+  addressLabel: 'デーモンのアドレス',
+  tokenLabel: 'Bearer トークン (任意)',
+  connect: '接続',
+  local: 'ローカルワークスペースに戻る',
+  remoteAddCancel: 'ワークスペースの追加をキャンセル',
+  connectionAddCancel: '接続の追加をキャンセル',
+  retry: '再試行',
+  hint: 'このトークンはデーモンへの完全なアクセスを許可します。デーモンのターミナルまたはその QR コードから開いたページでのみ入力してください。',
+  oauthSignInPrompt:
+    '続行するには、設定済みの OAuth プロバイダーでサインインしてください。',
+  oauthSignInWith: (label) => `サインイン方法: ${label}`,
+  oauthUseBearer: '代わりにベアラートークンを使用',
+  oauthHideBearer: 'ベアラートークン入力フォームを非表示',
+  oauthHint:
+    'OAuth ログインでは、このデーモンのオリジンに紐づく HttpOnly のブラウザーセッション Cookie を発行します。',
+  oauthErrorAccessDenied: 'OAuth サインインがキャンセルまたは拒否されました。',
+  oauthErrorInvalidState:
+    'OAuth サインインの有効期限が切れたか、検証できませんでした。もう一度サインインしてください。',
+  oauthErrorNotAuthorized:
+    'お使いのアカウントはこのデーモンの OAuth 許可リストに含まれていません。',
+  oauthErrorProviderError:
+    'ID プロバイダーへの接続中に OAuth サインインが失敗しました。もう一度お試しください。',
+  oauthErrorSessionUnavailable:
+    'OAuth セッションを作成できませんでした。もう一度サインインしてください。',
+};
 
 const COPY: Record<WebShellLanguage, AuthCopy> = {
   en: EN_COPY,
@@ -420,6 +482,7 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     oauthErrorSessionUnavailable:
       'تعذر إنشاء جلسة OAuth. حاول تسجيل الدخول مجدداً.',
   },
+  ja: JA_COPY,
 };
 
 function isOriginBlockFailure(failure: RemoteConnectionFailure): boolean {

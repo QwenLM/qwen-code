@@ -98,8 +98,8 @@ const KIND_RANK: Record<EventInboxKind, number> = {
   pr_attention: 5,
   sub_session_completed: 6,
   turn_completed: 7,
-  pr_merged_cleanup: 8,
-  pr_ready_to_merge: 9,
+  pr_ready_to_merge: 8,
+  pr_merged_cleanup: 9,
   background_running: 10,
   session_idle_resident: 11,
 };
@@ -337,7 +337,7 @@ function projectEngineItems(
         reason: 'acked',
         resolvedAt: ackMap[item.id].ackedAt,
       });
-    } else if (isEventSnoozed(item.id, snoozeMap, now)) {
+    } else if (isEventSnoozed(item.id, snoozeMap, now, item.fingerprint)) {
       const entry = snoozeMap[item.id]!;
       snoozedItems.push({
         item,
@@ -605,7 +605,7 @@ export function reconcileEventInbox(
         id: makeEventInboxId(entityKey, 'pr_merged_cleanup'),
         entityKey,
         kind: 'pr_merged_cleanup',
-        severity: 'p1',
+        severity: 'p2',
         inInbox: true,
         ackable: true,
         fingerprint: `pr-merged:${prKey}`,
@@ -621,7 +621,7 @@ export function reconcileEventInbox(
         id: makeEventInboxId(entityKey, 'pr_ready_to_merge'),
         entityKey,
         kind: 'pr_ready_to_merge',
-        severity: 'p2',
+        severity: 'p1',
         inInbox: true,
         ackable: true,
         fingerprint: `pr-ready:${prKey}`,

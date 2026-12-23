@@ -8,16 +8,14 @@ import { useCallback, useEffect, useRef } from 'react';
 import { Undo2Icon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
-import { hasOpenModalSurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import styles from './EventInboxPanel.module.css';
+import {
+  hasOpenOverlayOverPanel,
+  isEditableOrModalFocus,
+} from './inbox-keyboard-guards';
 
 export const INBOX_UNDO_TOAST_DURATION_MS = 5_000;
-
-const OPEN_FLOATING_OVERLAY_SELECTOR =
-  '[data-slot="popover-content"][data-state="open"], ' +
-  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
-  '[data-slot="select-content"][data-state="open"]';
 
 export interface InboxUndoToastEntry {
   id: number;
@@ -35,20 +33,7 @@ function isUndoBlockedByTarget(
   target: EventTarget | null,
   portalRoot: HTMLElement | null,
 ): boolean {
-  if (isEditableTarget(target)) return true;
-  if (
-    target instanceof HTMLElement &&
-    target.closest(
-      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .xterm',
-    )
-  ) {
-    return true;
-  }
-  if (hasOpenModalSurface(portalRoot)) return true;
-  return (
-    document.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) ?? null) !== null
-  );
+  return isEditableOrModalFocus(target) || hasOpenOverlayOverPanel(portalRoot);
 }
 
 export function InboxUndoToast({

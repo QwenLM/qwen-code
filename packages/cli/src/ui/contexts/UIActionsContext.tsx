@@ -67,6 +67,7 @@ export interface UIActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
   }) => void;
   openArenaDialog: (type: Exclude<ArenaDialogType, null>) => void;
   closeArenaDialog: () => void;
@@ -162,8 +163,10 @@ export interface UIActions {
   openRewindSelector: () => void;
   closeRewindSelector: () => void;
   handleRewindConfirm: (userItem: HistoryItem, option: RestoreOption) => void;
-  // Diff dialog
+  // Artifact and diff dialogs
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
+  closeArtifactsDialog: () => void;
   closeDiffDialog: () => void;
 }
 

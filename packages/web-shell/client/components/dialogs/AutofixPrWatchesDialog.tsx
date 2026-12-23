@@ -1423,6 +1423,14 @@ export function AutofixPrWatchesDialog({
       setTasksReloadTick((n) => n + 1);
     },
   });
+  const cascadeWatchTargets =
+    batchMerge.dialogTargets &&
+    !batchMerge.disabled &&
+    !fleet.snapshot?.paused &&
+    (!fleet.preferences.strict ||
+      (fleet.directStartAvailable && fleet.snapshot?.strictSupported))
+      ? new Map(batchTargets.map((item) => [item.prKey, item]))
+      : null;
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1789,7 +1797,22 @@ export function AutofixPrWatchesDialog({
       {controls}
       {isEmpty && (
         <div className={styles.empty}>
-          <span>{t('autofixPrWatches.empty')}</span>
+          <p
+            className={styles.emptyMessage}
+            data-testid="autofix-pr-empty-message"
+          >
+            {t('autofixPrWatches.empty')
+              .split(/(\/autofix-pr(?: <PR>)?)/g)
+              .map((part, index) =>
+                part.startsWith('/autofix-pr') ? (
+                  <code key={index} dir="ltr" className={styles.emptyCommand}>
+                    {part}
+                  </code>
+                ) : (
+                  part
+                ),
+              )}
+          </p>
           {onStartWatch && canOpenStartForm && (
             <Button
               type="button"
@@ -1827,7 +1850,7 @@ export function AutofixPrWatchesDialog({
               className="min-h-11 md:min-h-9"
             />
             {rows.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className={`flex flex-wrap gap-2 ${styles.filterRow}`}>
                 {[{ group: 'all' as const, items: matches }, ...sections].map(
                   ({ group, items }) => (
                     <Button
@@ -1898,6 +1921,17 @@ export function AutofixPrWatchesDialog({
         targets={batchMerge.dialogTargets}
         client={client}
         liveClassifiedByKey={batchMerge.liveClassifiedByKey}
+        onRefresh={batchMerge.refreshAfterMerge}
+        isWatchableSibling={(item) =>
+          cascadeWatchTargets?.has(item.prKey) ?? false
+        }
+        onWatchAffectedPrs={(siblings) => {
+          const items = siblings
+            .map((sibling) => cascadeWatchTargets?.get(sibling.prKey))
+            .filter((item): item is ClassifiedFleetPr => Boolean(item));
+          if (!items.length) return undefined;
+          return startBatch(items).then((sum) => recordStarted(sum, items));
+        }}
         onClose={batchMerge.closeDialog}
       />
     </div>
