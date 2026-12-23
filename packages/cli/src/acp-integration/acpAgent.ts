@@ -18443,13 +18443,14 @@ class QwenAgent implements Agent {
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
     }
+    const resolved = generation
+      ? resolveReasoningForModel(config, generation)
+      : undefined;
     if (
       selection === REASONING_EFFORT_NONE ||
       (generation &&
-        getDeepSeekReasoningState(
-          generation,
-          resolveReasoningForModel(config, generation),
-        ))
+        (resolved?.profile === 'deepseek-anthropic' ||
+          getDeepSeekReasoningState(generation, resolved)))
     ) {
       applyReasoningSelection(config, selection);
     }

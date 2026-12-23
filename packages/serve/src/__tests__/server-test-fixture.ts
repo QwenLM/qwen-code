@@ -690,6 +690,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_archive',
   'session_archive_idle_guard',
   'session_delete_idle_guard',
+  'session_delete_include_children',
   'session_storage_conflict_repair',
   'session_metadata',
   'session_organization',
@@ -747,6 +748,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
   'workspace_github_pr_file_diff',
+  'workspace_github_pr_viewed_files',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -908,6 +910,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_actions' &&
       f !== 'workspace_github_pr_discussion' &&
       f !== 'workspace_github_pr_file_diff' &&
+      f !== 'workspace_github_pr_viewed_files' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -994,6 +997,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
   'workspace_github_pr_file_diff',
+  'workspace_github_pr_viewed_files',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1451,6 +1455,8 @@ interface FakeBridgeOpts {
 interface FakeCloseSessionOpts {
   reason?: string;
   requireAgentClose?: boolean;
+  forDeletion?: boolean;
+  requireIdle?: boolean;
 }
 
 interface FakeBridge extends AcpSessionBridge {

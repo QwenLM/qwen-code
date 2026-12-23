@@ -8,6 +8,77 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Video service quota or balance exhausted. Check your credits and billing.',
+  'Reopen this session to resume tracking.':
+    'Reopen this session to resume tracking.',
+  'Reopen this session to resume downloading.':
+    'Reopen this session to resume downloading.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.',
+  'Video task {{taskId}} completed.': 'Video task {{taskId}} completed.',
+  'Video task {{taskId}} partially completed.':
+    'Video task {{taskId}} partially completed.',
+  'Video task {{taskId}} failed.': 'Video task {{taskId}} failed.',
+  'Browse files with /artifacts.': 'Browse files with /artifacts.',
+  'Video file': 'Video file',
+  'Last frame': 'Last frame',
+  'No failed video download to retry.': 'No failed video download to retry.',
+  'Video download retry started.': 'Video download retry started.',
+  'Could not retry the video download.': 'Could not retry the video download.',
+  'No background tasks.': 'No background tasks.',
+  'Background tasks ({{count}} total)': 'Background tasks ({{count}} total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.',
+  videos: 'videos',
+  'text to video': 'text to video',
+  'frames to video': 'frames to video',
+  'reference to video': 'reference to video',
+  'video editing': 'video editing',
+  'video extension': 'video extension',
+  submitting: 'submitting',
+  submission_unknown: 'submission_unknown',
+  queued: 'queued',
+  running: 'running',
+  downloading: 'downloading',
+  download_failed: 'download_failed',
+  publishing: 'publishing',
+  partial: 'partial',
+  completed: 'completed',
+  failed: 'failed',
+  unavailable: 'unavailable',
+  paused: 'paused',
+  pending: 'pending',
+  saved: 'saved',
+  registered: 'registered',
+  '1 task done': '1 task done',
+  '{{count}} tasks done': '{{count}} tasks done',
+  'Video generation failed or was canceled.':
+    'Video generation failed or was canceled.',
+  'Remote video task is no longer available.':
+    'Remote video task is no longer available.',
+  'Video saved. Last frame unavailable.':
+    'Video saved. Last frame unavailable.',
+  'Last frame saved. Video unavailable.':
+    'Last frame saved. Video unavailable.',
+  'Some generated files could not be downloaded.':
+    'Some generated files could not be downloaded.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Video task tracking paused. Reopen this session to retry.',
+  'Restore the original video route and credentials to resume.':
+    'Restore the original video route and credentials to resume.',
+  'Restore video service authorization to resume.':
+    'Restore video service authorization to resume.',
+  'Status temporarily unavailable. Retrying.':
+    'Status temporarily unavailable. Retrying.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'File saved. Reopen this session to retry artifact registration.',
+  'Saved output is missing or has changed.':
+    'Saved output is missing or has changed.',
+  'File saved. Retrying artifact registration.':
+    'File saved. Retrying artifact registration.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.',
   Usage: 'Usage',
   Account: 'Account',
   'Subscription plan': 'Subscription plan',

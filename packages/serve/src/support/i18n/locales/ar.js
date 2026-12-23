@@ -24,6 +24,75 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'نفدت حصة خدمة الفيديو أو الرصيد. تحقّق من رصيدك والفوترة.',
+  'Reopen this session to resume tracking.': 'أعد فتح الجلسة لاستئناف التتبّع.',
+  'Reopen this session to resume downloading.':
+    'أعد فتح الجلسة لاستئناف التنزيل.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'استجابة حالة الفيديو غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو ثم أعد فتح الجلسة للمتابعة.',
+  'Video task {{taskId}} completed.': 'اكتملت مهمة الفيديو {{taskId}}.',
+  'Video task {{taskId}} partially completed.':
+    'اكتملت مهمة الفيديو {{taskId}} جزئيًا.',
+  'Video task {{taskId}} failed.': 'فشلت مهمة الفيديو {{taskId}}.',
+  'Browse files with /artifacts.': 'تصفّح الملفات باستخدام /artifacts.',
+  'Video file': 'ملف الفيديو',
+  'Last frame': 'الإطار الأخير',
+  'No failed video download to retry.':
+    'لا توجد تنزيلات فيديو فاشلة لإعادة المحاولة.',
+  'Video download retry started.': 'بدأت إعادة تنزيل الفيديو.',
+  'Could not retry the video download.': 'تعذّرت إعادة تنزيل الفيديو.',
+  'No background tasks.': 'لا توجد مهام في الخلفية.',
+  'Background tasks ({{count}} total)': 'مهام الخلفية (المجموع {{count}})',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'تلميح: في حقل إدخال فارغ، اضغط ↓ لتحديد مهام الخلفية في الأسفل ثم Enter لعرض التفاصيل والتحديثات المباشرة.',
+  videos: 'مقاطع فيديو',
+  'text to video': 'تحويل نص إلى فيديو',
+  'frames to video': 'تحويل إطارات إلى فيديو',
+  'reference to video': 'فيديو من مرجع',
+  'video editing': 'تحرير فيديو',
+  'video extension': 'تمديد فيديو',
+  submitting: 'جارٍ الإرسال',
+  submission_unknown: 'نتيجة الإرسال غير معروفة',
+  queued: 'في قائمة الانتظار',
+  running: 'قيد التنفيذ',
+  downloading: 'جارٍ التنزيل',
+  download_failed: 'فشل التنزيل',
+  publishing: 'جارٍ النشر',
+  partial: 'مكتمل جزئيًا',
+  completed: 'مكتمل',
+  failed: 'فشل',
+  unavailable: 'غير متاح',
+  paused: 'متوقف مؤقتًا',
+  pending: 'قيد الانتظار',
+  saved: 'محفوظ',
+  registered: 'مسجّل',
+  '1 task done': 'اكتملت مهمة واحدة',
+  '{{count}} tasks done': 'المهام المكتملة: {{count}}',
+  'Video generation failed or was canceled.': 'فشل توليد الفيديو أو أُلغي.',
+  'Remote video task is no longer available.':
+    'لم تعد مهمة الفيديو البعيدة متاحة.',
+  'Video saved. Last frame unavailable.':
+    'حُفظ الفيديو. الإطار الأخير غير متاح.',
+  'Last frame saved. Video unavailable.':
+    'حُفظ الإطار الأخير. الفيديو غير متاح.',
+  'Some generated files could not be downloaded.':
+    'تعذّر تنزيل بعض الملفات الناتجة.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'توقف تتبّع مهمة الفيديو مؤقتًا. أعد فتح الجلسة للمحاولة مجددًا.',
+  'Restore the original video route and credentials to resume.':
+    'استعد إعدادات خدمة الفيديو الأصلية وبيانات الاعتماد للمتابعة.',
+  'Restore video service authorization to resume.':
+    'استعد تفويض خدمة الفيديو للمتابعة.',
+  'Status temporarily unavailable. Retrying.':
+    'الحالة غير متاحة مؤقتًا. جارٍ إعادة المحاولة.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'حُفظ الملف. أعد فتح الجلسة لإعادة محاولة تسجيل الملف الناتج.',
+  'Saved output is missing or has changed.': 'الملف المحفوظ مفقود أو تغيّر.',
+  'File saved. Retrying artifact registration.':
+    'حُفظ الملف. جارٍ إعادة محاولة تسجيل الملف الناتج.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'لم يتأكد الإرسال. لم يصل معرّف المهمة من المزوّد والتتبّع في الخلفية غير نشط. تحقّق من المزوّد قبل إعادة الإرسال.',
   Usage: 'الاستخدام',
   Account: 'الحساب',
   'Subscription plan': 'خطة الاشتراك',

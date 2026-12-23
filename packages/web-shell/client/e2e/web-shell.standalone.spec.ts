@@ -414,7 +414,10 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   await workspaceRow.hover();
   await workspaceRow
     .locator('..')
-    .getByRole('button', { name: 'New session', exact: true })
+    .getByRole('button', {
+      name: `New session: ${WORKSPACE_CWD.split('/').at(-1)}`,
+      exact: true,
+    })
     .click();
 
   await fillComposer(page, 'Back to the workspace');

@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SESSION_POLICY_EFFORT_SETTINGS } from './session-policy-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
 import { SERVE_INBOX_AGENT_SETTING } from './serve-inbox-agent-schema.js';
@@ -430,7 +431,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Default model channel for new Web Shell workspace threads without a model selection.',
+          'Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).',
         showInDialog: false,
       },
       subSessionModel: {
@@ -443,6 +444,7 @@ const SETTINGS_SCHEMA = {
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
+      ...SESSION_POLICY_EFFORT_SETTINGS,
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',

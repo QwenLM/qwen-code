@@ -954,6 +954,7 @@ describe('runCliEntry', () => {
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
       undefined,
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
@@ -968,6 +969,7 @@ describe('runCliEntry', () => {
       expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
         '/boot.json',
         4096,
+        undefined,
       );
       expect(mocks.main).not.toHaveBeenCalled();
     },

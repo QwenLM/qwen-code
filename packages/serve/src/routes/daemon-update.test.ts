@@ -1059,6 +1059,34 @@ describe('daemon update routes', () => {
     expect(mocks.standalone).not.toHaveBeenCalled();
   });
 
+  it('activates a higher preview revision published after staging', async () => {
+    const preview = release('0.30.9');
+    const tag = 'bun-aot-preview-v0.30.9';
+    const check = (releaseTag: string) => ({
+      ...preview,
+      info: { ...preview.info, update: { ...preview.info.update, releaseTag } },
+    });
+    mocks.check.mockResolvedValue(check(tag));
+    const app = await makeApp();
+    await ready(app);
+    expect(mocks.standalone).toHaveBeenCalledWith(standaloneDir, '0.30.9', {
+      releaseTag: tag,
+    });
+
+    mocks.check.mockResolvedValue(check(tag + '-r2'));
+    const activate = vi.fn();
+    mocks.standalone.mockResolvedValueOnce({
+      activate,
+      cleanup: mocks.cleanup,
+    });
+    await request(app).post('/daemon/update/restart').send({}).expect(202);
+    await vi.waitFor(() => expect(mocks.restart).toHaveBeenCalledOnce());
+    expect(mocks.standalone).toHaveBeenLastCalledWith(standaloneDir, '0.30.9', {
+      releaseTag: tag + '-r2',
+    });
+    expect(activate).toHaveBeenCalledOnce();
+  });
+
   it('keeps the daemon usable after activation failure and restages for retry', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     mocks.activate.mockRejectedValueOnce(new Error('Activation failed'));

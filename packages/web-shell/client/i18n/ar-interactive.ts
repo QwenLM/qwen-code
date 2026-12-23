@@ -1056,6 +1056,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'assistant.selectionCopy': 'نسخ التحديد',
   'assistant.copyPlainText': 'نسخ كنص عادي',
   'assistant.copyMarkdown': 'نسخ بصيغة Markdown',
+  'artifact.selectionPromptPlaceholder': 'اسأل Qwen عن هذا التحديد…',
+  'artifact.selectionPromptLabel': 'تعليمات للنص المحدد',
+  'artifact.selectionAddToChat': 'إضافة إلى المحادثة',
+  'artifact.selectionActionRemove': 'إزالة هذا',
+  'artifact.selectionActionRemovePrefix': 'أزل هذا: ',
+  'artifact.selectionActionGoDeeper': 'تعمّق أكثر',
+  'artifact.selectionActionGoDeeperPrefix': 'تعمّق أكثر في هذا: ',
+  'artifact.selectionActionRephrase': 'إعادة صياغة',
+  'artifact.selectionActionRephrasePrefix': 'أعد صياغة هذا: ',
   'at.category.extensions': 'الامتدادات',
   'at.category.extensions.description': 'الإشارة إلى الامتدادات النشطة',
   'at.category.files': 'الملفات',
@@ -2645,6 +2654,36 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.deleteConfirmWorktreeHint':
     'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
+  'sidebar.deleteConfirmIncludeChildren': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `حذف ${arPlural(pluralCount, '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستين فرعيتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} أيضًا`;
+  },
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `حذف ${arPlural(pluralCount, '0 جلسات فرعية غير محددة', 'جلسة فرعية واحدة غير محددة', 'جلستين فرعيتين غير محددتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`)} أيضًا`;
+  },
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'حذف الجلسات الفرعية أيضًا (اكتشاف غير مكتمل)',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `لا تزال ${arPlural(pluralCount, '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستان فرعيتان', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} نشطة. حذف هذه الجلسة يتركها مستمرة، لكن لن يمكن إعادة نتائجها.`;
+  },
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `سيتم تخطي ${arPlural(pluralCount, '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية نشطة أو محمية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية نشطة أو محمية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية نشطة أو محمية`)}.`;
+  },
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'يشمل الجلسة الفرعية المفتوحة حاليًا، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `تم حذف الجلسة الأصلية وتخطي ${arPlural(v?.['count'], '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']} جلسات فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`)}.`,
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],
