@@ -363,6 +363,52 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
       });
       expect(rebooted['stopped']).toBe(true);
       expect(rebooted['reason']).toBe('host-rebooted');
+
+      // Out-of-range int32 PIDs/PGIDs (e.g. 2**32 which libuv truncates to 0
+      // and would probe the caller's own process group) must be rejected as
+      // unreadable rather than passed to process.kill.
+      for (const badRecord of [
+        { pid: 2 ** 32, gitPgid: null },
+        { pid: 99999999, gitPgid: 2 ** 32 },
+        { pid: 2 ** 32 - 1, gitPgid: null },
+      ]) {
+        const overflowStep = {
+          operationId: 'op_pid_overflow_01',
+          generation: 4,
+          execution: `exec-overflow-${badRecord.pid}-${badRecord.gitPgid}`,
+        };
+        const overflowFile = stepRecordPath(
+          containerDir,
+          plan.worktreeId,
+          overflowStep,
+        );
+        await fs.writeFile(
+          overflowFile,
+          JSON.stringify({
+            version: 1,
+            state: 'active',
+            worktreeId: plan.worktreeId,
+            operationId: overflowStep.operationId,
+            generation: overflowStep.generation,
+            execution: overflowStep.execution,
+            pid: badRecord.pid,
+            bootId: currentBoot,
+            processStart: null,
+            gitState: badRecord.gitPgid ? 'running' : 'idle',
+            gitPid: badRecord.gitPgid,
+            gitPgid: badRecord.gitPgid,
+            gitStart: null,
+          }),
+        );
+        const overflow = await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-stop-proof',
+          plan,
+          step: overflowStep,
+        });
+        expect(overflow['stopped']).toBe(false);
+        expect(overflow['reason']).toBe('unreadable-lease');
+      }
     });
 
     it('reports running when prepare is delayed in read-only git config and blocks late replay after kill', async () => {

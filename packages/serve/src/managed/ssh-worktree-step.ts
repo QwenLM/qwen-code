@@ -12,6 +12,18 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+// libuv truncates process.kill pid arguments to signed int32: 2**32 wraps to 0
+// (probing the caller's own process group) and 2**32 - 1 wraps to -1.
+const MAX_INT32_PID = 0x7fffffff;
+
+function isValidPid(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_INT32_PID
+  );
+}
 
 export interface WorktreeStep {
   operationId?: string;
@@ -315,7 +327,7 @@ async function singleProcessAlive(
   pid: number,
   expectedStart: string | null,
 ): Promise<boolean> {
-  if (!Number.isInteger(pid) || pid <= 0) {
+  if (!isValidPid(pid)) {
     return false;
   }
   try {
@@ -357,7 +369,7 @@ async function processGroupAlive(
   leaderPid: number | null,
   leaderStart: string | null,
 ): Promise<boolean> {
-  if (!Number.isInteger(pgid) || pgid <= 0) {
+  if (!isValidPid(pgid)) {
     return false;
   }
   try {
@@ -437,6 +449,31 @@ async function readStepRecord(file: string): Promise<StepRecord | null> {
       value.gitState === 'exited'
         ? value.gitState
         : 'idle';
+    const rawPid = value.pid;
+    if (
+      rawPid !== undefined &&
+      rawPid !== null &&
+      rawPid !== 0 &&
+      !isValidPid(rawPid)
+    ) {
+      return null;
+    }
+    const rawGitPid = value.gitPid;
+    if (
+      rawGitPid !== undefined &&
+      rawGitPid !== null &&
+      !isValidPid(rawGitPid)
+    ) {
+      return null;
+    }
+    const rawGitPgid = value.gitPgid;
+    if (
+      rawGitPgid !== undefined &&
+      rawGitPgid !== null &&
+      !isValidPid(rawGitPgid)
+    ) {
+      return null;
+    }
     return {
       version: 1,
       state,
@@ -446,13 +483,13 @@ async function readStepRecord(file: string): Promise<StepRecord | null> {
       generation:
         typeof value.generation === 'number' ? value.generation : null,
       execution: typeof value.execution === 'string' ? value.execution : null,
-      pid: typeof value.pid === 'number' ? value.pid : 0,
+      pid: typeof rawPid === 'number' ? rawPid : 0,
       bootId: typeof value.bootId === 'string' ? value.bootId : null,
       processStart:
         typeof value.processStart === 'string' ? value.processStart : null,
       gitState,
-      gitPid: typeof value.gitPid === 'number' ? value.gitPid : null,
-      gitPgid: typeof value.gitPgid === 'number' ? value.gitPgid : null,
+      gitPid: typeof rawGitPid === 'number' ? rawGitPid : null,
+      gitPgid: typeof rawGitPgid === 'number' ? rawGitPgid : null,
       gitStart: typeof value.gitStart === 'string' ? value.gitStart : null,
     };
   } catch {
