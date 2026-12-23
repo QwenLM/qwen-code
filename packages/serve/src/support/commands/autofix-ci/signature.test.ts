@@ -75,16 +75,10 @@ describe('autofix-ci signature & guardrails', () => {
     for (const [log, step, expected] of cases) {
       expect(extractFailureLocus(log, step)).toBe(expected);
     }
-    const a = computeFailureSignature({
-      workflowName: 'CI',
-      jobName: 'Unit Tests',
-      locus: 'test:src/a.test.ts:12:4',
-    });
-    const b = computeFailureSignature({
-      workflowName: 'ci',
-      jobName: 'unit tests',
-      locus: 'test:src/a.test.ts:99:1',
-    });
+    const mk = (workflowName: string, jobName: string, locus: string) =>
+      computeFailureSignature({ workflowName, jobName, locus });
+    const a = mk('CI', 'Unit Tests', 'test:src/a.test.ts:12:4');
+    const b = mk('ci', 'unit tests', 'test:src/a.test.ts:99:1');
     expect([a.sig12.length, a.sig12]).toEqual([12, b.sig12]);
   });
   it('round-trips markers (including wf/wfid and forged stripping), falls back to branch name, and enforces PR trust', () => {
@@ -211,6 +205,8 @@ describe('autofix-ci signature & guardrails', () => {
         isRevert: true,
       }),
     ).toEqual({ ok: true });
+    expect(g(['a.test.ts'], '+const m={[k]:1}')).toEqual({ ok: true });
+    expect(g(['a.test.ts'], '+const f=({skip})=>skip')).toEqual({ ok: true });
     for (const bad of [
       ...`(a+)+$\n([a-z]+)*$\n(a|aa)+$\n(a?a?)+b\n.*.*.*XYZ\n[\\s\\S]*[\\s\\S]*XYZ\n.{0,}.{0,}x\n(\\(\\(?)+X\n[\\s\\S]+[\\s\\S]{0,99}X\n..\n.*\n.+\na{1,500}\n(foo)\\1\n(?<=foo)bar`.split(
         '\n',
@@ -246,7 +242,13 @@ describe('autofix-ci signature & guardrails', () => {
       ['--- a/src/lib.go\n+++ b/src/lib.go\n+t.Skip("x")', []],
       ['+const opts = { skip: true };', ['js_ts_test_skip']],
       ['+opts.skip = 1;', ['js_ts_test_skip']],
-      ['+test("x", { skip: false }, () => {})', []],
+      [
+        '+test("x", { skip: false }, () => {})\n+const map = { [key]: value };\n+const map2 = { [Symbol.iterator]: () => rows[Symbol.iterator]() };\n+expect(fn()).toEqual({ [entry.id]: entry.value });\n+const m = { [0]: 1 };\n+expect(x).toEqual({ [k]: /abc/ });\n+function run({ skip } = {}) { return skip; }\n+const fn = ({ skip }) => skip;\n+test("x", { skip: false && (a || b) }, () => {})\n+test("x", { skip: false as Array<boolean> }, () => {})',
+        [],
+      ],
+      ['+const { skip } = test;\n+skip("a");', ['js_ts_test_skip']],
+      ['+const { todo } = test;\n+todo("a");', ['js_ts_test_skip']],
+      ['+const skipTest = (it as any).skip;', ['js_ts_test_skip']],
       ['+test("x", { skipIf: cond }, () => {})', ['js_ts_test_skip']],
       ['+t["skip"]("x");', ['js_ts_test_skip']],
       ['+t\n+.skip("x");', ['js_ts_test_skip']],
