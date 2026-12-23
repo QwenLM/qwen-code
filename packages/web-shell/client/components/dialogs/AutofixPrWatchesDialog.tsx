@@ -1842,7 +1842,7 @@ export function AutofixPrWatchesDialog({
               className="min-h-11 md:min-h-9"
             />
             {rows.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className={`flex flex-wrap gap-2 ${styles.filterRow}`}>
                 {[{ group: 'all' as const, items: matches }, ...sections].map(
                   ({ group, items }) => (
                     <Button
