@@ -283,6 +283,8 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import type { PromptLinkStore } from '../prompt-link-store.js';
+import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -466,6 +468,7 @@ interface RegisterSessionRoutesDeps {
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+  promptLinkStore?: PromptLinkStore;
   promptDeadlineMs?: number;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -7121,6 +7124,16 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
 
         const abort = new AbortController();
         let responseFinished = false;
@@ -7416,9 +7429,10 @@ export function registerSessionRoutes(
                   signal: abort.signal,
                   onPromptId: (promptId) =>
                     addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-                  onPromptAdmitted: () => {
+                  onPromptAdmitted: (promptId) => {
                     onPromptAdmitted?.();
                     recordInputHistory();
+                    recordPromptLinkSent(promptId);
                   },
                 },
               ),
@@ -7454,6 +7468,7 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
+        recordPromptLinkSent(admission.promptId);
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
@@ -10564,6 +10579,16 @@ export function registerSessionRoutes(
         // originator for SSE echo routing. `null` = malformed id (already answered).
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
         let alreadyRecordedMidTurn = false;
         if (typeof messageId === 'string') {
           const previous = runtime.bridge.getMidTurnMessages(
@@ -10588,6 +10613,11 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
+        if (result.accepted && !alreadyRecordedMidTurn && !result.duplicate)
+          recordPromptLinkSent(
+            result.messageId,
+            result.messageId ? `${sessionId}:${result.messageId}` : undefined,
+          );
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(

@@ -127,6 +127,7 @@ import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -304,6 +305,8 @@ interface ChatEditorProps {
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
+  onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
   onCycleMode?: () => void;
@@ -1927,6 +1930,8 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
       onCycleMode,
@@ -2225,6 +2230,8 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,
       onToggleShortcuts,

@@ -38,6 +38,7 @@ import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
+import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -422,7 +423,9 @@ import type {
   DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
-  DaemonModelConfiguration,
+  DaemonModelCatalog,
+  LocalFileActionRequest,
+  LocalFileActionResult,
   DaemonModelConfigurationPatch,
   DaemonModelPreferences,
   DaemonModelPreferencesPatch,
@@ -878,6 +881,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   [key: string]: unknown;
 }
 
@@ -1850,6 +1855,12 @@ export class DaemonClient {
 
   undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
+  }
+
+  promptLinks(): PromptLinks.DaemonPromptLinksClient {
+    return PromptLinks.createDaemonPromptLinksClient((path, label, opts) =>
+      this.jsonRequest(path, label, opts),
+    );
   }
 
   setInboxAutopilot(request: { enabled: boolean }, signal?: AbortSignal) {
@@ -6263,6 +6274,8 @@ export class DaemonClient {
       clientId?: string;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     // Route through `fetchWithTimeout` like every other method so a hung daemon
@@ -6285,6 +6298,10 @@ export class DaemonClient {
             : {}),
           ...(opts?.content && opts.content.length > 0
             ? { content: opts.content }
+            : {}),
+          ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+          ...(opts?.promptLinkEdited !== undefined
+            ? { promptLinkEdited: opts.promptLinkEdited }
             : {}),
         }),
         signal: opts?.signal,
@@ -6826,10 +6843,7 @@ export class DaemonClient {
     );
   }
 
-  async imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  async imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.jsonRequest(
       '/workspace/image-models',
       'GET /workspace/image-models',
@@ -6848,10 +6862,7 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(scene?: 'video'): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  async modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
     return this.jsonRequest(
       scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
       'GET /workspace/models',
@@ -9390,6 +9401,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  localFileAction(
+    request: LocalFileActionRequest,
+  ): Promise<LocalFileActionResult> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/open-file',
+      'POST /workspaces/:workspace/open-file',
+      { method: 'POST', body: request, mode: 'rest' },
+    );
+  }
+
   /**
    * Ask the daemon host to open a terminal window in this workspace's
    * directory (Terminal.app/wt.exe/a Linux terminal emulator). Only
@@ -9659,17 +9681,11 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  imageModelConfigurations(): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  imageModelConfigurations(): Promise<DaemonModelCatalog> {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(scene?: 'video'): Promise<{
-    models: DaemonModelConfiguration[];
-    modelCatalogWarning?: string;
-  }> {
+  modelConfigurations(scene?: 'video'): Promise<DaemonModelCatalog> {
     return this.get(
       scene === 'video' ? '/models?scene=video' : '/models',
       'GET /workspaces/:workspace/models',

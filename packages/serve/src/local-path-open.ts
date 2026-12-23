@@ -29,6 +29,12 @@ function linuxTerminalCandidates(
     : LINUX_TERMINAL_NAMES.filter((name) => name !== 'xterm');
 }
 
+export function isLocalMediaOrDocument(file: string) {
+  return /\.(mp4|m4v|mov|webm|mkv|avi|mp3|m4a|wav|aac|flac|ogg|opus|png|jpe?g|gif|webp|bmp|tiff?|avif|heic|pdf|docx?|xlsx?|pptx?)$/i.test(
+    file,
+  );
+}
+
 export class LocalPathOpenUnavailableError extends Error {}
 
 // A spawned launcher that never exited within the timeout and was killed —
