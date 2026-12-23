@@ -12,6 +12,7 @@ It is the main mechanism that prevents a multi-session daemon from forking one c
 - Release per-session references; arm the entry's drain timer when the last reference detaches.
 - Survive ref-count churn with a hard `MAX_IDLE_MS` cap so a thrashing client cannot keep an idle transport alive forever.
 - Reference-count sessions in a reverse index (`sessionToEntries`) so `releaseSession(sessionId)` is O(refs) rather than O(entries).
+- Reconnect servers whose connection was lost, with one timer per connection identity (`reconnectLater`).
 - Restart entries on demand (`restartByName`) — single-entry returns `{restarted, durationMs}`, multi-entry returns `{entries: RestartResult[]}` (F2 multi-entry contract).
 - Drain the entire pool on daemon shutdown with a configurable timeout; refuse new acquires while draining.
 - Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when no sibling entry holds the same name.
@@ -88,14 +89,14 @@ State machine: `spawning → active ⇄ (active ↔ reconnect) → (active → d
 interface PoolEntryOptions {
   drainDelayMs: number; // default 30_000
   maxIdleMs: number; // default 5 * 60_000
-  maxReconnectAttempts: number; // default 3 (stdio/ws) or 5 (http/sse)
+  maxReconnectAttempts: number; // default 3 (stdio) or no limit (remote)
   reconnectStrategy:
     | { kind: 'fixed'; delayMs: number }
     | { kind: 'exponential'; baseMs: number; capMs: number };
 }
 ```
 
-`defaultPoolEntryOptions(transport)` (`mcp-pool-entry.ts`) returns stdio/ws defaults `{fixed 5s, 3 attempts}` and http/sse defaults `{exponential 1s → 16s, 5 attempts}`. Remote transports get longer retry budgets because their failures are more often transient.
+`defaultPoolEntryOptions(transport)` (`mcp-pool-entry.ts`) returns stdio defaults `{fixed 5s, 3 attempts}` and remote (http/sse/ws) defaults `{exponential 1s → 30s, no limit}`. Remote servers are tried without a limit because a deployment or a sleeping laptop can take any length of time.
 
 ## Workflow
 
@@ -219,6 +220,17 @@ sequenceDiagram
     P-->>D: done (or timeout reached, force close)
 ```
 
+### Reconnect after a lost connection
+
+A lost connection ends its `PoolEntry`: the entry emits `failed` and leaves the pool. Each session's `McpClientManager` then drops its handle and calls `pool.reconnectLater(name, cfg, owner, restore)`. `McpPoolReconnects` (`mcp-pool-reconnects.ts`) keeps one timer per connection identity:
+
+- When the timer fires, one waiting session calls its `restore`, which runs `restorePooledConnection`. If that succeeds, all other sessions follow at once; if it fails, the next delay starts.
+- A session leaves when the server is disabled, removed, configured differently or not approved, or when the session stops or disconnects the server (`cancelReconnects`).
+- A 401, a 403 and a `BudgetExhaustedError` end the attempts. So do three attempts for stdio. The count starts over when the connection is lost 30 seconds or more after the last attempt ended.
+- A remote server that cannot be reached when a session starts is registered in the same way, unless it asks for a login.
+
+In the pool, an established connection whose transport closes counts as lost on every protocol. Design document: [`../../design/2026-12-23-mcp-pool-reconnect.md`](../../design/2026-12-23-mcp-pool-reconnect.md).
+
 ## State & Lifecycle
 
 - Pool construction is synchronous; first `acquire` cold-starts a transport.
@@ -233,6 +245,7 @@ sequenceDiagram
 - `packages/core/src/tools/mcp-pool-entry.ts` — `PoolEntry`, `PoolEntryOptions`, `defaultPoolEntryOptions`.
 - `packages/core/src/tools/mcp-pool-key.ts` — `connectionIdOf`, `parseConnectionId`, `isPoolable`, `mcpTransportOf`, `POOLED_TRANSPORTS_DEFAULT`.
 - `packages/core/src/tools/mcp-pool-events.ts` — `ConnectionId`, `PoolEntryState`, `PoolEvent`.
+- `packages/core/src/tools/mcp-pool-reconnects.ts` — `McpPoolReconnects`, the reconnect timers.
 - `packages/core/src/tools/session-mcp-view.ts` — per-session view that filters pool snapshots.
 - `packages/core/src/tools/mcp-workspace-budget.ts` — `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)).
 - `packages/core/src/tools/mcp-discovery-timeout.ts` — `discoveryTimeoutFor`, `runWithTimeout`.

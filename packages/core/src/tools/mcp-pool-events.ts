@@ -95,8 +95,8 @@ export type PoolEvent =
        *     `mcp-pool-entry.ts` observes `McpClient.onerror` writing
        *     DISCONNECTED to the global registry from outside our
        *     restart machinery (server crash, EPIPE, network reset).
-       *     Pool mode has no health monitor so there is no
-       *     reconnect-budget concept; this case carries a synthetic
+       *     The pool reconnects later with a new entry, so this event
+       *     does not mean that it gave up. This case carries a synthetic
        *     marker string instead of the upstream cause (threading
        *     the real `McpClient` error to this emit is tracked as a
        *     follow-up.

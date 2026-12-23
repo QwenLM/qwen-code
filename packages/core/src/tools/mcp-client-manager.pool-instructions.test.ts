@@ -497,6 +497,7 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       acquire: vi.fn().mockResolvedValue(fakeConn),
       getBudget: vi.fn().mockReturnValue(undefined),
       releaseSession: vi.fn(),
+      cancelReconnects: vi.fn(),
     } as unknown as McpTransportPool;
 
     const sessionConfig = createSessionConfig({

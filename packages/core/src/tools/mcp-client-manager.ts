@@ -20,6 +20,7 @@ import {
   addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
+  hasNetworkTransport,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
@@ -2024,7 +2025,11 @@ export class McpClientManager {
               // The shared pool is injected by the ACP daemon, where opening
               // a local browser is invalid. Record the OAuth requirement so a
               // mediated client can authenticate, but do not auto-retry here.
-              await probeMcpServerForOAuth(name, config);
+              const needsLogin = await probeMcpServerForOAuth(name, config);
+              // A command that fails to start is usually wrong or missing.
+              if (!needsLogin && hasNetworkTransport(config)) {
+                this.reconnectLater(name);
+              }
               debugLogger.error(
                 `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
               );
@@ -2107,6 +2112,20 @@ export class McpClientManager {
     return task;
   }
 
+  /** Has the pool restore a server this session lost or could not reach. */
+  private reconnectLater(name: string): void {
+    const config = this.getEffectiveMcpServers()[name];
+    if (!this.pool || !this.poolRestoresEnabled || !config) return;
+    const id = connectionIdOf(name, config);
+    this.pool.reconnectLater(name, config, this, async () => {
+      const current = this.getEffectiveMcpServers()[name];
+      // A changed configuration is a new connection, with its own attempts.
+      if (!current || connectionIdOf(name, current) !== id) return false;
+      await this.restorePooledConnection(name);
+      return this.pooledConnections.has(name);
+    });
+  }
+
   private attachPooledConnectionLifecycle(
     name: string,
     conn: import('./mcp-pool-entry.js').PooledConnection,
@@ -2118,6 +2137,7 @@ export class McpClientManager {
         if (this.pooledConnections.get(name) === conn) {
           this.pooledConnections.delete(name);
           this.eventEmitter?.emit('mcp-client-update', this.clients);
+          this.reconnectLater(name);
         }
         conn.off?.('event', onPoolEvent);
         return;
@@ -2155,6 +2175,7 @@ export class McpClientManager {
     this.stopAllHealthChecks();
     this.resetBundledGeneratedUiState(false);
     this.poolRestores.clear();
+    this.pool?.cancelReconnects(this);
 
     // drain
     // the in-flight pool discovery pass BEFORE releasing pool refs.
@@ -2280,6 +2301,7 @@ export class McpClientManager {
    */
   async disconnectServer(serverName: string): Promise<void> {
     this.poolRestores.delete(serverName);
+    this.pool?.cancelReconnects(this, serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {

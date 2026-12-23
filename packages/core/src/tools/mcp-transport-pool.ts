@@ -18,6 +18,11 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import {
+  McpPoolReconnects,
+  type RestoreConnection,
+} from './mcp-pool-reconnects.js';
+import { isAuthError } from './mcp-retry.js';
 import { redactMcpServerError } from './mcp-status.js';
 import {
   connectionIdOf,
@@ -119,6 +124,10 @@ export interface McpTransportPoolOptions {
 export class McpTransportPool {
   private readonly entries = new Map<ConnectionId, PoolEntry>();
   private readonly unpooledIds = new Set<ConnectionId>();
+  // Another attempt changes neither missing access nor a full budget.
+  private readonly reconnects = new McpPoolReconnects(
+    (error) => error instanceof BudgetExhaustedError || isAuthError(error),
+  );
   private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
   /** Reverse index for O(refs) `releaseSession`. */
   private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
@@ -512,6 +521,29 @@ export class McpTransportPool {
   }
 
   /**
+   * Calls `restore` for `owner` after a delay, and again until it succeeds or
+   * the attempts are used up.
+   */
+  reconnectLater(
+    serverName: string,
+    cfg: MCPServerConfig,
+    owner: object,
+    restore: RestoreConnection,
+  ): void {
+    this.reconnects.add(
+      connectionIdOf(serverName, cfg),
+      this.opts.entryOptions(mcpTransportOf(cfg)),
+      owner,
+      restore,
+    );
+  }
+
+  /** Drops what `owner` asked `reconnectLater` for, or only one server. */
+  cancelReconnects(owner: object, serverName?: string): void {
+    this.reconnects.remove(owner, serverName);
+  }
+
+  /**
    * Drop one session's reference to a connection. Starts the drain
    * grace timer if this was the last reference.
    *
@@ -767,6 +799,7 @@ export class McpTransportPool {
     // attempting to attach mid-drain doesn't end up holding a handle
     // to an entry that's about to be force-closed.
     this.draining = true;
+    this.reconnects.stop();
     const deadline = Date.now() + timeoutMs;
 
     // Wait for in-flight spawn promises to settle BEFORE taking the
@@ -1012,6 +1045,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
 
     //
@@ -1221,6 +1255,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
 
     // Build a SessionMcpView that wraps this session's registries.

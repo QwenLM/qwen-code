@@ -87,6 +87,7 @@ const serverNames: string[] = [];
 async function connect(
   config: MCPServerConfig,
   unlistenDirectories = vi.fn(),
+  pooled = false,
 ): Promise<{
   client: McpClient;
   transport: FakeStdioTransport;
@@ -104,6 +105,8 @@ async function connect(
       onDirectoriesChanged: () => unlistenDirectories,
     } as unknown as WorkspaceContext,
     false,
+    undefined,
+    pooled,
   );
   await client.connect();
   const transport = transports[transports.length - 1];
@@ -221,5 +224,27 @@ describe('McpClient connection status on legacy connections', () => {
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
     expect(getMCPServerLastError(serverName)).toBeUndefined();
     expect(unlistenDirectories).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a server of the pool disconnected when the transport closes', async () => {
+    const { client, transport, serverName } = await connect(
+      LEGACY,
+      undefined,
+      true,
+    );
+
+    transport.onclose?.();
+
+    expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    expect(getMCPServerLastError(serverName)).toContain('Connection closed');
+  });
+
+  it('keeps the cause that a transport error gave before the close', async () => {
+    const { transport, serverName } = await connect(LEGACY, undefined, true);
+
+    transport.onerror?.(new Error('read ECONNRESET'));
+    transport.onclose?.();
+
+    expect(getMCPServerLastError(serverName)).toContain('read ECONNRESET');
   });
 });

@@ -650,6 +650,7 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     const staleRelease = vi.fn();
     const fakePool = {
       getBudget: () => undefined,
+      cancelReconnects: vi.fn(),
       acquire: vi.fn(async () => {
         await acquireGate;
         return {

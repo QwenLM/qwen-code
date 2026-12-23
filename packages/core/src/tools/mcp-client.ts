@@ -652,6 +652,8 @@ export class McpClient {
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
+    /** The transport pool owns this client and reconnects a closed one. */
+    private readonly pooled = false,
   ) {
     // Agent-scoped registries get no Events: subscriptions belong to the
     // session's main agent.
@@ -795,13 +797,16 @@ export class McpClient {
         }
       };
 
-      // Set before `bindWorkspaceRoots`, which chains onto it. Legacy
-      // connections keep their status on a close, as before: the next failed
+      // Set before `bindWorkspaceRoots`, which chains onto it. Outside the
+      // pool, legacy connections keep their status on a close: the next failed
       // request reconnects them.
       let transportClosed = false;
       this.client.onclose = () => {
         transportClosed = true;
-        if (this.isDisconnecting || !this.modernConnection) {
+        const reportsClose =
+          this.modernConnection ||
+          (this.pooled && this.status === MCPServerStatus.CONNECTED);
+        if (this.isDisconnecting || !reportsClose) {
           return;
         }
         // The stderr tail explains a crash better than any earlier error.

@@ -6,13 +6,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { McpClientManager } from './mcp-client-manager.js';
+import * as mcpClientModule from './mcp-client.js';
 import { MCPServerStatus } from './mcp-client.js';
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { McpTransportPool } from './mcp-transport-pool.js';
 import type { ToolRegistry } from './tool-registry.js';
 
-function setup(gate: Partial<Config> = {}) {
-  const server = { command: 'node', cwd: '/session' } as MCPServerConfig;
+function setup(
+  gate: Partial<Config> = {},
+  server = { command: 'node', cwd: '/session' } as MCPServerConfig,
+) {
   const config = {
     getMcpServers: () => ({ srv: server, other: server }),
     getMcpServerCommand: () => undefined,
@@ -32,16 +35,28 @@ function setup(gate: Partial<Config> = {}) {
     off: vi.fn(),
   };
   const acquire = vi.fn().mockResolvedValue(conn);
+  const reconnectLater = vi.fn<McpTransportPool['reconnectLater']>();
+  const cancelReconnects = vi.fn();
   const pool = {
     acquire,
     getBudget: () => undefined,
     releaseSession: vi.fn(),
+    reconnectLater,
+    cancelReconnects,
   } as unknown as McpTransportPool;
   const registry = {
     removeMcpToolsByServer: vi.fn(),
   } as unknown as ToolRegistry;
   const manager = new McpClientManager(config, registry, { pool });
-  return { manager, acquire, conn, server, config };
+  return {
+    manager,
+    acquire,
+    reconnectLater,
+    cancelReconnects,
+    conn,
+    server,
+    config,
+  };
 }
 
 describe('McpClientManager pooled restart', () => {
@@ -113,4 +128,114 @@ describe('McpClientManager pooled restart', () => {
       expect(conn.on).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('McpClientManager automatic reconnect', () => {
+  const onlySrv = { isMcpServerDisabled: (name: string) => name !== 'srv' };
+  const http = { httpUrl: 'http://127.0.0.1:1/mcp' } as MCPServerConfig;
+
+  /** A session that had a connection and lost it. */
+  async function lost(gate: Partial<Config> = {}, server?: MCPServerConfig) {
+    const context = setup(gate, server);
+    await context.manager.restorePooledConnection('srv');
+    context.conn.on.mock.calls[0][1]({ kind: 'failed' });
+    return context;
+  }
+
+  it('asks the pool to reconnect a lost server, and takes it up again', async () => {
+    const { manager, acquire, reconnectLater, server } = await lost();
+
+    expect(reconnectLater).toHaveBeenCalledOnce();
+    const [name, config, owner, restore] = reconnectLater.mock.calls[0];
+    expect([name, config, owner]).toEqual(['srv', server, manager]);
+
+    acquire.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(restore()).rejects.toThrow('ECONNREFUSED');
+    await expect(restore()).resolves.toBe(true);
+    expect(manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+    // A connection restored in the meantime, for example by Reconnect.
+    await expect(restore()).resolves.toBe(true);
+    expect(acquire).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['disabled', { isMcpServerDisabled: () => true }],
+    ['removed', { getMcpServers: () => ({}) }],
+    ['not approved', { isMcpServerPendingApproval: () => true }],
+    ['in an untrusted folder', { isTrustedFolder: () => false }],
+    [
+      'configured differently',
+      { getMcpServers: () => ({ srv: { command: 'other' } }) },
+    ],
+  ] as Array<[string, Partial<Config>]>)(
+    'gives up on a server that is %s by now',
+    async (_, change) => {
+      const { config, acquire, reconnectLater } = await lost();
+      Object.assign(config, change);
+      const restore = reconnectLater.mock.calls[0][3];
+
+      await expect(restore()).resolves.toBe(false);
+      expect(acquire).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not reconnect for a session that stopped', async () => {
+    const { manager, conn, reconnectLater, cancelReconnects } = setup();
+    await manager.restorePooledConnection('srv');
+
+    await manager.stop();
+    conn.on.mock.calls[0][1]({ kind: 'failed' });
+
+    expect(cancelReconnects).toHaveBeenCalledWith(manager);
+    expect(reconnectLater).not.toHaveBeenCalled();
+  });
+
+  it('stops reconnecting a server that the user disconnects', async () => {
+    const { manager, cancelReconnects } = await lost();
+
+    await manager.disconnectServer('srv');
+
+    expect(cancelReconnects).toHaveBeenCalledWith(manager, 'srv');
+  });
+
+  it('does not reconnect when a session stops while it is still connecting', async () => {
+    const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);
+    let fail!: (error: Error) => void;
+    acquire.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const discovery = manager.discoverAllMcpTools(config);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+
+    const stopped = manager.stop();
+    fail(new Error('ECONNREFUSED'));
+    await Promise.all([discovery, stopped]);
+
+    expect(reconnectLater).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['tries a remote server that was down at the start again', http, 1],
+    ['leaves a command that did not start alone', { command: 'nope' }, 0],
+  ] as Array<[string, MCPServerConfig, number]>)(
+    '%s',
+    async (_, server, times) => {
+      const context = setup(onlySrv, server);
+      context.acquire.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      await context.manager.discoverAllMcpTools(context.config);
+
+      expect(context.reconnectLater).toHaveBeenCalledTimes(times);
+    },
+  );
+
+  it('leaves a server that asks for a login at the start alone', async () => {
+    vi.spyOn(mcpClientModule, 'probeMcpServerForOAuth').mockResolvedValueOnce(
+      true,
+    );
+    const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);
+    acquire.mockRejectedValueOnce(new Error('HTTP 401'));
+
+    await manager.discoverAllMcpTools(config);
+
+    expect(reconnectLater).not.toHaveBeenCalled();
+  });
 });

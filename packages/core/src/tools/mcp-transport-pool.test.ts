@@ -764,6 +764,24 @@ describe('McpTransportPool', () => {
       expect(entryOf(pool, cfg)).not.toBe(entry);
     });
 
+    it.each([
+      ['shared', pooled('stdio')],
+      ['unshared', pooled()],
+    ])(
+      'fails a %s 2025-protocol connection when its transport closes',
+      async (_, pooledTransports) => {
+        const { mocked, conn } = await acquireOne({
+          pool: { pooledTransports },
+        });
+        const events: string[] = [];
+        conn.on('event', (e) => events.push(e.kind));
+
+        (mocked as { onclose?: () => void }).onclose?.();
+
+        expect(events).toEqual(['failed']);
+      },
+    );
+
     it('catches silent transport drop during drain window (W131)', async () => {
       // Pre-W131 the W120 gate only fired on state 'active'. During the 30s
       // drain window (refs=0, state 'draining') a silent drop did NOT flip

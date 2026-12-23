@@ -2,7 +2,7 @@
 
 [English](2026-12-23-mcp-pool-reconnect.md) | [简体中文](2026-12-23-mcp-pool-reconnect.zh-CN.md)
 
-Status: proposed. Code references are to `main` at `e470a897f53`. Implements the reconnect backoff that [the transport pool design](f2-mcp-transport-pool.md) (§6.6) planned and the pool never got.
+Status: implemented in this change. Code references are to `main` at `e470a897f53`, before the change. Implements the reconnect backoff that [the transport pool design](f2-mcp-transport-pool.md) (§6.6) planned and the pool never got. Decision 3 replaces that section's limit for remote servers.
 
 ## Problem
 
@@ -29,7 +29,7 @@ Measured on 2026-12-23 with nightly 0.31.0-nightly.20261222 and `qwen --acp`:
 
 - A session in the daemon or in ACP gets a lost server back without anyone's help, with its tools, and its event subscriptions continue.
 - A server that is down for long costs few requests, whatever the number of sessions.
-- A server that cannot work again by itself is not tried forever.
+- A server that needs a person is not tried forever, as far as that can be told: a process that keeps dying, or a login.
 
 ## Non-goals
 
@@ -46,8 +46,8 @@ A new module, `mcp-pool-reconnects.ts`, belongs to the pool. It keeps one record
 
 - When a session's manager receives `failed`, it drops its handle as today and registers with the pool. Registering passes a function that calls `restorePooledConnection`.
 - When the timer fires, one session tries first. While the server is down, the others would only repeat the failure. When it succeeds, all others follow at once.
-- A session that closes removes itself from the record. Without that, it would stay there for as long as the server is down, because only the first session is asked.
-- A session for which the server was disabled, removed or not approved leaves the record at its next turn, because `restorePooledConnection` leaves it without a connection.
+- A session that closes, or that disconnects the server (for example to sign out), removes itself from the record. Without that, it would stay there for as long as the server is down, because only the first session is asked.
+- A session for which the server was disabled, removed, configured differently or not approved leaves the record at its next turn, because `restorePooledConnection` leaves it without a connection.
 - Pressing Reconnect while a timer runs needs no special case. If it succeeds, the next turn finds the connection in place and ends. If it fails, the timer goes on.
 - `drainAll()` stops all timers. Timers do not keep the process alive.
 
@@ -58,8 +58,8 @@ A new module, `mcp-pool-reconnects.ts`, belongs to the pool. It keeps one record
 | HTTP, SSE, WebSocket | 1 s, doubling up to 30 s | No limit |
 | stdio                | 5 s                      | 3        |
 
-- The count starts over when a connection is lost at least 30 seconds after the last attempt. A process that dies right after each start therefore stops after three attempts.
-- Two answers end the attempts at once: a 401, because only a login or new credentials can help, and a refusal by the client budget, because the refusal is intended.
+- The count starts over when a connection is lost at least 30 seconds after the last attempt ended. A process that dies right after each start therefore stops after three attempts.
+- Two answers end the attempts at once: a 401 or 403, because only a login or new access rights can help, and a refusal by the client budget, because the refusal is intended.
 - After the last attempt the server stays disconnected, as today. Reconnect and a new session still work.
 
 ### 3. Connections that close on the 2025 protocol
@@ -68,7 +68,7 @@ In the pool, an established connection whose transport closes counts as lost on 
 
 ### 4. Servers that are down when a session starts
 
-If a remote server cannot be reached when a session connects its servers, the session registers in the same way. A stdio server that fails to start does not: its command is usually wrong or not installed.
+If a remote server cannot be reached when a session connects its servers, the session registers in the same way, unless the server asks for a login. A stdio server that fails to start does not: its command is usually wrong or not installed.
 
 ## Decisions
 
@@ -82,23 +82,29 @@ If a remote server cannot be reached when a session connects its servers, the se
 
 ## Risks
 
+- **A remote server that can never work is tried for as long as a session wants it.** Examples are a wrong address, a 404 and a server that offers nothing. They look the same as a server that is down for a while. After the first minute this costs one attempt every 30 seconds per server, whatever the number of sessions.
 - **All sessions connect at once when a server returns.** HTTP connections are not shared, so ten sessions open ten connections, as Reconnect does today.
 - **Tools disappear during the outage and come back.** MCP tools are normally found through tool search, so the model's tool list does not change. Tools with `alwaysLoadTools` should be sent again only after the session's next tool refresh; the open PR #20733 would add one at the start of each turn. This was read from the code, not measured.
 - **A server that starts slowly may answer before its listings work.** A failed listing must fail the attempt. An empty server already does. The planned exception for servers that offer only events keeps that rule, and should land first.
 
 ## Verification
 
-A prototype of this design gave these results on macOS, with real `qwen --acp` processes and a scripted model. The "before" results are from the nightly on Linux. The prototype differs from the design in two points. It treated every closed transport as a lost connection, also outside the pool and while connecting; two existing tests failed for these two reasons, and section 3 is narrower because of them. It also did not remove closed sessions from the record.
+Measured on macOS with real `qwen --acp` processes and a scripted model. The "before" results are from the nightly on Linux.
 
-| Case                                                | Before                         | Prototype                                                         |
-| --------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------- |
-| Two subscribed sessions, HTTP server away for 12 s  | Not connected 65 s later       | Connected 2.3 s after the server; both read the event they missed |
-| The same, away for 75 s                             | Not measured                   | Connected 23 s after the server                                   |
-| Session opened during the outage                    | No tools                       | Has the tools                                                     |
-| 2025 stdio server killed                            | Every call fails               | Works again within 6 s                                            |
-| The address answers 401                             | Not measured                   | One attempt, then none                                            |
-| stdio server that dies 1.5 s after every start      | Not noticed, stays "connected" | Three attempts, then none                                         |
-| Connections to the dead server after the first 10 s | None                           | Two per attempt, at 14, 22, 38 and 68 s                           |
+| Case                                                 | Before                         | After                                                                       |
+| ---------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- |
+| Two subscribed sessions, HTTP server away for 12 s   | Not connected 65 s later       | Connected 2.3 s after the server; both read the event they missed           |
+| The same, away for 75 s                              | Not measured                   | Connected 23 s after the server                                             |
+| Session opened during the outage                     | No tools                       | Has the tools                                                               |
+| 2025 HTTP server away for 2 s                        | No tools                       | Has the tools                                                               |
+| 2025 stdio server killed                             | Every call fails               | Works again within 6 s                                                      |
+| The address answers 401 or 403                       | Not measured                   | One attempt, then none                                                      |
+| stdio server that dies 1.5 s after every start       | Not noticed, stays "connected" | Three attempts, then none                                                   |
+| Connections to the dead server after the first 10 s  | None                           | Two per attempt, at 14, 22, 38 and 68 s                                     |
+| Reconnect pressed during the outage                  | Fails; no tools                | Fails; connected without help once the server is back                       |
+| Reconnect pressed once the server is back            | Connected                      | Connected, with the same number of connections                              |
+| Server disabled, or signed out of, during the outage | Not measured                   | No further attempt; connected again after it is enabled, or after Reconnect |
+| Both sessions closed during the outage               | Not measured                   | No further attempt                                                          |
 
 ## Acceptance criteria
 

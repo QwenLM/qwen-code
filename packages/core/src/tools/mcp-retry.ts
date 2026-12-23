@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { getErrorMessage } from '../utils/errors.js';
+import { getErrorMessage, getErrorStatus } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('MCP_RETRY');
@@ -41,6 +41,18 @@ const TRANSIENT_HTTP_STATUS_PATTERNS: RegExp[] = [
   /\bHTTP\/\S+\s+(502|503|504)\b/i,
 ];
 
+const AUTH_STATUS_PATTERN = /(^|\D)40[13](\D|$)/;
+
+/** A 401 or 403, which stays until someone signs in or grants access. */
+export function isAuthError(error: unknown): boolean {
+  const status = getErrorStatus(error);
+  return (
+    status === 401 ||
+    status === 403 ||
+    AUTH_STATUS_PATTERN.test(getErrorMessage(error))
+  );
+}
+
 /**
  * Determine whether an error is a transient network error that is
  * worth retrying. Permanent errors (auth failure, invalid config,
@@ -66,7 +78,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 
   const message = getErrorMessage(error);
 
-  if (/(^|\D)40[13](\D|$)/.test(message)) return false;
+  if (AUTH_STATUS_PATTERN.test(message)) return false;
 
   for (const transientCode of TRANSIENT_ERROR_CODES) {
     if (message.includes(transientCode)) return true;
