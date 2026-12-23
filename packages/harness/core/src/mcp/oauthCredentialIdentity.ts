@@ -11,6 +11,7 @@ import { getPluginEnvironment } from './connector/transport/support.js';
 import { normalizeMcpServerType } from '../config/mcpServerTypeNormalization.js';
 import { expandMcpEnvVars } from './mcpEnvExpansion.js';
 import {
+  getMcpProcessEnvironment,
   MCP_ENTERPRISE_SOURCE,
   type MCPServerConfig,
 } from './mcpServerConfig.js';
@@ -34,6 +35,8 @@ export interface McpOAuthCredentialIdentity {
   /** The server address, expanded and normalized. */
   readonly url: string;
   readonly fromPlugin: boolean;
+  /** A project plugin must never fall back to credentials from another scope. */
+  readonly projectScoped?: boolean;
   readonly enterprise?: boolean;
 }
 
@@ -51,7 +54,7 @@ export function mcpOAuthCredentialIdentity(
   if (!rawUrl || isMcpHostAuthenticated(config) || config.type === 'sdk') {
     return undefined;
   }
-  const env = { ...process.env, ...getPluginEnvironment(config.plugin) };
+  const env = { ...getMcpProcessEnvironment(config), ...getPluginEnvironment(config.plugin) };
   const url = normalizeMcpServerUrl(expandMcpEnvVars(rawUrl, env));
   // A bare `url` is tried as Streamable HTTP first; the key must not depend
   // on whether this connection later fell back to SSE. Aliases are folded
@@ -65,8 +68,20 @@ export function mcpOAuthCredentialIdentity(
       expandMcpEnvVars(value, env),
     ]),
   );
+  const projectDirectory = config.plugin?.projectDirectory;
+  const projectScoped =
+    typeof projectDirectory === 'string' && projectDirectory.length > 0;
   const digest = createHash('sha256')
-    .update(stableStringify({ type, url, headers }) ?? '')
+    .update(
+      stableStringify({
+        type,
+        url,
+        headers,
+        ...(projectScoped
+          ? { pluginId: config.plugin!.id, projectDirectory }
+          : {}),
+      }) ?? '',
+    )
     .digest('hex')
     .slice(0, 16);
   const enterprise = (
@@ -79,11 +94,12 @@ export function mcpOAuthCredentialIdentity(
       : serverName;
   return {
     key: `${name}|${digest}`,
-    legacyKey: enterprise ? `${name}|${digest}` : serverName,
+    legacyKey: enterprise || projectScoped ? `${name}|${digest}` : serverName,
     ...(enterprise ? { enterprise: true } : {}),
     url,
     fromPlugin: config.plugin !== undefined,
-    ...(config.plugin ? { legacyPluginKey: name } : {}),
+    ...(projectScoped ? { projectScoped: true } : {}),
+    ...(config.plugin && !projectScoped ? { legacyPluginKey: name } : {}),
   };
 }
 

@@ -72,6 +72,8 @@ export function registerInboxAgentPreviewRoutes(
             return res.status(403).json({ error: 'Event denied' });
           if (fact.event.version !== ref.version)
             return res.status(409).json({ error: 'Stale event' });
+          if (fact.event.kind === 'pr_attention' && !fact.prSignals?.length)
+            return res.status(503).json({ error: 'PR evidence unavailable' });
           const policy = matchInboxPolicies(settings, [fact]);
           if (!policy) return res.status(403).json({ error: 'Event denied' });
           matches.push({
