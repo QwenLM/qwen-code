@@ -67,10 +67,12 @@ function renderBar(
   suggestions: readonly InboxPreferenceSuggestion[],
   {
     language = 'en',
+    disabled = false,
     onReviewDraft = vi.fn(),
     onDismiss = vi.fn(),
   }: {
     language?: WebShellLanguage;
+    disabled?: boolean;
     onReviewDraft?: (suggestion: InboxPreferenceSuggestion) => void;
     onDismiss?: (patternKey: string) => void;
   } = {},
@@ -79,6 +81,7 @@ function renderBar(
     <I18nProvider language={language}>
       <InboxPreferenceSuggestionBar
         suggestions={suggestions}
+        disabled={disabled}
         onReviewDraft={onReviewDraft}
         onDismiss={onDismiss}
       />
@@ -132,6 +135,21 @@ describe('InboxPreferenceSuggestionBar', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledWith(first.patternKey);
     expect(onReviewDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables both actions when disabled', () => {
+    renderBar([makeSuggestion()], { disabled: true });
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Review draft',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Not now' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 
   it('falls back cleanly for unknown event kinds or PR signals', () => {

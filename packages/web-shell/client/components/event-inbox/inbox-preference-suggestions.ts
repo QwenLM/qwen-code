@@ -163,6 +163,15 @@ function isEligibleAction(value: unknown): value is EligiblePreferenceAction {
   return typeof value === 'string' && ELIGIBLE_ACTIONS.has(value);
 }
 
+export function isEligiblePreferenceApproval(
+  input: Pick<PreferenceApprovalInput, 'action' | 'playbookId'>,
+): boolean {
+  if (!isEligibleAction(input.action)) return false;
+  return (
+    input.action !== 'dispatch_playbook' || !!normalizeId(input.playbookId)
+  );
+}
+
 function isValidTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }

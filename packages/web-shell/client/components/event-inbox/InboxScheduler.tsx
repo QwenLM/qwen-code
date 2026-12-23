@@ -51,6 +51,7 @@ import {
   buildDraftPolicyFromSuggestion,
   derivePreferenceSuggestions,
   dismissPreferenceSuggestion,
+  isEligiblePreferenceApproval,
   recordPreferenceApproval,
   resolveApprovalEventKind,
   usePreferenceStoreState,
@@ -268,9 +269,21 @@ export function InboxScheduler({
     value: DaemonInboxAgentPreview;
   }>();
   const [notice, setNotice] = useState('');
+  const preferenceSettings = useMemo(() => {
+    const viewSettings = view?.settings;
+    const viewWorkspaceIds = view?.workspaceIds;
+    if (!viewSettings || !viewWorkspaceIds) return undefined;
+    const available = new Set(viewWorkspaceIds);
+    const workspaceIds = viewSettings.workspaceIds.filter((id) =>
+      available.has(id),
+    );
+    return workspaceIds.length === viewSettings.workspaceIds.length
+      ? viewSettings
+      : { ...viewSettings, workspaceIds };
+  }, [view?.settings, view?.workspaceIds]);
   const preferenceSuggestions = useMemo(
-    () => derivePreferenceSuggestions(view?.settings, preferenceState),
-    [preferenceState, view?.settings],
+    () => derivePreferenceSuggestions(preferenceSettings, preferenceState),
+    [preferenceSettings, preferenceState],
   );
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -587,22 +600,32 @@ export function InboxScheduler({
       setDetail(undefined);
       void run(
         async (signal) => {
-          const approvedEventKind = approval
-            ? resolveApprovalEventKind(
-                approval.item.workspaceId,
-                approval.item.eventRefs,
-                (await fetchInboxEventSnapshot(client, signal)) ?? events,
-              )
+          const trackedApproval =
+            approval && isEligiblePreferenceApproval(approval.proposal)
+              ? approval
+              : undefined;
+          const snapshotPromise = trackedApproval
+            ? fetchInboxEventSnapshot(client, signal)
             : undefined;
           await client.decideInboxCase(id, request, signal);
-          if (approvedEventKind && approval) {
-            recordPreferenceApproval({
-              workspaceId: approval.item.workspaceId,
-              caseId: approval.item.id,
-              decisionId: approval.proposal.id,
-              action: approval.proposal.action,
-              playbookId: approval.proposal.playbookId,
-              eventKind: approvedEventKind,
+          if (snapshotPromise && trackedApproval) {
+            const fallbackEvents = events;
+            void snapshotPromise.then((snapshot) => {
+              if (signal.aborted) return;
+              const eventKind = resolveApprovalEventKind(
+                trackedApproval.item.workspaceId,
+                trackedApproval.item.eventRefs,
+                snapshot ?? fallbackEvents,
+              );
+              if (!eventKind) return;
+              recordPreferenceApproval({
+                workspaceId: trackedApproval.item.workspaceId,
+                caseId: trackedApproval.item.id,
+                decisionId: trackedApproval.proposal.id,
+                action: trackedApproval.proposal.action,
+                playbookId: trackedApproval.proposal.playbookId,
+                eventKind,
+              });
             });
           }
           if (!signal.aborted) await load(signal, filter, id);
@@ -898,7 +921,10 @@ export function InboxScheduler({
           variant={open && editing ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
-            if (open && editing) return;
+            if (editing) {
+              onOpen(true);
+              return;
+            }
             setPendingDraftPolicy(undefined);
             onOpen(true);
             setEditing(true);
@@ -1031,7 +1057,9 @@ export function InboxScheduler({
                 preferenceSuggestions.length > 0 && (
                   <InboxPreferenceSuggestionBar
                     suggestions={preferenceSuggestions}
+                    disabled={busy}
                     onReviewDraft={(suggestion) => {
+                      if (busy) return;
                       const policy = buildDraftPolicyFromSuggestion(
                         suggestion,
                         view.settings.policies.map((entry) => entry.id),

@@ -35,12 +35,14 @@ const KNOWN_PR_SIGNALS = new Set([
 
 export interface InboxPreferenceSuggestionBarProps {
   suggestions: readonly InboxPreferenceSuggestion[];
+  disabled?: boolean;
   onReviewDraft: (suggestion: InboxPreferenceSuggestion) => void;
   onDismiss: (patternKey: string) => void;
 }
 
 export function InboxPreferenceSuggestionBar({
   suggestions,
+  disabled = false,
   onReviewDraft,
   onDismiss,
 }: InboxPreferenceSuggestionBarProps) {
@@ -109,6 +111,7 @@ export function InboxPreferenceSuggestionBar({
             size="xs"
             variant="outline"
             className={styles.actionButton}
+            disabled={disabled}
             onClick={() => onReviewDraft(top)}
           >
             {t('eventInbox.preference.reviewDraft')}
@@ -118,6 +121,7 @@ export function InboxPreferenceSuggestionBar({
             size="xs"
             variant="ghost"
             className={styles.actionButton}
+            disabled={disabled}
             onClick={() => onDismiss(top.patternKey)}
           >
             {t('eventInbox.preference.notNow')}
