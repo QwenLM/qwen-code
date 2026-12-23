@@ -246,6 +246,9 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const snapshotFailed = Boolean(
+    decisions?.failed && bucket === 'decisions' && filter === 'decisions',
+  );
   const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
     const raw = useSnapshotDecisions
       ? (decisions?.cases ?? [])
@@ -531,9 +534,24 @@ export function InboxScheduler({
 
   const caseList = (
     <div className="space-y-2">
-      {groups.length === 0 && (
-        <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
-      )}
+      {groups.length === 0 &&
+        (snapshotFailed ? (
+          <div className="space-y-2">
+            <p role="status">{label('failed')}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => decisions?.refresh()}
+            >
+              {label('retry')}
+            </Button>
+          </div>
+        ) : (
+          <p>
+            {filter === bucket ? t('eventInbox.home.empty') : label('empty')}
+          </p>
+        ))}
       {groups.map((group) => {
         const entry = group.items[0]!;
         const extra = group.items.length - 1;

@@ -11,7 +11,8 @@ import { hasPendingCaseWakes } from './inbox-case-wake';
 export interface InboxDecisionSnapshot {
   cases: readonly DaemonInboxCase[];
   available: boolean;
-  refresh: (options?: { reuseInFlight?: boolean }) => void;
+  failed?: boolean;
+  refresh: () => void;
 }
 
 const unavailable = { cases: [], available: false } as const;
@@ -53,15 +54,14 @@ class DecisionStore {
 
   constructor(private readonly client: DaemonClient) {}
 
-  private refresh = (options?: { reuseInFlight?: boolean }) => {
+  private refresh = () => {
     if (!this.listeners.size) return;
-    if (options?.reuseInFlight && this.request) return;
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
     const { signal } = request;
     void readCases(this.client, signal)
-      .catch(() => unavailable)
+      .catch(() => ({ ...unavailable, failed: true }))
       .then((result) => {
         if (signal.aborted) return;
         if (this.request === request) this.request = undefined;

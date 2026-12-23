@@ -172,24 +172,46 @@ describe('useInboxDecisionSnapshot', () => {
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 
-  it('reuses an in-flight request when asked while a plain refresh still restarts it', async () => {
+  it('marks a failed refresh separately from an empty result and retries when a subscriber joins', async () => {
     const { client, listInboxCases } = setup();
-    const pending = Promise.withResolvers<DaemonInboxCasePage>();
     listInboxCases
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce({ items: [item('fresh')] });
-    const { result } = renderHook(() =>
-      useInboxDecisionSnapshot(client, 'scope'),
-    );
+      .mockResolvedValueOnce({ items: [item('a')] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [item('a'), item('b')] });
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const sidebar = renderHook(useSnapshot);
     await act(async () => {});
-    await act(async () => result.current.refresh({ reuseInFlight: true }));
-    expect(listInboxCases).toHaveBeenCalledTimes(1);
-    expect(listInboxCases.mock.calls[0][1]?.aborted).toBe(false);
-    await act(async () => pending.resolve({ items: [item('first')] }));
-    expect(result.current.cases).toEqual([item('first')]);
-    await act(async () => result.current.refresh({ reuseInFlight: true }));
-    expect(listInboxCases).toHaveBeenCalledTimes(2);
-    expect(result.current.cases).toEqual([item('fresh')]);
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [item('a')],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current).toMatchObject(unavailable);
+    expect(sidebar.result.current.failed).toBe(true);
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+
+    await act(async () => sidebar.result.current.refresh());
+    expect(sidebar.result.current.failed).toBe(true);
+
+    const panel = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(5);
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [item('a'), item('b')],
+    });
+    expect(sidebar.result.current.failed).toBeUndefined();
+    expect(panel.result.current).toBe(sidebar.result.current);
   });
 
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
