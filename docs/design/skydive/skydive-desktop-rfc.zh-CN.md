@@ -8,7 +8,9 @@
 
 用户在 **Qwen Code 桌面版 Web Shell** 点击 **Skydive**，选中支持视觉输入的模型，分别确认要共享的整块显示器、可操作的应用和数据目的地，再启动任务。共享屏幕上的可见内容都会进入画面，应用白名单单独限制键鼠、AX 与窗口标注。比如用户要求「在第二块屏幕上圈出文档的导出按钮」，Skydive 先把副屏提升为高清、结合可访问性树找到控件，再用 `ink` 画一个随文档窗口移动的框。用户动鼠标可接管，点 **继续** 后，模型从新观测和已执行记录接着做。点击 **停止**、关窗口或退出桌面宿主即撤销会话。启动时始终关闭，普通 Web Shell、LAN/手机入口和通用 Agent 工具均无启动权限。
 
-沿用调研中的三进程拓扑、持续感知、媒体与控制分轨、主副屏拼接、共享控制及分类型回执。第二篇的四张图分别对应串行基线、连续视听、并行时序及回执语义。第三篇的三张图分别对应进程边界、WebRTC 流与抢控。OpenAI 发布页确认持续感知和实时护栏。具体协议、框架和客户端机制来自静态分析。视觉特征复用、增量 KV 注入以及各层提速归因仍是推断，本文将推理能力绑定到实际可用的模型 API。 [分析 1](skydive-analysis-1.md) · [分析 2](skydive-analysis-2.md) · [分析 3](skydive-analysis-3.md) · [OpenAI 发布页](https://openai.com/index/meet-skydive/)
+入口提示、首启授权、悬浮条三点吸附、跨屏跟随与箭头/文本的交互细节见 [Skydive 交互设计 RFC](skydive-interaction-rfc.zh-CN.md)。
+
+沿用调研中的宿主、引擎与热键职责拆分、持续感知、媒体与控制分轨、主副屏拼接、共享控制及分类型回执。第二篇的四张图分别对应串行基线、连续视听、并行时序及回执语义。第三篇的三张图分别对应进程边界、WebRTC 流与抢控。OpenAI 发布页确认持续感知和实时护栏。具体协议、框架和客户端机制来自静态分析。视觉特征复用、增量 KV 注入以及各层提速归因仍是推断，本文将推理能力绑定到实际可用的模型 API。 [分析 1](skydive-analysis-1.md) · [分析 2](skydive-analysis-2.md) · [分析 3](skydive-analysis-3.md) · [OpenAI 发布页](https://openai.com/index/meet-skydive/)
 
 | 当前仓库                                                                                                                                                                                        | 本 RFC 的接入点                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -20,45 +22,138 @@
 ## 2. 架构与部署
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Client["用户设备 · 当前登录图形会话"]
-    UI["Web Shell<br/>点击 / 任务 / 状态"]
-    Host["Tauri Host<br/>授权确认 / 原生进程管理"]
-    Helper["热键 Helper<br/>唤起界面 / 停止"]
-    Engine["原生引擎<br/>拼屏 / AX 或 UIA / 键鼠 / Ink"]
-    DB[("本机 SQLite<br/>任务 / 笔记 / 回执")]
-    Local["本地 Planner<br/>qwen serve 桌面私有入口"]
-    UI -->|"受限 invoke"| Host
-    Host <-->|"控制 IPC + 生命周期"| Engine
+    UI["Web Shell 输入框<br/>packages/web-shell/client/components/composer/"]
+    Host["Qwen Desktop · Tauri Host<br/>packages/desktop/src-tauri/"]
+    Local["受管 qwen serve · 模型配置<br/>本地模式内置 Planner · packages/serve/src/skydive/"]
+    Helper["可选热键 Helper<br/>macOS LaunchAgent / Windows 用户进程"]
+    Engine["Skydive 原生引擎 · 当前桌面会话 1 个<br/>采集 / 共享控制 / 悬浮条 / Ink"]
+    Mac["macOS Swift / AX / Metal<br/>拟建 packages/desktop/skydive/macos/"]
+    Win["Windows Rust / UIA / DirectComposition<br/>拟建 packages/desktop/skydive/windows/"]
+    DB[("本机 SQLite · 两种部署均必需<br/>任务 / 笔记 / 回执")]
+    UI -->|"受限 Tauri invoke"| Host
+    Host <-->|"认证控制 IPC"| Engine
+    Host <-->|"私有继承通道 / 配置"| Local
     Helper -->|"只唤起或停止"| Host
-    Engine <-->|"单写者"| DB
-    Engine <-->|"私有 IPC：选帧 / AX / 动作"| Local
+    Engine -->|"平台构建择一"| Mac
+    Engine -->|"平台构建择一"| Win
+    Engine <-->|"进程内单写者"| DB
+    Engine <-->|"本地模式 · IPC 选帧 / AX / 动作"| Local
   end
-  subgraph Service["可选自部署推理服务"]
-    Gateway["认证与会话信令"]
-    RTC["LiveKit + STUN/TURN"]
-    Remote["服务端 Planner<br/>RTC 订阅 / 解码 / 选帧"]
-    Gateway --> RTC
-    RTC <--> Remote
+  subgraph Reuse["仓库现有能力"]
+    Live["Live Host · packages/live-host/<br/>macOS 浮层 / 音频权限 / 采集生命周期"]
+    Cua["CUA Driver · packages/cua-driver/<br/>快照 / 动作契约 / 测试"]
   end
-  Host -->|"HTTPS 会话申请"| Gateway
-  Engine <-->|"H.264 RTP 上行<br/>DataChannel 双向"| RTC
-  Local -->|"用户选定的本地或云端模型 API"| Model["多模态模型"]
-  Remote -->|"已绑定服务端模型 API"| Model
+  Embedded["可选运行时 · 进程内 CUA SDK/C ABI"]
+  Live -.->|"移植浮层、权限和音频用例"| Mac
+  Cua -.->|"直接复用契约与测试"| Engine
+  Cua -.->|"P0 验证后才装载"| Embedded
+  Engine -->|"选用时作为同进程动作后端"| Embedded
+  subgraph Service["服务端模式的运行时依赖"]
+    Gateway["会话网关 · 认证 / 发票据"]
+    RTC["LiveKit SFU · WebRTC / STUN / TURN"]
+    Remote["服务端 Planner Worker<br/>RTC 订阅 / 解码 / 选帧"]
+    Gateway -->|"授权创建房间"| RTC
+    Gateway -->|"分配任务租约"| Remote
+    RTC <-->|"媒体订阅 / DataChannel"| Remote
+  end
+  Host -->|"远端模式 · HTTPS 会话申请"| Gateway
+  Engine <-->|"远端模式 · H.264 / DataChannel"| RTC
+  Local <-->|"选帧/ROI + AX · 动作提议"| Model["多模态 LLM · 两种部署均必需"]
+  Remote <-->|"解码选帧 + AX · 动作提议"| Model
 ```
+
+### 复用决策与需求映射
+
+按当前[能力清单](cua-driver-live-host-capabilities.md)逐项核对。**直接复用**指沿用现有实现、契约或测试。**需要改造**指现有能力要先接进 Skydive 的授权、观测或生命周期。**必须新建**指在现有两包里没有满足该需求的路径。三列分别说明哪些材料能用、接口要改哪里，以及还要交付什么。
+
+| Skydive 需求                | 直接复用                                                                                           | 需要改造                                                                                                   | 必须新建                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 桌面按钮、提示、主动启停    | Qwen Desktop 的 Tauri 宿主、Web Shell 工具区与 Tooltip、受管 `qwen serve`                          | 扩展桌面来源检查与模型配置入口，绑定本次用户意图                                                           | Skydive 授权页、原生进程管理、控制 IPC 与会话租约                                            |
+| 首启录屏、麦克风、辅助功能  | 复用 Live Host 的权限状态及来源切换测试用例                                                        | 将 Live Host 的拒绝、撤回、重试流程移植到 Skydive 应用身份                                                 | Swift/Windows 授权界面与本机采集闸门，分别验证屏幕、麦克风和操作授权                         |
+| 热键、悬浮条、跨屏跟随      | Live Host 的快捷键冲突与浮层工作区限位用例                                                         | 将调用生命周期移植到原生宿主，替换自由拖动的定位规则                                                       | 只唤起或停止的可选 Helper，以及跟随鼠标窗口、水平拖动、左/中/右吸附的浮层                    |
+| 屏幕采集与多屏拼接          | Live Host Appshot、单显示器采样与过期帧测试，CUA 的窗口截图样例                                    | 原生引擎采用授权范围过滤、生命周期撤回和透明层排除策略                                                     | Swift ScreenCaptureKit 与 Windows WGC 的持续采集，GPU 多屏合成、坐标映射和 `displayEpoch`    |
+| AX/UIA、目标定位与焦点      | CUA 的窗口身份、元素令牌和快照契约、测试样例                                                       | 将窗口枚举与树快照的原生读取接到 Skydive 的授权、坐标和新鲜度检查。符合验收门槛的版本可使用进程内 CUA 适配 | 与显示器代际绑定的 AX 差分、观测引用、切屏／缺基线后的刷新                                   |
+| 键鼠、效果核对与人工接管    | CUA 的 `click`、`type_text`、`set_value` 等的动作和边界用例，`ActionResult` 与 `verify_state` 契约 | 将通过验证的基础动作接到单执行器。将动作回执和后置验证映射到 Skydive 状态                                  | 帧/焦点/租约校验、输入抢占、动作准入、待执行队列失效与崩溃复核                               |
+| Ink 与 32 个 CanvasWindow   | 可用 CUA 光标画中画和 Live Host 浮层用例建立遮挡与穿透测试                                         | 将现有覆盖层排除策略用于标注和授权窗口                                                                     | `ink` 命令、箭头/文本/矢量框/压感笔迹、Metal/DirectComposition 绘制与 InkTracking            |
+| 任务状态、上下文与续接      | 仓库已有 SQLite 选型和迁移经验                                                                     | 借鉴 `qwen-live` 的有界记忆、代际与关闭处理，按任务/工作区重定权限                                         | Skydive SQLite schema、任务笔记、动作意图日志与 outbox                                       |
+| 多模态模型、本地部署        | Qwen 的模型配置、视觉能力字段、隔离选路和现有 provider 适配                                        | 为选中的视觉模型添加端点能力探测，适配选帧/ROI、AX 和动作输出                                              | 本机 Planner、桌面专用私有 IPC 与有界动作协议。本地部署通过 IPC 送图                         |
+| 服务端部署、WebRTC 与 H.264 | 复用已验证的 provider 适配与平台公开媒体 SDK；CUA 的录制和 Live Host 的 JPEG 采样可用来做对照测试  | 将授权采集缓冲接入实时编码与选帧链路，核对接收帧完整性和模型实际输入                                       | 会话网关、远端 Planner、短时租约、LiveKit 会话、帧绑定及远端恢复。端点支持的视频输入另行验证 |
+| 语音                        | Live Host 的设备、静音、音频 epoch 与丢弃过期输出的用例                                            | 移植音频设备生命周期、自检与重采样语义到 Swift/Windows 引擎，保留独立语音授权                              | P5 的原生音频适配与模型连接，本地 IPC 或远端 Opus，按已验证能力启用                          |
+| macOS 和 Windows            | CUA 的两端测试应用、签名及平台兼容性证据                                                           | 每平台独立验收 CUA 的可用原语、权限、显示器/应用兼容性                                                     | 两个 Skydive 平台模块各自打包和验收，共享动作及复用边界                                      |
+
+### 运行时依赖与执行器选择
+
+| 依赖范围             | 固定组成与条件                                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 两种部署必需         | Qwen Desktop／Web Shell、受管 `qwen serve`（模型配置校验）、当前平台的签名 Skydive 引擎及 OS 能力、引擎内 SQLite、一个可用的视觉模型端点                                 |
+| 本地模式必需         | 受管 `qwen serve` 内的本机 Planner、私有 IPC 和支持所选模型的 provider 适配。模型可位于本机或云端                                                                        |
+| 服务端模式必需       | HTTPS 会话网关、LiveKit SFU、客户端和 Worker 的 WebRTC SDK、H.264 编解码、服务端 Planner 和可用的模型端点。macOS 使用 `LiveKitWebRTC.framework`，需要中继的网络部署 TURN |
+| 可选运行时           | 热键 Helper、通过验证并随构建装载的进程内 CUA SDK/C ABI、需要独立清理的输入原语所用 watchdog，以及通过端点验证的音频/视频适配                                            |
+| 源码、契约或测试参考 | CUA Driver 的契约和测试、Live Host 的交互/设备参考、`qwen-live` 的 SQLite 记忆设计。Skydive 启动流程无需 Live Host、`qwen-live` 或 CUA Driver daemon/MCP                 |
+
+P0 在两端分别判定基础动作后端。CUA Driver 的运行时复用限定在引擎进程内。使用快照或动作原语前，要验证原语使用公开平台接口、同一窗口身份、原生应用授权归属、动作前即时重查租约、人工接管后无后续注入，以及停止／撤权时的资源清理。当前 C ABI 提供会话和取消接口，能否在实际 OS 投递前阻止过期动作由 P0 验证。某平台动作后端通过后，再在该平台构建中装载 SDK，仍由 Skydive 负责准入和串行仲裁。未通过的平台采用最小原生实现，只交付通过同样测试的受限动作。每次会话只选定一个动作后端，投递后效果未确认时重新观察，避免换后端补发。 [CUA SDK 与 C ABI](../../../packages/cua-driver/rust/include/cua_driver_abi.h) · [Live Host 实现](../../../packages/live-host/src/main/index.ts)
+
+| 模块位置                                                    | 责任                                                                                    |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `packages/web-shell/client/components/composer/` · 现有目录 | 增加工具区入口、提示和状态，限制在受管桌面 WebView                                      |
+| `packages/desktop/src-tauri/src/skydive.rs` · 拟建          | 原生确认、引擎验签启动、IPC 与停止                                                      |
+| `packages/desktop/skydive/macos/` · 拟建                    | Swift App、AppKit 悬浮条、ScreenCaptureKit、多屏 AX、Metal、LiveKitWebRTC 与热键 Helper |
+| `packages/desktop/skydive/windows/` · 拟建                  | Rust/Win32 引擎、WGC、UIA、DirectComposition、Media Foundation 与热键 Helper            |
+| `packages/serve/src/skydive/` · 拟建                        | 受管 daemon 内的本机 Planner、模型选路和私有观测通道                                    |
+| `packages/skydive-service/` · 拟建                          | 可选远端部署的会话网关与 Planner Worker，LiveKit 独立运行                               |
 
 | 部署                   | 感知到 Planner                                                                                  | Planner 到模型                                                                                                                                   | 凭据与状态                                                                                                                                                      |
 | ---------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **本地独立部署，默认** | 私有 IPC 发 1 张合成图或 ROI（感兴趣区域）及 AX 差分。连续采集在原生进程内完成。**无需 WebRTC** | 使用现有 provider 适配。模型端点可以在本机，也可以在云端，启动页显示真实去向。端点在本机时支持离线运行                                           | Qwen 凭据由本机 daemon 解析。SQLite 在桌面设备                                                                                                                  |
 | **服务端部署**         | 本机原生引擎推 H.264 到自部署 LiveKit。远端订阅者选帧并经 DataChannel 对账                      | 服务端用预配置的模型别名和凭据。桌面仍须在 Qwen 中选一个有效视觉模型，服务端校验其与已登记的 provider/模型映射一致。两端模型路线都冻结到会话结束 | 用户通过桌面连接预登记、经 HTTPS 验证的服务，服务单独认证其账号及注册设备。Qwen API key/OAuth token 留在本机。服务只保留会话期内有界上下文，SQLite 仍在桌面设备 |
 
-本地模式可以用独立的签名原生组件与现有 Qwen 桌面安装组合运行，服务端模式只迁移 Planner 和媒体基础设施。采屏、键鼠注入、系统权限、标注与持久状态始终属于被操作设备。部署选择是明确的用户操作，失败后暂停并展示当前端点，由用户决定是否切换。Planner 只接收 Skydive 的封闭动作协议。通用工具、Shell、脚本、凭据读取和任意文件访问均不暴露给 Planner。
+本地模式可以用独立的签名原生组件与现有 Qwen 桌面安装组合运行，服务端模式只迁移 Planner 和媒体基础设施。采屏、键鼠注入、系统权限、标注与持久状态始终属于被操作设备。部署选择是明确的用户操作，失败后暂停并展示当前端点，由用户决定是否切换。授权会话内，原生引擎持续观察，Planner 按需将图片和 AX 提交到模型。模型输出动作提议，Planner 解析为 Skydive 的封闭动作协议，由原生引擎核对权限、目标与帧代际后执行。普通图片端点接收选帧，服务端模式的连续 H.264 码流到 Planner 为止。模型动作面限于 Skydive 协议，覆盖键鼠和标注等已授权动作。
 
 ## 3. 宿主、热键与会话建立
 
 - **桌面入口**通过新增的 desktop-only Tauri capability 发起启动意图。一次性申请绑定受信任主 frame、`runtimeId`、workspace、origin、`navigationEpoch` 和授权清单，确认时二次核对，导航或工作区改变即作废。Host 要求受信任原生确认窗口展示屏幕、应用、模型和目的地，用户确认后才启动采集。Host 通过启动时新建的私有继承通道给受管 daemon 提供桌面能力，与 [runtime.rs](../../../packages/desktop/src-tauri/src/runtime.rs) 的 stdout/stderr 日志通道独立。常规 HTTP/RPC、LAN 及共享 workspace 令牌无法访问。原生引擎的 UDS / Windows named pipe 仅开放给当前用户，使用 OS 对等身份验证与 Host 传递的一次性启动随机值。仅向指定子进程通过继承端点交付随机值，Host、Planner 和 Helper 分别持有会话管理、动作提议和唤起/停止的接口。任一受管组件失联或被替换时撤销租约。密码输入、权限配置与确认界面由用户在 OS/原生 UI 处理。
 - **macOS** 的 Swift `Skydive.app` 随桌面安装发布签名和公证包，经 Host 校验发布签名与协议版本后启动，持有屏录、AX 和输入监听许可。可选沙箱热键 Helper 通过 `SMAppService` 注册用户级 LaunchAgent，经受信任的 XPC 对端只唤起桌面入口或触发停止。**Windows** 使用同等职责的签名用户态助手与 `RegisterHotKey`，自启仅在用户启用后注册。快捷键冲突时请用户改键。热键唤起后仍需在桌面点击启用，退出或更新先停止会话，释放输入，再替换签名组件。 [Apple SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)
 - **远端会话**由 HTTPS bootstrap 返回短时、单房间、限定角色的 LiveKit 访问票据，媒体只发给明确披露的 LiveKit 服务和该任务 Planner。为客户端显式开启 `canPublish`（已同意的屏幕/麦克风源）与 `canPublishData`、关闭 `canSubscribe`。Planner 只订阅该源和发送数据，显式禁止媒体发布。两方都无房间管理和录制权限。按标准 LiveKit 信令建连，客户端核对 `sessionId`、会话代际、预期对端和 `stateRevision`，授权确认且校验成功才发布内容。后续阶段可在用户打开配置面板后做无媒体的短时信令预热，失败刷新票据并完整建连。WebRTC 仍要走 ICE/DTLS，预热收益以实测为准。DataChannel 使用定向可靠消息，应用层每包 ≤ 8 KiB，大消息走单独的有界传输。逐帧配对采用不重传的小包，AX 全量与任务快照单独限流，控制与心跳按独立队列优先处理。控制心跳丢失、队列超时或断线即本机暂停。停止时设备先停采集、清队列并离开房间，服务端撤销任务租约、取消模型请求并回收房间。旧房间的业务代际只用一次，服务端停止续签和任务订阅。客户端失联时由服务端租约独立到期，回收任务与模型连接。短时票据的过期只用于限制加入窗口，恢复需用新会话代际并重新验证权限。 [LiveKit 权限与票据](https://docs.livekit.io/frontends/reference/tokens-grants/) · [LiveKit 数据包](https://docs.livekit.io/transport/data/packets/)
+
+### 启动后的进程与通信
+
+```mermaid
+flowchart TD
+  UI["用户点击 Web Shell 的 Open Skydive"]
+  Q["进程 1 · Qwen Desktop Tauri Host"]
+  D["进程 2 · 已启动的 qwen serve"]
+  N["进程 3 · 签名 Skydive 原生引擎"]
+  H["可选进程 4 · 热键 Helper"]
+  P{"用户完成录屏和麦克风引导<br/>并确认本次范围？"}
+  M{"部署模式"}
+  G["服务端进程 1 · 会话网关"]
+  S["服务端进程 2 · LiveKit SFU"]
+  W["服务端进程 3 · Planner Worker"]
+  Local["本地控制闭环<br/>3 个本机进程 + 可选 Helper"]
+  Remote["服务端控制闭环<br/>3 个本机进程 + 3 个服务进程 + 可选 Helper"]
+  UI -->|"Tauri invoke"| Q
+  Q <-->|"私有通道 · 校验 workspace 与模型"| D
+  Q -->|"验签并启动 · 继承端点与 nonce"| N
+  N <-->|"UDS / Named Pipe · hello、状态、启停"| Q
+  H -->|"受限 XPC / Named Pipe · 唤起、停止"| Q
+  N -->|"原生 UI · 检查系统权限"| P
+  P -->|"未确认录屏或取消"| Closed["返回桌面授权页，采集保持关闭"]
+  P -->|"确认 · 麦克风可跳过"| M
+  M -->|"本地"| Local
+  N <-->|"本地模式 · 私有 IPC 观测、动作、回执"| D
+  M -->|"服务端"| G
+  Q <-->|"HTTPS bootstrap · 房间票据"| G
+  G -->|"建房间"| S
+  G -->|"分配租约"| W
+  N <-->|"服务端模式 · WebRTC / DataChannel"| S
+  S <-->|"订阅媒体 / 交换控制事件"| W
+  W --> Remote
+```
+
+- **计数口径**。Web Shell 是 Desktop WebView 中的界面，`qwen serve` 在点击前已经运行。本次点击增加 1 个 Skydive 原生进程。用户启用热键 Helper 时，本机从 3 个应用进程变为 4 个。SQLite 和渲染在 Skydive 进程内。本地 Planner 在受管 `qwen serve` 内，服务端模式在部署侧另运行网关、LiveKit SFU 与 Planner Worker。浏览器内核子进程、独立 TURN、模型服务、独立启用的 Live Host 或 CUA Driver 守护进程属于其他功能。选用的 CUA SDK 在引擎内运行，保留同样的进程数。启用需要独立输入清理 watchdog 的原语时，本机另增 1 个进程。
+- **Qwen Desktop ↔ Skydive**。Desktop 用 macOS UDS 或 Windows Named Pipe 交换有长度前缀、有限大小的 JSON 控制消息。启动握手用 `hello` 校验版本、对端和一次性 nonce。Skydive 回报 `permission.status`，Desktop 在用户确认且权限就绪后发 `session.start`。会话内原生引擎回报状态和停止回执。Desktop 发 `session.stop` 或 IPC 断开时，引擎在本机先撤销动作租约，停止采集，再清理 UI 与媒体。该通道仅承载控制面，所选部署路径单独传媒体或选帧。
 
 ## 4. 多屏、无障碍树与 Ink
 
@@ -73,7 +168,7 @@ flowchart LR
 
 - **拼屏**将当前工作屏放在高清区，其余经授权屏幕以缩略图排列，标出鼠标所在屏。记录每帧的 tile 边界、有效像素矩形、屏幕 ID、旋转、DPI 和 OS 坐标变换，支持负原点、混合缩放与独立旋转。缩略图只接受 `focus_display`，不穿透成实际点击。切主屏、授权范围或拓扑变化时提升 `displayEpoch`，等待新高清帧才能动作。裁剪图携带映回合成画布的变换。
 - **AX/UIA** 对经授权可见的应用窗口做限时、限深、有节点预算的快照。平铺布局容器、合并标签、剔除不可见子树与敏感值。AX 通道使用 `baseRevision → axRevision` 差分，缺基线时请求完整快照。元素令牌绑定窗口实例、AX 修订与观测，执行前重新定位并核对。提供者卡住或语义不可用时，用高清像素定位可继续提供预览或辅助识别。在匹配本机已批准控件和操作之前，无法提交真实输入。无法确认目标或安全焦点则暂停。
-- **桌面标注**使用 `ink.begin`、`ink.points`、`ink.commit`、`ink.clear`。支持矢量框和逐点 `x,y,pressure,t`，归一化压力 `[0,1]` 映射笔宽。帧中的初始坐标转换为目标窗口局部坐标，独立 CanvasWindow 全进程合计最多 32 个，另提供按显示器的透明覆盖层。预览允许增量渲染，点数、尺寸、速率与生命周期受限。InkTracking 以进程世代及本机窗口实例作为锚点，AX/屏幕采集/窗口枚举无法唯一配对时拒绝创建并清除旧锚点。跟踪粒度为窗口。根据窗口移动、缩放、跨屏 DPI 或旋转更新变换，最小化、遮挡和失去身份时隐藏或裁剪，关闭即清除。覆盖层默认穿透输入，过滤出媒体通道，独立宿主与引擎的窗口分别验证排除。原生确认、锁屏、受保护焦点或安全监控未知时，在编码与网络发送前撤下采集/AX/音频，丢弃待发送内容并取消模型请求。已经离开设备的内容无法收回。确认卡与 Ink 分属不同原生窗口，用户可一键清除，Ink 不能覆盖安全指示或充当确认按钮。
+- **桌面标注**使用 `ink.begin`、`ink.points`、`ink.commit`、`ink.clear`。支持箭头、纯文本标签、矢量框和逐点 `x,y,pressure,t`，归一化压力 `[0,1]` 映射笔宽。帧中的初始坐标转换为目标窗口局部坐标，独立 CanvasWindow 全进程合计最多 32 个，另提供按显示器的透明覆盖层。预览允许增量渲染，点数、尺寸、速率与生命周期受限。InkTracking 以进程世代及本机窗口实例作为锚点，AX/屏幕采集/窗口枚举无法唯一配对时拒绝创建并清除旧锚点。跟踪粒度为窗口。根据窗口移动、缩放、跨屏 DPI 或旋转更新变换，最小化、遮挡和失去身份时隐藏或裁剪，关闭即清除。覆盖层默认穿透输入，过滤出媒体通道，独立宿主与引擎的窗口分别验证排除。原生确认、锁屏、受保护焦点或安全监控未知时，在编码与网络发送前撤下采集/AX/音频，丢弃待发送内容并取消模型请求。已经离开设备的内容无法收回。确认卡与 Ink 分属不同原生窗口，用户可一键清除，Ink 不能覆盖安全指示或充当确认按钮。
 
 ## 5. 观测、动作与抢控协议
 
@@ -134,7 +229,7 @@ sequenceDiagram
 
 以模型注册信息初筛，再用合成图和合成指令探测实际端点的视觉及动作能力。按组合缓存并在配置变化后重测。单一模型需同时满足条件。端点只支持图片时直接走第一档，任何降级仍须符合已确认的数据目的地和媒体类型。 [Model Studio 多模态 API](https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions)
 
-服务端模式在 Swift App 内嵌锁定版本、验签的 `LiveKitWebRTC.framework`（公开 XCFramework 的 macOS slice），由 LiveKit Swift SDK 的 `BufferCapturer` 投递合成缓冲，优先协商 H.264 与 VideoToolbox 硬编。Windows 用 Media Foundation H.264 MFT，把 Annex B access unit 交给 LiveKit Rust SDK（≥ 0.7.53）的预编码输入。IDR 携带 SPS/PPS，转发 SDK 的关键帧与码率反馈。硬编不可用时，仅在满足资源和延迟门槛的设备上回退软编。两端使用单空间层、关闭 simulcast，按一条媒体轨一次编码并验证无 B 帧。P3 使用固定上限与标准 WebRTC 拥塞反馈，关键帧用于解码恢复及切屏。P5 测试自适应帧率和副屏分辨率。起始预算 1080p 合成、8–15 fps、0.8–3 Mbps，编码与模型采样分离。积压时只替换尚未编码的旧帧，已编码的视频由 WebRTC 处理丢包和关键帧恢复。语音作为末期能力，需独立麦克风授权及经验证的音频模型能力。远端走 Opus，本地仍走 IPC。 [LiveKit Swift 分发](https://github.com/livekit/client-sdk-swift-xcframework) · [BufferCapturer](https://docs.livekit.io/reference/client-sdk-swift/documentation/livekit/buffercapturer/) · [VideoToolbox 低时延](https://developer.apple.com/documentation/videotoolbox/encoding-video-for-low-latency-conferencing) · [LiveKit 预编码发布](https://docs.livekit.io/transport/media/pre-encoded/) · [Media Foundation H.264](https://learn.microsoft.com/en-ca/windows/win32/medfound/h-264-video-encoder)
+服务端模式在 Swift App 内嵌锁定版本、验签的 `LiveKitWebRTC.framework`（公开 XCFramework 的 macOS slice），由 LiveKit Swift SDK 的 `BufferCapturer` 投递合成缓冲，优先协商 H.264 与 VideoToolbox 硬编。Windows 用 Media Foundation H.264 MFT，把 Annex B access unit 交给 LiveKit Rust SDK（≥ 0.7.53）的预编码输入。IDR 携带 SPS/PPS，转发 SDK 的关键帧与码率反馈。硬编不可用时，仅在满足资源和延迟门槛的设备上回退软编。两端使用单空间层、关闭 simulcast，按一条媒体轨一次编码并验证无 B 帧。P3 使用固定上限与标准 WebRTC 拥塞反馈，关键帧用于解码恢复及切屏。P5 测试自适应帧率和副屏分辨率。起始预算 1080p 合成、8–15 fps、0.8–3 Mbps，编码与模型采样分离。积压时只替换尚未编码的旧帧，已编码的视频由 WebRTC 处理丢包和关键帧恢复。首次启动提示麦克风授权，麦克风默认关闭。语音流作为末期能力，需用户开启并使用经过验证的音频模型。远端走 Opus，本地仍走 IPC。 [LiveKit Swift 分发](https://github.com/livekit/client-sdk-swift-xcframework) · [BufferCapturer](https://docs.livekit.io/reference/client-sdk-swift/documentation/livekit/buffercapturer/) · [VideoToolbox 低时延](https://developer.apple.com/documentation/videotoolbox/encoding-video-for-low-latency-conferencing) · [LiveKit 预编码发布](https://docs.livekit.io/transport/media/pre-encoded/) · [Media Foundation H.264](https://learn.microsoft.com/en-ca/windows/win32/medfound/h-264-video-encoder)
 
 帧与动作必须精准关联。Windows 可使用 LiveKit 原生帧元数据，macOS 优先探测同等 API。若锁定 Swift SDK 版本缺公开接口，第一版在合成画布保留小型高对比帧标记区，本机写入媒体代际与帧编号，远端解码定位后裁掉该区域，使用完整性校验及有限时间、数量的 join 缓冲，与 DataChannel 同编号元数据严格匹配，禁止靠到达顺序关联。配对包仅含媒体代际、帧编号、引用与布局版本，≤ 256 B。标记不可读或缺元数据时丢弃观测。丢包后即使标记可解码，目标区仍可能由旧帧补齐。接收端须能区分可执行帧和损坏或无法判断的帧。后者仅供预览，等待新 IDR 与可验证的新观测恢复执行。若 SDK 无法提供恢复依据，视频仍可预览。需要继续操作时，使用同一会话的认证连接，按需将新图、观测编号和图像摘要作为一条消息补送，等待端到端验收后启用该降级路径。原参考的 H.264 SEI/NTP 可做分段测速验证，跨编解码与 TURN/SFU 转发验证通过才依赖它传递诊断数据。配对无误才能执行远端建议。 [LiveKit 帧元数据及 SDK 支持](https://docs.livekit.io/transport/media/frame-metadata/)
 
@@ -144,14 +239,14 @@ sequenceDiagram
 
 每阶段以独立小 PR 交付，先合可测试的契约与组件，再打开产品入口。各平台 release gate 通过才面向该平台发布。
 
-| 阶段                | 交付                                                                  | 必须通过                                                                                                                                            |
-| ------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0 可行性           | 两个平台签名样机、媒体与模型探针、测试目标应用                        | 真机多屏与 AX/UIA 对齐、权限拒绝与撤回、覆盖层排除、在按下与抬起间终止引擎后的 OS 输入状态、H.264 编码及解码帧配对。实测一条已配置视觉模型路径      |
-| P1 Mac 本地闭环     | Tauri 入口、Swift 引擎、SQLite、图片 Planner 与受限键鼠               | 未点击时零采集/注入/推理。选屏、切主屏、人工抢控、重启去重、常见应用对账及本地模型离线操作。用真实 provider 与故障注入分别验证                      |
-| P2 标注与热键       | Mac InkTracking、32 CanvasWindow、独立 Helper                         | 改 DPI、旋转、跨屏拖动、遮挡、同名窗口、窗体销毁与重建。第 33 个请求拒绝。标注不进模型帧、不抢焦点，热键只唤起或停机                                |
-| P3 服务端           | 自部署 LiveKit/Planner、短时票据、H.264/帧绑定、远端恢复              | 实际 ICE/TURN 与弱网下的帧关联、会话隔离、配置不符拒启、重新授权。乱序、丢帧和解码补偿测试须零误配并达可用率门槛。确认码流与解码选帧后真实 VLM 回路 |
-| P4 Windows 同等能力 | 签名 Windows 引擎与本地/远端适配，UIA、绘图、热键、存储及终止语义对齐 | 混合 DPI 与可见性、UAC/锁屏拒绝、WGC 排除、两条部署路径真实 E2E。Windows 达标后与 Mac 同为支持平台                                                  |
-| P5 性能增强         | 带宽调节、按需预热、MP4/H.264 与实时语音/视频适配                     | 各能力独立测量，达不到收益或兼容性门槛时关闭该可选能力                                                                                              |
+| 阶段                    | 复用与改造                                                                                  | 新建与运行时依赖                                                                                                                  | 必须通过                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0 可行性               | 用 CUA 动作和快照契约、两端测试应用及 Live Host 权限／采集用例对照                          | 两端签名样机、后端对比、模型和 H.264 探针。确定哪一端可装载进程内 CUA SDK，未经验证前默认使用原生最小路径                         | 复核权属、窗口与 AX/UIA 对齐、撤权与抢控、覆盖层排除和 down/up 间崩溃。验证 H.264 帧配对和已配置视觉模型。做出各平台后端选择                |
+| P1 Mac 本地闭环         | 复用 Tauri/Web Shell 和模型路由，按 P0 选定的后端适配受限键鼠及回执                         | Swift 引擎、多屏观测、SQLite、IPC、图片 Planner。运行于现有 Desktop／`qwen serve` 与视觉端点，CUA SDK 仅在选中的构建内装载        | 未点击时零采集/注入/推理。选屏、切主屏、人工抢控、重启去重、实际 provider 与本地模型离线操作。用故障注入验证停止与动作边界                  |
+| P2 Mac 浮层、标注与热键 | 移植 Live Host 的权限、快捷键冲突和窗口几何行为，用 CUA/Host 覆盖层用例验证                 | 窗口跟随与三点吸附、Metal InkTracking、32 CanvasWindow，用户可选启用热键 Helper                                                   | 改 DPI、旋转、跨屏、遮挡、同名窗口与窗体销毁重建。第 33 个请求拒绝。标注可读且不进模型帧、不抢焦点。热键只唤起或停止                        |
+| P3 服务端               | 复用 P1 的观测/动作/SQLite 语义与模型适配，接入 H.264 发布和解码选帧                        | 网关、短时票据、远端 Planner、帧绑定与恢复。运行时加 LiveKit/WebRTC、H.264 编解码与按需 TURN                                      | 实际 ICE/TURN 与弱网下的帧关联、会话隔离、配置不符拒启、重新授权。乱序、丢帧和解码补偿零误配并达到可用率门槛。验证解码选帧后的真实 VLM 回路 |
+| P4 Windows 同等能力     | 复用两种部署的协议、Renderer/Planner 状态与 CUA Windows 兼容样例，按 P0 结果适配 UIA 和输入 | Windows 签名引擎、WGC/DirectComposition、Media Foundation、窗口跟随及同等终止语义。按模式加载 SQLite、Planner、RTC 与可选 CUA SDK | 混合 DPI、UAC/锁屏拒绝、WGC 排除、Ink 与抢控。两条部署路径通过真机 E2E 后开放 Windows                                                       |
+| P5 性能与语音/视频增强  | 适配 Live Host 的音频设备、静音和代际语义，复用已有 provider 能力                           | 媒体预算、按需预热、MP4/H.264 与实时音视频适配。音频/视频 provider 属于可选运行时依赖                                             | 每条能力独立验证权限、端点功能、延迟与成本。达不到收益或兼容性门槛时关闭该可选能力                                                          |
 
 **安全验收**覆盖伪造 UI/IPC 启动、旧会话或重复命令、AX 基线丢失、审批等待期间窗口和授权变化、模型从画面或笔记接收指令、锁屏/权限被撤、焦点掉进密码框、进程崩溃及断网。将共享范围作为媒体和执行两侧的验收条件。对共享的显示器提示其可见内容会出站，原生安全界面或监控不可用时暂停。默认无云端历史物化、无原始媒体持久化。服务与外部模型为分别披露的信任边界，部署方需验证上游保留策略。
 
