@@ -440,6 +440,38 @@ describe('watch-fleet-merge-order', () => {
     ).toBe('a.ts, b.ts, c.ts (+2)');
   });
 
+  it('falls back to merged collision files when an open group has no shared files', () => {
+    const merged = makeFleetPr(965, {
+      collisionGroup: makeGroup(
+        'g-empty',
+        [965, 966],
+        ['a.ts', 'b.ts', 'c.ts', 'd.ts'],
+      ),
+    });
+    const sibling = makeFleetPr(966, {
+      collisionGroup: makeGroup('g-empty', [965, 966], []),
+    });
+    const summary = findPostMergeAffectedSiblings(
+      [
+        {
+          target: makeTargetFromItem(merged),
+          status: 'merged',
+          method: 'squash',
+        },
+      ],
+      [merged, sibling],
+    );
+    expect(summary.affectedSiblings).toEqual([
+      {
+        prKey: prKey(966),
+        prNumber: 966,
+        repo: 'acme/widgets',
+        sharedFiles: ['a.ts', 'b.ts', 'c.ts'],
+        sharedFileCount: 4,
+      },
+    ]);
+  });
+
   it('excludes closed-PR failures only by structured failureKind, not reason wording', () => {
     const group = makeGroup('g-closed', [970, 971], ['src/a.ts']);
     const pr970 = makeFleetPr(970, { collisionGroup: group });

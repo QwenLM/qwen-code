@@ -292,8 +292,10 @@ describe('AutofixPrWatchesDialog cascade follow-up', () => {
         ?.textContent,
     ).toContain('(2)');
 
+    vi.mocked(ctx.reload).mockClear();
+    vi.mocked(fleet.reloadFleet).mockClear();
     await clickIn(document.body, 'batch-merge-cascade-refresh');
-    expect(ctx.reload).toHaveBeenCalledTimes(2);
+    expect(ctx.reload).toHaveBeenCalledTimes(1);
     expect(fleet.reloadFleet).toHaveBeenCalledTimes(1);
 
     await clickIn(document.body, 'batch-merge-cascade-watch');

@@ -404,11 +404,12 @@ export async function runWatchFleetBatchMerge(
     target: BatchMergeTarget,
     reason: string,
     failureSignal?: MergeFailureSignal,
+    causeReason: string = reason,
   ) => {
     const cause = findMergedCollisionCause(
       target,
       mergedTargets,
-      reason,
+      causeReason,
       failureSignal,
     );
     emit(index, {
@@ -678,6 +679,7 @@ export async function runWatchFleetBatchMerge(
         info.autoMergeAllowed &&
         isAutoMergeFallbackEligibleError(error)
       ) {
+        const directFailure = classifyMergeError(error);
         const fallbackBlockReason = options.resolveBlockingReason?.(target);
         if (fallbackBlockReason) {
           fail(i, target, fallbackBlockReason);
@@ -698,7 +700,13 @@ export async function runWatchFleetBatchMerge(
             signal,
           );
           if (autoRes.autoMergeEnabled !== true) {
-            fail(i, target, 'Auto-Merge was not enabled');
+            fail(
+              i,
+              target,
+              'Auto-Merge was not enabled',
+              directFailure.signal,
+              directFailure.reason,
+            );
           } else {
             emit(i, {
               target,

@@ -277,7 +277,7 @@ function resolveSharedFiles(
     const unique = [
       ...new Set(groupFiles.map((file) => file.trim()).filter(Boolean)),
     ];
-    return { files: unique, total: unique.length };
+    if (unique.length > 0) return { files: unique, total: unique.length };
   }
   const files = collision?.sharedFiles ?? [];
   return {

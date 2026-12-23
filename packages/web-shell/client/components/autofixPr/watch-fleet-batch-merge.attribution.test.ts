@@ -551,5 +551,38 @@ describe('watch-fleet-batch-merge structured attribution', () => {
       'Auto-Merge was not enabled',
     );
     expect(resolvedSummary.results[1]?.affectedByMergedPrKey).toBeUndefined();
+
+    const resolvedConflictProse = makeClient({
+      getMergeInfo: vi.fn(async (target) => makeMergeInfo(target.prNumber)),
+      merge: vi.fn(async (target) => {
+        if (target.prNumber === 1521) {
+          throw new Error('405 Pull Request is not mergeable (dirty)');
+        }
+        return {
+          merged: true,
+          method: 'squash' as const,
+          message: 'Merged',
+        };
+      }),
+      enableAutoMerge: vi.fn(async () => ({
+        autoMergeEnabled: false,
+        method: 'squash' as const,
+      })),
+    });
+    const conflictProseSummary = await runWatchFleetBatchMerge(
+      [
+        withCollisionTarget(1520, [1520, 1521]),
+        withCollisionTarget(1521, [1520, 1521]),
+      ],
+      resolvedConflictProse,
+      { allowAutoMergeFallback: true },
+    );
+    expect(conflictProseSummary.results[1]?.status).toBe('failed');
+    expect(conflictProseSummary.results[1]?.reason).toBe(
+      'Auto-Merge was not enabled',
+    );
+    expect(conflictProseSummary.results[1]?.affectedByMergedPrKey).toBe(
+      prKey(1520),
+    );
   });
 });
