@@ -85,7 +85,7 @@ If a remote server cannot be reached when a session connects its servers, the se
 - **A remote server that can never work is tried for as long as a session wants it.** Examples are a wrong address, a 404 and a server that offers nothing. They look the same as a server that is down for a while. After the first minute this costs one attempt every 30 seconds per server, whatever the number of sessions.
 - **All sessions connect at once when a server returns.** HTTP connections are not shared, so ten sessions open ten connections, as Reconnect does today.
 - **Tools disappear during the outage and come back.** MCP tools are normally found through tool search, so the model's tool list does not change. Tools with `alwaysLoadTools` should be sent again only after the session's next tool refresh; the open PR #20733 would add one at the start of each turn. This was read from the code, not measured.
-- **A server that starts slowly may answer before its listings work.** A failed listing must fail the attempt. An empty server already does. The planned exception for servers that offer only events keeps that rule, and should land first.
+- **A server that starts slowly may answer before its listings work.** A failed listing must fail the attempt. An empty server already does. The exception for servers that offer only events (#22058) keeps that rule.
 
 ## Verification
 
