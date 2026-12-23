@@ -9,22 +9,11 @@
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
-  line-height: 1.45;
+  line-height: 1.4;
   text-align: start;
 }
 
-.summaryTooltipPrimary {
-  font-weight: 500;
-  color: var(--popover-foreground);
-  overflow-wrap: anywhere;
-}
-
-.summaryTooltipSecondary {
+.summaryTooltipText {
   font-variant-numeric: tabular-nums;
-  color: color-mix(
-    in srgb,
-    var(--muted-foreground) 55%,
-    var(--popover-foreground)
-  );
-  overflow-wrap: anywhere;
+  color: var(--popover-foreground);
 }

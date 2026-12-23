@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.160.0",
+    "version": "1.161.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -43,19 +43,26 @@
           {
             "name": "Acp-Connection-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["jsonrpc"] }
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc"]
+              }
             }
           }
         },
@@ -63,10 +70,18 @@
           "200": {
             "description": "ACP v1 initialization result.",
             "headers": {
-              "Acp-Connection-Id": { "schema": { "type": "string" } }
+              "Acp-Connection-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             },
             "content": {
-              "application/json": { "schema": { "type": "object" } }
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
             }
           },
           "202": {
@@ -75,22 +90,30 @@
           "400": {
             "description": "Invalid JSON-RPC envelope, missing Acp-Connection-Id, unknown method, or invalid parameters."
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "description": "The ACP connection or bound Session was not found."
           },
           "409": {
             "description": "A prompt or control request is already in progress."
           },
-          "410": { "description": "The bound Session stream is closed." },
+          "410": {
+            "description": "The bound Session stream is closed."
+          },
           "413": {
             "description": "The ACP message exceeds the 10 MiB body limit."
           },
           "429": {
             "description": "The ACP connection has reached its Session limit."
           },
-          "501": { "description": "JSON-RPC batch arrays are not supported." },
+          "501": {
+            "description": "JSON-RPC batch arrays are not supported."
+          },
           "503": {
             "description": "ACP connection capacity reached (includes Retry-After)."
           }
@@ -106,31 +129,51 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Last-Event-ID",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "ACP message stream.",
             "content": {
-              "text/event-stream": { "schema": { "type": "string" } }
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "Concurrent stream attachment conflict." },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent stream attachment conflict."
+          },
           "410": {
             "description": "The requested Last-Event-ID is outside the replay buffer."
           }
@@ -146,15 +189,27 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "202": { "description": "Connection released." },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "202": {
+            "description": "Connection released."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
@@ -1796,13 +1851,27 @@
               }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
         }
       }
     },
@@ -9268,7 +9337,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -9599,7 +9671,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -12274,6 +12349,108 @@
           }
         }
       }
+    },
+    "/v1/agents/model-health": {
+      "get": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["Public Sessions"],
+        "operationId": "getManagedModelHealth",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/model-health/query": {
+      "post": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["WebShell"],
+        "operationId": "queryManagedModelHealth",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelHealthQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13947,7 +14124,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
-          "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
         }
       },
       "UserShellCommandResult": {
@@ -13964,14 +14145,32 @@
           "aborted"
         ],
         "properties": {
-          "sessionId": { "type": "string" },
-          "executionId": { "type": "string" },
-          "command": { "type": "string" },
-          "output": { "type": "string", "maxLength": 8192 },
-          "exitCode": { "type": "integer", "format": "int32" },
-          "truncated": { "type": "boolean" },
-          "timedOut": { "type": "boolean" },
-          "aborted": { "type": "boolean" }
+          "sessionId": {
+            "type": "string"
+          },
+          "executionId": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "exitCode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          }
         }
       },
       "WebShellTerminalTicketRequest": {
@@ -14594,10 +14793,24 @@
         "additionalProperties": false,
         "required": ["key", "count", "totalMs", "maxMs"],
         "properties": {
-          "key": { "type": "string" },
-          "count": { "type": "integer", "format": "int64", "minimum": 0 },
-          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+          "key": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
         }
       },
       "WebShellComponentTimingGroup": {
@@ -14615,10 +14828,26 @@
               "event_dispatch"
             ]
           },
-          "count": { "type": "integer", "format": "int64", "minimum": 0 },
-          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
-          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "phases": {
             "type": "array",
             "items": {
@@ -14642,7 +14871,9 @@
           "phasesMs"
         ],
         "properties": {
-          "spanName": { "type": "string" },
+          "spanName": {
+            "type": "string"
+          },
           "groupId": {
             "type": "string",
             "enum": [
@@ -14653,12 +14884,27 @@
               "event_dispatch"
             ]
           },
-          "route": { "type": ["string", "null"] },
-          "startedAt": { "type": "integer", "format": "int64" },
-          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "outcome": { "type": "string" },
-          "traceId": { "type": ["string", "null"] },
-          "turnId": { "type": ["string", "null"] },
+          "route": {
+            "type": ["string", "null"]
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": ["string", "null"]
+          },
+          "turnId": {
+            "type": ["string", "null"]
+          },
           "phasesMs": {
             "type": "object",
             "additionalProperties": {
@@ -14681,12 +14927,26 @@
           "traceUrl"
         ],
         "properties": {
-          "turnId": { "type": "string" },
-          "status": { "type": "string" },
-          "createdAt": { "type": "integer", "format": "int64" },
-          "completedAt": { "type": ["integer", "null"], "format": "int64" },
-          "traceId": { "type": ["string", "null"] },
-          "traceUrl": { "type": ["string", "null"] }
+          "turnId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "traceId": {
+            "type": ["string", "null"]
+          },
+          "traceUrl": {
+            "type": ["string", "null"]
+          }
         }
       },
       "WebShellSessionComponentTimings": {
@@ -14705,16 +14965,32 @@
           "recentTurns"
         ],
         "properties": {
-          "schemaVersion": { "type": "integer", "const": 1 },
-          "sessionId": { "type": "string" },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "not_recorded", "disabled"]
           },
-          "scope": { "type": "string", "const": "process_memory" },
-          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
-          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
-          "truncated": { "type": "boolean" },
+          "scope": {
+            "type": "string",
+            "const": "process_memory"
+          },
+          "capturedSince": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "updatedAt": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
           "groups": {
             "type": "array",
             "maxItems": 5,
@@ -14743,18 +15019,38 @@
         "additionalProperties": false,
         "required": ["id", "kind", "startMs", "endMs", "inferred"],
         "properties": {
-          "id": { "type": "string" },
+          "id": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": ["model", "tool", "agent", "wait"]
           },
-          "category": { "type": "string" },
-          "label": { "type": "string" },
-          "agentId": { "type": "string" },
-          "turnId": { "type": "string" },
-          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "inferred": { "type": "boolean" }
+          "category": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          },
+          "startMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "endMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "inferred": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedTurnTimelineTurnSummary": {
@@ -14771,9 +15067,17 @@
           "workMs"
         ],
         "properties": {
-          "turnId": { "type": "string" },
-          "status": { "type": "string" },
-          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "turnId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "completedAt": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -14816,17 +15120,26 @@
           "turns"
         ],
         "properties": {
-          "schemaVersion": { "type": "integer", "const": 1 },
-          "sessionId": { "type": "string" },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded"]
           },
           "coverageReasons": {
             "type": "array",
-            "items": { "type": "string" }
+            "items": {
+              "type": "string"
+            }
           },
-          "truncated": { "type": "boolean" },
+          "truncated": {
+            "type": "boolean"
+          },
           "spans": {
             "type": "array",
             "maxItems": 200,
@@ -15798,7 +16111,10 @@
               "parent_child_run_id"
             ],
             "properties": {
-              "parent_session_id": { "type": "string", "format": "uuid" },
+              "parent_session_id": {
+                "type": "string",
+                "format": "uuid"
+              },
               "parent_turn_id": {
                 "type": "string",
                 "minLength": 1,
@@ -22362,8 +22678,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "operationId": { "type": "string", "maxLength": 128 },
-          "state": { "type": "string", "enum": ["pending", "settled"] },
+          "operationId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "state": {
+            "type": "string",
+            "enum": ["pending", "settled"]
+          },
           "reference": {
             "$ref": "#/components/schemas/ManagedExtensionSourceReference"
           },
@@ -23996,12 +24318,33 @@
           "latencyMs"
         ],
         "properties": {
-          "id": { "type": "string" },
-          "taskId": { "type": "string" },
-          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-          "name": { "type": "string" },
-          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
-          "depth": { "type": "integer", "minimum": 1 },
+          "id": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["child_agent", "workflow"]
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
@@ -24033,16 +24376,28 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "statistics": {
             "anyOf": [
-              { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
-              { "type": "null" }
+              {
+                "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "sources": {
@@ -24056,8 +24411,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticStats": {
@@ -24717,7 +25077,10 @@
         "additionalProperties": false,
         "required": ["sessionId"],
         "properties": {
-          "sessionId": { "type": "string", "format": "uuid" },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "includeChildren": {
             "type": ["boolean", "null"],
             "default": false,
@@ -25451,8 +25814,12 @@
           "timingComplete"
         ],
         "properties": {
-          "key": { "type": "string" },
-          "name": { "type": "string" },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
           "count": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
@@ -25474,7 +25841,9 @@
           "overlapMs": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
-          "timingComplete": { "type": "boolean" }
+          "timingComplete": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityRollup": {
@@ -25496,12 +25865,20 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "tools": {
             "type": "array",
             "maxItems": 64,
@@ -25535,8 +25912,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityStats": {
@@ -29223,6 +29605,250 @@
                   "type": ["number", "null"]
                 }
               }
+            }
+          }
+        }
+      },
+      "WebShellModelHealthQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      },
+      "ManagedModelHealthStatus": {
+        "type": "string",
+        "enum": ["healthy", "degraded", "unhealthy", "unknown"]
+      },
+      "ManagedModelHealthLastError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "statusCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          },
+          "failureReason": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "errorType": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "ManagedModelRouteHealthBaseline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["windowMs", "updatedAt", "requests", "sampleCount"],
+        "properties": {
+          "windowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outputTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "generationTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "ttftP50Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttftP95Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "retryRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "cacheReadRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedModelRouteHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "routeKey",
+          "authType",
+          "modelId",
+          "source",
+          "status",
+          "errorRate",
+          "requests",
+          "errors",
+          "retries",
+          "consecutiveErrors",
+          "sampleCount",
+          "activeSessions",
+          "updatedAt"
+        ],
+        "properties": {
+          "routeKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authType": {
+            "type": "string",
+            "enum": ["managed"]
+          },
+          "modelId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": ["local"]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ManagedModelHealthStatus"
+          },
+          "outputTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "generationTokensPerSec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "ttftP50Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ttftP95Ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "retryRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "cacheReadRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "consecutiveErrors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeSessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastError": {
+            "$ref": "#/components/schemas/ManagedModelHealthLastError"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/ManagedModelRouteHealthBaseline"
+          }
+        }
+      },
+      "ManagedModelHealthSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "v",
+          "generatedAt",
+          "windowMs",
+          "activeSessionWindowMs",
+          "routes"
+        ],
+        "properties": {
+          "v": {
+            "type": "integer",
+            "enum": [1]
+          },
+          "generatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "windowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "activeSessionWindowMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedModelRouteHealth"
             }
           }
         }

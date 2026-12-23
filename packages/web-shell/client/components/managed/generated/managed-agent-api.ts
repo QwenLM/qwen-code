@@ -1898,6 +1898,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/model-health/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call. */
+        post: operations["queryManagedModelHealth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5274,6 +5291,74 @@ export interface components {
                 avgRuntimeProvisionMs: number | null;
                 avgClaimWaitMs: number | null;
             }[];
+        };
+        WebShellModelHealthQueryRequest: {
+            workspaceId?: string | null;
+        };
+        /** @enum {string} */
+        ManagedModelHealthStatus: "healthy" | "degraded" | "unhealthy" | "unknown";
+        ManagedModelHealthLastError: {
+            /** Format: int64 */
+            at: number;
+            statusCode?: number;
+            failureReason?: string;
+            errorType?: string;
+        };
+        ManagedModelRouteHealthBaseline: {
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            updatedAt: number;
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate?: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            sampleCount: number;
+        };
+        ManagedModelRouteHealth: {
+            routeKey: string;
+            /** @enum {string} */
+            authType: "managed";
+            modelId: string;
+            /** @enum {string} */
+            source: "local";
+            status: components["schemas"]["ManagedModelHealthStatus"];
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            errors: number;
+            retries: number;
+            consecutiveErrors: number;
+            sampleCount: number;
+            activeSessions: number;
+            lastError?: components["schemas"]["ManagedModelHealthLastError"];
+            /** Format: int64 */
+            updatedAt: number;
+            baseline?: components["schemas"]["ManagedModelRouteHealthBaseline"];
+        };
+        ManagedModelHealthSnapshot: {
+            /** @enum {integer} */
+            v: 1;
+            /** Format: int64 */
+            generatedAt: number;
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            activeSessionWindowMs: number;
+            routes: components["schemas"]["ManagedModelRouteHealth"][];
         };
     };
     responses: {
@@ -9044,6 +9129,36 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedModelHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelHealthQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Cross-session model health snapshot aggregated across visible sessions. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedModelHealthSnapshot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
 }
