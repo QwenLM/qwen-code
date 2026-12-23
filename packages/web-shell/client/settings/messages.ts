@@ -89,6 +89,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+  'settings.label.experimental.goalStages': 'Goal Stages Workflow',
+  'settings.description.experimental.goalStages':
+    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -128,6 +131,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.fastModel': 'Fast Model',
   'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
+  'settings.option.serve.newSessionModel.last-used': 'Last used',
+  'settings.option.serve.newSessionModel.inherit': 'Current session',
   'settings.option.serve.subSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
   'settings.option.serve.newSessionModel.unavailable':
@@ -136,10 +141,40 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Channel unavailable — select another',
   'settings.label.serve.newSessionModel': 'New session model',
   'settings.description.serve.newSessionModel':
-    'For new Web Shell workspace threads without an explicit model. Existing sessions stay unchanged.',
+    'For new Web Shell threads without an explicit model. Existing sessions stay unchanged.',
   'settings.label.serve.subSessionModel': 'Sub-session model',
   'settings.description.serve.subSessionModel':
     'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
+  'settings.label.serve.newSessionEffort': 'New session reasoning effort',
+  'settings.description.serve.newSessionEffort':
+    'For new Web Shell threads without an explicit effort. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.newSessionEffort.default': 'Model default',
+  'settings.option.serve.newSessionEffort.last-used': 'Last used',
+  'settings.option.serve.newSessionEffort.inherit': 'Current session',
+  'settings.option.serve.newSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.newSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.newSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.newSessionEffort.none': 'Off',
+  'settings.option.serve.newSessionEffort.low': 'Low',
+  'settings.option.serve.newSessionEffort.medium': 'Medium',
+  'settings.option.serve.newSessionEffort.high': 'High',
+  'settings.option.serve.newSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.newSessionEffort.max': 'Max',
+  'settings.label.serve.subSessionEffort': 'Sub-session reasoning effort',
+  'settings.description.serve.subSessionEffort':
+    'Default reasoning effort for delegated sub-sessions. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.subSessionEffort.default': 'Default (local inherits)',
+  'settings.option.serve.subSessionEffort.model-default': 'Model default',
+  'settings.option.serve.subSessionEffort.inherit': 'Parent’s current effort',
+  'settings.option.serve.subSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.subSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.subSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.subSessionEffort.none': 'Off',
+  'settings.option.serve.subSessionEffort.low': 'Low',
+  'settings.option.serve.subSessionEffort.medium': 'Medium',
+  'settings.option.serve.subSessionEffort.high': 'High',
+  'settings.option.serve.subSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.subSessionEffort.max': 'Max',
   'settings.label.compactionModel': 'Compaction Model',
   'settings.label.videoModel': 'Video Model',
   'settings.description.videoModel':
@@ -401,6 +436,20 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
   'settings.description.worktree.cleanArchived':
     'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
+  'settings.markdownSelectionActions.title': 'Markdown selection actions',
+  'settings.markdownSelectionActions.description':
+    'Customize the quick-action buttons shown when selecting text in Markdown previews.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Button label (e.g. Simplify)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Prompt prefix (e.g. Simplify this: )',
+  'settings.markdownSelectionActions.add': 'Add action',
+  'settings.markdownSelectionActions.moveUp': 'Move up',
+  'settings.markdownSelectionActions.moveDown': 'Move down',
+  'settings.markdownSelectionActions.remove': 'Remove action',
+  'settings.markdownSelectionActions.reset': 'Reset to defaults',
+  'settings.markdownSelectionActions.empty':
+    'No quick actions configured. Selection input remains available.',
 };
 export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.title': '外観',
@@ -517,6 +566,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.fastModel': '高速モデル',
   'settings.label.modelFallbacks': 'モデルフォールバック',
   'settings.option.serve.newSessionModel.default': 'エージェントのデフォルト',
+  'settings.option.serve.newSessionModel.last-used': '前回使用したモデル',
+  'settings.option.serve.newSessionModel.inherit': '現在のセッションを引き継ぐ',
   'settings.option.serve.subSessionModel.default': 'エージェントのデフォルト',
   'settings.option.serve.subSessionModel.inherit': '親の現在のモデル',
   'settings.option.serve.newSessionModel.unavailable':
@@ -529,6 +580,42 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.serve.subSessionModel': 'サブセッションのモデル',
   'settings.description.serve.subSessionModel':
     '固定チャンネルを選択するか、確定した親モデルを継承します。明示的な選択が優先されます。',
+  'settings.label.serve.newSessionEffort': '新規セッションの推論強度',
+  'settings.description.serve.newSessionEffort':
+    '推論強度が明示的に指定されていない新しい Web Shell メインセッションに適用されます。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.newSessionEffort.default': 'モデルのデフォルト',
+  'settings.option.serve.newSessionEffort.last-used': '前回使用した設定',
+  'settings.option.serve.newSessionEffort.inherit':
+    '現在のセッションを引き継ぐ',
+  'settings.option.serve.newSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.newSessionEffort.balanced': 'バランス',
+  'settings.option.serve.newSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.newSessionEffort.none': 'オフ',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.newSessionEffort.max': '最大',
+  'settings.label.serve.subSessionEffort': 'サブセッションの推論強度',
+  'settings.description.serve.subSessionEffort':
+    '委任されたサブセッションのデフォルト推論強度を設定します。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.subSessionEffort.default':
+    'デフォルト（ローカルで自動継承）',
+  'settings.option.serve.subSessionEffort.model-default':
+    '対象モデルのデフォルト',
+  'settings.option.serve.subSessionEffort.inherit':
+    '親セッションの現在の強度を引き継ぐ',
+  'settings.option.serve.subSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.subSessionEffort.balanced': 'バランス',
+  'settings.option.serve.subSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.subSessionEffort.none': 'オフ',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.subSessionEffort.max': '最大',
   'settings.label.compactionModel': '圧縮モデル',
   'settings.label.videoModel': '動画モデル',
   'settings.description.videoModel':
@@ -840,6 +927,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'セッション内の cron/loop ツールを有効にします。有効にすると、モデルは cron_create、cron_list、cron_delete で定期プロンプトを作成できます。環境変数 QWEN_CODE_DISABLE_CRON=1 で無効にできます。',
   'settings.description.experimental.emitToolUseSummaries':
     '各ツールバッチの完了後に短い LLM ラベルを生成します。完了したツールグループのラベルは汎用の Tool × N 見出しを置き換え、強制展開されたグループの下には控えめな ● <label> 行が表示されます。高速モデルの設定が必要です。',
+  'settings.description.experimental.goalStages':
+    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。',
   'settings.description.experimental.liveVoice.enabled':
     'macOS の Web Shell で実験的なリアルタイム音声対話を有効にします。',
   'settings.description.experimental.liveVoice.shortcut':
@@ -988,6 +1077,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.experimental.artifact': 'Artifacts を有効化',
   'settings.label.experimental.cron': 'Cron/Loop ツールを有効化',
   'settings.label.experimental.emitToolUseSummaries': 'ツール使用の要約',
+  'settings.label.experimental.goalStages': 'Goal ステージワークフロー',
   'settings.label.experimental.liveVoice.enabled':
     'Live Voice のリアルタイム音声',
   'settings.label.experimental.liveVoice.shortcut':
@@ -1101,6 +1191,19 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
   'settings.option.tools.workflowSizeGuideline.unrestricted':
     '制限なし（指針を出さない）',
+  'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
+  'settings.markdownSelectionActions.description':
+    'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
+  'settings.markdownSelectionActions.labelPlaceholder': 'ボタン名（例: 要約）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'プロンプト接頭辞（例: 要約してください: ）',
+  'settings.markdownSelectionActions.add': 'アクションを追加',
+  'settings.markdownSelectionActions.moveUp': '上へ移動',
+  'settings.markdownSelectionActions.moveDown': '下へ移動',
+  'settings.markdownSelectionActions.remove': 'アクションを削除',
+  'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
+  'settings.markdownSelectionActions.empty':
+    'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -1186,10 +1289,42 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',
   'settings.option.serve.newSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.newSessionModel.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionModel.inherit': '继承当前会话',
   'settings.option.serve.subSessionModel.default': '沿用代理默认模型',
   'settings.option.serve.subSessionModel.inherit': '继承父会话当前模型',
   'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
+  'settings.label.serve.newSessionEffort': '新主会话推理强度',
+  'settings.description.serve.newSessionEffort':
+    '仅用于未指定推理强度的新 Web Shell 主会话；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.newSessionEffort.default': '沿用模型默认',
+  'settings.option.serve.newSessionEffort.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionEffort.inherit': '继承当前会话',
+  'settings.option.serve.newSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.newSessionEffort.balanced': '均衡',
+  'settings.option.serve.newSessionEffort.highest': '最高可用',
+  'settings.option.serve.newSessionEffort.none': '关闭',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '极高',
+  'settings.option.serve.newSessionEffort.max': '最高',
+  'settings.label.serve.subSessionEffort': '子会话推理强度',
+  'settings.description.serve.subSessionEffort':
+    '设置委派子会话的默认推理强度；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.subSessionEffort.default': '默认（本地自动继承）',
+  'settings.option.serve.subSessionEffort.model-default': '沿用目标模型默认',
+  'settings.option.serve.subSessionEffort.inherit': '继承父会话当前强度',
+  'settings.option.serve.subSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.subSessionEffort.balanced': '均衡',
+  'settings.option.serve.subSessionEffort.highest': '最高可用',
+  'settings.option.serve.subSessionEffort.none': '关闭',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '极高',
+  'settings.option.serve.subSessionEffort.max': '最高',
   'settings.label.compactionModel': '压缩模型',
   'settings.label.videoModel': '视频生成模型',
   'settings.description.videoModel':
@@ -1674,6 +1809,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 计划并审阅',
   'settings.description.experimental.sessionWorkflow':
     '显示 Session Workflow DAG，并将 Plan 模式展示为计划并审阅。',
+  'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
+  'settings.description.experimental.goalStages':
+    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -1748,6 +1886,19 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
   'settings.description.autofixPr.autoCompressContextRatio':
     '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
+  'settings.markdownSelectionActions.title': 'Markdown 划词快捷动作',
+  'settings.markdownSelectionActions.description':
+    '自定义在 Markdown 预览中选中文本时显示的快捷按钮。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按钮名称（如：精简）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前缀（如：精简这段内容：）',
+  'settings.markdownSelectionActions.add': '添加动作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除动作',
+  'settings.markdownSelectionActions.reset': '恢复默认',
+  'settings.markdownSelectionActions.empty':
+    '未配置快捷动作，仍可直接使用划词输入框。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1856,12 +2007,50 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
   'settings.option.serve.newSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.newSessionModel.last-used': 'Последняя использованная',
+  'settings.option.serve.newSessionModel.inherit': 'Текущий сеанс',
   'settings.option.serve.subSessionModel.default': 'По умолчанию для агента',
   'settings.option.serve.subSessionModel.inherit': 'Текущая модель родителя',
   'settings.option.serve.newSessionModel.unavailable':
     'Канал недоступен, выберите другой',
   'settings.option.serve.subSessionModel.unavailable':
     'Канал недоступен, выберите другой',
+  'settings.label.serve.newSessionEffort': 'Глубина рассуждений нового сеанса',
+  'settings.description.serve.newSessionEffort':
+    'Для новых сеансов Web Shell без явно заданной глубины рассуждений. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.newSessionEffort.default': 'По умолчанию для модели',
+  'settings.option.serve.newSessionEffort.last-used':
+    'Последняя использованная',
+  'settings.option.serve.newSessionEffort.inherit': 'Текущий сеанс',
+  'settings.option.serve.newSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.newSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.newSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.newSessionEffort.none': 'Выкл.',
+  'settings.option.serve.newSessionEffort.low': 'Низкая',
+  'settings.option.serve.newSessionEffort.medium': 'Средняя',
+  'settings.option.serve.newSessionEffort.high': 'Высокая',
+  'settings.option.serve.newSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.newSessionEffort.max': 'Максимум',
+  'settings.label.serve.subSessionEffort':
+    'Глубина рассуждений дочернего сеанса',
+  'settings.description.serve.subSessionEffort':
+    'Глубина рассуждений по умолчанию для дочерних сеансов. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.subSessionEffort.default':
+    'По умолчанию (локально наследуется)',
+  'settings.option.serve.subSessionEffort.model-default':
+    'По умолчанию для модели',
+  'settings.option.serve.subSessionEffort.inherit': 'Текущий уровень родителя',
+  'settings.option.serve.subSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.subSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.subSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.subSessionEffort.none': 'Выкл.',
+  'settings.option.serve.subSessionEffort.low': 'Низкая',
+  'settings.option.serve.subSessionEffort.medium': 'Средняя',
+  'settings.option.serve.subSessionEffort.high': 'Высокая',
+  'settings.option.serve.subSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.subSessionEffort.max': 'Максимум',
   'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.videoModel': 'Видеомодель',
   'settings.description.videoModel':
@@ -2382,6 +2571,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Session Workflow: план и ревью',
   'settings.description.experimental.sessionWorkflow':
     'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
+  'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
+  'settings.description.experimental.goalStages':
+    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -2463,6 +2655,21 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Порог авто-сжатия контекста',
   'settings.description.autofixPr.autoCompressContextRatio':
     'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
+  'settings.markdownSelectionActions.title':
+    'Действия для выделения в Markdown',
+  'settings.markdownSelectionActions.description':
+    'Настройте кнопки быстрых действий, отображаемые при выделении текста в предпросмотре Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Название кнопки (напр., Упростить)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Префикс запроса (напр., Упрости это: )',
+  'settings.markdownSelectionActions.add': 'Добавить действие',
+  'settings.markdownSelectionActions.moveUp': 'Переместить вверх',
+  'settings.markdownSelectionActions.moveDown': 'Переместить вниз',
+  'settings.markdownSelectionActions.remove': 'Удалить действие',
+  'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
+  'settings.markdownSelectionActions.empty':
+    'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -2549,12 +2756,44 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',
   'settings.option.serve.newSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.newSessionModel.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionModel.inherit': 'الجلسة الحالية',
   'settings.option.serve.subSessionModel.default': 'النموذج الافتراضي للوكيل',
   'settings.option.serve.subSessionModel.inherit': 'نموذج الجلسة الأم الحالي',
   'settings.option.serve.newSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
   'settings.option.serve.subSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
+  'settings.label.serve.newSessionEffort': 'جهد استدلال الجلسة الجديدة',
+  'settings.description.serve.newSessionEffort':
+    'لجلسات Web Shell الجديدة دون اختيار صريح لجهد الاستدلال. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.newSessionEffort.default': 'افتراضي النموذج',
+  'settings.option.serve.newSessionEffort.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionEffort.inherit': 'الجلسة الحالية',
+  'settings.option.serve.newSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.newSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.newSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.newSessionEffort.none': 'إيقاف',
+  'settings.option.serve.newSessionEffort.low': 'منخفض',
+  'settings.option.serve.newSessionEffort.medium': 'متوسط',
+  'settings.option.serve.newSessionEffort.high': 'مرتفع',
+  'settings.option.serve.newSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.newSessionEffort.max': 'الأقصى',
+  'settings.label.serve.subSessionEffort': 'جهد استدلال الجلسة الفرعية',
+  'settings.description.serve.subSessionEffort':
+    'جهد الاستدلال الافتراضي للجلسات الفرعية المفوضة. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.subSessionEffort.default': 'افتراضي (يرث محلياً)',
+  'settings.option.serve.subSessionEffort.model-default': 'افتراضي النموذج',
+  'settings.option.serve.subSessionEffort.inherit': 'جهد الجلسة الأم الحالي',
+  'settings.option.serve.subSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.subSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.subSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.subSessionEffort.none': 'إيقاف',
+  'settings.option.serve.subSessionEffort.low': 'منخفض',
+  'settings.option.serve.subSessionEffort.medium': 'متوسط',
+  'settings.option.serve.subSessionEffort.high': 'مرتفع',
+  'settings.option.serve.subSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.subSessionEffort.max': 'الأقصى',
   'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.videoModel': 'نموذج الفيديو',
   'settings.description.videoModel':
@@ -3043,6 +3282,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'سير عمل الجلسة: التخطيط والمراجعة',
   'settings.description.experimental.sessionWorkflow':
     'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
+  'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
+  'settings.description.experimental.goalStages':
+    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',
@@ -3084,4 +3326,18 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
   'settings.description.worktree.cleanArchived':
     'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
+  'settings.markdownSelectionActions.title': 'إجراءات تحديد Markdown',
+  'settings.markdownSelectionActions.description':
+    'خصّص أزرار الإجراءات السريعة التي تظهر عند تحديد النص في معاينات Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'تسمية الزر (مثلًا: تبسيط)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'بادئة الطلب (مثلًا: بسّط هذا: )',
+  'settings.markdownSelectionActions.add': 'إضافة إجراء',
+  'settings.markdownSelectionActions.moveUp': 'نقل لأعلى',
+  'settings.markdownSelectionActions.moveDown': 'نقل لأسفل',
+  'settings.markdownSelectionActions.remove': 'إزالة الإجراء',
+  'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
+  'settings.markdownSelectionActions.empty':
+    'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
 };

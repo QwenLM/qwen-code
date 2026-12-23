@@ -31,6 +31,7 @@ import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import { EXECUTION_APPROVAL_MODES } from '../utils/planMode';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type { PromptImage } from '../adapters/promptTypes';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonSessionGroupPresetColor,
@@ -104,6 +105,10 @@ import { AddMenu } from './composer/AddMenu';
 import { ShellModeChip } from './composer/ShellModeChip';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import {
+  DraftImagePreview,
+  DraftImageThumbnail,
+} from './ChatEditor-draft-image-preview';
 import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
@@ -425,6 +430,8 @@ interface ChatEditorProps {
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  /** Optional Welcome-draft policy provenance line appended to the model trigger tooltip. */
+  modelPolicyHint?: string;
   onRefreshModelHealth?: () => void | Promise<void>;
   modelShortcutsKey?: string;
   modelRoutes?: ReadonlyMap<string, string>;
@@ -509,6 +516,7 @@ interface ChatEditorProps {
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
+  draftImagePreviewInComposer?: boolean;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
   onCollapseComposer?: () => void;
@@ -2004,6 +2012,7 @@ export const ChatEditor = memo(
       contextUsageControls,
       modelRefresh,
       modelHealthById,
+      modelPolicyHint,
       onRefreshModelHealth,
       modelPickerScope,
       modelShortcutsKey,
@@ -2069,6 +2078,7 @@ export const ChatEditor = memo(
       onImageIngestionNotice,
       preparePastedImage,
       onImagePreview,
+      draftImagePreviewInComposer,
       onAttachmentPreview,
       compactOverlays = false,
       onCollapseComposer,
@@ -2337,6 +2347,11 @@ export const ChatEditor = memo(
     const addComposerTags = core.addTags;
     const clearImageDragState = core.clearImageDragState;
     const focusComposer = core.focus;
+    const [previewImage, setPreviewImage] = useState<PromptImage | null>(null);
+    if (previewImage && !core.pastedImages.includes(previewImage)) {
+      setPreviewImage(null);
+    }
+    const draftImagePreviewId = useId();
     const getComposerText = core.getText;
     const insertComposerText = core.insertText;
     const ingestFiles = core.ingestFiles;
@@ -4383,11 +4398,16 @@ export const ChatEditor = memo(
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
               pickerContext={pickerContext}
-              tooltip={buildModelTriggerTooltip(
-                modelLabel,
-                modelHealthById?.get(currentModel),
-                language,
-              )}
+              tooltip={(() => {
+                const baseTooltip = buildModelTriggerTooltip(
+                  modelLabel,
+                  modelHealthById?.get(currentModel),
+                  language,
+                );
+                return modelPolicyHint
+                  ? `${baseTooltip}\n${modelPolicyHint}`
+                  : baseTooltip;
+              })()}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
@@ -4420,6 +4440,7 @@ export const ChatEditor = memo(
                   icon={<ModelIcon />}
                   health={modelHealthById?.get(currentModel)}
                   language={language}
+                  policyHint={modelPolicyHint}
                 />
               }
             />
@@ -4896,6 +4917,16 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {previewImage && (
+          <DraftImagePreview
+            id={draftImagePreviewId}
+            image={previewImage}
+            onClose={() => {
+              setPreviewImage(null);
+              focusComposer();
+            }}
+          />
+        )}
         {renderFirstTasks &&
           welcomeComposer &&
           !disabled &&
@@ -5100,15 +5131,18 @@ export const ChatEditor = memo(
             {core.pastedImages.length > 0 && (
               <div className={styles.images} data-web-shell-composer-images>
                 {core.pastedImages.map((img, i) => {
-                  const src = `data:${img.media_type};base64,${img.data}`;
                   return (
                     <div key={i} className={styles.imageThumb}>
-                      <img
-                        src={src}
-                        alt=""
-                        onClick={
-                          onImagePreview ? () => onImagePreview(src) : undefined
+                      <DraftImageThumbnail
+                        image={img}
+                        previewId={draftImagePreviewId}
+                        expanded={previewImage === img}
+                        onPreview={
+                          draftImagePreviewInComposer || previewImage
+                            ? setPreviewImage
+                            : undefined
                         }
+                        onDockPreview={onImagePreview}
                       />
                       <PastedImageUploadStatus image={img} />
                       <button

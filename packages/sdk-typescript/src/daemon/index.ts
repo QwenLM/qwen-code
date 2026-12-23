@@ -520,6 +520,10 @@ export type {
   GoalSnapshotV2,
   GoalStateResponse,
   GoalStatus,
+  DaemonSessionGoalStageStatus,
+  DaemonSessionGoalStage,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   TranscriptCursor,
   DaemonAgentLevel,
   DaemonAgentMutationResult,
@@ -733,7 +737,9 @@ export type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFile,
+  DaemonGitHubPullRequestFileViewedState,
   DaemonGitHubPullRequestFiles,
+  DaemonGitHubPullRequestViewedStateStatus,
   DaemonGitHubPullRequestCreateResult,
   DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
@@ -986,6 +992,9 @@ export type {
   DaemonSessionStatsToolByName,
   DaemonUsageRange,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgress,
+  DaemonUsageDashboardProgressResponse,
+  DaemonUsageDashboardProgressStage,
   DaemonUsageDashboardTotals,
   DaemonUsageModelShare,
   DaemonUsageSkillCall,
@@ -1072,6 +1081,10 @@ export type {
   DaemonWorkspaceProviderCurrent,
   DaemonWorkspaceProviderModel,
   DaemonWorkspaceProviderStatus,
+  DaemonWorkspaceNewSessionModelMode,
+  DaemonWorkspaceNewSessionEffortMode,
+  DaemonWorkspaceNewSessionPolicyScope,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillStatus,
   DaemonWorkspaceSkillsStatus,
@@ -1281,6 +1294,7 @@ export {
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
 } from './capabilities.js';
 export {
   isDaemonPrAutomationReport,
@@ -1367,6 +1381,13 @@ export {
   fetchWorkspaceGitHubPrFileDiff,
   type DaemonWorkspacePrFileDiffOptions,
 } from './workspace-pr-file-diff.js';
+export {
+  isDaemonWorkspacePrFileViewedResult,
+  setWorkspaceGitHubPrFileViewed,
+  type DaemonWorkspacePrFileViewedOptions,
+  type DaemonWorkspacePrFileViewedRequest,
+  type DaemonWorkspacePrFileViewedResult,
+} from './workspace-pr-viewed-files.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,

@@ -91,8 +91,8 @@ describe('KeyboardContextRegistry', () => {
 });
 
 describe('KEYBOARD_CONTEXTS', () => {
-  it('contains exactly 12 contexts', () => {
-    expect(KEYBOARD_CONTEXTS.length).toBe(12);
+  it('contains exactly 13 contexts', () => {
+    expect(KEYBOARD_CONTEXTS.length).toBe(13);
   });
 
   it('has Global as the first context', () => {
@@ -125,6 +125,9 @@ describe('CONTEXT_DECLARATION_ORDER', () => {
       CONTEXT_DECLARATION_ORDER.Autocomplete,
     );
     expect(CONTEXT_DECLARATION_ORDER.Autocomplete).toBeGreaterThan(
+      CONTEXT_DECLARATION_ORDER.Transcript,
+    );
+    expect(CONTEXT_DECLARATION_ORDER.Transcript).toBeGreaterThan(
       CONTEXT_DECLARATION_ORDER.Chat,
     );
     expect(CONTEXT_DECLARATION_ORDER.Chat).toBeGreaterThan(
