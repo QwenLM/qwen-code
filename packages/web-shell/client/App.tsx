@@ -31539,6 +31539,8 @@ export function App({
                               ? preparePastedImage
                               : undefined,
                           onImagePreview: openImagePanel,
+                          draftImagePreviewInComposer:
+                            useFloatingArtifactPanel || compactShell,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,
                           cycleModeOnTab,
