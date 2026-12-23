@@ -300,6 +300,7 @@ export default {
   'toolDisplayName.McpEvents': 'MCP 이벤트',
   'toolDisplayName.SubscribeMcpEvent': 'MCP 이벤트 구독',
   'toolDisplayName.ImageGen': '이미지 생성',
+  'toolDisplayName.VideoGen': '동영상 생성',
   'toolDisplayName.DownsampleImage': '이미지 다운샘플',
   'toolDisplayName.DownscaleVideo': '동영상 축소',
   'toolDisplayName.DownsampleAudio': '오디오 다운샘플',
