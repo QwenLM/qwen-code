@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import type { Argv, CommandModule } from 'yargs';
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
 import { commandMetadata } from './command-metadata.js';
 
 const language = vi.hoisted(() => ({ current: 'en' }));
@@ -20,8 +21,8 @@ const keys = Object.keys(commandMetadata) as Array<
   keyof typeof commandMetadata
 >;
 const modulePath = (key: string) =>
-  key === 'channel'
-    ? '@qwen-code/serve/support/commands/channel.js'
+  key in serveCommandMetadata
+    ? `@qwen-code/serve/support/commands/${key}.js`
     : `./${key}.js`;
 const loaded: string[] = [];
 const handler = vi.fn();
@@ -137,7 +138,7 @@ describe('lazy top-level commands', () => {
     await parsing;
     expect(complete).toHaveBeenCalledOnce();
 
-    vi.doMock('./daemon.js', () => {
+    vi.doMock('@qwen-code/serve/support/commands/daemon.js', () => {
       throw new Error('fixture module import failed');
     });
     const failing = parserFor(['daemon']);

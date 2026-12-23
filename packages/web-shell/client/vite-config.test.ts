@@ -64,6 +64,14 @@ describe('Web Shell settings development route', () => {
     },
   );
 
+  it('allows local blob URLs for video previews', () => {
+    const { res } = runMiddleware('GET', '/session/demo', 'text/html');
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Security-Policy',
+      expect.stringContaining("media-src 'self' data: blob:;"),
+    );
+  });
+
   it('does not claim the settings source module', () => {
     const { req, next } = runMiddleware('GET', '/settings.ts', 'text/html');
 

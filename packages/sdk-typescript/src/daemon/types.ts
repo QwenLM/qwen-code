@@ -4673,6 +4673,7 @@ export type {
 } from './settings-types.js';
 
 export type {
+  DaemonModelCatalog,
   DaemonModelConfiguration,
   DaemonModelConfigurationPatch,
   DaemonModelConfigurationPurpose,
@@ -6654,3 +6655,17 @@ export type {
   DaemonAutofixCiProbeSummary,
   DaemonAutofixCiStatus,
 } from './autofix-ci-types.js';
+
+export type LocalFileActionRequest = {
+  path: string;
+  action: 'applications' | 'open' | 'reveal';
+  applicationId?: string;
+};
+export type LocalFileActionResult = {
+  applications?: Array<{
+    id: string;
+    name: string;
+    icon?: string;
+    isDefault: boolean;
+  }>;
+};

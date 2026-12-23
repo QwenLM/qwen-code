@@ -15,7 +15,9 @@ const sanitizeTerminalText = vi.hoisted(() =>
   vi.fn((value: string) => value.replace(/\p{Cc}/gu, '')),
 );
 
-vi.mock('../ui/utils/textUtils.js', () => ({ sanitizeTerminalText }));
+vi.mock('../utils/terminal-text.js', () => ({
+  sanitizeTerminalText,
+}));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
@@ -26,11 +28,9 @@ vi.mock('node:child_process', async (importOriginal) => ({
 
 // A record only names a process inside the namespace it was written in, so
 // the decision table is pinned against a fixed local namespace here.
-vi.mock('@qwen-code/serve/daemon-discovery.js', async (importOriginal) => {
+vi.mock('../../daemon-discovery.js', async (importOriginal) => {
   const actual =
-    await importOriginal<
-      typeof import('@qwen-code/serve/daemon-discovery.js')
-    >();
+    await importOriginal<typeof import('../../daemon-discovery.js')>();
   return {
     ...actual,
     currentPidNamespace: () => 'pid:[1]',
@@ -78,7 +78,7 @@ import {
   writeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '@qwen-code/serve/daemon-discovery.js';
+} from '../../daemon-discovery.js';
 
 function entry(port: number): DaemonDiscoveryEntry {
   return {

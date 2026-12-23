@@ -4,25 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { commandMetadata } from './command-metadata.js';
-import { parseJoinLink } from '@qwen-code/serve/agent-host-join.js';
-import { listExplicitCandidates } from '@qwen-code/serve/local-control/lan-interfaces.js';
+import { serveCommandMetadata } from './serve-command-metadata.js';
+import { parseJoinLink } from '../../agent-host-join.js';
+import { listExplicitCandidates } from '../../local-control/lan-interfaces.js';
 import type { Argv, CommandModule } from 'yargs';
-import type {
-  ServeArgs,
-  ServeChannelSelection,
-} from '@qwen-code/serve/types.js';
-import type { RunHandle } from '@qwen-code/serve/run-qwen-serve.js';
-import { normalizeServeChannelSelection } from '@qwen-code/serve/channel-selection.js';
+import type { ServeArgs, ServeChannelSelection } from '../../types.js';
+import type { RunHandle } from '../../run-qwen-serve.js';
+import { normalizeServeChannelSelection } from '../../channel-selection.js';
 import {
   buildManagedLocalServeOptionsFromArgv,
   validateManagedLocalFlags,
-} from '@qwen-code/serve/managed-local-frontdoor-options.js';
+} from '../../managed-local-frontdoor-options.js';
 import {
   resolveServeRateLimitOptions,
   validateServeMaxPendingPromptsPerSession,
   validateServeMcpOptions,
-} from '@qwen-code/serve/serve-option-validation.js';
+} from '../../serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
 // here would tax every `qwen` invocation (interactive, mcp, channel, etc.)
@@ -56,9 +53,9 @@ import {
   readOperatorSandboxSettings,
   validateExecutionSandboxSelection,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
-import { maybeOpenWebShellBrowser } from '@qwen-code/serve/web-shell-browser.js';
+import { maybeOpenWebShellBrowser } from '../../web-shell-browser.js';
 
 /**
  * Pause the current async function indefinitely. Used after the daemon
@@ -208,7 +205,7 @@ function primaryWorkspaceArg(
 }
 
 export const serveCommand: CommandModule<unknown, ServeArgs> = {
-  ...commandMetadata.serve,
+  ...serveCommandMetadata.serve,
   builder: (yargs: Argv) =>
     yargs
       .option('port', {
@@ -914,7 +911,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
         }
         const { runManagedWebServe } = await import(
-          '@qwen-code/serve/managed-web-serve.js'
+          '../../managed-web-serve.js'
         );
         const handle = await runManagedWebServe({
           configFile: argv['managed-web-config'],
@@ -955,12 +952,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
               'deployment.',
           );
         }
-        const [{ installCliServeHost }, { runManagedLocalServe }] =
-          await Promise.all([
-            import('../serve-host.js'),
-            import('@qwen-code/serve/managed-local-serve.js'),
-          ]);
-        installCliServeHost();
+        const { runManagedLocalServe } = await import(
+          '../../managed-local-serve.js'
+        );
         const handle = await runManagedLocalServe(managedOptions);
         await maybeOpenWebShellBrowser(
           handle,
@@ -1189,11 +1183,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
 
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
-    const [{ installCliServeHost }, { runQwenServe }] = await Promise.all([
-      import('../serve-host.js'),
-      import('@qwen-code/serve/run-qwen-serve.js'),
-    ]);
-    installCliServeHost();
+    const { runQwenServe } = await import('../../run-qwen-serve.js');
     try {
       const serveOptions = {
         port: argv.port,
@@ -1368,9 +1358,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         ...(channelSelection !== undefined ? { channelSelection } : {}),
       } satisfies Parameters<typeof runQwenServe>[0];
       if (openWithAuth) {
-        const { applyOpenWithAuth } = await import(
-          '@qwen-code/serve/open-with-auth.js'
-        );
+        const { applyOpenWithAuth } = await import('../../open-with-auth.js');
         applyOpenWithAuth(serveOptions);
       }
       if (
@@ -1414,7 +1402,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
             );
           }
           const { startAgentHostConnection } = await import(
-            '@qwen-code/serve/agent-host-client.js'
+            '../../agent-host-client.js'
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,

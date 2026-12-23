@@ -199,7 +199,7 @@ function developmentCsp(requestUrl: string): string {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data: blob:",
-    "media-src 'self' data:",
+    "media-src 'self' data: blob:",
     `connect-src 'self' ${connectOrigins.join(' ')}`.trim(),
     "worker-src 'self' blob:",
     "base-uri 'none'",

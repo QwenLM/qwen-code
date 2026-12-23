@@ -13,7 +13,7 @@ import {
   getGlobalQwenDirLite,
   isFullyQualifiedPath,
   resolveConfigPathLite,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   currentPidNamespace,
   isProcessAlive,
@@ -21,19 +21,19 @@ import {
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryManagedLocalDatabaseEngine,
   type DaemonDiscoveryRecord,
-} from '@qwen-code/serve/daemon-discovery.js';
+} from '../../daemon-discovery.js';
 import {
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '@qwen-code/serve/daemon-identity.js';
-import { isLoopbackBind } from '@qwen-code/serve/loopback-binds.js';
-import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
+} from '../../daemon-identity.js';
+import { isLoopbackBind } from '../../loopback-binds.js';
+import { openNoFollowRegularFileForRead } from '../../no-follow-open.js';
 import {
   checkManagedLocalMySqlRestartCompatibility,
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
-} from '@qwen-code/serve/managed-local-storage-doctor.js';
+} from '../../managed-local-storage-doctor.js';
 import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
@@ -43,7 +43,7 @@ import {
   validateAndFormatMySqlJdbcUrl,
   type ManagedLocalDatabaseCliInput,
   type ResolveManagedLocalDatabaseDeps,
-} from '@qwen-code/serve/managed-local-database.js';
+} from '../../managed-local-database.js';
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
