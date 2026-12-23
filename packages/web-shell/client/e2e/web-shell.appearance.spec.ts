@@ -127,6 +127,13 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   );
   await care.click();
   await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'qwen-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
+  await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
+    '紫色',
+  );
   await page.reload();
   await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
   await expect(area).toBeVisible();
