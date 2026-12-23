@@ -34,6 +34,7 @@ import {
   type RestrictedInheritedModel,
   type RestrictedThreadConnection,
 } from './restricted-thread.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import type {
   createInboxRestrictedTurns,
   RestrictedTurnCeiling,
@@ -537,13 +538,17 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     const { runtime, sessionId, sourceId, restore, assertCurrent } = input;
     const { workspaceId } = runtime;
     const ctx = resolveAuthorizedContext(workspaceId, runtime);
-    check(
-      ctx &&
-        ids &&
-        !live.has(sessionId) &&
-        !creating.has(sessionId) &&
-        activeCount() < maxConcurrentThreads,
-    );
+    if (
+      !ctx ||
+      !ids ||
+      live.has(sessionId) ||
+      creating.has(sessionId) ||
+      activeCount() >= maxConcurrentThreads
+    ) {
+      throw new RestrictedNotDeliveredError(
+        new Error('Restricted thread runtime unavailable'),
+      );
+    }
     const generationId = runtime.generationGuard?.id;
     const controller = new AbortController();
     let resolveDone!: () => void;
