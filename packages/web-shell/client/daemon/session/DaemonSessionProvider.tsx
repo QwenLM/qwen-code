@@ -1114,19 +1114,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const resolvedBaseUrl = baseUrl ?? workspace?.baseUrl;
   const resolvedToken = token ?? workspace?.token;
   const resolveSessionClient = useCallback(() => {
+    if (workspaceClientRef.current) return workspaceClientRef.current;
     const adapter = sessionAdapterRef.current;
-    return (
-      workspaceClientRef.current ??
-      (adapter
-        ? adapter.createClient(
-            { baseUrl: resolvedBaseUrl!, token: resolvedToken },
-            DaemonClient,
-          )
-        : createDaemonClient({
-            baseUrl: resolvedBaseUrl!,
-            token: resolvedToken,
-          }))
-    );
+    const options = {
+      baseUrl: resolvedBaseUrl!,
+      token: resolvedToken,
+      clientType: 'unknown' as const,
+    };
+    return adapter
+      ? adapter.createClient(options, DaemonClient)
+      : createDaemonClient(options);
   }, [resolvedBaseUrl, resolvedToken]);
   const createWorkspaceSession = useCallback(
     async (
@@ -6148,6 +6145,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             createDaemonClient({
               baseUrl: resolvedBaseUrl!,
               token: resolvedToken,
+              clientType: 'unknown',
             });
           const capabilities = connectionRef.current.capabilities;
           const requestClientId = legacyClientIdDependency

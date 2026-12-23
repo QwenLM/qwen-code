@@ -5742,6 +5742,32 @@ describe('DaemonClient', () => {
   });
 
   describe('prompt', () => {
+    it.each(['prompt', 'promptNonBlocking'] as const)(
+      '%s uses prompt metadata, then the instance type, then sdk',
+      async (method) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { stopReason: 'end_turn' }),
+        );
+        const options = { baseUrl: 'http://daemon', fetch };
+        const client = new DaemonClient({ ...options, clientType: 'desktop' });
+        const req = { prompt: [], _meta: { other: true } };
+        await new DaemonClient(options)[method]('s-1', req);
+        await client[method]('s-1', req);
+        await client[method]('s-1', {
+          ...req,
+          _meta: { 'qwen.clientType': 'web' },
+        });
+        await client[method]('s-1', req);
+        expect(calls.map((c) => JSON.parse(c.body!)._meta)).toEqual([
+          { other: true, 'qwen.clientType': 'sdk' },
+          { other: true, 'qwen.clientType': 'desktop' },
+          { 'qwen.clientType': 'web' },
+          { other: true, 'qwen.clientType': 'desktop' },
+        ]);
+        expect(req._meta).toEqual({ other: true });
+      },
+    );
+
     it('POSTs the prompt body and returns the agent response', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { stopReason: 'end_turn' }),

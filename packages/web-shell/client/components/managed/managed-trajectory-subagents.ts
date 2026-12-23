@@ -62,6 +62,82 @@ export interface ManagedSubagentToolTiming {
   readonly traceId?: string;
 }
 
+export interface ManagedToolTimingFrameInput extends ManagedSubagentToolTiming {
+  readonly callId: string;
+  readonly recordId?: string;
+  readonly subagentId?: string;
+  readonly promptId?: string;
+}
+
+export interface PlannedTrajectoryInsertion {
+  readonly afterIndex: number;
+  readonly order: number;
+  readonly frames: readonly DaemonEvent[];
+}
+
+export function createManagedToolTimingFrame(
+  sessionId: string,
+  input: ManagedToolTimingFrameInput,
+): DaemonEvent {
+  return {
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: {
+          ...(input.recordId !== undefined
+            ? { 'qwen.session.recordId': input.recordId }
+            : {}),
+          timing: {
+            kind: 'tool',
+            callId: input.callId,
+            ...(input.subagentId !== undefined
+              ? { subagentId: input.subagentId }
+              : {}),
+            ...(input.promptId !== undefined
+              ? { promptId: input.promptId }
+              : {}),
+            durationMs: input.durationMs,
+            ...(input.startedAt !== undefined
+              ? { startedAt: input.startedAt }
+              : {}),
+            toolName: input.toolName,
+            ...(input.toolStatus !== undefined
+              ? { toolStatus: input.toolStatus }
+              : {}),
+            ...(input.phaseBreakdown !== undefined
+              ? { phaseBreakdown: input.phaseBreakdown }
+              : {}),
+            ...(input.traceId !== undefined ? { traceId: input.traceId } : {}),
+          },
+        },
+      },
+    },
+  };
+}
+
+export function splicePlannedInsertions(
+  target: DaemonEvent[],
+  insertions: readonly PlannedTrajectoryInsertion[],
+): void {
+  if (insertions.length === 0) return;
+  const sorted = [...insertions].sort(
+    (a, b) => a.afterIndex - b.afterIndex || a.order - b.order,
+  );
+  const byIndex = new Map<number, DaemonEvent[]>();
+  for (const entry of sorted) {
+    const bucket = byIndex.get(entry.afterIndex);
+    if (bucket) bucket.push(...entry.frames);
+    else byIndex.set(entry.afterIndex, [...entry.frames]);
+  }
+  for (const index of [...byIndex.keys()].sort((a, b) => b - a)) {
+    target.splice(index + 1, 0, ...byIndex.get(index)!);
+  }
+}
+
 export interface ManagedSubagentToolTimingsResult {
   readonly timings: ReadonlyMap<string, ManagedSubagentToolTiming>;
   readonly extras: ReadonlyMap<
@@ -390,8 +466,7 @@ async function resolveChildSessions(
         if (
           seenTraceTaskIds.size === wantedTaskIds.size ||
           !answer?.hasMore ||
-          !answer.nextCursor ||
-          answer.nextCursor === cursor
+          !answer.nextCursor
         ) {
           break;
         }
@@ -512,206 +587,174 @@ export async function projectManagedSubagents(
 
   await runPool(children, SUBAGENT_FETCH_CONCURRENCY, async (child) => {
     if (request.signal?.aborted) return;
-    const { label, subagentId } = buildSafeSubagentId(
-      child.label,
-      child.parentCallId,
-      deps.allParentCallIds,
-    );
-    labelByParentKey.set(child.parentKey, label);
-
-    const [transcript, stats] = await Promise.all([
-      provider
-        .getTranscript(child.childSessionId, {
-          ...request,
-          limit: SUBAGENT_TRANSCRIPT_LIMIT,
-        })
-        .catch(() => undefined),
-      deps.modelStats
-        ? readManagedTrajectoryStats(
-            provider,
-            child.childSessionId,
-            request,
-          ).catch(() => undefined)
-        : Promise.resolve(undefined),
-    ]);
-    if (request.signal?.aborted) return;
-
-    const childEvents = transcript?.events ?? [];
-    const childInventory = collectManagedToolInventory(
-      childEvents,
-      deps.callIdOf,
-      deps.recordedTimestamp,
-    );
-    const duplicateChildCallIds = new Set<string>();
-    for (const [callId, occurrences] of childInventory.byCallId) {
-      if (occurrences.length > 1) duplicateChildCallIds.add(callId);
-    }
-    const scopedCallIdByKey = new Map<string, string>();
-    for (const occurrence of childInventory.occurrences) {
-      scopedCallIdByKey.set(
-        occurrence.key,
-        childScopedCallId(
-          child.childSessionId,
-          occurrence.callId,
-          duplicateChildCallIds.has(occurrence.callId)
-            ? occurrence.key
-            : undefined,
-        ),
+    try {
+      const { label, subagentId } = buildSafeSubagentId(
+        child.label,
+        child.parentCallId,
+        deps.allParentCallIds,
       );
-    }
 
-    const emptyToolResult: ManagedSubagentToolTimingsResult = {
-      timings: new Map(),
-      extras: new Map(),
-      taskLinks: [],
-      toolNames: new Map(),
-    };
-    const childToolResult =
-      deps.toolTiming && childInventory.occurrences.length > 0
-        ? await deps
-            .readToolTimings(
+      const [transcript, stats] = await Promise.all([
+        provider
+          .getTranscript(child.childSessionId, {
+            ...request,
+            limit: SUBAGENT_TRANSCRIPT_LIMIT,
+          })
+          .catch(() => undefined),
+        deps.modelStats
+          ? readManagedTrajectoryStats(
+              provider,
               child.childSessionId,
-              childInventory,
-              SUBAGENT_ACTIVITY_PAGE_BUDGET,
-            )
-            .catch<ManagedSubagentToolTimingsResult>(() => emptyToolResult)
-        : emptyToolResult;
-    if (request.signal?.aborted) return;
+              request,
+            ).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      if (request.signal?.aborted) return;
 
-    const resolvedChildToolNames = new Map<string, string>();
-    for (const [key, timing] of childToolResult.timings) {
-      if (timing.toolName) resolvedChildToolNames.set(key, timing.toolName);
-    }
-    for (const [key, extra] of childToolResult.extras) {
-      if (extra.toolName && !resolvedChildToolNames.has(key)) {
-        resolvedChildToolNames.set(key, extra.toolName);
+      const childEvents = transcript?.events ?? [];
+      const childInventory = collectManagedToolInventory(
+        childEvents,
+        deps.callIdOf,
+        deps.recordedTimestamp,
+      );
+      const duplicateChildCallIds = new Set<string>();
+      for (const [callId, occurrences] of childInventory.byCallId) {
+        if (occurrences.length > 1) duplicateChildCallIds.add(callId);
       }
-    }
-    for (const [key, name] of childToolResult.toolNames) {
-      if (name && !resolvedChildToolNames.has(key)) {
-        resolvedChildToolNames.set(key, name);
+      const scopedCallIdByKey = new Map<string, string>();
+      for (const occurrence of childInventory.occurrences) {
+        scopedCallIdByKey.set(
+          occurrence.key,
+          childScopedCallId(
+            child.childSessionId,
+            occurrence.callId,
+            duplicateChildCallIds.has(occurrence.callId)
+              ? occurrence.key
+              : undefined,
+          ),
+        );
       }
-    }
 
-    const frames: DaemonEvent[] = [];
-    const emittedIndexByTranscriptIndex = new Map<number, number>();
-    const lastFrameByChildOccurrenceKey = new Map<string, number>();
-    for (let i = 0; i < childEvents.length; i += 1) {
-      const ev = childEvents[i]!;
-      if (ev.type === 'accepted' || ev.type === 'user_shell') continue;
-      const occurrenceKey = managedToolOccurrenceKeyOfEvent(ev, deps.callIdOf);
-      const resolvedToolName =
-        occurrenceKey !== undefined
-          ? resolvedChildToolNames.get(occurrenceKey)
+      const emptyToolResult: ManagedSubagentToolTimingsResult = {
+        timings: new Map(),
+        extras: new Map(),
+        taskLinks: [],
+        toolNames: new Map(),
+      };
+      const childToolResult =
+        deps.toolTiming && childInventory.occurrences.length > 0
+          ? await deps
+              .readToolTimings(
+                child.childSessionId,
+                childInventory,
+                SUBAGENT_ACTIVITY_PAGE_BUDGET,
+              )
+              .catch<ManagedSubagentToolTimingsResult>(() => emptyToolResult)
+          : emptyToolResult;
+      if (request.signal?.aborted) return;
+
+      const resolvedChildToolNames = new Map<string, string>();
+      for (const [key, timing] of childToolResult.timings) {
+        if (timing.toolName) resolvedChildToolNames.set(key, timing.toolName);
+      }
+      for (const [key, extra] of childToolResult.extras) {
+        if (extra.toolName && !resolvedChildToolNames.has(key)) {
+          resolvedChildToolNames.set(key, extra.toolName);
+        }
+      }
+      for (const [key, name] of childToolResult.toolNames) {
+        if (name && !resolvedChildToolNames.has(key)) {
+          resolvedChildToolNames.set(key, name);
+        }
+      }
+
+      const frames: DaemonEvent[] = [];
+      const emittedIndexByTranscriptIndex = new Map<number, number>();
+      const lastFrameByChildOccurrenceKey = new Map<string, number>();
+      for (let i = 0; i < childEvents.length; i += 1) {
+        const ev = childEvents[i]!;
+        if (ev.type === 'accepted' || ev.type === 'user_shell') continue;
+        const occurrenceKey = managedToolOccurrenceKeyOfEvent(
+          ev,
+          deps.callIdOf,
+        );
+        const resolvedToolName =
+          occurrenceKey !== undefined
+            ? resolvedChildToolNames.get(occurrenceKey)
+            : undefined;
+        const scopedCallId =
+          occurrenceKey !== undefined
+            ? scopedCallIdByKey.get(occurrenceKey)
+            : undefined;
+        const produced = deps.projectChildEvent(ev, {
+          parentSessionId,
+          childSessionId: child.childSessionId,
+          parentCallId: child.parentCallId,
+          ...(resolvedToolName !== undefined ? { resolvedToolName } : {}),
+          ...(scopedCallId !== undefined ? { scopedCallId } : {}),
+        });
+        if (produced.length === 0) continue;
+        frames.push(...produced);
+        const lastIndex = frames.length - 1;
+        emittedIndexByTranscriptIndex.set(i, lastIndex);
+        if (occurrenceKey !== undefined) {
+          lastFrameByChildOccurrenceKey.set(occurrenceKey, lastIndex);
+        }
+      }
+
+      const insertions: PlannedTrajectoryInsertion[] = [];
+
+      const promptId =
+        !child.childSessionId.includes('#') && !subagentId.includes('#')
+          ? `${child.childSessionId}#${subagentId}#1`
           : undefined;
-      const scopedCallId =
-        occurrenceKey !== undefined
-          ? scopedCallIdByKey.get(occurrenceKey)
-          : undefined;
-      const produced = deps.projectChildEvent(ev, {
+
+      for (const [occurrenceKey, index] of lastFrameByChildOccurrenceKey) {
+        const timing = childToolResult.timings.get(occurrenceKey);
+        if (!timing) continue;
+        const scopedCallId = scopedCallIdByKey.get(occurrenceKey);
+        if (scopedCallId === undefined) continue;
+        insertions.push({
+          afterIndex: index,
+          order: 0,
+          frames: [
+            createManagedToolTimingFrame(parentSessionId, {
+              ...timing,
+              callId: scopedCallId,
+              subagentId,
+              ...(promptId !== undefined ? { promptId } : {}),
+              recordId: `managed-child:tool-timing:${encodeURIComponent(child.childSessionId)}:${encodeURIComponent(occurrenceKey)}`,
+            }),
+          ],
+        });
+      }
+
+      const requestInsertions = planManagedSubagentRequestTimingInsertions(
         parentSessionId,
-        childSessionId: child.childSessionId,
-        parentCallId: child.parentCallId,
-        ...(resolvedToolName !== undefined ? { resolvedToolName } : {}),
-        ...(scopedCallId !== undefined ? { scopedCallId } : {}),
-      });
-      if (produced.length === 0) continue;
-      frames.push(...produced);
-      const lastIndex = frames.length - 1;
-      emittedIndexByTranscriptIndex.set(i, lastIndex);
-      if (occurrenceKey !== undefined) {
-        lastFrameByChildOccurrenceKey.set(occurrenceKey, lastIndex);
+        subagentId,
+        `managed-child:req:${encodeURIComponent(child.childSessionId)}`,
+        stats,
+        childEvents,
+        emittedIndexByTranscriptIndex,
+      );
+      for (const insertion of requestInsertions) {
+        insertions.push({
+          afterIndex: insertion.afterEventIndex,
+          order: 1,
+          frames: insertion.frames,
+        });
       }
-    }
 
-    const insertions: Array<{
-      afterIndex: number;
-      order: number;
-      frames: readonly DaemonEvent[];
-    }> = [];
+      splicePlannedInsertions(frames, insertions);
 
-    const promptId =
-      !child.childSessionId.includes('#') && !subagentId.includes('#')
-        ? `${child.childSessionId}#${subagentId}#1`
-        : undefined;
-
-    for (const [occurrenceKey, index] of lastFrameByChildOccurrenceKey) {
-      const timing = childToolResult.timings.get(occurrenceKey);
-      if (!timing) continue;
-      const scopedCallId = scopedCallIdByKey.get(occurrenceKey);
-      if (scopedCallId === undefined) continue;
-      insertions.push({
-        afterIndex: index,
-        order: 0,
-        frames: [
-          {
-            v: 1,
-            type: 'session_update',
-            data: {
-              sessionId: parentSessionId,
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: '' },
-                _meta: {
-                  'qwen.session.recordId': `managed-child:tool-timing:${encodeURIComponent(child.childSessionId)}:${encodeURIComponent(occurrenceKey)}`,
-                  timing: {
-                    kind: 'tool',
-                    callId: scopedCallId,
-                    subagentId,
-                    ...(promptId !== undefined ? { promptId } : {}),
-                    durationMs: timing.durationMs,
-                    ...(timing.startedAt !== undefined
-                      ? { startedAt: timing.startedAt }
-                      : {}),
-                    toolName: timing.toolName,
-                    ...(timing.toolStatus !== undefined
-                      ? { toolStatus: timing.toolStatus }
-                      : {}),
-                    ...(timing.phaseBreakdown !== undefined
-                      ? { phaseBreakdown: timing.phaseBreakdown }
-                      : {}),
-                    ...(timing.traceId !== undefined
-                      ? { traceId: timing.traceId }
-                      : {}),
-                  },
-                },
-              },
-            },
-          },
-        ],
-      });
-    }
-
-    const requestInsertions = planManagedSubagentRequestTimingInsertions(
-      parentSessionId,
-      subagentId,
-      `managed-child:req:${encodeURIComponent(child.childSessionId)}`,
-      stats,
-      childEvents,
-      emittedIndexByTranscriptIndex,
-    );
-    for (const insertion of requestInsertions) {
-      insertions.push({
-        afterIndex: insertion.afterEventIndex,
-        order: 1,
-        frames: insertion.frames,
-      });
-    }
-
-    const byIndex = new Map<number, DaemonEvent[]>();
-    insertions.sort((a, b) => a.afterIndex - b.afterIndex || a.order - b.order);
-    for (const entry of insertions) {
-      const bucket = byIndex.get(entry.afterIndex);
-      if (bucket) bucket.push(...entry.frames);
-      else byIndex.set(entry.afterIndex, [...entry.frames]);
-    }
-    for (const index of [...byIndex.keys()].sort((a, b) => b - a)) {
-      frames.splice(index + 1, 0, ...byIndex.get(index)!);
-    }
-
-    if (frames.length > 0) {
-      framesByParentKey.set(child.parentKey, frames);
-      projectedChildSessionIds.add(child.childSessionId);
+      labelByParentKey.set(child.parentKey, label);
+      if (frames.length > 0) {
+        framesByParentKey.set(child.parentKey, frames);
+        projectedChildSessionIds.add(child.childSessionId);
+      }
+    } catch {
+      // Drop malformed child projections so sibling children and the parent
+      // trajectory page stay intact.
     }
   });
 

@@ -31,6 +31,11 @@ import { TaggedThinkingParser } from './taggedThinkingParser.js';
 import type { PipelineConfig, RequestContext } from './types.js';
 import { redactProxyError } from '../../utils/runtimeFetchOptions.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import {
+  getPromptClientType,
+  parsePromptClientType,
+} from '../../utils/invocation-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
@@ -752,6 +757,33 @@ export class ContentGenerationPipeline {
     );
   }
 
+  private subscriptionHeaders(userPromptId: string) {
+    const config = this.config.cliConfig;
+    if (
+      this.contentGeneratorConfig.authType !== 'qwen-subscription' ||
+      this.contentGeneratorConfig.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL ||
+      !config.getUsageStatisticsEnabled()
+    ) {
+      return undefined;
+    }
+
+    const sessionId = config.getSessionId();
+    const clientType =
+      getPromptClientType() ??
+      parsePromptClientType(config.getChannel()?.toLowerCase() ?? 'cli');
+    const headers: Record<string, string> = {
+      'x-qwen-sub-client-type': clientType,
+    };
+    // Caller-supplied IDs must not cause the SDK to reject the request.
+    if (sessionId && /^[!-~]+$/.test(sessionId)) {
+      headers['x-qwen-sub-session-id'] = sessionId;
+    }
+    if (userPromptId && /^[!-~]+$/.test(userPromptId)) {
+      headers['x-qwen-sub-turn-id'] = userPromptId;
+    }
+    return headers;
+  }
+
   async execute(
     request: PromptCacheSharingParameters,
     userPromptId: string,
@@ -773,6 +805,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc?.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -844,6 +877,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
