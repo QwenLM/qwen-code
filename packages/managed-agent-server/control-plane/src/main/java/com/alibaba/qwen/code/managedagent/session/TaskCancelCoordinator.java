@@ -269,11 +269,13 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 dispatch.getLeaseDuration());
         // A lost lease fails the guarded settlement writes below.
         var renewal = runner.startFixedDelay(
-                period,
+                dispatch.getLeaseDuration(), period,
                 () -> store.renewLifecycleOperation(tenantId, sessionId,
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
-                ignored -> {});
+                error -> LOG.warn("Task cancel lease renewal failed tenant={}"
+                                + " session={} operation={}",
+                        tenantId, sessionId, operationId, error));
         try (renewal; var span = OperationTracing.startOperationExecute(tracer, claimed)) {
             deliverClaimed(claimed, span);
         }
