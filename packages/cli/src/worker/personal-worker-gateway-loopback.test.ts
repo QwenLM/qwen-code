@@ -562,7 +562,12 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       canonicalRoot: workspace,
     });
 
-    // 2. PROVISION with externalStorage
+    // 2. PROVISION with externalStorage (snapshot spool dirs before/after)
+    const spoolsBefore = new Set(
+      (await fs.readdir(os.tmpdir())).filter((n) =>
+        n.startsWith('qwen-managed-external-pub-'),
+      ),
+    );
     const boot = makeBootDocument(workspace);
     const externalStorage = {
       kind: 'external',
@@ -577,16 +582,28 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       externalStorage,
     });
     expect(prov.status).toBe(200);
+    const createdSpools = (await fs.readdir(os.tmpdir())).filter(
+      (n) => n.startsWith('qwen-managed-external-pub-') && !spoolsBefore.has(n),
+    );
+    expect(createdSpools).toHaveLength(1);
     const ready = JSON.parse(prov.body!) as {
       runtimeInstanceId: string;
       publication?: { url: string; paths: string[] };
     };
     expect(ready.runtimeInstanceId).toBe(boot.runtimeInstanceId);
-    expect(ready.publication?.paths).toEqual(
-      EXTERNAL_PUBLICATION_ROUTES.map((r) => r.path),
+    const expectedPublicationPaths = [
+      '/internal/managed-runtime/v2/publication:begin',
+      '/internal/managed-runtime/v2/publication:read',
+      '/internal/managed-runtime/v2/publication:renew',
+      '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:stop-drained',
+    ];
+    expect(ready.publication?.paths).toEqual(expectedPublicationPaths);
+    expect(EXTERNAL_PUBLICATION_ROUTES.map((r) => r.path)).toEqual(
+      expectedPublicationPaths,
     );
-    for (const route of EXTERNAL_PUBLICATION_ROUTES) {
-      expect(PERSONAL_WORKER_BASE_RUNTIME_PATHS.has(route.path)).toBe(true);
+    for (const p of expectedPublicationPaths) {
+      expect(PERSONAL_WORKER_BASE_RUNTIME_PATHS.has(p)).toBe(true);
     }
 
     // 3. File write/read + acknowledge over RUNTIME_HTTP
@@ -731,6 +748,10 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       runtimeInstanceId: boot.runtimeInstanceId,
     });
     expect(JSON.parse(obsAfter.body!)).toMatchObject({ state: 'absent' });
+    await expect(
+      fs.stat(path.join(os.tmpdir(), createdSpools[0]!)),
+    ).rejects.toThrow();
+    await expect(fetch(ready.publication!.url)).rejects.toThrow();
 
     abortB.abort();
     await runB;

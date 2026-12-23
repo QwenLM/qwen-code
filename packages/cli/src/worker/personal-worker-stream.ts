@@ -338,7 +338,10 @@ export async function runPersonalWorkerStreamSession(
         }
         return;
       }
-      if (pendingTerminalOpens.get(channelId) !== pendingOpen || settled) {
+      if (pendingTerminalOpens.get(channelId) !== pendingOpen) {
+        return;
+      }
+      if (settled) {
         pendingTerminalOpens.delete(channelId);
         return;
       }
@@ -367,7 +370,10 @@ export async function runPersonalWorkerStreamSession(
           frame['cwd'],
           endpoint.canonicalRoot,
         );
-        if (pendingTerminalOpens.get(channelId) !== pendingOpen || settled) {
+        if (pendingTerminalOpens.get(channelId) !== pendingOpen) {
+          return;
+        }
+        if (settled) {
           pendingTerminalOpens.delete(channelId);
           return;
         }

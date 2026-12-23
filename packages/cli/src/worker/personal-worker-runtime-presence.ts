@@ -10,7 +10,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +19,7 @@ const PRESENCE_PROBE_TIMEOUT_MS = 1_000;
 const PRESENCE_STOP_TIMEOUT_MS = 5_000;
 const PRESENCE_LEGACY_PROBE_DELAY_MS = 50;
 const PRESENCE_LOCK_WAIT_MS = 2_000;
-const PRESENCE_DIRECTORY_ROOT = '/tmp';
+const FALLBACK_PRESENCE_DIRECTORY_ROOT = '/tmp';
 const MAX_UNIX_PRESENCE_PATH_BYTES = 103;
 
 export interface RuntimePresenceOwner {
@@ -82,20 +82,65 @@ function windowsPresenceRoot(): string {
   return path.join(base, 'qwen-personal-worker', 'presence');
 }
 
+function isUsableOwnedDirectory(dirPath: string, uid: number): boolean {
+  try {
+    if (!existsSync(dirPath)) {
+      return false;
+    }
+    const stat = statSync(dirPath);
+    return stat.isDirectory() && stat.uid === uid;
+  } catch {
+    return false;
+  }
+}
+
+function isUsableDirectory(dirPath: string): boolean {
+  try {
+    return statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
   const name = `qwen-pw-${presenceDigest(runtimeInstanceId)}`;
   if (process.platform === 'win32') {
     return path.join(windowsPresenceRoot(), `${name}.json`);
   }
-  const uid =
-    typeof process.getuid === 'function' ? String(process.getuid()) : null;
-  if (uid === null) {
+  const uidNum = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uidNum === null) {
     throw new Error(
       'Unable to determine the current user for personal worker runtime presence.',
     );
   }
+  const uid = String(uidNum);
+
+  // Prefer per-user directories (XDG_RUNTIME_DIR on Linux, per-user os.tmpdir()
+  // on macOS) over world-writable /tmp to mitigate shared-host pre-creation DoS,
+  // while respecting the 103-byte Unix domain socket sun_path limit.
+  const xdg = process.env['XDG_RUNTIME_DIR']?.trim();
+  if (xdg && path.isAbsolute(xdg) && isUsableOwnedDirectory(xdg, uidNum)) {
+    const candidate = path.join(xdg, 'qwen-pw', `${name}.sock`);
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_UNIX_PRESENCE_PATH_BYTES) {
+      return candidate;
+    }
+  }
+
+  const tmpDir = os.tmpdir();
+  if (
+    tmpDir &&
+    path.isAbsolute(tmpDir) &&
+    tmpDir !== FALLBACK_PRESENCE_DIRECTORY_ROOT &&
+    isUsableDirectory(tmpDir)
+  ) {
+    const candidate = path.join(tmpDir, `qwen-pw-${uid}`, `${name}.sock`);
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_UNIX_PRESENCE_PATH_BYTES) {
+      return candidate;
+    }
+  }
+
   const endpoint = path.join(
-    PRESENCE_DIRECTORY_ROOT,
+    FALLBACK_PRESENCE_DIRECTORY_ROOT,
     `qwen-pw-${uid}`,
     `${name}.sock`,
   );
@@ -133,7 +178,7 @@ async function presenceDirectoryState(
       return 'invalid';
     }
     try {
-      if (!(await fs.stat(PRESENCE_DIRECTORY_ROOT)).isDirectory()) {
+      if (!(await fs.stat(path.dirname(directory))).isDirectory()) {
         return 'invalid';
       }
     } catch {
@@ -154,7 +199,7 @@ async function ensurePresenceDirectory(directory: string): Promise<void> {
     (typeof process.getuid === 'function' && stat.uid !== process.getuid())
   ) {
     throw new Error(
-      'Personal worker runtime directory is not owned by the current user.',
+      `Personal worker runtime directory "${directory}" is not a directory owned by the current user (uid=${process.getuid?.() ?? 'unknown'}); set XDG_RUNTIME_DIR or remove the foreign directory.`,
     );
   }
   await fs.chmod(directory, 0o700);

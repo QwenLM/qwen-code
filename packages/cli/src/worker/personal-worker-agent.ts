@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
 import {
   parseManagedContextBoot,
   type ManagedContextBoot,
@@ -54,6 +55,9 @@ const WS_RETRY_INTERVAL_MS = 60_000;
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const DRAINED_RUNTIME_RETIRE_MS = 5_000;
+const DEFAULT_REPLACED_DRAIN_TIMEOUT_MS = 10 * 60_000;
+const MAX_REMOTE_RETIRE_ATTEMPTS = 5;
+const MAX_REMOTE_RETIRE_BACKOFF_MS = 30_000;
 const FORWARD_HTTP_TIMEOUT_MS = 60_000;
 const MAX_FORWARD_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ROUTE_PATH_LENGTH = 4096;
@@ -79,6 +83,15 @@ const HOP_BY_HOP_HEADERS = new Set([
   'host',
   'content-length',
   'x-qwen-personal-runtime-instance',
+]);
+
+// Matches worker-gateway's STRIPPED_OUTGOING_HEADERS so non-combinable headers
+// like `set-cookie` (which contain commas in Expires) are never folded across
+// the `Record<string, string>` relay wire contract.
+const STRIPPED_RESPONSE_HEADERS = new Set([
+  ...HOP_BY_HOP_HEADERS,
+  'location',
+  'set-cookie',
 ]);
 
 export interface RelayedWorkerRequest {
@@ -158,6 +171,7 @@ export interface PersonalWorkerAgentOptions {
   initialReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
   drainedRuntimeRetireMs?: number;
+  replacedDrainTimeoutMs?: number;
   preferLongPoll?: boolean;
 }
 
@@ -278,6 +292,7 @@ export class PersonalWorkerAgent {
   readonly #initialReconnectDelayMs: number;
   readonly #maxReconnectDelayMs: number;
   readonly #drainedRuntimeRetireMs: number;
+  readonly #replacedDrainTimeoutMs: number;
   readonly #preferLongPoll: boolean;
   readonly #runtimes = new Map<string, ManagedLocalRuntime>();
   readonly #pendingProvisions = new Map<string, PendingProvisionEntry>();
@@ -308,6 +323,8 @@ export class PersonalWorkerAgent {
       options.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS;
     this.#drainedRuntimeRetireMs =
       options.drainedRuntimeRetireMs ?? DRAINED_RUNTIME_RETIRE_MS;
+    this.#replacedDrainTimeoutMs =
+      options.replacedDrainTimeoutMs ?? DEFAULT_REPLACED_DRAIN_TIMEOUT_MS;
     this.#preferLongPoll = options.preferLongPoll === true;
   }
 
@@ -388,11 +405,11 @@ export class PersonalWorkerAgent {
           if (outcome.welcomed) {
             reconnectDelayMs = this.#initialReconnectDelayMs;
           }
-          const delay = withJitter(reconnectDelayMs);
+          const delayMs = withJitter(reconnectDelayMs);
           this.#onLog(
-            `Personal worker stream disconnected (${outcome.reason}); reconnecting in ${delay}ms.`,
+            `Personal worker stream disconnected (${outcome.reason}); reconnecting in ${delayMs}ms.`,
           );
-          await sleep(delay, controller.signal);
+          await delay(delayMs, controller.signal);
           reconnectDelayMs = Math.min(
             reconnectDelayMs * 2,
             this.#maxReconnectDelayMs,
@@ -413,11 +430,11 @@ export class PersonalWorkerAgent {
           if (controller.signal.aborted) {
             return;
           }
-          const delay = withJitter(reconnectDelayMs);
+          const delayMs = withJitter(reconnectDelayMs);
           this.#onLog(
-            `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delay}ms.`,
+            `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delayMs}ms.`,
           );
-          await sleep(delay, controller.signal);
+          await delay(delayMs, controller.signal);
           reconnectDelayMs = Math.min(
             reconnectDelayMs * 2,
             this.#maxReconnectDelayMs,
@@ -1146,15 +1163,81 @@ export class PersonalWorkerAgent {
     if (outcome.outcome === 'scheduled' || outcome.outcome === 'absent') {
       return;
     }
-    if (this.#remoteRetireTimers.has(runtimeInstanceId) || this.#stopped) {
+    this.#armRemoteRetireRetry(
+      runtimeInstanceId,
+      1,
+      this.#drainedRuntimeRetireMs,
+      outcome.outcome === 'unsupported',
+    );
+  }
+
+  #armRemoteRetireRetry(
+    runtimeInstanceId: string,
+    attempt: number,
+    delayMs: number,
+    legacyPeer: boolean,
+  ): void {
+    if (
+      this.#stopped ||
+      this.#remoteRetireTimers.has(runtimeInstanceId) ||
+      attempt > MAX_REMOTE_RETIRE_ATTEMPTS
+    ) {
       return;
     }
-    // Fallback when an older peer process owns the runtime and does not
-    // implement `retire_drained`: wait the grace window, then stop via presence.
     const timer = setTimeout(() => {
       this.#remoteRetireTimers.delete(runtimeInstanceId);
-      void stopRuntimePresence(runtimeInstanceId).catch(() => {});
-    }, this.#drainedRuntimeRetireMs);
+      if (this.#stopped) {
+        return;
+      }
+      void (async () => {
+        if (!legacyPeer) {
+          const retireOutcome =
+            await retireDrainedRuntimePresence(runtimeInstanceId);
+          if (
+            retireOutcome.outcome === 'scheduled' ||
+            retireOutcome.outcome === 'absent'
+          ) {
+            return;
+          }
+          if (retireOutcome.outcome === 'unsupported') {
+            const stopOutcome = await stopRuntimePresence(runtimeInstanceId);
+            if (
+              stopOutcome.outcome === 'stopped' ||
+              stopOutcome.outcome === 'absent'
+            ) {
+              return;
+            }
+            this.#armRemoteRetireRetry(
+              runtimeInstanceId,
+              attempt + 1,
+              Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+              true,
+            );
+            return;
+          }
+          this.#armRemoteRetireRetry(
+            runtimeInstanceId,
+            attempt + 1,
+            Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+            false,
+          );
+          return;
+        }
+        const stopOutcome = await stopRuntimePresence(runtimeInstanceId);
+        if (
+          stopOutcome.outcome === 'stopped' ||
+          stopOutcome.outcome === 'absent'
+        ) {
+          return;
+        }
+        this.#armRemoteRetireRetry(
+          runtimeInstanceId,
+          attempt + 1,
+          Math.min(delayMs * 2, MAX_REMOTE_RETIRE_BACKOFF_MS),
+          true,
+        );
+      })().catch(() => {});
+    }, delayMs);
     timer.unref?.();
     this.#remoteRetireTimers.set(runtimeInstanceId, timer);
   }
@@ -1198,7 +1281,12 @@ export class PersonalWorkerAgent {
       return;
     }
     await new Promise<void>((resolve) => {
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
         signal.removeEventListener('abort', done);
         if (this.#runtimesDrainedWaiter === done) {
           this.#runtimesDrainedWaiter = undefined;
@@ -1207,6 +1295,15 @@ export class PersonalWorkerAgent {
       };
       this.#runtimesDrainedWaiter = done;
       signal.addEventListener('abort', done, { once: true });
+      if (this.#replacedDrainTimeoutMs > 0) {
+        deadlineTimer = setTimeout(() => {
+          this.#onLog(
+            `Replaced personal worker drain timed out after ${this.#replacedDrainTimeoutMs}ms; retiring remaining local runtimes.`,
+          );
+          done();
+        }, this.#replacedDrainTimeoutMs);
+        deadlineTimer.unref?.();
+      }
       if (this.#runtimes.size === 0) {
         done();
       }
@@ -1499,6 +1596,9 @@ async function forwardLoopbackHttp(
       res.on('end', () => {
         const outHeaders: Record<string, string> = {};
         for (const [k, v] of Object.entries(res.headers)) {
+          if (STRIPPED_RESPONSE_HEADERS.has(k.toLowerCase())) {
+            continue;
+          }
           if (typeof v === 'string') {
             outHeaders[k] = v;
           } else if (Array.isArray(v) && v.length > 0) {
@@ -1550,21 +1650,4 @@ function withJitter(baseMs: number): number {
     return baseMs;
   }
   return baseMs + Math.floor(Math.random() * spread);
-}
-
-async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted || ms <= 0) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }

@@ -6,6 +6,7 @@
 
 import os from 'node:os';
 import type { Argv, CommandModule } from 'yargs';
+import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
 import { getCliVersion } from '../utils/version.js';
 import {
   PersonalWorkerAgent,
@@ -126,7 +127,7 @@ export async function connectPersonalWorker(
         | undefined;
       while (!approved) {
         assertPairingNotCancelled(options.signal);
-        await delayMs(pollIntervalMs, options.signal);
+        await delay(pollIntervalMs, options.signal);
         assertPairingNotCancelled(options.signal);
         const polled = await pollDevicePairing(
           normalizedUrl,
@@ -241,18 +242,7 @@ export const workerCommand: CommandModule = {
               describe: 'Immediately start the worker after pairing completes',
             }),
         async (argv) => {
-          const controller = new AbortController();
-          let signalExitCode = 130;
-          const onSigInt = () => {
-            signalExitCode = 130;
-            controller.abort();
-          };
-          const onSigTerm = () => {
-            signalExitCode = 143;
-            controller.abort();
-          };
-          process.once('SIGINT', onSigInt);
-          process.once('SIGTERM', onSigTerm);
+          const sig = createSignalAbortController();
           try {
             const roots = Array.isArray(argv.root)
               ? argv.root.map((entry) => String(entry))
@@ -266,21 +256,23 @@ export const workerCommand: CommandModule = {
               allowUnsafeRoot: argv.allowUnsafeRoot,
               allowInsecureHttp: argv.allowInsecureHttp,
               configPath: argv.config,
-              signal: controller.signal,
+              signal: sig.signal,
             });
-            if (argv.start && !controller.signal.aborted) {
-              await runWorkerAgent(config, controller.signal);
+            if (argv.start && !sig.signal.aborted) {
+              await runWorkerAgent(config, sig.signal);
+              if (sig.signal.aborted) {
+                process.exitCode = sig.exitCode();
+              }
             }
           } catch (error) {
-            if (controller.signal.aborted) {
+            if (sig.signal.aborted) {
               process.stderr.write('Personal worker pairing cancelled.\n');
-              process.exitCode = signalExitCode;
+              process.exitCode = sig.exitCode();
               return;
             }
             throw error;
           } finally {
-            process.removeListener('SIGINT', onSigInt);
-            process.removeListener('SIGTERM', onSigTerm);
+            sig.dispose();
           }
         },
       )
@@ -329,15 +321,14 @@ export const workerCommand: CommandModule = {
             allowedRoots,
             allowShell,
           };
-          const controller = new AbortController();
-          const onSignal = () => controller.abort();
-          process.once('SIGINT', onSignal);
-          process.once('SIGTERM', onSignal);
+          const sig = createSignalAbortController();
           try {
-            await runWorkerAgent(effectiveConfig, controller.signal);
+            await runWorkerAgent(effectiveConfig, sig.signal);
+            if (sig.signal.aborted) {
+              process.exitCode = sig.exitCode();
+            }
           } finally {
-            process.removeListener('SIGINT', onSignal);
-            process.removeListener('SIGTERM', onSignal);
+            sig.dispose();
           }
         },
       )
@@ -400,6 +391,37 @@ export const workerCommand: CommandModule = {
   handler: () => {},
 };
 
+function createSignalAbortController(): {
+  readonly signal: AbortSignal;
+  exitCode(): number;
+  dispose(): void;
+} {
+  const controller = new AbortController();
+  let code = 130;
+  const onSigInt = () => {
+    if (!controller.signal.aborted) {
+      code = 130;
+      controller.abort();
+    }
+  };
+  const onSigTerm = () => {
+    if (!controller.signal.aborted) {
+      code = 143;
+      controller.abort();
+    }
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+  return {
+    signal: controller.signal,
+    exitCode: () => code,
+    dispose: () => {
+      process.removeListener('SIGINT', onSigInt);
+      process.removeListener('SIGTERM', onSigTerm);
+    },
+  };
+}
+
 async function runWorkerAgent(
   config: PersonalWorkerConfig,
   signal: AbortSignal,
@@ -411,21 +433,4 @@ async function runWorkerAgent(
     onLog: (msg) => process.stdout.write(`${msg}\n`),
   });
   await agent.start(signal);
-}
-
-async function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted || ms <= 0) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
