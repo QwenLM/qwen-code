@@ -2212,7 +2212,11 @@ describe('AnthropicContentGenerator', () => {
     ) =>
       (
         await send(
-          nativeCfg('deepseek-v4-pro', { baseUrl: DEEPSEEK, ...overrides }),
+          nativeCfg('deepseek-v4-pro', {
+            baseUrl: DEEPSEEK,
+            samplingParams: { max_tokens: 64_000 },
+            ...overrides,
+          }),
           request,
         )
       ).req;

@@ -46,6 +46,7 @@ import {
   redactProxyError,
 } from '../../utils/runtimeFetchOptions.js';
 import { resolveRequestTimeout } from '../openaiContentGenerator/constants.js';
+import { isOpenRouterHostname } from '../openaiContentGenerator/provider/openrouter.js';
 import {
   resolveStreamIdleTimeoutMs,
   resolveStreamMaxLifetimeMs,
@@ -805,13 +806,14 @@ export class AnthropicContentGenerator implements ContentGenerator {
       !isDeepSeekAnthropicHostname(this.contentGeneratorConfig) &&
       resolveReasoningDeclaration(this.cliConfig, this.getReasoningConfig()) ===
         undefined &&
-      thinking?.type === 'enabled' &&
-      thinking.budget_tokens >= sampling.max_tokens &&
-      sampling.max_tokens > 1024
+      thinking?.type === 'enabled'
     ) {
-      // Strict Anthropic-compatible proxies enforce budget_tokens < max_tokens
-      // even when DeepSeek's effort tier maps to a larger nominal budget.
-      thinking = { ...thinking, budget_tokens: sampling.max_tokens - 1 };
+      // Strict Anthropic-compatible proxies enforce
+      // 1024 <= budget_tokens < max_tokens even when DeepSeek's effort tier
+      // maps to a larger nominal budget.
+      const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
+      thinking =
+        budget >= 1024 ? { ...thinking, budget_tokens: budget } : undefined;
     }
     const isDeepSeek =
       isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
@@ -1224,11 +1226,15 @@ export class AnthropicContentGenerator implements ContentGenerator {
     effectiveEffort: ReasoningEffort | undefined,
   ): AnthropicThinkingParam | undefined {
     const resolved = this.getReasoningCapabilities();
-    // Official DeepSeek Messages API defaults V4 / Flash thinking to ON when
-    // both `thinking` and `output_config` are omitted, so disabling requires
-    // an explicit `{ type: 'disabled' }` unless thinking is mandatory.
+    // Official DeepSeek Messages API and OpenRouter's Anthropic Messages route
+    // default DeepSeek thinking to ON when both `thinking` and `output_config`
+    // are omitted, so disabling requires an explicit `{ type: 'disabled' }`
+    // unless thinking is mandatory.
     const disabledThinking: AnthropicThinkingParam | undefined =
-      isDeepSeekAnthropicHostname(this.contentGeneratorConfig) &&
+      (isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
+        isOpenRouterHostname({
+          baseUrl: resolveEffectiveBaseUrl(this.contentGeneratorConfig),
+        })) &&
       resolved?.profile === 'deepseek-anthropic' &&
       resolved.canDisable !== false
         ? { type: 'disabled' }
