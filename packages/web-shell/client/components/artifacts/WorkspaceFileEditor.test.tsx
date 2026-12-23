@@ -1,0 +1,431 @@
+// @vitest-environment jsdom
+import { EditorView } from '@codemirror/view';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { WorkspaceFileEditor } from './WorkspaceFileEditor';
+import {
+  WorkspaceFileConflict,
+  type WorkspaceFileEdit,
+  type WorkspaceFileSnapshot,
+} from './workspace-file-edit';
+
+const path = 'src/example.ts';
+const original = { text: 'one', hash: 'h1', scopeRevision: 'scope-1' };
+let root: Root;
+let portal: HTMLElement;
+const read = vi.fn<WorkspaceFileEdit['read']>();
+const save = vi.fn<WorkspaceFileEdit['save']>();
+const edit = { read, save };
+const onSaved = vi.fn();
+const onClose = vi.fn();
+
+beforeEach(() => {
+  portal = document.createElement('div');
+  document.body.append(portal);
+  root = createRoot(document.createElement('div'));
+  read.mockResolvedValue(original);
+  save.mockResolvedValue({ hash: 'h2' });
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  portal.remove();
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function render(
+  file = path,
+  provider = edit,
+  language: WebShellLanguage = 'en',
+) {
+  await act(async () => {
+    root.render(
+      <WebShellPortalRootContext.Provider value={portal}>
+        <I18nProvider language={language}>
+          <WorkspaceFileEditor
+            path={file}
+            edit={provider}
+            onSaved={onSaved}
+            onClose={onClose}
+          />
+        </I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    );
+  });
+}
+
+function editor() {
+  return EditorView.findFromDOM(portal.querySelector('.cm-editor')!)!;
+}
+
+function change(text: string) {
+  const view = editor();
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+    }),
+  );
+}
+
+function button(name: string) {
+  const target = [...portal.querySelectorAll('button')].find(
+    (button) =>
+      (button.getAttribute('aria-label') ?? button.textContent) === name,
+  );
+  if (!target) throw new Error(`Missing button: ${name}`);
+  return target;
+}
+
+async function click(name: string) {
+  await act(async () => button(name).click());
+}
+
+async function confirmation(action: 'cancel' | 'action') {
+  await act(async () =>
+    portal
+      .querySelector<HTMLButtonElement>(`[data-slot="alert-dialog-${action}"]`)!
+      .click(),
+  );
+}
+
+async function key(key: string, options: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...options,
+  });
+  await act(async () => {
+    editor().contentDOM.dispatchEvent(event);
+  });
+  return event;
+}
+
+function unloadBlocked() {
+  return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+}
+
+describe('WorkspaceFileEditor', () => {
+  it('mounts an accessible editor in the scoped dialog, tracks undo/redo and guards dismissal', async () => {
+    const trigger = document.createElement('button');
+    portal.append(trigger);
+    trigger.focus();
+    await render();
+    expect(read).toHaveBeenCalledWith(path, expect.any(AbortSignal));
+    expect(
+      portal.querySelector('[role="dialog"] .cm-lineNumbers'),
+    ).not.toBeNull();
+    expect(editor().contentDOM.getAttribute('aria-label')).toBe(path);
+    expect(document.activeElement).toBe(editor().contentDOM);
+    expect(button('Save').disabled).toBe(true);
+    expect(unloadBlocked()).toBe(false);
+    change('two');
+    expect(portal.querySelector('[role="status"]')?.textContent).toBe(
+      'Unsaved',
+    );
+    expect(unloadBlocked()).toBe(true);
+    await click('Undo');
+    expect(editor().state.doc.toString()).toBe('one');
+    expect(button('Save').disabled).toBe(true);
+    expect(unloadBlocked()).toBe(false);
+    await click('Redo');
+    expect(editor().state.doc.toString()).toBe('two');
+    await key('Escape');
+    expect(portal.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Discard unsaved',
+    );
+    await confirmation('cancel');
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(editor().contentDOM),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(editor().state.doc.toString()).toBe('two');
+    await click('Close');
+    await confirmation('action');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    act(() => root.render(null));
+    expect(unloadBlocked()).toBe(false);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it.each(['\n', '\r\n', '\r'])(
+    'round trips BOM and %j with fresh hashes across button and shortcut saves',
+    async (eol) => {
+      const snapshot = { ...original, text: `\uFEFF文${eol}二${eol}` };
+      read.mockResolvedValue(snapshot);
+      await render();
+      expect(editor().state.doc.toString()).toBe('文\n二\n');
+      change('🙂\n');
+      await click('Save');
+      const text = `\uFEFF🙂${eol}`;
+      expect(save).toHaveBeenCalledWith(path, snapshot, text);
+      expect(unloadBlocked()).toBe(false);
+      expect(button('Save').disabled).toBe(true);
+      change('x\ny');
+      expect((await key('s', { metaKey: true })).defaultPrevented).toBe(true);
+      expect(save).toHaveBeenLastCalledWith(
+        path,
+        { ...snapshot, text, hash: 'h2' },
+        `\uFEFFx${eol}y`,
+      );
+      expect(onSaved).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(1);
+      await click('Close');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('allows empty files and empty saves, keeps history and never stores the draft', async () => {
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    read.mockResolvedValue({ text: '', hash: 'empty' });
+    await render();
+    change('local-only');
+    await key('s', { ctrlKey: true });
+    expect(save).toHaveBeenCalledWith(
+      path,
+      { text: '', hash: 'empty' },
+      'local-only',
+    );
+    await key('z', { ctrlKey: true });
+    expect(editor().state.doc.length).toBe(0);
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      { text: 'local-only', hash: 'h2' },
+      '',
+    );
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it('suppresses duplicate submits and protects edits made while saving, including undo to the old baseline', async () => {
+    const pending = deferred<{ hash: string }>();
+    save.mockReturnValueOnce(pending.promise);
+    await render();
+    change('two');
+    await key('s', { ctrlKey: true, isComposing: true });
+    expect(save).not.toHaveBeenCalled();
+    await key('s', { ctrlKey: true });
+    await key('s', { metaKey: true });
+    await click('Saving…');
+    expect(save).toHaveBeenCalledTimes(1);
+    await click('Undo');
+    expect(unloadBlocked()).toBe(true);
+    await key('Escape');
+    expect(onClose).not.toHaveBeenCalled();
+    change('three');
+    await act(async () => pending.resolve({ hash: 'h2' }));
+    expect(editor().state.doc.toString()).toBe('three');
+    expect(unloadBlocked()).toBe(true);
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      { ...original, hash: 'h2', text: 'two' },
+      'three',
+    );
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts the physical save shortcut in a non-Latin layout and focuses the draft on failure', async () => {
+    save.mockRejectedValueOnce(new Error());
+    await render();
+    change('draft');
+    await key('ы', { code: 'KeyS', ctrlKey: true });
+    expect(save).toHaveBeenCalledWith(path, original, 'draft');
+    save.mockRejectedValueOnce(new Error());
+    act(() => button('Save').focus());
+    await click('Save');
+    expect(document.activeElement).toBe(editor().contentDOM);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('retains edits on failure and rejects a missing hash without changing the baseline', async () => {
+    save
+      .mockRejectedValueOnce(new Error('private details'))
+      .mockResolvedValueOnce({ hash: '' });
+    await render();
+    change('two');
+    for (let i = 0; i < 2; i++) {
+      await click('Save');
+      expect(portal.textContent).not.toContain('private details');
+      expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+        'draft',
+      );
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(unloadBlocked()).toBe(true);
+    }
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(path, original, 'two');
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks overwrites on conflict, retains the draft on cancel or failed reload, and only adopts a confirmed fresh snapshot', async () => {
+    save.mockRejectedValueOnce(new WorkspaceFileConflict());
+    await render();
+    change('mine');
+    await click('Save');
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'changed elsewhere',
+    );
+    expect(button('Save').disabled).toBe(true);
+    change('mine again');
+    await key('s', { ctrlKey: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    await click('Undo');
+    await click('Reload');
+    await confirmation('cancel');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(editor().state.doc.toString()).toBe('mine');
+    read.mockResolvedValueOnce({ text: 'bad\nfile\r\n', hash: 'invalid' });
+    await click('Reload');
+    await confirmation('action');
+    expect(editor().state.doc.toString()).toBe('mine');
+    expect(unloadBlocked()).toBe(true);
+    await key('s', { ctrlKey: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
+    const latest = {
+      text: 'theirs',
+      hash: 'external',
+      scopeRevision: 'scope-2',
+    };
+    read.mockResolvedValueOnce(latest);
+    await click('Reload');
+    await confirmation('action');
+    expect(editor().state.doc.toString()).toBe('theirs');
+    expect(button('Undo').disabled).toBe(true);
+    expect(unloadBlocked()).toBe(false);
+    change('merged');
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(path, latest, 'merged');
+  });
+
+  it.each([
+    { name: 'missing text', snapshot: { hash: 'h' } },
+    { name: 'missing hash', snapshot: { text: 'partial' } },
+    { name: 'blank hash', snapshot: { ...original, hash: ' ' } },
+    { name: 'read error', snapshot: { ...original, error: 'short read' } },
+    { name: 'truncated', snapshot: { ...original, truncated: true } },
+    { name: 'incomplete', snapshot: { ...original, complete: false } },
+    { name: 'mixed', snapshot: { ...original, text: 'x\r\ny\nz' } },
+    { name: 'binary', snapshot: { ...original, text: 'a\0b' } },
+    { name: 'invalid UTF-8', snapshot: { ...original, text: '\uD800' } },
+    {
+      name: 'oversized UTF-8',
+      snapshot: { ...original, text: 'é'.repeat(131073) },
+    },
+  ])('refuses a $name snapshot', async ({ snapshot }) => {
+    read.mockResolvedValueOnce(snapshot as WorkspaceFileSnapshot);
+    await render();
+    expect(portal.querySelector('.cm-editor')).toBeNull();
+    expect(portal.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button('Save').disabled).toBe(true);
+    await click('Try again');
+    expect(editor().state.doc.toString()).toBe('one');
+  });
+
+  it('enforces the byte cap after restoring BOM and CRLF and accepts exactly 256 KiB', async () => {
+    const content = 'é'.repeat(131069) + 'a';
+    const snapshot = { ...original, text: `\uFEFF${content}\r\n` };
+    read.mockResolvedValue(snapshot);
+    await render();
+    change(content + 'b\n');
+    await click('Save');
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      '256 KiB',
+    );
+    expect(save).not.toHaveBeenCalled();
+    change('b\n' + content.slice(1) + 'c');
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+    await click('Save');
+    expect(save).toHaveBeenCalledWith(
+      path,
+      snapshot,
+      `\uFEFFb\r\n${content.slice(1)}c`,
+    );
+  });
+
+  it('handles read errors without leaking host details, and ignores old reads on path change and unmount', async () => {
+    const pending = deferred<WorkspaceFileSnapshot>();
+    read
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('sensitive'));
+    await render();
+    const signal = read.mock.calls[0][1];
+    await render('other');
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(original));
+    expect(portal.textContent).not.toContain('sensitive');
+    expect(portal.querySelector('.cm-editor')).toBeNull();
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'full file',
+    );
+    const retry = deferred<WorkspaceFileSnapshot>();
+    read.mockReturnValueOnce(retry.promise);
+    await click('Try again');
+    await click('Close');
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => root.render(null));
+    expect(read.mock.calls[2][1].aborted).toBe(true);
+    await act(async () => retry.resolve(original));
+    expect(portal.querySelector('.cm-editor')).toBeNull();
+  });
+
+  it('does not adopt a late save from another provider or trigger stale callbacks after unmount', async () => {
+    const pending = deferred<{ hash: string }>();
+    save.mockReturnValueOnce(pending.promise);
+    await render();
+    change('other scope');
+    await click('Save');
+    const other = {
+      read: vi.fn().mockResolvedValue({ text: 'current', hash: 'current' }),
+      save,
+    };
+    await render(path, other);
+    await act(async () => pending.resolve({ hash: 'stale' }));
+    expect(editor().state.doc.toString()).toBe('current');
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(unloadBlocked()).toBe(false);
+    const last = deferred<{ hash: string }>();
+    save.mockReturnValueOnce(last.promise);
+    change('new');
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      { text: 'current', hash: 'current' },
+      'new',
+    );
+    act(() => root.render(null));
+    await act(async () => last.resolve({ hash: 'last' }));
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current draft across language changes', async () => {
+    await render();
+    change('draft');
+    for (const [language, label] of [
+      ['zh-CN', '保存'],
+      ['zh-TW', '儲存'],
+      ['ru', 'Сохранить'],
+      ['ar', 'حفظ'],
+      ['ja', '保存'],
+    ] as const) {
+      await render(path, edit, language);
+      expect(button(label).disabled).toBe(false);
+      expect(editor().state.doc.toString()).toBe('draft');
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
