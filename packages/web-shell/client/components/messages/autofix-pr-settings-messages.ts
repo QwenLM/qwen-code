@@ -216,6 +216,125 @@ const EN_MESSAGES: AutofixPrSettingsMessages = {
     instructionsInvalid: 'Must not contain control characters.',
   },
 };
+const JA_MESSAGES: AutofixPrSettingsMessages = {
+  title: 'PR 自動修正の自動化',
+  subtitle:
+    'デーモンの PR オーケストレーション、モデルルーティング、ラウンドごとの修復ガードレールを設定します。',
+  workspaceReadOnlyNotice:
+    'PR 自動化はオペレーターレベルの設定です。編集するにはユーザー設定に切り替えてください。',
+  switchToUserScope: 'ユーザー設定に切り替え',
+  badgeRequiresRestart: 'Daemon の再起動が必要です',
+  badgeHotReload: 'ホットリロード済み (再起動なし)',
+  badgeUnsaved: '未保存の変更',
+  sectionOrchestration: 'オーケストレーションとマージ後の完了処理',
+  sectionModelRouting: 'モデルルーティング (修復と監査)',
+  sectionRoundPolicy: 'ラウンドごとのデフォルトと事前圧縮',
+  centralDriverLabel: '中央自動修正ドライバー',
+  centralDriverDescription:
+    'PR ウォッチイベントをデーモンの中央スケジューラ経由でルーティングし、グローバルな同時実行制限を適用します。',
+  maxConcurrentRoundsLabel: '最大同時ラウンド数',
+  maxConcurrentRoundsDescription:
+    'ワークスペース全体で同時に実行できるPR自動修正ラウンド数の上限（1–16）。',
+  onMergedLabel: 'マージ後のアクション',
+  onMergedDescription:
+    '監視中の PR がマージされたと検出された後に実行されるアクション。',
+  onMergedNotifyOnly: '通知のみ',
+  onMergedSafeCloseout:
+    '安全な終了処理 (アーカイブとワークツリーのクリーンアップ)',
+  deleteMergedBranchLabel: 'マージ済みのローカルブランチを削除',
+  deleteMergedBranchDescription:
+    '安全なクローズアウトで未マージのコミットが残っていないことを確認した後、ローカルの PR ブランチを削除します。',
+  deleteMergedBranchDisabledHint:
+    'マージ後のアクションが「安全なクローズアウト」に設定されている場合のみ利用できます。',
+  repairGroupTitle: 'PR 修復ルーティング (serve.autofixPr.repair)',
+  repairPrimaryModelLabel: 'プライマリ修復モデル',
+  repairPrimaryModelDescription:
+    'PR の自動修復ラウンドで使用する model(provider)（任意）。空欄の場合はセッションのモデルを継承します。',
+  repairFallbacksLabel: 'フェイルオーバーモデルを修復',
+  repairFallbacksDescription:
+    'レート制限やチャネル障害に備えた順序付きフォールバックプール（カンマ区切り対応、最大 8 件）。',
+  repairEscalationModelLabel: 'エスカレーションモデル',
+  repairEscalationModelDescription:
+    '修復ラウンドが連続して失敗した後に切り替える、より強力なモデル(プロバイダー)。',
+  repairEscalateFailuresLabel: '連続失敗後のエスカレーション',
+  repairEscalateFailuresDescription:
+    'エスカレーションモデルに切り替えるまでの修復失敗の連続回数 (1–10)。',
+  auditGroupTitle: '修正後監査のルーティング (serve.autofixPr.audit)',
+  auditEnabledLabel: '厳格な読み取り専用監査を有効化',
+  auditEnabledDescription:
+    '停止する前に、修正ラウンドの後に独立した読み取り専用監査を実行する',
+  auditPrimaryModelLabel: '監査プライマリモデル',
+  auditPrimaryModelDescription:
+    '読み取り専用の監査セッションで使用する model(provider)（任意）。空欄の場合はワークスペースの既定値を継承します。',
+  auditFallbacksLabel: '監査フェイルオーバーモデル',
+  auditFallbacksDescription:
+    '監査のクォータ／レート制限から復旧するための順序付きフォールバックリスト（最大 8 件）。',
+  auditReasoningEffortLabel: '監査の推論強度',
+  auditReasoningEffortDescription:
+    '読み取り専用の監査パスで要求される推論ティア。',
+  auditAdversarialLabel: '敵対的レッドチーム検査',
+  auditAdversarialDescription:
+    'オープンエンドのパスで問題がなくなったら、ステージ 2 の敵対的レビューを実行する',
+  effortDefault: 'デフォルト',
+  effortNone: 'なし',
+  effortLow: '低',
+  effortMedium: '中',
+  effortHigh: '高',
+  effortMax: '最大',
+  effortXhigh: '非常に高い',
+  modelIdPlaceholder: 'モデル(プロバイダー)、例: deepseek-v4.1-flash(idealab)',
+  fallbackInputPlaceholder: 'モデル(プロバイダー)を追加、カンマ区切り…',
+  fallbackAddButton: '追加',
+  fallbackEmpty: 'フォールバックモデルは設定されていません。',
+  fallbackLimitHint: (count, max) => `${count} / ${max}`,
+  fallbackMoveUpAria: (modelId) => `移動 ${modelId} 稼働中`,
+  fallbackMoveDownAria: (modelId) => `移動 ${modelId} を下へ移動`,
+  fallbackRemoveAria: (modelId) => `削除 ${modelId}`,
+  fallbackTruncatedNotice: (max) =>
+    `リストの上限: ${max} 件のモデル。余分なエントリはスキップされました。`,
+  fallbackInvalidNotice:
+    '空のエントリ、制御文字、または 256 文字を超える ID をスキップしました。',
+  defaultInstructionsLabel: 'デフォルトのラウンド指示',
+  defaultInstructionsDescription:
+    '明示的な指示なしで /autofix-pr ループを開始する際に挿入されるデフォルトのチェックリスト。',
+  defaultInstructionsPlaceholder:
+    '自動 PR メンテナンスの各ラウンドでコメント、CI、コンフリクト、検証をどのように処理するかを記述…',
+  fillTriplePresetButton: '3 ステップのプリセットを入力',
+  triplePresetInstructions:
+    '1. 未解決のレビューコメント、CI の失敗、マージ競合をすべて解決してください。\n' +
+    '2. 2 回連続で新しい問題が見つからなくなるまで、オープンエンドかつ敵対的な自己監査を複数ラウンド実行してください。\n' +
+    '3. プッシュ前に、実際のローカル環境で (モックだけでなく) エンドツーエンドで検証してください。',
+  charCount: (count, max) => `${count} / ${max}`,
+  auditOnStartLabel: 'プロアクティブな初回監査',
+  auditOnStartDescription:
+    '外部の CI やレビューのブロッカーがない場合でも、開始時にプロアクティブな自己監査を実行します。',
+  maxPushesLabel: '自動プッシュの最大数',
+  maxPushesDescription:
+    '/autofix-pr の監視ループごとに許可される最大プッシュ数 (1–100)。',
+  autoCompressBeforeRoundLabel: 'ラウンド前に自動圧縮',
+  autoCompressBeforeRoundDescription:
+    'コンテキスト使用量が下記のしきい値に達したら、新しい修復ラウンドを開始する前にアイドル状態のセッションを自動で圧縮します。',
+  autoCompressRatioLabel: '自動圧縮のコンテキストしきい値',
+  autoCompressRatioDescription:
+    'ラウンド前の圧縮をトリガーするコンテキスト使用率（0.20–0.95）。',
+  saveButton: '変更を保存',
+  savingButton: '保存中…',
+  discardButton: '破棄',
+  savedHotReload: '保存され、すぐに適用されました。',
+  savedRestartRequired:
+    '保存しました。オーケストレーションとモデルルーティングの変更を反映するには、デーモンを再起動してください。',
+  saveErrorPrefix: 'PR 自動化設定を保存できませんでした:',
+  validationErrors: {
+    maxConcurrentRoundsRange: '1 から 16 までの整数である必要があります。',
+    escalateFailuresRange: '1 から 10 までの整数である必要があります。',
+    maxPushesRange: '1 から 100 までの整数である必要があります。',
+    autoCompressRatioRange: '0.20 から 0.95 までの数値である必要があります。',
+    modelIdInvalid: '256文字以内で、制御文字を含めないでください。',
+    fallbacksTooMany: 'フォールバックモデルは最大 8 個までです。',
+    instructionsTooLong: '2000文字以内で入力してください。',
+    instructionsInvalid: '制御文字を含めることはできません。',
+  },
+};
 
 const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   title: 'PR 自动修复与流水线配置',
@@ -583,6 +702,8 @@ const MESSAGES_BY_LANGUAGE: Record<
   'zh-TW': ZH_TW_MESSAGES,
   ru: RU_MESSAGES,
   ar: AR_MESSAGES,
+
+  ja: JA_MESSAGES,
 };
 
 export function getAutofixPrSettingsMessages(
