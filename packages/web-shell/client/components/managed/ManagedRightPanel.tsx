@@ -5,6 +5,7 @@
  */
 
 import {
+  FolderIcon,
   GaugeIcon,
   LayersIcon,
   PackageIcon,
@@ -33,6 +34,7 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
+import { ManagedFilesTab } from './ManagedFilesTab';
 import { ManagedTerminalPanel } from './ManagedTerminalPanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
@@ -41,6 +43,7 @@ import {
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
   writePersistedManagedPanelSession,
+  type ManagedPanelFiles,
   type ManagedRightPanelLayout,
 } from './use-managed-right-panel-layout';
 import type { TraceUrlBuilder } from '../artifacts/tool-phase-detail';
@@ -103,6 +106,7 @@ export interface ManagedRightPanelContribution {
 
 export interface ManagedRightPanelProps {
   reader?: ManagedToolResultReader;
+  files?: ManagedPanelFiles;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
   running: boolean;
@@ -149,6 +153,7 @@ function fallbackTerminalId(): string {
 
 export function ManagedRightPanel({
   reader,
+  files,
   provider,
   capabilities,
   running,
@@ -383,6 +388,36 @@ export function ManagedRightPanel({
             },
           ]
         : []),
+      ...(files &&
+      files.api === provider.workspaceFiles &&
+      files.sessionId === sessionId &&
+      capabilities?.workspaceTurns === true
+        ? [
+            {
+              kind: 'files',
+              title: t('files.title'),
+              hint: t('files.description'),
+              icon: (
+                <FolderIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'files',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) => (
+                <ManagedFilesTab
+                  key={`${files.key}:${panelHost.clientId}`}
+                  api={files.api}
+                  sessionId={panelHost.sessionId}
+                  clientId={panelHost.clientId}
+                />
+              ),
+            },
+          ]
+        : []),
       // S3–S8: add one contribution per slice here, from its own module.
       ...(typeof provider.getTranscript === 'function'
         ? [managedTrajectoryContribution(t)]
@@ -431,6 +466,8 @@ export function ManagedRightPanel({
       t,
       diagnosticsText,
       reader,
+      files,
+      sessionId,
       capabilities,
       provider,
       hasOpenTerminalTab,
