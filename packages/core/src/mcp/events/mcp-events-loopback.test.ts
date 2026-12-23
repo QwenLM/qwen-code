@@ -13,8 +13,10 @@ import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import { McpClient } from '../../tools/mcp-client.js';
 import {
   addMCPStatusChangeListener,
+  MCPServerStatus,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  updateMCPServerStatus,
 } from '../../tools/mcp-status.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import type { WorkspaceContext } from '../../utils/workspaceContext.js';
@@ -50,6 +52,7 @@ interface Received {
  */
 async function startServer() {
   const received: Received[] = [];
+  const hooks = { onDiscover: () => {} };
   let emitted = 0;
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') return void response.writeHead(405).end();
@@ -65,6 +68,7 @@ async function startServer() {
     const complete = { resultType: 'complete' };
     switch (message.method) {
       case 'server/discover':
+        hooks.onDiscover();
         return reply({
           result: {
             supportedVersions: ['2026-07-28'],
@@ -124,6 +128,7 @@ async function startServer() {
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     received,
+    hooks,
     polls: () => received.filter((r) => r.method === 'events/poll'),
     emit: () => {
       emitted++;
@@ -190,6 +195,7 @@ describe('MCP Events with the SDK client', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => true,
+      serverConfigId: () => server.url,
       eventsClient: (name) =>
         name === serverName ? client.getEvents() : undefined,
       onServerStatus: (listener) => {
@@ -225,6 +231,9 @@ describe('MCP Events with the SDK client', () => {
     await client.disconnect();
     server.emit();
     const before = server.polls().length;
+    // Another session's connection to the same server is up first.
+    server.hooks.onDiscover = () =>
+      updateMCPServerStatus(serverName, MCPServerStatus.CONNECTED);
     await client.connect();
 
     await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2), 10_000);

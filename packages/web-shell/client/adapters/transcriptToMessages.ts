@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readReportedArtifacts } from './reported-artifacts.js';
+import {
+  readOmittedArtifacts,
+  readReportedArtifacts,
+} from './reported-artifacts.js';
 import {
   splitInsightSegments,
   type ParsedInsight,
@@ -1566,7 +1569,7 @@ export function transcriptBlocksToDaemonMessages(
 
   synchronizeToolGroupSourceIdentity(messages);
   attachTurnPromptIds(messages, blocks);
-  attachDeletionIdentity(messages, blocks);
+  attachMessageMetadata(messages, blocks);
   if (!retainSourceIdentity) stripSourceIdentity(messages);
   return messages;
 }
@@ -1601,7 +1604,9 @@ function attachTurnPromptIds(
   }
 }
 
-function attachDeletionIdentity(
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function attachMessageMetadata(
   messages: DaemonMessage[],
   blocks: readonly DaemonTranscriptBlock[],
 ): void {
@@ -1614,6 +1619,19 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (typeof __QWEN_HTML_EXPORT__ === 'undefined') {
+      for (const [index, source] of sources.entries()) {
+        if (index && source === sources[0]) continue;
+        const omitted = readOmittedArtifacts(
+          source.kind === 'tool'
+            ? getRecord(source.rawOutput)?.['_portableArtifacts']
+            : source.kind === 'assistant' || source.kind === 'user'
+              ? source.meta?.['sessionArtifacts']
+              : undefined,
+        );
+        if (omitted?.length) (message.omittedArtifacts ??= []).push(...omitted);
+      }
+    }
     if (message.role === 'tool_group') {
       // Per-call records let a folded group's links narrow to the exact
       // occurrence; the group-level union alone cannot disambiguate repeats.
