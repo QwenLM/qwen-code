@@ -241,7 +241,26 @@ describe('mobile-sidebar-layout', () => {
     expect(/padding:\s*([^;]+);/.exec(railReset![1])?.[1].trim()).toBe('0');
   });
 
-  it('lets the drawer alone suppress rail hints, keeping mouse and keyboard paths on coarse hosts', () => {
+  it('leaves mouse and keyboard hints to the host rail action', () => {
+    const button = {
+      matches: (selector: string) => selector === ':focus-visible',
+      closest: (selector: string) =>
+        selector === '[data-web-shell-rail-action]' ? {} : null,
+    } as unknown as HTMLButtonElement;
+    const options = { mobileOpen: false, button, suppressed: false };
+    expect(
+      shouldShowRailNavigationHint({
+        ...options,
+        trigger: 'pointer',
+        pointerType: 'mouse',
+      }),
+    ).toBe(false);
+    expect(shouldShowRailNavigationHint({ ...options, trigger: 'focus' })).toBe(
+      false,
+    );
+  });
+
+  it('lets the drawer suppress rail hints, keeping mouse and keyboard paths on coarse hosts', () => {
     // Selector-aware on purpose: a zero-arg `() => true` cannot tell
     // ':focus-visible' from ':focus', and relaxing the source to ':focus' would
     // let programmatic focus restored after a menu closes pin the hint on a

@@ -10,7 +10,7 @@
 
 在 WebShellSidebar.tsx 声明可选回调，将一次求值的结果传给当前选中的 Navigation 组件。Home 渲染保持独立。在 SidebarRail.tsx 中，将操作置于 Home 和 More 外、Collapse 紧前的固定 React 位置。插槽内的按钮不触发外壳的指针或键盘导航提示，以免遮挡宿主弹层。手机改由 SidebarNavigationSheet 承载。单栏先选 `render ?? renderRail` 再调用并传入 primaryExtra。已提供的 render 返回 null 时不回退。禁止搬移 DOM、监听 DOM 变动或挂载隐藏副本。
 
-用同一个内容存在条件控制 railBaseFooterSlots 和 railFooterVisible。null 不生成容器或间距。首项占 40px 并沿用 16px 分区间距，后续每项含 6px 间距共占 46px。保留首次溢出时对 More 的额外预留。宿主提供一个有无障碍名称的标准尺寸控件。范围不含任意高度测量或溢出项语义调整。
+用同一个内容存在条件控制 railBaseFooterSlots 和 railFooterVisible。null 不生成容器或间距。宿主最多提供一个有无障碍名称的 40px 控件。底栏已有其他控件时，新增控件还需 6px 间距。只有宿主控件时，底栏沿用 16px 分区间距。保留首次溢出时对 More 的额外预留。范围不含任意高度测量或溢出项语义调整。
 
 ## 验收
 

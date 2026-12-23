@@ -10,7 +10,7 @@
 
 In WebShellSidebar.tsx, document the optional callback and pass one result to the selected Navigation component. Keep the Home renderer independent. In SidebarRail.tsx, place the action immediately before Collapse in a stable React position outside Home and More. Exclude buttons inside this slot from pointer and keyboard navigation hints so the shell does not overlay a host popover. Let SidebarNavigationSheet own it instead on phones. In single-column mode select `render ?? renderRail` before invoking it for primaryExtra. A supplied render returning null suppresses fallback. Never move DOM nodes, observe mutations or mount hidden copies.
 
-Use one presence check for both railBaseFooterSlots and railFooterVisible. Null adds no wrapper or gap. The first action needs 40px plus the existing 16px section separation. Each additional action costs 46px including the 6px gap. Preserve the extra More reservation on first overflow. Hosts provide one accessible standard-size control. No arbitrary height measurement or changes to overflow item semantics.
+Use one presence check for both railBaseFooterSlots and railFooterVisible. Null adds no wrapper or gap. The host can supply exactly one accessible 40px control. It adds a 6px gap when another footer control is present. When it is the only control, the footer uses the existing 16px section separation. Preserve the extra More reservation on first overflow. No arbitrary height measurement or changes to overflow item semantics.
 
 ## Acceptance
 

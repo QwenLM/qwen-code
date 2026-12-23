@@ -578,7 +578,7 @@ test('local management commands keep Home visible and selected', async ({
   }
 });
 
-test('Home preview preserves the focused host rail action and its state', async ({
+test('Home preview preserves the focused host rail action and its state @smoke', async ({
   page,
   baseURL,
 }) => {

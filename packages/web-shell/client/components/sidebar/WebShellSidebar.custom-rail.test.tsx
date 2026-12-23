@@ -270,17 +270,35 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(onMobileClose).toHaveBeenCalledTimes(2);
   });
 
-  it('shows a standalone rail action but no empty footer for a null result', () => {
+  it('shows a standalone rail action', () => {
     const { container } = mountSidebar({
       footer: { items: [], renderRail: () => <button>Environment</button> },
     });
     const footer = '[data-web-shell-rail-footer]';
     expect(container.querySelector(footer)?.textContent).toBe('Environment');
-    const empty = mountSidebar({
-      footer: { items: [], renderRail: () => null },
-    });
-    expect(empty.container.querySelector(footer)).toBeNull();
   });
+
+  it.each([null, undefined, false, true])(
+    'omits the rail slot and standalone footer for %s',
+    (result) => {
+      const { container } = mountSidebar({
+        footer: { items: [], renderRail: () => result },
+      });
+      expect(
+        container.querySelector('[data-web-shell-rail-footer]'),
+      ).toBeNull();
+      const withCollapse = mountSidebar({
+        footer: { items: ['collapse'], renderRail: () => result },
+      });
+      const footer = withCollapse.container.querySelector(
+        '[data-web-shell-rail-footer]',
+      )!;
+      expect(
+        footer.querySelector('[data-web-shell-sidebar-collapse]'),
+      ).not.toBeNull();
+      expect(footer.querySelector('[data-web-shell-rail-action]')).toBeNull();
+    },
+  );
 
   it('keeps Home content separate from the single rail action before Collapse', () => {
     const { container } = mountSidebar({
@@ -295,6 +313,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     const rail = '[data-testid="rail-extra"]';
     expect(container.querySelectorAll(home)).toHaveLength(1);
     expect(footer.querySelector(home)).toBeNull();
+    expect(footer.querySelector('[data-web-shell-rail-action] button')).toBe(
+      container.querySelector(rail),
+    );
     expect(container.querySelectorAll(rail)).toHaveLength(1);
     const buttons = footer.querySelectorAll('button');
     expect(buttons[buttons.length - 2]).toBe(container.querySelector(rail));

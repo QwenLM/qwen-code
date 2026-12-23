@@ -22,7 +22,7 @@ import { WebShellWithProviders } from '@qwen-code/web-shell';
 
 ## Layout overview
 
-Home-only hosts show branding, New session, workspaces, archived sessions and the collapse control in one column. Configuring another available primary entry (built-in or `primaryNav.customItems`) or footer action adds a 56px icon rail beside the default 300px secondary column. Primary entries live in the rail and automatically fold into More when vertical space is insufficient; Settings sits directly at the rail bottom above More and the collapse control; remaining footer actions and version live in More. Custom renderers remain in the wide Home column. There is no public layout option.
+Home-only hosts show branding, New session, workspaces, archived sessions and the collapse control in one column. Configuring another available primary entry (built-in or `primaryNav.customItems`) adds a 56px icon rail beside the default 300px secondary column. Primary entries live in the rail and automatically fold into More when vertical space is insufficient. The rail footer shows Settings, More, the optional host action and Collapse in that order when enabled. `footer.render` stays in the wide Home column. `footer.renderRail` supplies the fixed host action and does not enable rail layout by itself. There is no public layout option.
 
 **Breaking change:** previously an omitted `sidebar` hid the sidebar, and omitted navigation/footer item lists exposed all built-ins when the sidebar was enabled. Hosts must now pass `sidebar={false}` to retain the former hidden default, or explicitly list the entries they need. Standalone Web Shell explicitly configures its full menu. `branding.hideWhenCompact` now defaults to `false`; set it to `true` to preserve a hidden brand in the compact drawer.
 
@@ -147,6 +147,7 @@ interface WebShellSidebarFooterOptions {
   customItems?: readonly WebShellSidebarCustomItem[]; // custom items shown in More (rail) or footer (single-column)
   onOpenSettings?: () => void; // optional click override for the Settings button
   render?: () => ReactNode; // custom content in the Home footer
+  renderRail?: () => ReactNode; // one fixed action before Collapse
 }
 ```
 
@@ -156,7 +157,9 @@ interface WebShellSidebarFooterOptions {
 | `false`                                        | Footer hidden; the mobile drawer keeps only its close control             |
 | `{ items: ['settings', 'theme', 'collapse'] }` | Only listed items shown; the mobile drawer always keeps its close control |
 
-In rail layout, Settings is promoted directly onto the rail bottom above More and the collapse/expand control (and supports `footer.onOpenSettings`); remaining footer actions, version, and any overflowed primary rail entries appear in More. Home-only mode retains the existing compact footer behavior.
+Settings supports `footer.onOpenSettings`. In rail layout, More contains `customItems`, the remaining built-in menu actions, version information and overflowed primary entries.
+
+Use `renderRail` for one accessible 40×40px control that keeps its position and focus when the Home preview opens or closes. Return `null` to release the slot and its spacing. Empty strings, arrays and fragments can still reserve space. On phones the action appears in the navigation sheet. Single-column layouts use `render` when provided, even if it returns `null`. They fall back to `renderRail` only when `render` is absent.
 
 ```tsx
 sidebar={{
