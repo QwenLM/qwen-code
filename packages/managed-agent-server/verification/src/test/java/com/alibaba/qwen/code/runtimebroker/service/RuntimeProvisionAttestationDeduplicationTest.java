@@ -32,6 +32,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -208,20 +209,36 @@ class RuntimeProvisionAttestationDeduplicationTest {
     void localProcessProvisionerThroughRoutingAndBrokerAttestsRealWorkerExactlyOnce() throws Exception {
         Path script = Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath();
         assumeTrue(Files.isRegularFile(script));
-        Path hits = tempDir.resolve("worker-hits.log");
+        // The worker inherits its cwd, so keep it off the @TempDir tree: on
+        // Windows JUnit's cleanup fails while a just-exited process still
+        // holds the directory. Probe files are removed best-effort instead.
+        Path probe = Files.createTempDirectory("runtime-attest-probe");
+        Path hits = probe.resolve("worker-hits.log");
         HttpRuntimeTransport transport = new HttpRuntimeTransport();
-        try (LocalProcessRuntimeProvisioner local = new LocalProcessRuntimeProvisioner(
-                List.of("node", script.toString(), "--probe=" + hits), tempDir, transport)) {
-            RoutingRuntimeProvisioner routed = new RoutingRuntimeProvisioner(
-                    Map.of(local.kind(), local), ignored -> local.kind());
-            try (RuntimeBrokerService service = broker(routed, transport, null)) {
-                RuntimeBindingRecord ready = service.warm("harness-real")
-                        .toCompletableFuture().get(30, TimeUnit.SECONDS);
-                assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
-                List<String> lines = Files.readAllLines(hits);
-                assertEquals(1, lines.size(),
-                        "Expected exactly one HTTP attest request to the worker during warm, saw: " + lines);
+        try {
+            try (LocalProcessRuntimeProvisioner local = new LocalProcessRuntimeProvisioner(
+                    List.of("node", script.toString(), "--probe=" + hits),
+                    Path.of("").toAbsolutePath(), transport)) {
+                RoutingRuntimeProvisioner routed = new RoutingRuntimeProvisioner(
+                        Map.of(local.kind(), local), ignored -> local.kind());
+                try (RuntimeBrokerService service = broker(routed, transport, null)) {
+                    RuntimeBindingRecord ready = service.warm("harness-real")
+                            .toCompletableFuture().get(30, TimeUnit.SECONDS);
+                    assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+                    List<String> lines = Files.readAllLines(hits);
+                    assertEquals(1, lines.size(),
+                            "Expected exactly one HTTP attest request to the worker during warm, saw: " + lines);
+                }
             }
+        } finally {
+            Files.walk(probe).sorted(Comparator.reverseOrder())
+                    .forEach(path -> {
+                        try {
+                            Files.deleteIfExists(path);
+                        } catch (Exception ignored) {
+                            // Best-effort cleanup of the probe directory.
+                        }
+                    });
         }
     }
 
