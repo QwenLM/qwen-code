@@ -1389,4 +1389,78 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
+
+  it('disables experience card actions when the post-save refresh fails', async () => {
+    const updatedExperience = { ...sampleExperience, title: 'New title' };
+    const listInboxExperience = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [sampleExperience] })
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
+      .mockResolvedValue({ items: [updatedExperience] });
+    const { client, inboxLearning } = createMockClient({
+      listInboxExperience,
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const form = await screen.findByTestId('inbox-experience-form');
+    fireEvent.change(within(form).getByLabelText('Title'), {
+      target: { value: 'New title' },
+    });
+    fireEvent.click(
+      within(form).getByRole('button', { name: 'Save experience' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
+
+    const staleDisable = within(card).getByRole('button', {
+      name: 'Disable',
+    }) as HTMLButtonElement;
+    expect(staleDisable.disabled).toBe(true);
+    expect(
+      (
+        within(card).getByRole('button', {
+          name: 'Edit',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.click(staleDisable);
+    expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(card.textContent).toContain('New title');
+    });
+    const refreshedDisable = within(card).getByRole('button', {
+      name: 'Disable',
+    }) as HTMLButtonElement;
+    expect(refreshedDisable.disabled).toBe(false);
+    fireEvent.click(refreshedDisable);
+    await waitFor(() => {
+      expect(inboxLearning.upsertInboxExperience).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: 'exp-1',
+          title: 'New title',
+          status: 'disabled',
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
 });

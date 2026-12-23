@@ -569,9 +569,11 @@ for (const vp of viewports) {
 interface ManageScenarioOptions {
   experienceItems?: () => Record<string, unknown>[];
   experienceUpsertBodies?: unknown[];
+  onExperienceUpsert?: (body: unknown) => void;
   proposal?: Record<string, unknown>;
   onApply?: (body: unknown) => void;
   failEpisodesOnCall?: number;
+  failExperienceGet?: () => boolean;
 }
 
 async function installManageScenario(
@@ -628,11 +630,15 @@ async function installManageScenario(
       return reply({ items: [] });
     }
     if (sub === '/learning/experience' && method === 'GET') {
+      if (options.failExperienceGet?.()) {
+        return reply({ error: 'boom' }, 500);
+      }
       return reply({ items: options.experienceItems?.() ?? [] });
     }
     if (sub === '/learning/experience' && method === 'POST') {
       const body = req.postDataJSON() as Record<string, unknown>;
       options.experienceUpsertBodies?.push(body);
+      options.onExperienceUpsert?.(body);
       return reply({
         ...(typeof body.id === 'string' ? { id: body.id } : { id: 'exp-new' }),
         workspaceId:
@@ -1020,4 +1026,80 @@ test('Inbox Agent Phase 2: server-side guidance updates block stale experience s
     evidenceEpisodeIds: ['ep-2'],
   });
   await expect(expCard).toContainText('Disabled');
+});
+
+test('Inbox Agent Phase 2: failed refresh after save keeps stale experience actions disabled until refreshed', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  let title = 'Ignore transient mirror errors';
+  let experienceStatus: 'active' | 'disabled' = 'active';
+  let failNextExperienceGet = false;
+  const experienceUpsertBodies: unknown[] = [];
+  await installManageScenario(page, String(testInfo.project.use.baseURL), {
+    experienceItems: () => [
+      {
+        id: 'exp-1',
+        workspaceId: 'project',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title,
+        guidance: 'Wait for retry before escalating.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: experienceStatus,
+        createdAt: 1730000001000,
+        updatedAt: 1730000002000,
+      },
+    ],
+    experienceUpsertBodies,
+    onExperienceUpsert: (raw) => {
+      const body = raw as { title?: unknown; status?: unknown };
+      if (typeof body.title === 'string') title = body.title;
+      if (body.status === 'active' || body.status === 'disabled') {
+        experienceStatus = body.status;
+      }
+      failNextExperienceGet = true;
+    },
+    failExperienceGet: () => {
+      if (!failNextExperienceGet) return false;
+      failNextExperienceGet = false;
+      return true;
+    },
+  });
+
+  await page.goto('/event-inbox?language=en');
+  const agent = page.getByRole('region', { name: 'Inbox Agent' });
+  await expect(agent).toBeVisible();
+  await agent.getByTestId('inbox-scheduler-tab-learning').click();
+  const expCard = agent.getByTestId('inbox-experience-card-exp-1');
+  await expCard.getByRole('button', { name: 'Edit', exact: true }).click();
+  const form = agent.getByTestId('inbox-experience-form');
+  await form.getByLabel('Title').fill('New title');
+  await form
+    .getByRole('button', { name: 'Save experience', exact: true })
+    .click();
+  await expect.poll(() => experienceUpsertBodies.length).toBe(1);
+  expect(experienceUpsertBodies[0]).toMatchObject({
+    id: 'exp-1',
+    title: 'New title',
+    status: 'active',
+  });
+
+  const refresh = agent.getByRole('button', { name: 'Refresh', exact: true });
+  await expect(refresh).toBeEnabled();
+  await expect(expCard).toContainText('Ignore transient mirror errors');
+  const disable = expCard.getByRole('button', { name: 'Disable', exact: true });
+  await expect(disable).toBeDisabled();
+  expect(experienceUpsertBodies).toHaveLength(1);
+
+  await refresh.click();
+  await expect(expCard).toContainText('New title');
+  await expect(disable).toBeEnabled();
+  await disable.click();
+  await expect.poll(() => experienceUpsertBodies.length).toBe(2);
+  expect(experienceUpsertBodies[1]).toMatchObject({
+    id: 'exp-1',
+    title: 'New title',
+    status: 'disabled',
+  });
 });

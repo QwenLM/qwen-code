@@ -1256,7 +1256,9 @@ export function InboxLearningPanel({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  disabled={busy || confirmingDeleteId === entry.id}
+                  disabled={
+                    busy || confirmingDeleteId === entry.id || experiencesStale
+                  }
                   onClick={() => {
                     setConfirmingDeleteId(null);
                     openEditExperience(entry);
@@ -1272,7 +1274,7 @@ export function InboxLearningPanel({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={busy || editingEntry}
+                      disabled={busy || editingEntry || experiencesStale}
                       onClick={() =>
                         void runAction(async (signal) => {
                           await learning.upsertInboxExperience(
@@ -1315,7 +1317,7 @@ export function InboxLearningPanel({
                       type="button"
                       size="sm"
                       variant="destructive"
-                      disabled={busy || editingEntry}
+                      disabled={busy || editingEntry || experiencesStale}
                       onClick={() =>
                         void runAction(async (signal) => {
                           await learning.deleteInboxExperience(
@@ -1359,7 +1361,7 @@ export function InboxLearningPanel({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busy || editingEntry}
+                    disabled={busy || editingEntry || experiencesStale}
                     onClick={() => setConfirmingDeleteId(entry.id)}
                   >
                     {label('deleteExperience')}
