@@ -247,6 +247,7 @@ async function openCards(
     dataMode = false,
     holdInit = false,
     history = false,
+    savedAppHtml = appHtml,
   } = {},
 ) {
   await page.setViewportSize({ width: history ? 1600 : 1280, height: 900 });
@@ -308,7 +309,7 @@ async function openCards(
               requiredFeature: 'generated-ui',
               serverName: 'generated-ui',
               resourceUri,
-              html: appHtml,
+              html: savedAppHtml,
               toolResult,
               toolArguments: input,
               fallbackText: input.summary,
@@ -646,7 +647,7 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   await expect(view.locator('#two')).toBeChecked();
   await view.locator('#choice').selectOption('b');
   await view.locator('#rate').fill('9');
-  await expect(app().locator('#status')).toHaveAttribute('data-state', 'dirty');
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'ready');
   const before = await probe.snapshot(app());
   expect(before.realm.inits).toBe(1);
   expect(before.workerNonces).toHaveLength(1);
@@ -660,7 +661,7 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   await expect(view.locator('#two')).toBeChecked();
   await expect(view.locator('#one')).not.toBeChecked();
   await expect(view.locator('#choice')).toHaveValue('b');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('2:9');
   await expect(app().locator('#continue-analysis')).toBeEnabled();
@@ -675,13 +676,13 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-for (const { status, stopped } of [
-  { status: 404, stopped: false },
-  { status: 401, stopped: false },
-  { status: 401, stopped: true },
-  { status: 503, stopped: false },
+for (const { status, failed } of [
+  { status: 404, failed: false },
+  { status: 401, failed: false },
+  { status: 401, failed: true },
+  { status: 503, failed: false },
 ]) {
-  test(`handles retained ${stopped ? 'stopped ' : ''}App and Worker lifetime after load returns ${status} @smoke`, async ({
+  test(`handles retained ${failed ? 'failed ' : ''}App and Worker lifetime after load returns ${status} @smoke`, async ({
     page,
   }, testInfo) => {
     const { app, cards, probe, daemon, scenario } = await openCards(
@@ -695,13 +696,13 @@ for (const { status, stopped } of [
     await view.locator('#rate').fill('9');
     await expect(app().locator('#status')).toHaveAttribute(
       'data-state',
-      'dirty',
+      'ready',
     );
-    if (stopped) {
-      await app().locator('#stop').click();
+    if (failed) {
+      await view.getByRole('button', { name: 'Fail runtime' }).click();
       await expect(app().locator('#status')).toHaveAttribute(
         'data-state',
-        'stopped',
+        'error',
       );
       await expect
         .poll(() => probe.workers.filter(({ closed }) => closed).length)
@@ -804,6 +805,9 @@ for (const { status, stopped } of [
       });
       await expect(reopen).toBeVisible();
       await expect(cards).toHaveCount(0);
+      await expect(
+        page.getByText(/Reopening starts from the original content/),
+      ).toBeVisible();
       await reopen.click();
       await expect(app().locator('#status')).toHaveAttribute(
         'data-state',
@@ -812,9 +816,6 @@ for (const { status, stopped } of [
       await expect(app().frameLocator('#view').locator('#rate')).toHaveValue(
         '2',
       );
-      await expect(
-        page.getByText(/Reopening starts from the original content/).first(),
-      ).toBeVisible();
       expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
     }
     expect(
@@ -848,7 +849,7 @@ test('folding preserves state and returns keyboard focus at narrow width @smoke'
   await expect(collapse).toBeFocused();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('6');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   const bounds = await cards.boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
@@ -1050,7 +1051,7 @@ test('history navigation rebuilds MessageList without rebuilding the live card @
   await cards.first().scrollIntoViewIfNeeded();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('23');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -1217,6 +1218,8 @@ test('parking with a full queue preserves admitted work and rejected-event count
     '17:2',
   );
   await expect(app().locator('#notice')).toContainText('queue was full');
+  // Values are offered once one changed.
+  await app().frameLocator('#view').locator('#rate').fill('3');
   const capture = await reviewSnapshot(page, app());
   expect(capture.rejectedEvents).toBe(deliveredClicks - 17);
   await fixture.park();
@@ -1255,7 +1258,7 @@ test('retains the opaque data-mode App and its Worker across parking', async ({
   await fixture.returnToCard();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('17');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -1354,72 +1357,91 @@ test('identical content from different tool calls has separate activations and s
     count: 2,
   });
   await cards.nth(0).scrollIntoViewIfNeeded();
+  await app(0).frameLocator('#view').locator('#rate').fill('11');
   const first = await reviewSnapshot(page, app(0));
   const firstRealm = (await probe.snapshot(app(0))).realm;
-  await app(0).frameLocator('#view').locator('#rate').fill('11');
   await cards.nth(1).scrollIntoViewIfNeeded();
+  await app(1).frameLocator('#view').locator('#rate').fill('12');
   const second = await reviewSnapshot(page, app(1));
   const secondRealm = (await probe.snapshot(app(1))).realm;
   expect(first.documentId).toBe(second.documentId);
   expect(first.activationId).not.toBe(second.activationId);
   expect(firstRealm.id).not.toBe(secondRealm.id);
   expect(new Set(await probe.liveWorkerNonces()).size).toBe(2);
-  await expect(app(1).frameLocator('#view').locator('#rate')).toHaveValue('2');
+  await expect(app(1).frameLocator('#view').locator('#rate')).toHaveValue('12');
   await cards.nth(0).scrollIntoViewIfNeeded();
   await expect(app(0).frameLocator('#view').locator('#rate')).toHaveValue('11');
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-for (const terminal of ['stopped', 'error'] as const) {
-  test(`${terminal} stays terminal across parking until an explicit host reset @smoke`, async ({
-    page,
-  }, testInfo) => {
-    const fixture = await openCards(page, testInfo, { virtualized: true });
-    const { app, cards, probe, daemon } = fixture;
-    await cards.first().scrollIntoViewIfNeeded();
-    const oldSnapshot = await reviewSnapshot(page, app());
-    const before = await probe.snapshot(app());
-    if (terminal === 'stopped') await app().locator('#stop').click();
-    else
-      await app()
-        .frameLocator('#view')
-        .getByRole('button', {
-          name: 'Fail runtime',
-        })
-        .click();
-    await expect(app().locator('#status')).toHaveAttribute(
-      'data-state',
-      terminal,
+test('the reset menu leaves room for Stop in a saved frame', async ({
+  page,
+}, testInfo) => {
+  // The recorded frame had its own right-aligned Stop and no reserved corner.
+  const savedAppHtml = appHtml
+    .replace(/<meta name="qwen-generated-ui-menu-corner"[^>]*>/, '')
+    .replace(
+      '</header>',
+      '<button style="position:absolute;top:12px;right:14px">Stop</button></header>',
     );
-    await expect
-      .poll(() => probe.workers.filter(({ closed }) => closed).length)
-      .toBe(1);
-    await fixture.park();
-    await fixture.returnToCard();
-    await expect(app().locator('#status')).toHaveAttribute(
-      'data-state',
-      terminal,
-    );
-    expect((await probe.snapshot(app())).realm).toEqual(before.realm);
-    expect(probe.workers).toHaveLength(1);
-    await page
-      .getByRole('button', { name: 'Reopen and reset', exact: true })
-      .click();
-    await expect(app().locator('#status')).toHaveAttribute(
-      'data-state',
-      'ready',
-    );
-    await expect.poll(() => probe.workers.length).toBe(2);
-    await cards.first().scrollIntoViewIfNeeded();
-    const reopened = await reviewSnapshot(page, app());
-    expect(reopened.activationId).not.toBe(oldSnapshot.activationId);
-    expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
-    await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
-      '0:2',
-    );
-    expect(daemon.promptRequests()).toHaveLength(0);
+  const { app, cards, probe } = await openCards(page, testInfo, {
+    savedAppHtml,
   });
-}
+  const before = await probe.snapshot(app());
+  const stop = app().getByRole('button', { name: 'Stop', exact: true });
+  await cards.first().hover();
+  const bounds = (await stop.boundingBox())!;
+  await stop.click({ position: { x: bounds.width - 6, y: bounds.height / 2 } });
+  await page
+    .getByTestId('mcp-app')
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click();
+  await page.getByRole('menuitem', { name: 'Reset view', exact: true }).click();
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'ready');
+  expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
+});
+
+test('a failed card stays failed across parking until an explicit host reset @smoke', async ({
+  page,
+}, testInfo) => {
+  const fixture = await openCards(page, testInfo, { virtualized: true });
+  const { app, cards, probe, daemon } = fixture;
+  await cards.first().scrollIntoViewIfNeeded();
+  await app().frameLocator('#view').locator('#rate').fill('5');
+  const oldSnapshot = await reviewSnapshot(page, app());
+  const before = await probe.snapshot(app());
+  await app()
+    .frameLocator('#view')
+    .getByRole('button', { name: 'Fail runtime' })
+    .click();
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'error');
+  await expect
+    .poll(() => probe.workers.filter(({ closed }) => closed).length)
+    .toBe(1);
+  await fixture.park();
+  await fixture.returnToCard();
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'error');
+  expect((await probe.snapshot(app())).realm).toEqual(before.realm);
+  expect(probe.workers).toHaveLength(1);
+  await cards.first().hover();
+  await page
+    .getByTestId('mcp-app')
+    .getByRole('button', { name: 'More actions', exact: true })
+    .click();
+  await page.getByRole('menuitem', { name: 'Reset view', exact: true }).click();
+  await expect(app().locator('#status')).toHaveAttribute('data-state', 'ready');
+  await expect.poll(() => probe.workers.length).toBe(2);
+  await cards.first().scrollIntoViewIfNeeded();
+  await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('2');
+  await app().frameLocator('#view').locator('#rate').fill('6');
+  const reopened = await reviewSnapshot(page, app());
+  expect(reopened.activationId).not.toBe(oldSnapshot.activationId);
+  expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
+  await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
+    '0:2',
+  );
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
 
 test('missing moveBefore offers an explicit cold start after a row unmount', async ({
   page,
@@ -1516,33 +1538,45 @@ test('a main card hidden by Settings loses host authority and keeps its runtime 
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
+  const home = page
+    .locator('[data-web-shell-navigation-rail]')
+    .getByRole('button', { name: 'Home', exact: true });
+  await openNavigationPage(page, 'Settings');
+  await home.click();
   await cards.first().scrollIntoViewIfNeeded();
   await app().frameLocator('#view').locator('#rate').fill('29');
   const before = await probe.snapshot(app());
-  await openNavigationPage(page, 'Settings');
-  await expect(page.getByTestId('inline-panel')).toHaveAttribute(
-    'aria-label',
-    'Settings',
-  );
+  const more = page
+    .getByTestId('mcp-app')
+    .getByRole('button', { name: 'More actions', exact: true });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.goBack();
+  const settings = page.getByTestId('inline-panel');
+  await expect(settings).toHaveAttribute('aria-label', 'Settings');
   await expect(cards).toHaveCount(1);
   await expect(cards).toBeHidden();
+  await expect(page.getByRole('menu', { includeHidden: true })).toHaveCount(0);
+  const modifiedOnly = settings.getByRole('button', { name: /^Modified only/ });
+  await modifiedOnly.click();
+  await expect(modifiedOnly).toHaveAttribute('aria-pressed', 'true');
   const response = await appRpc(app(), 'ui/message', hiddenMessage);
   await testInfo.attach('hidden-main-card-rpc', {
     body: JSON.stringify({ destination: 'Settings', response }),
     contentType: 'application/json',
   });
   expect(response.result?.isError).toBe(true);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(
+    page.getByRole('dialog', { name: 'Review App message' }),
+  ).toHaveCount(0);
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(await probe.snapshot(app())).toEqual(before);
-  await page
-    .locator('[data-web-shell-navigation-rail]')
-    .getByRole('button', { name: 'Home', exact: true })
-    .click();
+  await home.click();
   await cards.first().scrollIntoViewIfNeeded();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await app()
     .frameLocator('#view')
     .getByRole('button', { name: 'Apply', exact: true })
@@ -1572,7 +1606,7 @@ test('entering and leaving Split View hands the same card to the visible surface
   await expect(cards).toHaveCount(1);
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');
-  await expect(app().locator('#continue-analysis')).toBeDisabled();
+  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await cards.first().scrollIntoViewIfNeeded();
   await app()
     .frameLocator('#view')
@@ -1840,7 +1874,7 @@ for (const shadowPortals of [false, true]) {
     await view.getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(view.locator('#answer')).toHaveText('1:7');
     await view.locator('#rate').fill('9');
-    await expect(app.locator('#status')).toHaveAttribute('data-state', 'dirty');
+    await expect(app.locator('#status')).toHaveAttribute('data-state', 'ready');
     const before = await fixture.probe.snapshot(app);
     const frame = await card.elementHandle();
     const mainRealm = await page.evaluate(

@@ -129,6 +129,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
   const navigationVisible = useChatNavigationVisible(
     root,
     !props.hideSessionTimeline,
+    'viewport',
   );
   const list = useRef<MessageListHandle>(null);
   const anchor = useRef<ReadingAnchor | undefined>(undefined);
