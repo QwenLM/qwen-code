@@ -32,6 +32,14 @@ import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
+import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonWorkspaceNewSessionEffortMode,
+  DaemonWorkspaceNewSessionModelMode,
+  DaemonWorkspaceNewSessionPolicyPreview,
+  DaemonWorkspaceNewSessionPolicyScope,
+} from './workspace-new-session-policy.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -2984,6 +2992,7 @@ export interface DaemonWorkspaceProvidersStatus {
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: DaemonWorkspaceProviderCurrent;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   approvalMode?: DaemonApprovalMode;
   providers: DaemonWorkspaceProviderStatus[];
   errors?: DaemonStatusCell[];
