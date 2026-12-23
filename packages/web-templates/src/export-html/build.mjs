@@ -953,14 +953,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // document entry measures 2,207,371 injected JS bytes on Node 22.23.5 x64
 // (component CSS 2,034,231). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with
 // the same 713 / 1,713 margins.
-// Merging main efc9b354ea5d (Event Inbox decision-first #21979, video tasks
-// #21972, generated-ui quiet frame #22064, managed trajectory subagents
-// #21867, composer manage-models #21947, relay parallel rows #22074, audit
-// dependency fixes #22036 and the lease/proxy/comment-link fixes) with this
-// branch measures 2,180,220 injected JS bytes on Node 22.23.5 x64 (component
-// CSS 2,035,560). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// Merging main 775aff20a483 (prompt links #21403, serve channel command
+// migration, settled-turn request skip #22104, prompt-links/appearance
+// follow-ups and the ci security/headless design batch) with this branch
+// measures 2,180,473 injected JS bytes on Node 22.23.5 x64 (component CSS
+// 2,036,436). FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_220;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_473;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
