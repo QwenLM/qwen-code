@@ -73,7 +73,7 @@ export interface NotificationAdmissionOptions<T> {
   /**
    * Items the rule may never evict, by queue index. Defaults to "nothing is
    * protected". The index lets a caller consult state that lives outside the
-   * queued item itself (the ACP session's todo-stop-guard work chain, say).
+   * queued item itself.
    */
   isProtected?: (item: T, index: number) => boolean;
 }
