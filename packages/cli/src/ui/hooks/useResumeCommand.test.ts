@@ -20,6 +20,8 @@ import {
 } from '../../test-utils/mock-swap-slot-client.js';
 
 import type { Content } from '@google/genai';
+import { MessageType } from '../types.js';
+import { WorktreeRestoreRefusedError } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type { LoadedSettings } from '../../config/settings.js';
 
 const mockSettings = {
@@ -70,6 +72,27 @@ function makeSwapSlotConfig(llmClient: SwapSlotClient) {
     }),
   } as unknown as import('@qwen-code/qwen-code-core').Config;
 }
+
+const worktreeMocks = vi.hoisted(() => ({
+  restoreWorktreeContext: vi.fn().mockResolvedValue({
+    contextMessage: null,
+    session: null,
+  }),
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktreeSessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+      >();
+    return {
+      ...actual,
+      restoreWorktreeContext: worktreeMocks.restoreWorktreeContext,
+    };
+  },
+);
 
 const resumeMocks = vi.hoisted(() => {
   let resolveLoadSession:
@@ -158,6 +181,9 @@ vi.mock(
       }
       getSessionTitle(_sessionId: string) {
         return resumeMocks.sessionTitle;
+      }
+      getWorktreeSessionPath(sessionId: string) {
+        return `/tmp/worktrees/${sessionId}.worktree.json`;
       }
     }
 
@@ -1414,5 +1440,168 @@ describe('useResumeCommand', () => {
       }),
       expect.any(Number),
     );
+  });
+
+  describe('resume worktree context', () => {
+    it('restores the worktree context and arms the reminder after in-app /resume', async () => {
+      resumeMocks.reset();
+      worktreeMocks.restoreWorktreeContext.mockReset();
+      const contextMessage =
+        '[Resumed] Active worktree: "feat-x" at /repo/.qwen/worktrees/feat-x ' +
+        '(branch: worktree-feat-x). Continue using this path for all file operations.';
+      worktreeMocks.restoreWorktreeContext.mockResolvedValue({
+        contextMessage,
+        session: { slug: 'feat-x' },
+      });
+      const addItem = vi.fn();
+      const onResumeWorktreeContext = vi.fn();
+      const config = makeSwapSlotConfig(makeSwapSlotClient());
+      Object.assign(config, {
+        getWorktreeRoot: () => '/repo/.qwen/worktrees',
+        getShellExecutionSandbox: () => undefined,
+      });
+      const { result } = renderHook(() =>
+        useResumeCommand({
+          config,
+          settings: mockSettings,
+          historyManager: {
+            addItem,
+            clearItems: vi.fn(),
+            loadHistory: vi.fn(),
+          },
+          startNewSession: vi.fn(),
+          seedPromptCount: vi.fn(),
+          onResumeWorktreeContext,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.handleResume('session-1');
+      });
+
+      expect(worktreeMocks.restoreWorktreeContext).toHaveBeenCalledTimes(1);
+      const call = worktreeMocks.restoreWorktreeContext.mock.calls[0];
+      expect(call[0]).toBe('/tmp/worktrees/session-1.worktree.json');
+      expect(call[2]).toBe('session-1');
+      expect(call[3]).toBe('/repo/.qwen/worktrees');
+      expect(addItem).toHaveBeenCalledWith(
+        { type: MessageType.INFO, text: contextMessage },
+        expect.any(Number),
+      );
+      expect(onResumeWorktreeContext).toHaveBeenLastCalledWith(contextMessage);
+    });
+
+    it('surfaces a worktree restore refusal as a WARNING item on in-app /resume', async () => {
+      resumeMocks.reset();
+      worktreeMocks.restoreWorktreeContext.mockReset();
+      worktreeMocks.restoreWorktreeContext.mockImplementation(
+        async (_sidecarPath: string, onWarn?: (error: unknown) => void) => {
+          onWarn?.(
+            new WorktreeRestoreRefusedError(
+              'Worktree marker owner other-session does not match session session-1; refusing restore and preserving sidecar.',
+            ),
+          );
+          return { contextMessage: null, session: null };
+        },
+      );
+      const addItem = vi.fn();
+      const onResumeWorktreeContext = vi.fn();
+      const { result } = renderHook(() =>
+        useResumeCommand({
+          config: makeSwapSlotConfig(makeSwapSlotClient()),
+          settings: mockSettings,
+          historyManager: {
+            addItem,
+            clearItems: vi.fn(),
+            loadHistory: vi.fn(),
+          },
+          startNewSession: vi.fn(),
+          seedPromptCount: vi.fn(),
+          onResumeWorktreeContext,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.handleResume('session-1');
+      });
+
+      expect(addItem).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: MessageType.WARNING,
+          text: expect.stringContaining('refusing restore'),
+        }),
+        expect.any(Number),
+      );
+      expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    });
+
+    it('leaves the reminder unarmed when the resumed session has no live worktree', async () => {
+      resumeMocks.reset();
+      worktreeMocks.restoreWorktreeContext.mockReset();
+      worktreeMocks.restoreWorktreeContext.mockResolvedValue({
+        contextMessage: null,
+        session: null,
+      });
+      const addItem = vi.fn();
+      const onResumeWorktreeContext = vi.fn();
+      const { result } = renderHook(() =>
+        useResumeCommand({
+          config: makeSwapSlotConfig(makeSwapSlotClient()),
+          settings: mockSettings,
+          historyManager: {
+            addItem,
+            clearItems: vi.fn(),
+            loadHistory: vi.fn(),
+          },
+          startNewSession: vi.fn(),
+          seedPromptCount: vi.fn(),
+          onResumeWorktreeContext,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.handleResume('session-1');
+      });
+
+      expect(addItem).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: MessageType.INFO,
+          text: expect.stringContaining('Active worktree'),
+        }),
+        expect.any(Number),
+      );
+      expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    });
+
+    it('skips the restore when a shell execution sandbox is configured', async () => {
+      resumeMocks.reset();
+      worktreeMocks.restoreWorktreeContext.mockReset();
+      const onResumeWorktreeContext = vi.fn();
+      const config = makeSwapSlotConfig(makeSwapSlotClient());
+      Object.assign(config, {
+        getShellExecutionSandbox: () => ({}),
+      });
+      const { result } = renderHook(() =>
+        useResumeCommand({
+          config,
+          settings: mockSettings,
+          historyManager: {
+            addItem: vi.fn(),
+            clearItems: vi.fn(),
+            loadHistory: vi.fn(),
+          },
+          startNewSession: vi.fn(),
+          seedPromptCount: vi.fn(),
+          onResumeWorktreeContext,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.handleResume('session-1');
+      });
+
+      expect(worktreeMocks.restoreWorktreeContext).not.toHaveBeenCalled();
+      expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    });
   });
 });

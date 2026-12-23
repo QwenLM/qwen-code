@@ -1073,6 +1073,14 @@ export const AppContainer = (props: AppContainerProps) => {
    * parent checkout. (PR #4174 review #3259975249.)
    */
   const pendingWorktreeNoticeRef = useRef<string | null>(null);
+  // In-app /resume restores the resumed session's worktree context too
+  // (#22026), so arm the same one-shot reminder from the restored notice.
+  const handleResumeWorktreeContext = useCallback(
+    (contextMessage: string | null) => {
+      pendingWorktreeNoticeRef.current = contextMessage;
+    },
+    [],
+  );
   // The size guideline the model was last told about; null until the first
   // prompt, when the startup value (the one in the tool description) applies.
   const announcedWorkflowSizeGuidelineRef =
@@ -2097,6 +2105,7 @@ export const AppContainer = (props: AppContainerProps) => {
     seedPromptCount,
     clearPendingState: clearPendingStateFromRef,
     setSessionName,
+    onResumeWorktreeContext: handleResumeWorktreeContext,
     remount: refreshStatic,
   });
 
