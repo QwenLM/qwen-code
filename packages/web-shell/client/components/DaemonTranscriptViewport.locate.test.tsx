@@ -59,10 +59,10 @@ vi.mock('../hooks/useMessageDeletion', () => ({
   useMessageDeletion: () => undefined,
 }));
 vi.mock('./GlobalTurnNavigation', () => ({ GlobalTurnNavigation: () => null }));
-vi.mock('./TurnOutline', () => ({
-  TurnOutline: () => null,
-  TurnOutlineSlot: () => null,
-}));
+vi.mock('./TurnOutline', async () => {
+  const { createContext } = await import('react');
+  return { TurnOutlineSlot: createContext<HTMLElement | null>(null) };
+});
 vi.mock('./MessageDeletionToolbar', () => ({
   MessageDeletionToolbar: () => null,
 }));

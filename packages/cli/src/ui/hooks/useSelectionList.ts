@@ -6,7 +6,7 @@
 
 import { useReducer, useRef, useEffect } from 'react';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { useKeypress } from './useKeypress.js';
+import { useKeypress, type Key } from './useKeypress.js';
 import { keyMatchers, Command } from '../keyMatchers.js';
 
 export interface SelectionListItem<T> {
@@ -22,6 +22,7 @@ export interface UseSelectionListOptions<T> {
   onHighlight?: (value: T) => void;
   isFocused?: boolean;
   showNumbers?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   /**
    * When true, suppresses vim-style navigation keys (j/k) while keeping
    * arrow keys, Enter, and all other handlers active. Used by dialogs
@@ -269,6 +270,7 @@ export function useSelectionList<T>({
   onHighlight,
   isFocused = true,
   showNumbers = false,
+  ignoreKey,
   disableVimNav = false,
 }: UseSelectionListOptions<T>): UseSelectionListResult {
   const [state, dispatch] = useReducer(selectionListReducer<T>, {
@@ -327,7 +329,8 @@ export function useSelectionList<T>({
   useKeypress(
     (key) => {
       const { sequence, name } = key;
-      const isNumeric = showNumbers && /^[0-9]$/.test(sequence);
+      const ignored = ignoreKey?.(key);
+      const isNumeric = !ignored && showNumbers && /^[0-9]$/.test(sequence);
 
       // Clear number input buffer on non-numeric key press
       if (!isNumeric && numberInputTimer.current) {
@@ -335,6 +338,7 @@ export function useSelectionList<T>({
         numberInputRef.current = '';
       }
 
+      if (ignored) return;
       if (keyMatchers[Command.SELECTION_UP](key)) {
         if (disableVimNav && key.name === 'k' && !key.ctrl) {
           // Skip bare 'k' — let the caller's printable-char handler use it

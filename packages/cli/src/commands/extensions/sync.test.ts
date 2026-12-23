@@ -14,24 +14,24 @@ import {
   type MockInstance,
 } from 'vitest';
 import { handleSync } from './sync.js';
-import { loadSettings } from '../../config/settings.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockIsExtensionCommittedWithWarningsError = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(),
 }));
 
@@ -46,7 +46,7 @@ vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
   resolveUsageStatisticsEnabled: vi.fn(() => false),
 }));
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   getCurrentLanguage: () => 'en',
   t: (text: string, params?: Record<string, string>) =>
     params

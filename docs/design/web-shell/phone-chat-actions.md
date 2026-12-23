@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-On phones, individual panel buttons leave little room for the session title. Change only the standard chat header. Keep the outline, new session, environment activity, scheduled tasks and artifact counts directly accessible. Do not change host headers or panel behavior.
+On phones, individual panel buttons leave little room for the session title. Change only the standard chat header. Keep the outline, environment activity, scheduled tasks and artifact counts directly accessible (new sessions start from the sidebar drawer's 44 px button rather than a duplicate session-header button). Do not change host headers or panel behavior.
 
 ## Design
 

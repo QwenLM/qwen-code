@@ -43,10 +43,12 @@ import {
   type RuntimeModelSnapshot,
 } from './types.js';
 import {
+  AUTH_ENV_MAPPINGS,
   MODEL_GENERATION_CONFIG_FIELDS,
   CREDENTIAL_FIELDS,
   PROVIDER_SOURCED_FIELDS,
 } from './constants.js';
+import type { ConfigSource } from '../utils/configResolver.js';
 
 export {
   MODEL_GENERATION_CONFIG_FIELDS,
@@ -55,6 +57,96 @@ export {
 };
 
 const debugLogger = createDebugLogger('ModelsConfig');
+
+function isOpenAiCompatibleAuthType(authType: AuthType): boolean {
+  return (
+    authType === AuthType.USE_OPENAI ||
+    authType === AuthType.USE_OPENAI_RESPONSES
+  );
+}
+
+function compatibleAuthScope(selected: string, authType: AuthType): boolean {
+  return (
+    selected === authType ||
+    ((selected === AuthType.USE_OPENAI ||
+      selected === AuthType.USE_OPENAI_RESPONSES) &&
+      isOpenAiCompatibleAuthType(authType))
+  );
+}
+
+export interface ModelBaseUrlOverrideLayers {
+  cli?: string;
+  settings?: { selectedType?: string; baseUrl?: string };
+}
+
+function resolveAmbientSwitchBaseUrl(
+  layers: ModelBaseUrlOverrideLayers | undefined,
+  authType: AuthType,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): { value: string; source: ConfigSource } | undefined {
+  if (
+    authType === AuthType.QWEN_OAUTH ||
+    authType === AuthType.QWEN_SUBSCRIPTION
+  ) {
+    return undefined;
+  }
+  if (layers?.cli?.trim()) {
+    return {
+      value: layers.cli,
+      source: { kind: 'cli', detail: '--openaiBaseUrl' },
+    };
+  }
+  for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
+    const value = environment[envKey];
+    if (value?.trim()) {
+      return { value, source: { kind: 'env', envKey } };
+    }
+  }
+  const settings = layers?.settings;
+  if (
+    settings?.baseUrl?.trim() &&
+    (!settings.selectedType ||
+      compatibleAuthScope(settings.selectedType, authType))
+  ) {
+    return {
+      value: settings.baseUrl,
+      source: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
+    };
+  }
+  return undefined;
+}
+
+function preservedSwitchBaseUrl(
+  source: ConfigSource | undefined,
+  value: string | undefined,
+  previousAuthType: AuthType | undefined,
+  authType: AuthType,
+  hasRegistryBaseUrl: boolean,
+  override: { value: string; source: ConfigSource } | undefined,
+  ambientLayersTracked: boolean,
+): { value: string; source: ConfigSource } | undefined {
+  if (hasRegistryBaseUrl) return undefined;
+  if (ambientLayersTracked)
+    return override?.value.trim() ? override : undefined;
+  const previous =
+    value?.trim() &&
+    source &&
+    ((source.kind === 'env' &&
+      source.envKey !== undefined &&
+      AUTH_ENV_MAPPINGS[authType].baseUrl.some(
+        (key) => key === source.envKey,
+      )) ||
+      ((source.kind === 'cli' || source.kind === 'settings') &&
+        (previousAuthType === authType ||
+          (previousAuthType !== undefined &&
+            isOpenAiCompatibleAuthType(previousAuthType) &&
+            isOpenAiCompatibleAuthType(authType)))))
+      ? { value, source }
+      : undefined;
+  if (previous?.source.kind === 'cli') return previous;
+  if (override?.value.trim()) return override;
+  return previous;
+}
 
 /**
  * Callback for when the model changes.
@@ -88,6 +180,7 @@ export interface ModelsConfigOptions {
   generationConfigSources?: ContentGeneratorConfigSources;
   /** Exact initial registry baseUrl; null selects an implicit route. */
   initialRegistryBaseUrl?: string | null;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   /** Callback when model changes require refresh */
   onModelChange?: OnModelChangeCallback;
 }
@@ -105,6 +198,7 @@ export interface ModelsConfigOptions {
  */
 export class ModelsConfig {
   private readonly modelRegistry: ModelRegistry;
+  private baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   private subscriptionCatalogIdentity?: string;
   private subscriptionModelsRevision = 0;
   private subscriptionScenesRevision = 0;
@@ -181,13 +275,15 @@ export class ModelsConfig {
   }
 
   constructor(options: ModelsConfigOptions = {}) {
-    this.subscriptionCatalogIdentity =
-      readCachedSubscriptionCatalog()?.revision;
+    const cachedSubscriptionCatalog = readCachedSubscriptionCatalog();
+    this.subscriptionCatalogIdentity = cachedSubscriptionCatalog?.revision;
     this.modelRegistry = new ModelRegistry(
       options.modelProvidersConfig,
       options.providerProtocolConfig,
+      { cachedSubscriptionCatalog: cachedSubscriptionCatalog ?? null },
     );
     this.onModelChange = options.onModelChange;
+    this.baseUrlOverrideLayers = options.baseUrlOverrideLayers;
 
     // Initialize generation config
     // Note: generationConfig.model should already be fully resolved by ModelConfigResolver
@@ -336,9 +432,9 @@ export class ModelsConfig {
 
   hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
     return (
+      this.modelRegistry.hasSubscriptionCatalog(scene) &&
       this.subscriptionCatalogIdentity ===
-        new QwenSubscriptionSession().getIdentity() &&
-      this.modelRegistry.hasSubscriptionCatalog(scene)
+        new QwenSubscriptionSession().getIdentity()
     );
   }
 
@@ -654,7 +750,9 @@ export class ModelsConfig {
     }
 
     if (this.shouldUpdateModelDerivedDefault('contextWindowSize')) {
-      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(modelId, 'input', {
+        baseUrl: this._generationConfig.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
@@ -721,9 +819,14 @@ export class ModelsConfig {
           `Model '${modelId}' not found for authType '${authType}'`,
         );
       }
-      if (model.imageOnly || model.voiceOnly || model.realtimeOnly) {
+      if (
+        model.videoOnly ||
+        model.imageOnly ||
+        model.voiceOnly ||
+        model.realtimeOnly
+      ) {
         throw new Error(
-          `${model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+          `${model.videoOnly ? 'Video' : model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
         );
       }
 
@@ -767,6 +870,20 @@ export class ModelsConfig {
         ? rollbackSnapshot.generationConfigSources['apiKey']
         : undefined;
 
+      const swappedBaseUrl = preservedSwitchBaseUrl(
+        rollbackSnapshot.generationConfigSources['baseUrl'],
+        rollbackSnapshot.generationConfig.baseUrl,
+        previousAuthType,
+        authType,
+        model.registryBaseUrl !== undefined,
+        resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        ),
+        this.baseUrlOverrideLayers !== undefined,
+      );
+
       // Apply model defaults
       this.applyResolvedModelDefaults(model);
       if (!this._generationConfig.apiKey && previousApiKey) {
@@ -775,6 +892,12 @@ export class ModelsConfig {
           this.generationConfigSources['apiKey'] =
             ModelsConfig.deepClone(previousApiKeySource);
         }
+      }
+      if (swappedBaseUrl) {
+        this._generationConfig.baseUrl = swappedBaseUrl.value;
+        this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+          swappedBaseUrl.source,
+        );
       }
 
       // Clear active runtime model snapshot since we're now using a registry model
@@ -1169,7 +1292,9 @@ export class ModelsConfig {
 
     // contextWindowSize fallback: auto-detect from model when not set by provider
     if (gc.contextWindowSize === undefined) {
-      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input');
+      this._generationConfig.contextWindowSize = tokenLimit(model.id, 'input', {
+        baseUrl: model.baseUrl,
+      });
       this.generationConfigSources['contextWindowSize'] = {
         kind: 'computed',
         detail: 'auto-detected from model',
@@ -1307,9 +1432,14 @@ export class ModelsConfig {
         `Model '${modelId}' is no longer configured for authType '${authType}'. Select an available model.`,
       );
     }
-    if (resolved?.imageOnly || resolved?.voiceOnly || resolved?.realtimeOnly) {
+    if (
+      resolved?.videoOnly ||
+      resolved?.imageOnly ||
+      resolved?.voiceOnly ||
+      resolved?.realtimeOnly
+    ) {
       throw new Error(
-        `${resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+        `${resolved.videoOnly ? 'Video' : resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
       );
     }
 
@@ -1349,6 +1479,7 @@ export class ModelsConfig {
         : undefined;
       const baseUrlSource = this.generationConfigSources['baseUrl'];
       const shouldPreserveResolvedBaseUrl =
+        this.baseUrlOverrideLayers === undefined &&
         isUnchanged &&
         !!this._generationConfig.baseUrl &&
         (baseUrlSource?.kind === 'cli' ||
@@ -1377,6 +1508,21 @@ export class ModelsConfig {
         this._generationConfig.baseUrl = savedBaseUrl;
         if (savedBaseUrlSource) {
           this.generationConfigSources['baseUrl'] = savedBaseUrlSource;
+        }
+      } else if (
+        this.baseUrlOverrideLayers !== undefined &&
+        resolved.registryBaseUrl === undefined
+      ) {
+        const ambientBaseUrl = resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        );
+        if (ambientBaseUrl?.value.trim()) {
+          this._generationConfig.baseUrl = ambientBaseUrl.value;
+          this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+            ambientBaseUrl.source,
+          );
         }
       }
 
@@ -1735,6 +1881,10 @@ export class ModelsConfig {
       modelProvidersConfig,
       providerProtocolConfig,
     );
+  }
+
+  updateBaseUrlOverrideLayers(layers?: ModelBaseUrlOverrideLayers): void {
+    this.baseUrlOverrideLayers = layers;
   }
 
   /** The raw providers config the registry was last built from. */

@@ -269,11 +269,13 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 dispatch.getLeaseDuration());
         // A lost lease fails the guarded settlement writes below.
         var renewal = runner.startFixedDelay(
-                period,
+                dispatch.getLeaseDuration(), period,
                 () -> store.renewLifecycleOperation(tenantId, sessionId,
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
-                ignored -> {});
+                error -> LOG.warn("Task cancel lease renewal failed tenant={}"
+                                + " session={} operation={}",
+                        tenantId, sessionId, operationId, error));
         try (renewal; var span = OperationTracing.startOperationExecute(tracer, claimed)) {
             deliverClaimed(claimed, span);
         }
@@ -290,6 +292,9 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                     && claimed.claimGeneration() > ATTEMPT_BUDGET) {
                 // Only claims that outlived their lease get here: never
                 // send past the budget, park on the evidence at hand.
+                span.setAttribute("managed_agent.outcome", "budget_parked");
+                span.setAttribute("managed_agent.error_code", "task_cancel_budget_exhausted");
+                span.setError("task_cancel_budget_exhausted", null);
                 retryOrPark(claimed, "the claim budget is spent");
                 return;
             }
@@ -306,7 +311,8 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 verdict = new Verdict(null, null);
             }
             if (verdict.live()) {
-                span.recordError(error);
+                span.setAttribute("managed_agent.outcome", "failed");
+                span.recordSafeError(error);
                 String failure = error.getClass().getSimpleName() + ": "
                         + error.getMessage();
                 if (runtimeNotHere(error)) {
@@ -323,14 +329,20 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
             }
         }
         if (verdict.live()) {
+            span.setAttribute("managed_agent.outcome", "still_live_retry");
             retryOrPark(claimed, "the stop request is not committed yet");
             return;
         }
         if (!store.settleTaskCancel(tenantId, sessionId, operationId, runner.owner(),
                 claimed.claimGeneration(), verdict.outcome(), 0)) {
+            span.setAttribute("managed_agent.outcome", "cas_lost");
+            span.setAttribute("managed_agent.error_code", "operation_cas_lost");
+            span.setError("operation_cas_lost", null);
             LOG.warn("Task cancel was claimed by another worker tenant={}"
                     + " session={} operation={}", tenantId, sessionId,
                     operationId);
+        } else {
+            span.setAttribute("managed_agent.outcome", "completed");
         }
     }
 
