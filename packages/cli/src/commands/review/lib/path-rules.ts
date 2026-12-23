@@ -318,9 +318,9 @@ That prose is also the only place in the PR where the contract appears in falsif
 const UI_FILE_EXT = /\.(?:[tj]sx|vue|svelte|astro|css|s[ac]ss|less)$/i;
 const UI_OUTPUT_ROOT = /^(?:build|out)\//i;
 const UI_NESTED_OUTPUT_ROOT =
-  /^(?:packages|apps|libs?|services?|examples?|tools?|android|ios)\/[^/]+\/(?:build|out)\//i;
+  /^(?:packages|apps|libs?|services?|examples?|tools?|android|ios)\/(?:[^/]+\/){1,2}(?:build|out)\//i;
 const UI_NON_PROD_DIR =
-  /(?:^|\/)(?:__tests__|__mocks__|__stories__|stories|__snapshots__|\.storybook|storybook-static|\.next|\.nuxt|\.svelte-kit|\.output|tests?|e2e|cypress|playwright|dist|coverage|generated)\//i;
+  /(?:^|\/)(?:__tests__|__mocks__|__stories__|stories|__snapshots__|\.storybook|storybook-static|\.next|\.nuxt|\.svelte-kit|\.output|test[-_]?(?:utils|helpers)|e2e[-_]?tests?|testing|tests?|e2e|cypress|playwright|dist|coverage|generated)\//i;
 const UI_NON_PROD_FILE =
   /\.(?:test|spec|test-utils|stories|story|e2e|cy|mocks?|generated|min)\.(?:[tj]sx|vue|svelte|astro|css|s[ac]ss|less)$/i;
 

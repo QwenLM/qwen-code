@@ -103,6 +103,16 @@ describe('extractCodeReviewSection', () => {
     expect(got).not.toContain('## End');
   });
 
+  it('does not let a shorter fence close a longer one', () => {
+    const md =
+      '## Code Review\n````md\n```\n## Inside fence heading\n- after\n```\n````\n## End\n- omitted\n';
+    const got = extractCodeReviewSection(md)!;
+    expect(got).toContain('## Inside fence heading');
+    expect(got).toContain('- after');
+    expect(got).not.toContain('## End');
+    expect(got).not.toContain('- omitted');
+  });
+
   it('handles tilde fences and direct CRLF input in extractCodeReviewSection', () => {
     const md = [
       '## Example',
