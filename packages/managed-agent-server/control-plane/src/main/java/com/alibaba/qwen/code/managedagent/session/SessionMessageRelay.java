@@ -9,18 +9,23 @@ import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.Me
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Supplier;
 
 /**
@@ -61,26 +66,42 @@ public class SessionMessageRelay {
     private final ChildResultRelayStore records;
     private final HarnessConnector harness;
     private final ObjectMapper mapper;
+    private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
     private final String owner = "message-relay-" + UUID.randomUUID();
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner(owner, "message-relay-renewal");
 
     @Autowired
     public SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
-        this(store, records, harness, mapper, System::currentTimeMillis);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
+            @Qualifier("messageRelayExecutor") ThreadPoolTaskExecutor pool) {
+        this(store, records, harness, mapper, pool.getThreadPoolExecutor(),
+                System::currentTimeMillis);
     }
 
     SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
-            ObjectMapper mapper, Supplier<Long> clock) {
+            ObjectMapper mapper, ThreadPoolExecutor executor,
+            Supplier<Long> clock) {
         this.store = store;
         this.records = records;
         this.harness = harness;
         this.mapper = mapper;
+        this.executor = executor;
         this.clock = clock;
     }
 
+    @PreDestroy
+    void stopRenewals() {
+        runner.close();
+    }
+
+    // The scan only hands its page to the pool, one task per Session tree,
+    // and never waits for it: one slow Session then holds its own tree's
+    // messages alone. See
+    // docs/design/2026-12-23-managed-relay-parallel-processing.md.
     @Scheduled(scheduler = "messageRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.message-relay.scan-delay:2s}")
     public void scan() {
@@ -90,16 +111,32 @@ public class SessionMessageRelay {
         if (!harness.isAvailable()) {
             return;
         }
+        // Trees of the last page still wait for a thread: a new page would
+        // only pile up behind them.
+        if (!executor.getQueue().isEmpty()) {
+            return;
+        }
+        Map<String, List<PendingMessage>> trees = new LinkedHashMap<>();
         for (PendingMessage pending : store.findPendingMessages(owner,
                 SCAN_LIMIT)) {
-            try {
-                work(pending);
-            } catch (RuntimeException error) {
-                LOG.warn("session message relay failed tenant={} sender={}"
-                        + " message={} failure={}", pending.tenantId(),
-                        pending.senderSessionId(), pending.messageId(),
-                        error.getMessage(), error);
-            }
+            trees.computeIfAbsent(pending.tenantId() + '\n'
+                    + pending.rootSessionId(), key -> new ArrayList<>())
+                    .add(pending);
+        }
+        // Once per tree: this worker may claim its own live rows again, so
+        // the claim alone does not keep a running row from starting twice.
+        trees.forEach((tree, page) -> runner.dispatchOnce(executor, tree,
+                () -> page.forEach(this::relay)));
+    }
+
+    private void relay(PendingMessage pending) {
+        try {
+            work(pending);
+        } catch (RuntimeException error) {
+            LOG.warn("session message relay failed tenant={} sender={}"
+                    + " message={} failure={}", pending.tenantId(),
+                    pending.senderSessionId(), pending.messageId(),
+                    error.getMessage(), error);
         }
     }
 
