@@ -133,7 +133,7 @@ class SessionMessageRelayTest {
                 null, "relaying", "owner", 31_000L, 0, 0, null));
         pending = new AtomicReference<>(new PendingMessage(TENANT, PARENT,
                 MESSAGE, "session_message", "planned", "resource-message"));
-        when(store.findPendingMessages(anyString(), anyLong(),
+        when(store.findPendingMessages(anyString(),
                 Mockito.anyInt())).thenAnswer(ignored -> List.of(pending.get()));
         when(store.claim(anyString(), anyString(), anyString(), anyString(),
                 anyLong(), anyLong())).thenAnswer(ignored -> row.get());
@@ -259,7 +259,7 @@ class SessionMessageRelayTest {
         harness.available = false;
         relay.scan();
         assertThat(harness.calls).isEmpty();
-        verify(store, never()).findPendingMessages(anyString(), anyLong(),
+        verify(store, never()).findPendingMessages(anyString(),
                 Mockito.anyInt());
         verify(store, never()).claim(anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyLong());
@@ -362,7 +362,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store).scheduleRetry(any(MessageRow.class), anyString(),
-                Mockito.eq(6_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(store.olderOwedMessages(TENANT, PARENT, MESSAGE))
                 .thenReturn(List.of());
         relay.scan();
@@ -385,7 +385,7 @@ class SessionMessageRelayTest {
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().attempts()).isZero();
         verify(store, Mockito.times(2)).scheduleRetry(any(MessageRow.class),
-                anyString(), Mockito.eq(6_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(MessageRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
     }
