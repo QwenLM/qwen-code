@@ -47,7 +47,7 @@
 - **`usage-dashboard-service.ts`**：
   - 在 `loadPersistedUsageHistory()` 及多工作区归属 `stat` 前即上报 `'history'`，逐根目录上报 `'ledgers'`，再跨工作区上报 `'discovering'` → `'scanning'`。
 
-### 3. Daemon 进度接口（`packages/cli`）
+### 3. Daemon 进度接口（`packages/serve`）
 
 - **路由归属**：`GET /usage/dashboard` 与 `GET /usage/dashboard/progress` 均为只读的进程全局 + 已注册受信任工作区聚合路由，不改变信任过滤边界。
 - `packages/serve/src/server.ts` 扩展懒挂载匹配为 `/^\/usage\/dashboard(?:\/progress)?\/?$/i`。
@@ -68,7 +68,7 @@
   - 原有 `loadUsageDashboard` 调用与合并逻辑一字不改。
   - 仅在 `loading === true` 时延迟 **300ms** 后启动串行 **500ms** 轮询；热缓存（<300ms）零额外请求。
   - 对返回 `404` 的 `workspaceActions` 用 `WeakSet` 记为不支持并静默停止轮询（切换 daemon 实例后自动恢复）。
-- `UsageDashboardTab` 与 `usage-dashboard-messages.ts`（五语：`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）：
+- `UsageDashboardTab` 与 `usage-dashboard-messages.ts`（六语：`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）：
   - 首次加载：展示紧凑进度卡片，含阶段标签、确定或不确定 ARIA `progressbar`、扫描数/总数百分比、独立分开的「缓存命中」与「已跳过」计数、工作区数及已耗时（`>= 1s`）。
   - 已有数据时刷新或切换：内联进度横幅延迟 **300ms** 出现（除非已收到真实进度），彻底消除快路径下的闪烁和布局跳动。
 
@@ -80,4 +80,4 @@
 
 - Rust 单元测试（`181/181`，含 `projects_dir_emits_plan_frame_before_scan_results`）及 `x64-linux` parity 脚本校验。
 - Core 单测（`usage-dashboard-progress.test.ts`），显式构造 34 个项目目录跨过 32 目录阈值，真实验证 Rust `--projects-dir` `plan` 帧输出精确 `totalFiles`、独立 `cachedFiles` / `skippedFiles` 及完整四阶段顺序。
-- CLI（`usage-stats.progress.test.ts`）、SDK（`DaemonClient.usage-dashboard-progress.test.ts`）、Web Shell（`useDaemonUsageDashboard.test.tsx`、`UsageDashboardTab.progress.test.tsx`）单测，及 36 项目目录真实端到端实测。
+- Serve（`usage-stats.progress.test.ts`）、SDK（`DaemonClient.usage-dashboard-progress.test.ts`）、Web Shell（`useDaemonUsageDashboard.test.tsx`、`UsageDashboardTab.progress.test.tsx`）单测，及 80 项目目录 / 20,000 份会话转录真实端到端实测。

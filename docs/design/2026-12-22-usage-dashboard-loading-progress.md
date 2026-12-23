@@ -47,7 +47,7 @@ Previously:
 - **`usage-dashboard-service.ts`**:
   - Reports `'history'` before `loadPersistedUsageHistory()` and multi-root ownership stat passes, `'ledgers'` per runtime root, and `'discovering'` → `'scanning'` across roots.
 
-### 3. Daemon Progress Endpoint (`packages/cli`)
+### 3. Daemon Progress Endpoint (`packages/serve`)
 
 - **Route ownership**: Both `GET /usage/dashboard` and `GET /usage/dashboard/progress` are read-only process-global + registered-trusted-workspaces aggregate routes; trust filtering is unchanged.
 - `packages/serve/src/server.ts` widens the lazy route matcher to `/^\/usage\/dashboard(?:\/progress)?\/?$/i`.
@@ -68,7 +68,7 @@ Previously:
   - Keeps `loadUsageDashboard` calls and coalescing completely untouched.
   - When `loading` is true, waits **300ms** before starting serialized **500ms** polling of `loadUsageDashboardProgress`. Fast cache hits (<300ms) issue zero progress requests.
   - Records `workspaceActions` returning HTTP `404` in a `WeakSet` to stop polling silently against older daemons while re-enabling if the client switches daemons.
-- `UsageDashboardTab` + `usage-dashboard-messages.ts` (5 locales: `en`, `zh-CN`, `zh-TW`, `ru`, `ar`):
+- `UsageDashboardTab` + `usage-dashboard-messages.ts` (6 locales: `en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`):
   - Initial load: renders a compact status card with localized stage label, determinate or indeterminate ARIA `progressbar`, scanned/total (%), separate cached vs skipped counts, workspace count, and elapsed seconds (`>= 1s`).
   - Refresh / range switch with existing data: delays rendering the slim inline progress banner by **300ms** (unless real progress has already arrived) to guarantee zero flicker and zero layout shift on fast switches.
 
@@ -80,4 +80,4 @@ Previously:
 
 - Rust crate unit tests (`181/181`, including `projects_dir_emits_plan_frame_before_scan_results`) and `verify-session-scan-helper-parity.cjs` on `x64-linux`.
 - Core tests (`usage-dashboard-progress.test.ts`), explicitly crossing the 32-directory threshold (34 project dirs) to exercise the live Rust `--projects-dir` `plan` frame and verify exact `totalFiles`, `cachedFiles`, and `skippedFiles`.
-- CLI (`usage-stats.progress.test.ts`), SDK (`DaemonClient.usage-dashboard-progress.test.ts`), and Web Shell (`useDaemonUsageDashboard.test.tsx`, `UsageDashboardTab.progress.test.tsx`) unit tests plus end-to-end live verification against a 36-project-directory dataset.
+- Serve (`usage-stats.progress.test.ts`), SDK (`DaemonClient.usage-dashboard-progress.test.ts`), and Web Shell (`useDaemonUsageDashboard.test.tsx`, `UsageDashboardTab.progress.test.tsx`) unit tests plus end-to-end live verification against an 80-project-directory / 20,000-transcript dataset.
