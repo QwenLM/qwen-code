@@ -55,6 +55,7 @@ export interface LiveMonitorGridProps {
   onOpenCard: (card: LiveMonitorCard) => void;
   onStopCard?: (card: LiveMonitorCard) => Promise<void>;
   canStopCard?: (card: LiveMonitorCard) => boolean;
+  canControlTasks?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
   compact?: boolean;
   state?: LiveMonitorGridState;
@@ -73,6 +74,7 @@ export function LiveMonitorGrid({
   onOpenCard,
   onStopCard,
   canStopCard,
+  canControlTasks,
   onOpenSplit,
   compact = false,
   state,
@@ -274,6 +276,7 @@ export function LiveMonitorGrid({
     <LiveMonitorCardItem
       key={card.sessionId}
       card={card}
+      canControlTasks={card.hasBackgroundTasks && !!canControlTasks?.(card)}
       selectedForSplit={selectedSplitIds.includes(card.sessionId)}
       splitSelectionDisabled={splitSelectionFull}
       cancelling={cancellingIds.has(card.sessionId)}

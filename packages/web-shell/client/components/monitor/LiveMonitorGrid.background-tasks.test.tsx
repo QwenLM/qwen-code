@@ -53,6 +53,7 @@ function mount() {
         cards={cards}
         onOpenCard={vi.fn()}
         onStopCard={vi.fn()}
+        canControlTasks={() => true}
       />
     </I18nProvider>,
   );
@@ -112,6 +113,27 @@ it('loads one workflow-only card on demand, confirms, reports a refused stop and
   expect(client.sessionWorkflowTasks).toHaveBeenCalledTimes(3);
   expect(get('live-monitor-card-tasks-empty')).not.toBeNull();
   expect(get('live-monitor-card-tasks-error')).toBeNull();
+});
+
+it('stops a pausing workflow but not a paused one', async () => {
+  client.sessionWorkflowTasks.mockResolvedValue({
+    sessionId: 'mixed',
+    tasks: [
+      { ...workflow, status: 'pausing' },
+      { ...workflow, id: 'paused', status: 'paused' },
+    ],
+  });
+  client.sessionTaskCancel.mockResolvedValue({ cancelled: true });
+  mount();
+  await click(toggle);
+  expect(get('live-monitor-task-paused')).toBeNull();
+  await click('live-monitor-task-stop-w');
+  await click('live-monitor-task-confirm-stop-w');
+  expect(client.sessionTaskCancel).toHaveBeenCalledExactlyOnceWith(
+    'mixed',
+    'w',
+    'workflow',
+  );
 });
 
 it('retries a failed read and never offers a stop on another session’s snapshot', async () => {

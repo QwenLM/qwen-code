@@ -10,7 +10,7 @@ When several sessions are active, a user needs to find those with background wor
 
 1. **Count sessions.** `serve` counts sessions reporting background work in the existing in-memory snapshots for `runtime.activity`. The background-only count is the subset with no active prompt. No task RPCs are issued for this summary. SDK fields are optional so older daemons remain usable.
 2. **Use one filter.** Daemon Status links to the corresponding Diagnostics filter. Do not offer release for sessions with running tasks. In Live Monitor the count and filter both use the running-task flag, independently of foreground or attention state. A background notification turn alone is not a running task.
-3. **Fetch on demand.** Expand one monitor card to request its session’s tasks, including workflows. Show running background shells, agents, monitors and workflows, not historical or foreground-only work. Ignore stale responses and reject mismatched session IDs. Reuse the existing owner-routed cancellation operation with confirmation. Refresh after the operation and report a refused stop even when HTTP succeeds.
+3. **Fetch on demand.** Expand one monitor card to request its session’s tasks, including workflows. Show running background shells, agents, monitors and workflows, not historical or foreground-only work. Offer task controls only for an unambiguous live owner in a trusted workspace or a standalone session. Reset the task list when ownership changes. Ignore stale responses and reject mismatched session IDs. Reuse the existing owner-routed cancellation operation with confirmation. Refresh after the operation and report a refused stop even when HTTP succeeds.
 
 ## Constraints and acceptance
 

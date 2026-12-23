@@ -37,6 +37,7 @@ import type { LiveMonitorCard, LiveMonitorStatus } from './live-monitor-model';
 
 interface LiveMonitorCardItemProps {
   card: LiveMonitorCard;
+  canControlTasks: boolean;
   selectedForSplit?: boolean;
   splitSelectionDisabled?: boolean;
   cancelling?: boolean;
@@ -317,6 +318,7 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
 
 export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
   card,
+  canControlTasks,
   selectedForSplit = false,
   splitSelectionDisabled = false,
   cancelling = false,
@@ -501,8 +503,12 @@ export const LiveMonitorCardItem = memo(function LiveMonitorCardItem({
             <span>{t('monitor.card.lineage')}</span>
           </Button>
         )}
-        {card.hasBackgroundTasks && (
-          <CardTasks sessionId={card.sessionId} now={now} />
+        {canControlTasks && (
+          <CardTasks
+            key={card.isStandalone ? 'standalone' : card.workspaceCwd}
+            sessionId={card.sessionId}
+            now={now}
+          />
         )}
       </div>
     </article>
