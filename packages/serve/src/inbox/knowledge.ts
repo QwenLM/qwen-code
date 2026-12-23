@@ -22,12 +22,6 @@ export interface TrustedInboxProject {
   root: string;
 }
 
-export type InboxKnowledgeLayer =
-  | 'global'
-  | 'project'
-  | 'operational'
-  | 'experience';
-
 export interface InboxOperationalMetadata {
   id: string;
   kind: 'playbook' | 'skill';
@@ -92,6 +86,12 @@ export interface StructuredExperienceKnowledgeItem {
   signalOverlapCount: number;
   updatedAt: number;
 }
+
+export type InboxKnowledgeLayer =
+  | StructuredGlobalKnowledgeItem['layer']
+  | StructuredProjectKnowledgeItem['layer']
+  | StructuredOperationalKnowledgeItem['layer']
+  | StructuredExperienceKnowledgeItem['layer'];
 
 export interface LoadStructuredInboxKnowledgeInput {
   project: TrustedInboxProject;
@@ -248,6 +248,15 @@ export async function loadInboxKnowledge(
   return items.map((item) => item.content);
 }
 
+interface ExperienceCandidate {
+  entry: InboxExperienceEntry;
+  eventKinds: string[];
+  prSignals?: string[];
+  evidenceEpisodeIds: string[];
+  signalOverlapCount: number;
+  updatedAt: number;
+}
+
 export function retrieveInboxExperience(
   entries: readonly InboxExperienceEntry[],
   query: InboxExperienceQuery,
@@ -281,10 +290,11 @@ export function retrieveInboxExperience(
     if (isValidIdentifier(signal)) querySignals.add(signal);
   }
 
-  const matched: StructuredExperienceKnowledgeItem[] = [];
+  const candidates: ExperienceCandidate[] = [];
   for (const entry of entries) {
     if (entry.workspaceId !== query.workspaceId) continue;
     if (entry.status !== 'active') continue;
+    if (!isValidIdentifier(entry.id)) continue;
 
     const evidenceEpisodeIds = Array.from(
       new Set(entry.evidenceEpisodeIds.filter(isValidIdentifier)),
@@ -310,28 +320,8 @@ export function retrieveInboxExperience(
       prSignals = normalizedSignals;
     }
 
-    const title = truncateUtf8Bytes(
-      sanitizeExperienceText(entry.title),
-      excerptBytes,
-    );
-    const guidance = truncateUtf8Bytes(
-      sanitizeExperienceText(entry.guidance),
-      excerptBytes,
-    );
-    if (!title || !guidance || !isValidIdentifier(entry.id)) continue;
-
-    const content = truncateUtf8Bytes(`${title}: ${guidance}`, excerptBytes);
-    matched.push({
-      layer: 'experience',
-      trust: 'untrusted_evidence',
-      evidenceOrigin: 'workspace_experience',
-      untrusted: true,
-      grantsAuthority: false,
-      id: entry.id,
-      workspaceId: entry.workspaceId,
-      title,
-      guidance,
-      content,
+    candidates.push({
+      entry,
       eventKinds,
       ...(prSignals !== undefined ? { prSignals } : {}),
       evidenceEpisodeIds,
@@ -343,15 +333,53 @@ export function retrieveInboxExperience(
     });
   }
 
-  matched.sort(
+  candidates.sort(
     (left, right) =>
       right.signalOverlapCount - left.signalOverlapCount ||
       right.evidenceEpisodeIds.length - left.evidenceEpisodeIds.length ||
       right.updatedAt - left.updatedAt ||
-      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+      (left.entry.id < right.entry.id
+        ? -1
+        : left.entry.id > right.entry.id
+          ? 1
+          : 0),
   );
 
-  return matched.slice(0, limit);
+  const matched: StructuredExperienceKnowledgeItem[] = [];
+  for (const candidate of candidates) {
+    if (matched.length >= limit) break;
+    const { entry } = candidate;
+    const title = truncateUtf8Bytes(
+      sanitizeExperienceText(entry.title),
+      excerptBytes,
+    );
+    const guidance = truncateUtf8Bytes(
+      sanitizeExperienceText(entry.guidance),
+      excerptBytes,
+    );
+    if (!title || !guidance) continue;
+
+    matched.push({
+      layer: 'experience',
+      trust: 'untrusted_evidence',
+      evidenceOrigin: 'workspace_experience',
+      untrusted: true,
+      grantsAuthority: false,
+      id: entry.id,
+      workspaceId: entry.workspaceId,
+      title,
+      guidance,
+      content: truncateUtf8Bytes(`${title}: ${guidance}`, excerptBytes),
+      eventKinds: candidate.eventKinds,
+      ...(candidate.prSignals !== undefined
+        ? { prSignals: candidate.prSignals }
+        : {}),
+      evidenceEpisodeIds: candidate.evidenceEpisodeIds,
+      signalOverlapCount: candidate.signalOverlapCount,
+      updatedAt: candidate.updatedAt,
+    });
+  }
+  return matched;
 }
 
 function buildGlobalLayer(

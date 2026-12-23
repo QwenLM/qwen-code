@@ -519,3 +519,31 @@ it('normalizes lone UTF-16 surrogates in every excerpt like the existing loader'
     'title \uFFFD: guidance \uFFFD',
   );
 });
+
+it('backfills lower-ranked entries when higher-ranked excerpts sanitize to empty', () => {
+  const entries: InboxExperienceEntry[] = [
+    makeExperience({
+      id: 'empty-title',
+      title: ' \u0000\t ',
+      evidenceEpisodeIds: ['ep-1', 'ep-2', 'ep-3'],
+      updatedAt: 900,
+    }),
+    makeExperience({
+      id: 'empty-guidance',
+      guidance: '\u0007',
+      evidenceEpisodeIds: ['ep-1', 'ep-2'],
+      updatedAt: 800,
+    }),
+    makeExperience({ id: 'valid-mid', updatedAt: 150 }),
+    makeExperience({ id: 'valid-low', updatedAt: 100 }),
+  ];
+
+  expect(
+    retrieveInboxExperience(entries, {
+      workspaceId: 'w',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      limit: 2,
+    }).map((item) => item.id),
+  ).toEqual(['valid-mid', 'valid-low']);
+});

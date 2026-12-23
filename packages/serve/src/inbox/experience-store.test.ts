@@ -113,6 +113,53 @@ describe('createInboxExperienceStore', () => {
     expect(reloaded.list()).toEqual([]);
   });
 
+  it('keeps updatedAt monotonic and survives reload when the clock moves backwards', () => {
+    const dir = createTempDir('inbox-exp-clock-');
+    const file = join(dir, 'experience.json');
+    const authorized = new Set(['ws-a']);
+    let clock = 2000;
+    const store = createInboxExperienceStore({
+      file,
+      isWorkspaceAuthorized: (ws) => authorized.has(ws),
+      now: () => clock,
+    });
+
+    const created = store.upsert({
+      id: 'exp-clock',
+      workspaceId: 'ws-a',
+      eventKinds: ['turn_errored'],
+      title: 'Created',
+      guidance: 'Original guidance.',
+      evidenceEpisodeIds: ['ep-1'],
+    });
+    expect(created.createdAt).toBe(2000);
+    expect(created.updatedAt).toBe(2000);
+
+    clock = 1000;
+    const updated = store.upsert({
+      id: 'exp-clock',
+      workspaceId: 'ws-a',
+      eventKinds: ['turn_errored'],
+      title: 'Updated',
+      guidance: 'Updated guidance.',
+      evidenceEpisodeIds: ['ep-1'],
+    });
+    expect(updated.createdAt).toBe(2000);
+    expect(updated.updatedAt).toBe(2000);
+
+    const statusChanged = store.setStatus('exp-clock', 'stale');
+    expect(statusChanged.createdAt).toBe(2000);
+    expect(statusChanged.updatedAt).toBe(2000);
+    expect(statusChanged.status).toBe('stale');
+
+    const reloaded = createInboxExperienceStore({
+      file,
+      isWorkspaceAuthorized: (ws) => authorized.has(ws),
+      now: () => clock,
+    });
+    expect(reloaded.get('exp-clock')).toEqual(statusChanged);
+  });
+
   it('rejects unknown fields, empty required fields, invalid prSignals, and oversized UTF-8 payloads', () => {
     const dir = createTempDir('inbox-exp-val-');
     const store = createInboxExperienceStore({
@@ -385,6 +432,13 @@ describe('createInboxExperienceStore', () => {
         expect((error as ExperienceStoreError).status).toBe(403);
       }
     }
+
+    // Re-granting trust restores the original entry instead of losing it.
+    authorized.add('ws-a');
+    expect(store.get(a.id)).toEqual(a);
+    expect(store.listForWorkspace('ws-a')).toEqual([a]);
+    expect(store.list()).toHaveLength(2);
+    expect(store.list()).toEqual(expect.arrayContaining([a, b]));
   });
 
   it('fails closed on unsafe permissions, symlinks, hardlinks, and corrupted files', () => {

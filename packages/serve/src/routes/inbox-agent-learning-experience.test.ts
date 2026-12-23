@@ -311,6 +311,17 @@ describe('registerInboxAgentLearningExperienceRoutes', () => {
       .expect(403);
     await http.delete(`${base}/${entryA.id}`).set(headers).expect(404);
 
+    // Re-granting trust restores both entries rather than losing ws-a's data.
+    authorized.add('ws-a');
+    expect((await http.get(base).set(headers).expect(200)).body.items).toEqual([
+      entryB,
+      entryA,
+    ]);
+    expect(
+      (await http.get(`${base}?workspaceId=ws-a`).set(headers).expect(200)).body
+        .items,
+    ).toEqual([entryA]);
+
     // Dependency error maps to 503.
     state.offline = true;
     await http
