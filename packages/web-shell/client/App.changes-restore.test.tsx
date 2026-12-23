@@ -102,6 +102,22 @@ describe('App unified Changes restore', () => {
       rightPanel: { items: ['review', 'changeOverview'] },
     });
     await flush();
+    await vi.waitFor(async () => {
+      await flush();
+      const raw = window.localStorage.getItem(
+        'qwen-code-web-shell-right-panel-state',
+      );
+      const state = JSON.parse(raw ?? '{}') as Record<
+        string,
+        { tabs?: Array<{ id?: string; kind?: string; initialScope?: string }> }
+      >;
+      const pendingReview = state['/tmp/project\0session-1']?.tabs?.find(
+        (tab) =>
+          tab.kind === 'review' &&
+          tab.id === 'review:historical-session:user-old',
+      );
+      expect(pendingReview?.initialScope).toBe('uncommitted');
+    });
     act(() => {
       container
         .querySelector<HTMLButtonElement>('button[title="Old review"]')

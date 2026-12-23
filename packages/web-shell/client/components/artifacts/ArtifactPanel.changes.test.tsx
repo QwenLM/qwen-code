@@ -231,6 +231,45 @@ describe('ArtifactPanel unified Changes boundaries', () => {
     expect(tabTexts.some((text) => text.includes('Turn'))).toBe(false);
   });
 
+  it('does not render turn edits for a removed workspace when the host only lists changeOverview', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            items={['changeOverview']}
+            currentSessionId="s1"
+            tabs={[
+              {
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
+                workspaceCwd: '/removed',
+                workspaceId: 'removed-id',
+                sourceSessionId: 's1',
+                changes: [turnChange],
+                initialScope: 'turn',
+              },
+            ]}
+            activeTabId="review"
+            reviewChanges={[turnChange]}
+            selectedReviewPath={null}
+            changeOverviewAvailable
+            onOpenChangeOverview={vi.fn()}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain('src/edited.ts');
+    expect(mock.hookArgs.at(-1)).toEqual(['/removed', 's1', false]);
+  });
+
   it('disables git overview fetches when showing recorded diffs for a removed workspace', () => {
     act(() => {
       root.render(

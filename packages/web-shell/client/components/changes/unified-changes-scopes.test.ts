@@ -341,6 +341,31 @@ describe('persisted Changes tab migration and deduplication', () => {
     });
   });
 
+  it('keeps the existing review tab when an incoming changes-only tab has no turn identity', () => {
+    const existingHydrated = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'uncommitted' as const,
+      changes: [{ toolCallId: 'tc-new', path: 'src/new.ts' }],
+    };
+    const incomingChangesOnly = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'turn' as const,
+      changes: [{ toolCallId: 'tc-old', path: 'src/old.ts' }],
+    };
+
+    const result = dedupeRestoredChangesTabs(
+      [existingHydrated, incomingChangesOnly],
+      'review',
+    );
+    expect(result.tabs).toHaveLength(1);
+    expect(result.tabs[0]).toMatchObject({
+      initialScope: 'uncommitted',
+      changes: [{ toolCallId: 'tc-new', path: 'src/new.ts' }],
+    });
+  });
+
   it('builds and restores unified Changes tabs with optional turn changes', () => {
     const built = buildUnifiedChangesTab({
       title: 'Changes',
