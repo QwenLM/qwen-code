@@ -17,6 +17,7 @@ import {
 import {
   TOKEN_USAGE_MESSAGES_AR,
   TOKEN_USAGE_MESSAGES_EN,
+  TOKEN_USAGE_MESSAGES_JA,
   TOKEN_USAGE_MESSAGES_RU,
   TOKEN_USAGE_MESSAGES_ZH,
 } from './token-usage-messages';
@@ -576,6 +577,13 @@ describe('formatOutputSpeedTooltip localization', () => {
       'deepseek-flash · آخر 5 طلبات رئيسية (شامل أول رمز): 200 رمز/ث · التوليد 320 رمز/ث · متوسط الجلسة 65 رمز/ث',
       'managed-a · آخر 1 طلب رئيسي (التوليد فقط): 150 رمز/ث · متوسط الجلسة 120 رمز/ث',
       'deepseek-flash · السرعة التراكمية للنموذج (شامل أول رمز): 200 رمز/ث · التوليد 320 رمز/ث · متوسط الجلسة 65 رمز/ث',
+    ],
+    [
+      'ja',
+      TOKEN_USAGE_MESSAGES_JA,
+      'deepseek-flash · 最近 5 メインリクエスト (TTFT を含む): 200tok/s · 生成 320tok/s · セッション平均 65tok/s',
+      'managed-a · 最近 1 メインリクエスト (生成のみ): 150tok/s · セッション平均 120tok/s',
+      'deepseek-flash · モデル累計 (TTFT を含む): 200tok/s · 生成 320tok/s · セッション平均 65tok/s',
     ],
   ])(
     'formats recent effective and legacy tooltips in %s',

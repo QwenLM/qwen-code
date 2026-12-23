@@ -26,6 +26,46 @@ import { sessionFamilyEntries } from '../components/sidebar/session-family-time.
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
+// Bound how long a live-state catalogVersion confirmation may extend a page's
+// freshness past its fetch time so periodic catalog refreshes still detect
+// external disk changes that never advance the bridge revision.
+const LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS = 25_000;
+
+export type SessionCatalogRouteCapabilities = {
+  features?: readonly string[];
+  workspaces?: readonly { cwd: string; trusted: boolean }[];
+};
+
+function normalizeWorkspaceRouteCwd(cwd: string): string {
+  const slashes = cwd.replace(/\\/g, '/');
+  if (slashes.length <= 1) return slashes;
+  if (/^[A-Za-z]:\/$/.test(slashes)) return slashes;
+  return slashes.replace(/\/+$/, '');
+}
+
+export function resolveSessionCatalogRouteKind(
+  client: Pick<DaemonClient, 'workspaceByCwd'> | undefined,
+  capabilities?: SessionCatalogRouteCapabilities,
+  workspaceCwd?: string,
+): SessionCatalogRouteKind {
+  if (
+    !capabilities?.features?.includes('workspace_qualified_rest_core') ||
+    typeof client?.workspaceByCwd !== 'function' ||
+    typeof workspaceCwd !== 'string' ||
+    workspaceCwd.length === 0
+  ) {
+    return 'legacy';
+  }
+  const normalized = normalizeWorkspaceRouteCwd(workspaceCwd);
+  const trusted = capabilities.workspaces?.some(
+    (entry) =>
+      entry?.trusted === true &&
+      typeof entry.cwd === 'string' &&
+      normalizeWorkspaceRouteCwd(entry.cwd) === normalized,
+  );
+  return trusted === true ? 'qualified' : 'legacy';
+}
+
 export interface SessionCatalogQuery {
   routeKind: SessionCatalogRouteKind;
   workspaceCwd: string;
@@ -104,6 +144,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
@@ -1104,6 +1145,7 @@ export class SessionCatalogStore {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       entry.desiredRevision += 1;
       entry.invalidated = true;
+      entry.liveStateCatalogVerifiedAt = undefined;
       entry.retryAt = undefined;
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
       if (background && hidden) entry.nextPollAt = Date.now();
@@ -1399,10 +1441,64 @@ export class SessionCatalogStore {
    * the turn is still running for the life of the tab (#9487).
    */
   markWorkspaceLiveStateUnavailable(workspaceCwd: string): void {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     this.clearLiveSessions(workspaceCwd);
   }
 
+  markLiveStateCatalogVerified(
+    workspaceCwd: string,
+    verifiedAt = Date.now(),
+  ): void {
+    const liveSessions = this.liveSessionsByWorkspace.get(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (entry.query.options.archiveState === 'archived') continue;
+      const page = entry.snapshot.page;
+      if (
+        entry.invalidated ||
+        entry.snapshot.stale ||
+        entry.snapshot.error !== undefined ||
+        page === undefined ||
+        page.liveMergeFailed ||
+        entry.acceptedRevision < entry.desiredRevision
+      ) {
+        continue;
+      }
+      if (
+        page.nextCursor !== undefined &&
+        liveSessions !== undefined &&
+        liveSessions.size > 0
+      ) {
+        const pageIds = new Set(
+          page.sessions.map((session) => session.sessionId),
+        );
+        let uncovered = false;
+        for (const sessionId of liveSessions.keys()) {
+          if (!pageIds.has(sessionId)) {
+            uncovered = true;
+            break;
+          }
+        }
+        if (uncovered) {
+          // A live session outside a paged snapshot can still move into the
+          // page when its activity advances; leave freshness to the clock.
+          entry.liveStateCatalogVerifiedAt = undefined;
+          continue;
+        }
+      }
+      entry.liveStateCatalogVerifiedAt = verifiedAt;
+    }
+  }
+
+  clearLiveStateCatalogVerified(workspaceCwd: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      entry.liveStateCatalogVerifiedAt = undefined;
+    }
+  }
+
   recordLiveStateFailure(workspaceCwd: string): number {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     const streak = (this.liveStateFailureStreaks.get(workspaceCwd) ?? 0) + 1;
     this.liveStateFailureStreaks.set(workspaceCwd, streak);
     return streak;
@@ -2603,10 +2699,22 @@ export class SessionCatalogStore {
       ) {
         continue;
       }
-      const ageMs = now - snapshot.updatedAt;
+      const liveVerifiedAt =
+        entry.liveStateCatalogVerifiedAt !== undefined &&
+        entry.liveStateCatalogVerifiedAt > snapshot.updatedAt &&
+        entry.query.options.archiveState !== 'archived' &&
+        this.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+        this.liveSessionsByWorkspace.has(workspaceCwd)
+          ? Math.min(
+              entry.liveStateCatalogVerifiedAt,
+              snapshot.updatedAt + LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS,
+            )
+          : snapshot.updatedAt;
+      const freshnessAt = Math.max(snapshot.updatedAt, liveVerifiedAt);
+      const ageMs = now - freshnessAt;
       if (ageMs < 0 || ageMs > maxAgeMs) continue;
-      if (snapshot.updatedAt > bestUpdatedAt) {
-        bestUpdatedAt = snapshot.updatedAt;
+      if (freshnessAt > bestUpdatedAt) {
+        bestUpdatedAt = freshnessAt;
         bestPage = snapshot.page;
       }
     }

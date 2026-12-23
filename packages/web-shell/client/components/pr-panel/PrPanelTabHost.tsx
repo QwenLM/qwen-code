@@ -7,8 +7,10 @@
 import { useCallback } from 'react';
 import {
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   createWorkspaceGitHubPrComment,
   fetchWorkspaceGitHubPrDiscussion,
+  fetchWorkspaceGitHubPrFileDiff,
   type DaemonGitHubPullRequestFile,
   type DaemonPrAutomationReport,
 } from '@qwen-code/sdk/daemon';
@@ -58,6 +60,30 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
     ) === true;
+  const fileDiffSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+    ) === true;
+
+  const fetchFileDiff = useCallback(
+    (
+      filePath: string,
+      opts?: { headSha?: string; refresh?: boolean; signal?: AbortSignal },
+    ) =>
+      fetchWorkspaceGitHubPrFileDiff(
+        client,
+        tab.workspaceCwd,
+        tab.prNumber,
+        filePath,
+        {
+          ...(tab.repo ? { repo: tab.repo } : {}),
+          ...(opts?.headSha ? { headSha: opts.headSha } : {}),
+          ...(opts?.refresh ? { refresh: true } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        },
+      ),
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+  );
 
   const fetchDiscussion = useCallback(
     (opts: { refresh?: boolean; before?: string; signal?: AbortSignal }) =>
@@ -153,6 +179,8 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
       discussionSupported={discussionSupported}
       fetchDiscussion={discussionSupported ? fetchDiscussion : undefined}
       createComment={discussionSupported ? createComment : undefined}
+      fileDiffSupported={fileDiffSupported}
+      fetchFileDiff={fileDiffSupported ? fetchFileDiff : undefined}
     />
   );
 }
