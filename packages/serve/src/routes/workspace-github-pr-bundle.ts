@@ -23,6 +23,10 @@ import {
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
 import {
+  createWorkspacePrFileDiffCache,
+  registerWorkspaceGitHubPrFileDiffRoutes,
+} from './workspace-github-pr-file-diff.js';
+import {
   automationReportsMatchDecisionHead,
   isRuntimeCommitAllowed,
   registerWorkspaceQualifiedGitHubPrsRoutes,
@@ -64,9 +68,15 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): void {
+  const fileDiffCache = createWorkspacePrFileDiffCache();
   const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
     app,
-    deps,
+    {
+      ...deps,
+      onInvalidatePrsCache: (cwd, prNumber) => {
+        fileDiffCache.invalidate(cwd, prNumber);
+      },
+    },
   );
   const isRuntimeActive = (runtime: WorkspaceRuntime): boolean =>
     isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
@@ -145,6 +155,9 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     cache: decisionCache,
+    onRefresh: (cwd, prNumber) => {
+      fileDiffCache.invalidate(cwd, prNumber);
+    },
     fetchAutomationReports: async (decision, runtime, signal, opts) => {
       if (signal?.aborted) {
         throw new Error('The GitHub request was aborted.');
@@ -254,6 +267,12 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     mutate: deps.mutate,
     cache: discussionCache,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrFileDiffRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    cache: fileDiffCache,
   });
 
   registerWorkspaceGitHubPrActionsRoutes(app, {

@@ -390,6 +390,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     maxCacheEntries?: number;
     /** Clock override for deterministic cache tests. */
     now?: () => number;
+    /** Optional companion hook invoked whenever PR caches are invalidated. */
+    onInvalidatePrsCache?: (cwd: string, prNumber?: number) => void;
     /** Optional override for the PR watch state directory used to enrich open PR rows. */
     prWatchDir?: string;
     /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
@@ -505,6 +507,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         prFilesInflight.delete(key);
       }
     }
+    deps.onInvalidatePrsCache?.(cwd, prNumber);
   };
 
   const storePrsCached = (
