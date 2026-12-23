@@ -2893,6 +2893,7 @@ export class Config {
   private readonly cliAllowedMcpServerNames?: string[];
   private excludedMcpServers?: string[];
   private pendingMcpServers?: string[];
+  private readonly mcpServerConfigChangeListeners = new Set<() => void>();
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
@@ -9311,6 +9312,24 @@ export class Config {
 
   setExcludedMcpServers(excluded: string[]): void {
     this.excludedMcpServers = excluded;
+    this.notifyMcpServerConfigChange();
+  }
+
+  onMcpServerConfigChange(listener: () => void): void {
+    if (this.mcpServerConfigChangeListeners.size === 0) {
+      this.extensionManager.addMutationListener(({ operation, phase }) => {
+        if (operation === 'setMcpServerDisabled' && phase === 'end') {
+          this.notifyMcpServerConfigChange();
+        }
+      });
+    }
+    this.mcpServerConfigChangeListeners.add(listener);
+  }
+
+  private notifyMcpServerConfigChange(): void {
+    for (const listener of this.mcpServerConfigChangeListeners) {
+      listener();
+    }
   }
 
   getMcpToolIdleTimeoutMs(): number {
@@ -9452,6 +9471,7 @@ export class Config {
     if (this.shellExecutionSandbox && Object.keys(servers ?? {}).length)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.mcpServers = servers;
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9462,6 +9482,7 @@ export class Config {
    */
   setAllowedMcpServers(allowed: string[] | undefined): void {
     this.allowedMcpServers = allowed;
+    this.notifyMcpServerConfigChange();
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -9583,6 +9604,7 @@ export class Config {
   }
 
   private async refreshMcpServers(): Promise<void> {
+    this.notifyMcpServerConfigChange();
     if (
       this.shellExecutionSandbox ||
       this.sessionExecutionEngine === 'managed'
@@ -9683,6 +9705,7 @@ export class Config {
       runtimeConfig,
       options,
     );
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9709,7 +9732,9 @@ export class Config {
    */
   removeRuntimeMcpServer(name: string): boolean {
     this.firstPartyMcp.delete(name);
-    return this.runtimeMcpServers.delete(name);
+    const removed = this.runtimeMcpServers.delete(name);
+    if (removed) this.notifyMcpServerConfigChange();
+    return removed;
   }
 
   isLspEnabled(): boolean {
