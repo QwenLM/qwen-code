@@ -1,4 +1,35 @@
 import type { DaemonSessionArtifactInput } from '@qwen-code/sdk/daemon';
+import type { DaemonMessageMeta } from './messageTypes.js';
+
+function record(value: unknown) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export function readOmittedArtifacts(
+  value: unknown,
+): DaemonMessageMeta['omittedArtifacts'] {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((item: unknown) => {
+    const entry = record(item);
+    const metadata = record(entry?.['metadata']);
+    const artifactId = metadata?.['artifactId'] ?? entry?.['artifactId'];
+    const reason = metadata?.['portableStatus'] ?? entry?.['reason'];
+    const title = entry?.['title'];
+    return typeof artifactId === 'string' &&
+      typeof title === 'string' &&
+      typeof reason === 'string'
+      ? [
+          {
+            artifactId,
+            title,
+            reason: reason === 'changed' ? 'changed' : 'excluded',
+          },
+        ]
+      : [];
+  });
+}
 
 export function readReportedArtifacts(
   meta: Record<string, unknown> | undefined,
@@ -15,6 +46,7 @@ export function readReportedArtifacts(
     const { title, workspacePath, kind, storage, mimeType, sizeBytes } =
       artifact;
     if (
+      record(artifact['metadata'])?.['portableStatus'] !== undefined ||
       storage !== 'workspace' ||
       (kind !== 'file' && kind !== 'html') ||
       typeof title !== 'string' ||
