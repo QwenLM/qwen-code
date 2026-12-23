@@ -94,7 +94,7 @@ class QwenHostedHarnessReasoningEffortTest {
         var oldClient = client(List.of("model-selection/1", "context-compression/1"));
         var oldConnector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
         ReflectionTestUtils.setField(oldConnector, "client", oldClient);
-        assertThatThrownBy(() -> oldConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST))
+        assertThatThrownBy(() -> oldConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true))
                 .hasMessageContaining("reasoning effort");
         verify(oldClient, never()).submitTurn(any());
 
@@ -117,7 +117,7 @@ class QwenHostedHarnessReasoningEffortTest {
 
         var newConnector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
         ReflectionTestUtils.setField(newConnector, "client", newClient);
-        newConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST);
+        newConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true);
         var captor = ArgumentCaptor.forClass(SubmitHarnessTurn.class);
         verify(newClient).submitTurn(captor.capture());
         Map<String, Object> body = ReflectionTestUtils.invokeMethod(captor.getValue(), "toJson");
