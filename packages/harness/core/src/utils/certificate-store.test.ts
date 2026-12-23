@@ -6,13 +6,19 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { X509Certificate } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   resolveCertificateTrust,
   selectSystemRoots,
 } from './certificate-store.js';
 
-const systemRoot = rootCertificates[0];
+const systemRoot = rootCertificates.reduce((latest, candidate) =>
+  Date.parse(new X509Certificate(candidate).validTo) >
+  Date.parse(new X509Certificate(latest).validTo)
+    ? candidate
+    : latest,
+);
 
 describe('resolveCertificateTrust', () => {
   it('merges a verified system root with default and extra certificates', () => {
@@ -136,10 +142,7 @@ describe('resolveCertificateTrust', () => {
 
   it('leaves Bun certificate selection to its compiled runtime flags', () => {
     const getCACertificates = vi.fn();
-    const configuration = resolveCertificateTrust(
-      { getCACertificates },
-      true,
-    );
+    const configuration = resolveCertificateTrust({ getCACertificates }, true);
 
     expect(configuration.authorities).toBeUndefined();
     expect(configuration.reason).toBe('bun-runtime-default');
