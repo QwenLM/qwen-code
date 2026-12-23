@@ -1238,7 +1238,7 @@ export function AddMenu({
             align="start"
             side="top"
             sideOffset={6}
-            className="w-max min-w-[min(320px,calc(100vw-1rem))] max-w-[min(384px,calc(100vw-1rem))] p-[6px]"
+            className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px] sm:w-max sm:min-w-[320px] sm:max-w-[384px]"
             onClick={(event) => event.stopPropagation()}
             onFocusOutside={(event) => {
               // Preparing the Skills session moves focus to the composer.
