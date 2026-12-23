@@ -412,7 +412,7 @@ export interface SameHostToolTextWriteRequest {
   };
 }
 
-type FileIdentity = { dev: string; ino: string; ctime: string };
+type FileIdentity = { dev: string; ino: string; ctime: string; digest: string };
 
 /**
  * Public boundary type. Routes consume this via the
@@ -1870,21 +1870,18 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             'Only regular files can be deleted',
           );
         }
-        if ((await fsp.realpath(parent)) !== parent) {
-          throw new FsError('symlink_escape', 'Deletion parent changed');
-        }
         if (expected) {
-          const { dev, ino, ctimeNs } = await fsp.lstat(target, {
-            bigint: true,
-          });
-          if (
-            String(dev) !== expected.dev ||
-            String(ino) !== expected.ino ||
-            String(ctimeNs) !== expected.ctime
-          ) {
+          await assertDeleteIdentity(target, expected);
+          // In-place saves can share a timestamp on coarse filesystems.
+          const hash = await hashRegularFileAtPath(target, stat);
+          if (hash !== `sha256:${expected.digest}`) {
             throw new FsError('hash_mismatch', 'File changed before deletion');
           }
         }
+        if ((await fsp.realpath(parent)) !== parent) {
+          throw new FsError('symlink_escape', 'Deletion parent changed');
+        }
+        if (expected) await assertDeleteIdentity(target, expected);
         this.deps.generationGuard?.assertOpen();
         assertTrustedForIntent(this.deps.trusted, 'delete');
         const verdict = this.ignoreVerdict(target, 'file');
@@ -3148,6 +3145,20 @@ async function assertAtomicTargetPrecondition(input: {
     );
   }
   return { mode: pre.mode & 0o7777 };
+}
+
+async function assertDeleteIdentity(
+  target: ResolvedPath,
+  expected: FileIdentity,
+) {
+  const { dev, ino, ctimeNs } = await fsp.lstat(target, { bigint: true });
+  if (
+    String(dev) !== expected.dev ||
+    String(ino) !== expected.ino ||
+    String(ctimeNs) !== expected.ctime
+  ) {
+    throw new FsError('hash_mismatch', 'File changed before deletion');
+  }
 }
 
 async function hashRegularFileAtPath(

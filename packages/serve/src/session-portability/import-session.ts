@@ -33,7 +33,10 @@ import {
 } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
-import { SessionArchivingError } from '../acp-session-bridge.js';
+import {
+  SessionArchivingError,
+  WorkspaceDrainingError,
+} from '../acp-session-bridge.js';
 import {
   DaemonDrainingError,
   type SessionArchiveCoordinator,
@@ -80,6 +83,8 @@ export function portabilityError(error: unknown) {
     );
   if (error instanceof DaemonDrainingError)
     return new PortabilityError(503, error.code, error.message);
+  if (error instanceof WorkspaceDrainingError)
+    return new PortabilityError(409, error.code, 'The workspace is stopping.');
   if (error instanceof SessionArchivingError)
     return new PortabilityError(409, 'session_archiving', error.message);
   if (error instanceof FsError) {
@@ -446,6 +451,7 @@ export async function importSession(
         input,
         created: existing?.created?.filter(
           (entry) =>
+            options.idPolicy === 'regenerate' &&
             'relativePath' in entry &&
             !entry.content &&
             entry.relativePath === 'imports/' + existing.state.sessionId,

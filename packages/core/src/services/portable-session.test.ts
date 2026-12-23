@@ -111,13 +111,13 @@ function system(
 ) {
   return { type: 'system', uuid, parentUuid, subtype, systemPayload };
 }
-function artifactSnapshot(artifact: PersistedSessionArtifact) {
+function artifactSnapshot(...artifacts: PersistedSessionArtifact[]) {
   return system('snapshot', tool.uuid, 'session_artifact_snapshot', {
     v: 2,
     sequence: 1,
     sessionId: source,
     recordedAt: timestamp,
-    artifacts: [artifact],
+    artifacts,
   });
 }
 const snapshot = artifactSnapshot(file);
@@ -436,6 +436,51 @@ describe('preparePortableSession', () => {
         ?.toolCallResult?.artifacts,
     ).toMatchObject([{ workspacePath: copy.workspacePath }]);
   });
+
+  it.each(['both restored', 'write skipped'])(
+    'binds a write only to its own file when a hook shares the call (%s)',
+    async (scenario) => {
+      const report: PersistedSessionArtifact = {
+        ...file,
+        id: stableSessionArtifactId(source, 'workspace:报告.md'),
+        title: 'Hook report',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        workspacePath: '报告.md',
+        turnAttributions: undefined,
+      };
+      const exported = preparePortableSession(
+        history(user, model, tool, artifactSnapshot(report, file)),
+        source,
+      );
+      expect(exported.jsonl).not.toMatch(/file_path|workspacePath|\/origin/);
+      const normalized = preparePortableSession(exported.jsonl, source);
+
+      const restored = scenario === 'both restored';
+      const destination = await temp();
+      const imported = preparePortableSession(normalized.jsonl, source, {
+        sessionId: target,
+        cwd: destination,
+        restoredArtifacts: new Map(
+          (restored ? [report, file] : [report]).map((item) => {
+            const path = 'imports/copy/' + item.workspacePath;
+            const id = stableSessionArtifactId(target, 'workspace:' + path);
+            return [item.id, { ...item, id, workspacePath: path }];
+          }),
+        ),
+      });
+      const { runtime, replay } = await readBack(destination, imported.jsonl);
+      const cards = replay?.records.find((r) => r.uuid === tool.uuid)
+        ?.toolCallResult?.artifacts;
+      expect(cards).toContainEqual(
+        expect.objectContaining({ workspacePath: 'imports/copy/报告.md' }),
+      );
+      expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toEqual({
+        content: 'hello',
+        ...(restored && { file_path: 'imports/copy/' + workspacePath }),
+      });
+    },
+  );
 
   it('keeps a legacy tool card inert without an artifact journal', async () => {
     const destination = await temp();

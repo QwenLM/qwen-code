@@ -682,13 +682,26 @@ export function preparePortableSession(
       cwd: tail.cwd,
       version: tail.version,
       type: 'system',
-      subtype: 'session_artifact_snapshot',
+      subtype: options ? 'session_artifact_event' : 'session_artifact_snapshot',
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
         sequence: 1,
         recordedAt: journal.last.timestamp,
-        artifacts: snapshot,
+        // Register only files restored by the destination. A portable snapshot
+        // alone cannot attest to the contents of a local workspace file.
+        ...(options
+          ? {
+              changes: snapshot.map((artifact) => ({
+                action: 'created' as const,
+                artifactId: artifact.id,
+                artifact,
+                ...(artifact.storage === 'workspace' && {
+                  workspaceContentRegisteredBy: 'import' as const,
+                }),
+              })),
+            }
+          : { artifacts: snapshot }),
       },
     });
   }
