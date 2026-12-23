@@ -167,6 +167,136 @@ class WorkspaceFileUploadStoreTest {
     }
 
     @Test
+    void saveBindsOriginalHashAndBytesReplaysOnlyStatusAndNeverPersistsSource() {
+        String id = UUID.randomUUID().toString();
+        String revision = revision();
+        String expected = DigestUtils.sha256Hex("original");
+        String text = "\ufeffprivate-source 中文\r\n";
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String data = java.util.Base64.getEncoder().encodeToString(bytes);
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        AtomicInteger calls = new AtomicInteger();
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.upload(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<String, Object> request = call.getArgument(2);
+                Map<?, ?> file = (Map<?, ?>) request.get("files");
+                assertThat(file.get("expectedSha256")).isEqualTo(expected);
+                assertThat(file.get("sha256")).isEqualTo(DigestUtils.sha256Hex(bytes));
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                if (calls.getAndIncrement() == 0) {
+                    assertThat(file.get("operation")).isEqualTo("save");
+                    assertThat(file.get("data")).isEqualTo(data);
+                    return response(request, "pending", null);
+                }
+                assertThat(file.get("operation")).isEqualTo("save-status");
+                assertThat(file.containsKey("data")).isFalse();
+                return response(request, "completed", null);
+            });
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, expected, id, text))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(503);
+                        assertThat(error.getCode()).isEqualTo("workspace_upload_pending");
+                    });
+            assertSharedMembers(1);
+            assertThat(jdbc.queryForObject("SELECT request_json FROM ma_operation WHERE operation_kind = 'WORKSPACE_UPLOAD'", String.class))
+                    .contains(expected).doesNotContain(data, "private-source");
+            uploads = store();
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, "0".repeat(64), id, text))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_upload_conflict"));
+            assertThatThrownBy(() -> upload(id, "a", revision, bytes))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_upload_conflict"));
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, expected, id, "other"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_upload_conflict"));
+            assertThat(uploads.query("tenant", "actor", id).state()).isEqualTo("completed");
+            assertThat(uploads.save("tenant", "actor", locator, "a", revision, expected, id, text).sizeBytes()).isEqualTo(bytes.length);
+            assertThat(calls).hasValue(2);
+            assertSharedMembers(0);
+            jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, expected, id, text))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
+            assertThatThrownBy(() -> uploads.query("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+        }
+    }
+
+    @Test
+    void saveReconcilesTheFrozenSessionWithoutExposingAReceiptAfterRevocation() {
+        var binding = files.scope("tenant", "actor", workspace, ".").binding();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, owner_actor_key)"
+                + " SELECT tenant_id, ?, ?, 0, 0, workspace_id, workspace_generation, storage_id, 'src', ?, 7, config_ref, policy_ref, ?"
+                + " FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?", "session", "agent", binding.getContextConfigRef(),
+                "other", "tenant", workspace);
+        var locator = new WorkspaceFileStore.Locator("session", null, null);
+        String revision = files.scope("tenant", "actor", locator).revision();
+        String expected = DigestUtils.sha256Hex("before");
+        String id = UUID.randomUUID().toString();
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.upload(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<String, Object> request = call.getArgument(2);
+                assertThat(request.get("cwdRelative")).isEqualTo("src");
+                Map<?, ?> file = (Map<?, ?>) request.get("files");
+                if ("save".equals(file.get("operation"))) {
+                    assertThat(file.get("data")).isEqualTo("");
+                    return response(request, "pending", null);
+                }
+                assertThat(file.get("operation")).isEqualTo("save-status");
+                assertThat(file.containsKey("data")).isFalse();
+                return response(request, "completed", null);
+            });
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, expected, id, ""))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_upload_pending"));
+            assertSharedMembers(1);
+            jdbc.update("UPDATE ma_session SET owner_only = 1, cwd_relative = '.', context_revision = 8 WHERE session_id = 'session'");
+            assertThatThrownBy(() -> uploads.query("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+            jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE operation_kind = 'WORKSPACE_UPLOAD'");
+            store().reconcile();
+            assertSharedMembers(0);
+            jdbc.update("DELETE FROM ma_workspace_access");
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, expected, id, ""))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_upload_not_found"));
+        }
+    }
+
+    @Test
+    void invalidSaveNeverAdmitsAndDefiniteFailuresReleaseTheirOwnHold() {
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        String revision = revision();
+        String hash = "a".repeat(64);
+        String id = UUID.randomUUID().toString();
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            for (String invalid : new String[] {null, "\0", "\ud800", "\udc00"}) {
+                assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, hash, id, invalid))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+            }
+            for (String invalid : new String[] {null, "", "A".repeat(64), "a".repeat(63), "a".repeat(65)}) {
+                assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, invalid, id, ""))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+            }
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, hash, id, "中".repeat(87382)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(413));
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", "0".repeat(64), hash, id, ""))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
+            process.verifyNoInteractions();
+            process.when(() -> WorkspaceFileProcess.upload(anyString(), anyString(), any())).thenThrow(
+                    new RuntimeBrokerException(409, "workspace_files_unsupported", "updated CLI required", false));
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, hash, id, ""))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+            assertSharedMembers(0);
+            process.reset();
+            process.when(() -> WorkspaceFileProcess.upload(anyString(), anyString(), any()))
+                    .thenAnswer(call -> response(call.getArgument(2), "failed", "ssh_runtime_file_hash_mismatch"));
+            String conflict = UUID.randomUUID().toString();
+            assertThatThrownBy(() -> uploads.save("tenant", "actor", locator, "a", revision, hash, conflict, "x".repeat(262144)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("ssh_runtime_file_hash_mismatch");
+                    });
+            assertThat(uploads.query("tenant", "actor", conflict).state()).isEqualTo("failed");
+            assertSharedMembers(0);
+        }
+    }
+
+    @Test
     void persistsOnlyMetadataSharesStorageOutsideTransactionsAndReplaysCompletedResult() {
         String id = UUID.randomUUID().toString();
         String revision = revision();

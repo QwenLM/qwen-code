@@ -658,6 +658,34 @@ class SshConnectionManagerTest {
         }
     }
 
+    @Test
+    void savesRequireTheirOwnRemoteCapabilityAndUseTheUploadChannel() {
+        AtomicBoolean supported = new AtomicBoolean();
+        List<String> dispatched = new ArrayList<>();
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            if (command.getLast().endsWith(" --help")) {
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities",
+                        Map.of("workspaceFileUpload", 1, "workspaceFileSave", supported.get() ? 1 : 0))));
+            }
+            assertTrue(command.getLast().endsWith(" --workspace-file-upload"));
+            var files = (Map<?, ?>) JsonCodec.parseObject(input, "save request").get("files");
+            dispatched.add((String) files.get("operation"));
+            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of())));
+        })) {
+            for (String operation : List.of("save", "save-status")) {
+                var request = Map.<String, Object>of("operation", "probe", "files", Map.of("operation", operation));
+                supported.set(false);
+                assertEquals("workspace_files_unsupported", assertThrows(RuntimeBrokerException.class, () -> manager.upload(NODE, request)).getCode());
+                supported.set(true);
+                manager.upload(NODE, request);
+            }
+            assertEquals(List.of("save", "save-status"), dispatched);
+        }
+    }
+
     private static HostCommandRunner.Result success() {
         return new HostCommandRunner.Result(0, new byte[0]);
     }

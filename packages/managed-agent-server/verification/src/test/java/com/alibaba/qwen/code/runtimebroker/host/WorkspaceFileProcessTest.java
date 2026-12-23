@@ -92,6 +92,28 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void uploadCapabilityCannotAuthorizeSaveOrItsStatusEvenFromCache() throws Exception {
+        Path entry = temp.resolve("upload-only.mjs");
+        Files.writeString(entry, """
+                import fs from 'node:fs';
+                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFileUpload:1}}));
+                else {
+                  let input=''; for await (const bytes of process.stdin) input+=bytes;
+                  const operation=JSON.parse(input).files.operation;
+                  fs.appendFileSync(new URL('./dispatched', import.meta.url), operation);
+                  console.log(JSON.stringify({protocolVersion:1,ok:true,result:{}}));
+                }
+                """);
+        String node = nodePath();
+        WorkspaceFileProcess.upload(node, entry.toString(), Map.of("files", Map.of("operation", "upload")));
+        for (String operation : List.of("save", "save-status")) {
+            assertThatThrownBy(() -> WorkspaceFileProcess.upload(node, entry.toString(), Map.of("files", Map.of("operation", operation))))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        }
+        assertThat(temp.resolve("dispatched")).hasContent("upload");
+    }
+
+    @Test
     void outputFailuresAfterUploadInvocationAreUnknownAndCannotReleaseStorageAsUnsupported() throws Exception {
         Path entry = temp.resolve("unknown.mjs");
         for (String output : List.of("console.log('not json')", "process.exit(7)", "console.log('{}')")) {
