@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -50,7 +51,7 @@ public class JdbcChildWorkspaceStore
             "conflict_paths", "last_error");
     private static final ObjectMapper JSON = new ObjectMapper();
     private String select() {
-        return "SELECT w.tenant_id, w.parent_session_id, w.child_run_id, w.child_workspace_id, w.parent_workspace_id AS workspace_id, w.workspace_generation, w.storage_id, w.parent_cwd_relative, w.repository_relative, w.child_cwd_relative, w.base_commit, w.result_commit, w.parent_tree, w.merged_tree, w.child_state AS state, w.finish_request, w.outcome_code, w.conflict_paths, w.last_error, o.claim_owner AS claimed_by, FLOOR(o.claim_until) AS claimed_until, o.claim_generation, o.attempt_count AS attempts, o.available_at AS next_retry_at, w.gmt_create, w.gmt_modified, o.request_json FROM ma_workspace w JOIN ma_operation o ON o.tenant_id = w.tenant_id AND o.operation_id = w.child_workspace_id"
+        return "SELECT w.tenant_id, w.parent_session_id, w.child_run_id, w.child_workspace_id, w.parent_workspace_id AS workspace_id, w.workspace_generation, w.storage_id, w.parent_cwd_relative, w.repository_relative, w.child_cwd_relative, w.base_commit, w.result_commit, w.parent_tree, w.merged_tree, w.child_state AS state, w.finish_request, w.outcome_code, w.conflict_paths, w.last_error, o.claim_owner AS claimed_by, FLOOR(o.claim_until) AS claimed_until, o.claim_generation, o.attempt_count AS attempts, o.available_at AS next_retry_at, w.gmt_create, w.gmt_modified, o.request_json, o.available_at <= " + ManagedSchemaTime.SQL_NOW + " AS is_due FROM ma_workspace w JOIN ma_operation o ON o.tenant_id = w.tenant_id AND o.operation_id = w.child_workspace_id"
                 + " AND o.operation_kind = 'CHILD_WORKSPACE'";
     }
     private static final WorkspaceOperations.Kind KIND = WorkspaceOperations.Kind.CHILD_WORKSPACE;
@@ -115,7 +116,7 @@ public class JdbcChildWorkspaceStore
                     request.put("workspaceMode", SNAPSHOT);
                 }
                 operations.create(KIND, childId, WorkspaceOperations.values("session_id", parentSessionId,
-                        "storage_id", parent.getStorageId(), "state", PREPARING, "phase", PREPARING, "delivery_state", "PENDING", "available_at", now,
+                        "storage_id", parent.getStorageId(), "state", PREPARING, "phase", PREPARING, "delivery_state", "PENDING", "available_at", null,
                         "request_json", JSON.valueToTree(request).toString()));
             }
             Row row = find(tenantId, parentSessionId, childRunId);
@@ -143,9 +144,9 @@ public class JdbcChildWorkspaceStore
      * ahead or claimed: every step releases its claim when it ends, so a
      * live claim is a step running right now.
      */
-    public List<Row> findDue(long now, int limit) {
-        return jdbc.query(select() + " WHERE o.delivery_state = 'PENDING' AND o.available_at <= ? AND (o.claim_until IS NULL OR o.claim_until <= ?) ORDER BY o.available_at, o.operation_ref LIMIT ?",
-                this::row, now, now, limit);
+    public List<Row> findDue(int limit) {
+        return jdbc.query(select() + " WHERE o.delivery_state = 'PENDING' AND o.available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + ") ORDER BY o.available_at, o.operation_ref LIMIT ?",
+                this::row, limit);
     }
 
     /**
@@ -165,8 +166,8 @@ public class JdbcChildWorkspaceStore
             if (!physical.isEmpty()) {
                 return null;
             }
-            int claimed = jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = ?, claim_generation = claim_generation + 1, gmt_modified = ? WHERE operation_ref = ? AND operation_kind = 'CHILD_WORKSPACE' AND (claim_until IS NULL OR claim_until <= ?)",
-                    owner, Math.addExact(now, leaseMillis), now, ManagedSchemaKeys.identity(operationKey(row)), now);
+            int claimed = jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_generation = claim_generation + 1, gmt_modified = ? WHERE operation_ref = ? AND operation_kind = 'CHILD_WORKSPACE' AND (claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + ")",
+                    owner, leaseMillis, now, ManagedSchemaKeys.identity(operationKey(row)));
             if (claimed != 1) {
                 return null;
             }
@@ -183,7 +184,7 @@ public class JdbcChildWorkspaceStore
     public boolean transition(Row claimed, String owner, String toState, Map<String, Object> columns, long now) {
         WorkspaceOperations.requireState(KIND, toState);
         return transaction.execute(status -> {
-            if (!lockClaim(claimed, owner, now)) {
+            if (!lockClaim(claimed, owner)) {
                 return false;
             }
             StringBuilder sql = new StringBuilder("UPDATE ma_workspace SET child_state = ?, gmt_modified = ?");
@@ -218,7 +219,7 @@ public class JdbcChildWorkspaceStore
      */
     public boolean startFinish(Row claimed, String owner, String toState, String finish, long now) {
         return transaction.execute(status -> {
-            if (!lockClaim(claimed, owner, now)) {
+            if (!lockClaim(claimed, owner)) {
                 return false;
             }
             Row current = find(claimed.tenantId(), claimed.parentSessionId(), claimed.childRunId());
@@ -235,25 +236,25 @@ public class JdbcChildWorkspaceStore
                 .allMatch(SETTLED_SESSION_STATES::contains);
     }
 
-    /** Parks a claimed row until {@code nextRetryAt}, counting the attempt when asked. */
-    public boolean retry(Row claimed, String owner, boolean countAttempt, long nextRetryAt, String error, long now) {
+    /** Parks a claimed row for {@code retryDelayMillis}, counting the attempt when asked. */
+    public boolean retry(Row claimed, String owner, boolean countAttempt, long retryDelayMillis, String error, long now) {
         return transaction.execute(status -> {
-            if (!lockClaim(claimed, owner, now)) {
+            if (!lockClaim(claimed, owner)) {
                 return false;
             }
             jdbc.update("UPDATE ma_workspace SET last_error = ?, gmt_modified = ? WHERE tenant_id = ? AND workspace_id = ?",
                     StringUtils.truncate(error, 1024), now, claimed.tenantId(), claimed.childWorkspaceId());
-            return jdbc.update("UPDATE ma_operation SET attempt_count = attempt_count + ?, available_at = ?,"
+            return jdbc.update("UPDATE ma_operation SET attempt_count = attempt_count + ?, available_at = " + ManagedSchemaTime.SQL_NOW + " + ?,"
                     + " claim_owner = NULL, claim_until = NULL, gmt_modified = ? WHERE operation_ref = ?"
-                    + " AND claim_generation = ? AND claim_owner = ?", countAttempt ? 1 : 0, nextRetryAt, now,
+                    + " AND claim_generation = ? AND claim_owner = ?", countAttempt ? 1 : 0, retryDelayMillis, now,
                     ManagedSchemaKeys.identity(operationKey(claimed)), claimed.claimGeneration(), owner) == 1;
         });
     }
 
     /** Extends a live claim; false once the claim moved on. */
-    public boolean renew(Row claimed, String owner, long until, long now) {
-        return jdbc.update("UPDATE ma_operation SET claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ? AND claim_owner = ? AND claim_until > ?", until, now,
-                ManagedSchemaKeys.identity(operationKey(claimed)), claimed.claimGeneration(), owner, now) == 1;
+    public boolean renew(Row claimed, String owner, long leaseMillis, long now) {
+        return jdbc.update("UPDATE ma_operation SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ? WHERE operation_ref = ? AND claim_generation = ? AND claim_owner = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW, leaseMillis, now,
+                ManagedSchemaKeys.identity(operationKey(claimed)), claimed.claimGeneration(), owner) == 1;
     }
 
     /** Gives a claimed row back without touching anything else. */
@@ -349,12 +350,11 @@ public class JdbcChildWorkspaceStore
                 || Set.of(CONFLICTED, BLOCKED, FAILED).contains(state) && finish != null && Set.of(DISCARD, DISCARD_PINNED).contains(finish);
     }
 
-    private boolean lockClaim(Row row, String owner, long now) {
-        List<Boolean> claims = jdbc.query("SELECT claim_owner, claim_generation, FLOOR(claim_until) AS lease_epoch, state FROM ma_operation WHERE operation_ref = ? FOR UPDATE", (result, index) -> owner.equals(result.getString("claim_owner"))
+    private boolean lockClaim(Row row, String owner) {
+        List<Boolean> claims = jdbc.query("SELECT claim_owner, claim_generation, claim_until > " + ManagedSchemaTime.SQL_NOW + " AS is_live, state FROM ma_operation WHERE operation_ref = ? FOR UPDATE", (result, index) -> owner.equals(result.getString("claim_owner"))
                         && row.claimGeneration() == result.getLong("claim_generation")
                         && row.state().equals(result.getString("state"))
-                        && result.getObject("lease_epoch") != null
-                        && result.getLong("lease_epoch") > now, ManagedSchemaKeys.identity(operationKey(row)));
+                        && result.getBoolean("is_live"), ManagedSchemaKeys.identity(operationKey(row)));
         return claims.size() == 1 && claims.getFirst();
     }
 
@@ -377,7 +377,7 @@ public class JdbcChildWorkspaceStore
                 result.getObject("claimed_until", Long.class), result.getLong("claim_generation"),
                 result.getInt("attempts"), result.getLong("next_retry_at"),
                 result.getLong("gmt_create"), result.getLong("gmt_modified"),
-                workspaceMode(result.getString("request_json")));
+                workspaceMode(result.getString("request_json")), result.getBoolean("is_due"));
     }
 
     /** The mode a row's request names; a request naming none is a worktree's. */
