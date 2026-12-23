@@ -183,11 +183,26 @@ it('rejects stale approvals but allows cancel or retry, including held cases wit
     'planning_unavailable',
   );
   expect(held.decision).toBeUndefined();
+  await postTo(heldCase.id, {
+    revision: held.revision,
+    decisionId: 'foreign',
+    choice: 'cancel',
+  }).expect(409);
+  await postTo(heldCase.id, {
+    revision: held.revision,
+    decisionId: 'foreign',
+    choice: 'retry',
+  }).expect(409);
   const retryHeld = await postTo(heldCase.id, {
     revision: held.revision,
     choice: 'retry',
   }).expect(200);
   expect(retryHeld.body.state).toBe('pending');
+  const cancelPending = await postTo(heldCase.id, {
+    revision: retryHeld.body.revision,
+    choice: 'cancel',
+  }).expect(200);
+  expect(cancelPending.body.state).toBe('cancelled');
 
   const extra = store.ingest({
     ...signal,

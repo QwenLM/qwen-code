@@ -12,6 +12,7 @@ import type { TriageEvent } from './triage.js';
 const { gh, mkEv, mkEvent, mkPr, prEv, sig } = fx;
 const { computeActionId, planInboxActions, renderPlaybookPrompt } = pl;
 type InboxPlaybookId = pl.InboxPlaybookId;
+type ManualInboxPlaybookId = pl.ManualInboxPlaybookId;
 type PlanInboxOptions = pl.PlanInboxOptions;
 const lastJson = (p: string) => JSON.parse(p.split('\n').at(-1)!);
 const grp = (
@@ -139,7 +140,7 @@ describe('planInboxActions', () => {
     const wt = { hasWorktree: true, worktreeRemoved: false };
     const noWt = { hasWorktree: false };
     const PA = 'pr_attention';
-    const pbs: Array<[string, string, InboxPlaybookId, number?]> = [
+    const pbs: Array<[string, string, ManualInboxPlaybookId, number?]> = [
       ['pr-conflict', PA, 'resolve_pr_conflict', 11],
       ['pr-ci', PA, 'investigate_pr_ci', 12],
       ['pr-review', PA, 'address_pr_review', 13],
@@ -1014,6 +1015,37 @@ describe('planInboxActions', () => {
       240,
       5,
       240,
+    ]);
+  });
+
+  it('excludes Agent-only maintain_pr from manual prompts and rejects it in replies', async () => {
+    const promptSpy = vi.fn(async (_prompt: string) =>
+      reply(
+        'Maintain PR #55.',
+        [grp('PR #55', 'human', ['pr-55'])],
+        [pbProp('pr-55', 'maintain_pr')],
+      ),
+    );
+    const res = await runPlan({
+      events: [ev('pr-55', 'pr_attention', 's1')],
+      inspect: async () =>
+        prEv('s1', 'pr-55', {
+          number: 55,
+          url: gh(55),
+          role: 'create',
+          signal: 'conflict',
+        }),
+      run: promptSpy,
+    });
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+    expect(promptSpy.mock.calls[0]![0]).not.toContain('maintain_pr');
+    expect(res.incomplete).toBe(true);
+    expect(res.actions).toEqual([
+      expect.objectContaining({
+        eventId: 'pr-55',
+        kind: 'escalate_human',
+        executable: false,
+      }),
     ]);
   });
 });

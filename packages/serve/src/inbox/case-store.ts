@@ -449,22 +449,37 @@ export function createInboxCaseStore(deps: Dependencies) {
       const parsed = caseChoice.safeParse(input);
       check(parsed.success, 400);
       const { revision, choice, decisionId, sessionId } = parsed.data;
-      const row = edit(caseId, revision, [
-        'awaiting_user',
-        'ready',
-        'dispatching',
-        'running',
-        'verifying',
-        'deferred',
-      ]);
+      const row = edit(
+        caseId,
+        revision,
+        choice === 'cancel'
+          ? [
+              'pending',
+              'analyzing',
+              'awaiting_user',
+              'ready',
+              'dispatching',
+              'running',
+              'verifying',
+              'deferred',
+            ]
+          : [
+              'awaiting_user',
+              'ready',
+              'dispatching',
+              'running',
+              'verifying',
+              'deferred',
+            ],
+      );
       const d = row.case.decision;
       if (choice === 'cancel') {
-        check(!d || !decisionId || d.id === decisionId);
+        check(!decisionId || d?.id === decisionId);
         record(row, choice, 'cancelled');
         return save(row, 'cancelled', choice, d?.id);
       }
       if (choice === 'retry') {
-        check(!d || !decisionId || d.id === decisionId);
+        check(!decisionId || d?.id === decisionId);
         check(['awaiting_user', 'deferred', 'ready'].includes(row.case.state));
         check(!row.intents.some((i) => !i.receipt));
         record(row, 'retry', 'pending');
