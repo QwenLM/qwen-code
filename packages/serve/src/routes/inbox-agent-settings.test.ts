@@ -19,7 +19,7 @@ import { registerInboxAgentSettingsRoutes } from './inbox-agent-settings.js';
 const url = '/daemon/inbox/agent/settings';
 const enabled = {
   ...defaults,
-  mode: 'assist',
+  mode: 'assist' as const,
   modelServiceId: 'm',
   executionModelServiceId: 'x',
   workspaceIds: ['a'],
