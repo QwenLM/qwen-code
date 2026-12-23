@@ -28,7 +28,11 @@
 }
 
 .summary {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   padding: 15px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
 }
 
 .summaryHeading,
