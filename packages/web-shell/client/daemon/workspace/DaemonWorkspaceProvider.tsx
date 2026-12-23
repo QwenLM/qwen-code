@@ -25,6 +25,10 @@ import { getSessionCatalogStore } from '../../session-catalog/session-catalog-st
 import { createDaemonWorkspaceActions } from './actions.js';
 import { setBoundedMapEntry } from '../../utils/bounded-map.js';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from '../../components/messages/image-proxy-auth.js';
 import type {
   DaemonWorkspaceContextValue,
   DaemonWorkspaceProviderProps,
@@ -178,6 +182,7 @@ export function DaemonWorkspaceProvider({
   initialCapabilities,
   sessionAdapter,
   transport,
+  fetch,
   children,
 }: DaemonWorkspaceProviderProps) {
   // Render-phase so the breadcrumb exists before any child can throw, and
@@ -189,12 +194,15 @@ export function DaemonWorkspaceProvider({
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
   const consumedBaseUrlsRef = useRef(new Set<string>());
+  const effectiveRestFetch = fetch ?? transport?.restFetch;
   const availability = useMemo(
     () =>
       autoConnect && !hasSessionAdapter
-        ? new DaemonAvailability(baseUrl, token, transport?.restFetch)
+        ? new DaemonAvailability(baseUrl, token, effectiveRestFetch, {
+            autoAttachNetworkListeners: false,
+          })
         : undefined,
-    [baseUrl, token, transport, autoConnect, hasSessionAdapter],
+    [baseUrl, token, effectiveRestFetch, autoConnect, hasSessionAdapter],
   );
   const { client, seededCapabilities, normalizedBaseUrl } = useMemo(() => {
     if (!autoConnect) {
@@ -221,6 +229,7 @@ export function DaemonWorkspaceProvider({
     const options = {
       baseUrl,
       token,
+      ...(fetch ? { fetch } : {}),
       transport,
       ...(matchedSeed ? { initialCapabilities: matchedSeed } : {}),
     };
@@ -235,7 +244,15 @@ export function DaemonWorkspaceProvider({
       seededCapabilities: nextClient ? matchedSeed : undefined,
       normalizedBaseUrl: nextNormalizedBaseUrl,
     };
-  }, [autoConnect, baseUrl, token, transport, availability, hasSessionAdapter]);
+  }, [
+    autoConnect,
+    baseUrl,
+    token,
+    fetch,
+    transport,
+    availability,
+    hasSessionAdapter,
+  ]);
   const pendingDisposeRef = useRef(new Set<DaemonClient>());
   const clientRef = useRef<DaemonClient | undefined>(client);
   clientRef.current = client;
@@ -294,8 +311,8 @@ export function DaemonWorkspaceProvider({
   // Reset the brand in the RENDER that observes a new client, not in the
   // passive effect: children's effects run before this provider's, so an
   // effect-first reset publishes one committed frame carrying the previous
-  // client's white-label on the new connection. `fetchBrand`'s own reset
-  // still covers the refresh path, where the client does not change.
+  // client's white-label on the new connection. Same-client refreshes
+  // keep the last resolved brand until the new response arrives.
   const [brandClient, setBrandClient] = useState<DaemonClient | undefined>(
     client,
   );
@@ -494,10 +511,8 @@ export function DaemonWorkspaceProvider({
   // settled-with-no-brand outcome: it is the only way to clear branding
   // cached from an earlier daemon.
   //
-  // The fetch runs once per client, but NOT once per page: `refreshBrand`
-  // re-issues it for the recovery path (a retryable failure would otherwise
-  // leave the brand unsettled for the page's lifetime). The generation
-  // counter replaces the single-effect disposed flag so both entry points
+  // Connection recovery and successful brand edits can both re-issue the
+  // initial request. The generation counter ensures all entry points
   // share one staleness rule — a superseded client's late answer, or a
   // superseded fetch's, can neither write a brand nor settle the current one.
   const brandGenerationRef = useRef(0);
@@ -509,8 +524,6 @@ export function DaemonWorkspaceProvider({
     (brandClient: DaemonClient, isRetry = false) => {
       const generation = ++brandGenerationRef.current;
       brandInFlightRef.current = true;
-      setBrand(undefined);
-      setBrandSettled(false);
       void Promise.resolve()
         .then(() => brandClient.brand())
         .then((resolved) => {
@@ -529,6 +542,7 @@ export function DaemonWorkspaceProvider({
           // clear cached chrome over a retryable blip.
           if (brandGenerationRef.current !== generation) return;
           if (error instanceof DaemonHttpError && error.status === 404) {
+            setBrand(undefined);
             setBrandSettled(true);
             return;
           }
@@ -539,7 +553,7 @@ export function DaemonWorkspaceProvider({
           // request that never arrived.
           if (isRetry) {
             console.warn(
-              '[web-shell] brand could not be fetched after a retry; using the built-in brand until the connection recovers',
+              '[web-shell] brand could not be fetched after a retry; keeping the current brand',
             );
             return;
           }
@@ -596,6 +610,7 @@ export function DaemonWorkspaceProvider({
   useEffect(() => {
     if (!client || !availability) return;
     const unregister = registerDaemonAvailability(baseUrl, token, availability);
+    const detachNetworkListeners = availability.attachNetworkListeners();
     let wasAvailable = availability.getSnapshot() === 'available';
     const update = () => {
       const ready = availability.getSnapshot() === 'available';
@@ -636,7 +651,9 @@ export function DaemonWorkspaceProvider({
       const snapshot = availability.getSnapshot();
       if (snapshot === 'unavailable' || snapshot === 'auth-required') {
         hiddenObserved = false;
-        void availability.check(true);
+        if (availability.getReason?.() !== 'offline') {
+          void availability.check(true);
+        }
         return;
       }
       const now = Date.now();
@@ -684,6 +701,7 @@ export function DaemonWorkspaceProvider({
     document.addEventListener('visibilitychange', foreground);
     return () => {
       effectDisposed = true;
+      detachNetworkListeners();
       unsubscribe();
       queueMicrotask(unregister);
       document.removeEventListener('visibilitychange', foreground);
@@ -697,10 +715,17 @@ export function DaemonWorkspaceProvider({
       createDaemonWorkspaceActions({
         getClient: () => clientRef.current,
         getWorkspaceCwd: () => resolvedCwdRef.current,
+        onSettingSaved: (source, key) => {
+          if (source !== clientRef.current || !key.startsWith('ui.brand.'))
+            return;
+          invalidateBrandFetch();
+          fetchBrand(source);
+        },
         baseUrl,
         token,
+        restFetch: effectiveRestFetch,
       }),
-    [baseUrl, token],
+    [baseUrl, token, effectiveRestFetch, fetchBrand, invalidateBrandFetch],
   );
 
   const contextValue = useMemo<DaemonWorkspaceContextValue | undefined>(() => {
@@ -710,7 +735,7 @@ export function DaemonWorkspaceProvider({
       client,
       token,
       baseUrl,
-      restFetch: transport?.restFetch,
+      restFetch: effectiveRestFetch,
       workspaceCwd: capabilities?.workspaceCwd ?? workspaceCwd,
       status,
       error,
@@ -726,7 +751,7 @@ export function DaemonWorkspaceProvider({
     client,
     token,
     baseUrl,
-    transport,
+    effectiveRestFetch,
     workspaceCwd,
     status,
     error,
@@ -739,14 +764,22 @@ export function DaemonWorkspaceProvider({
     workspaceActions,
   ]);
 
+  const imageProxyConfig = useMergedImageProxyConfig(
+    baseUrl,
+    token,
+    effectiveRestFetch,
+  );
+
   return (
     <DaemonAvailabilityContext.Provider
       value={client ? availability : undefined}
     >
       <DaemonWorkspaceContext.Provider value={contextValue}>
-        <ComposerWorkspaceProvider value={contextValue}>
-          {children}
-        </ComposerWorkspaceProvider>
+        <ImageProxyContext.Provider value={imageProxyConfig}>
+          <ComposerWorkspaceProvider value={contextValue}>
+            {children}
+          </ComposerWorkspaceProvider>
+        </ImageProxyContext.Provider>
       </DaemonWorkspaceContext.Provider>
     </DaemonAvailabilityContext.Provider>
   );

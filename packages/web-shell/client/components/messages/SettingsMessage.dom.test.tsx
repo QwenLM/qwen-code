@@ -527,7 +527,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
 
       await act(async () => {
         if (otherPending === 'another setting') {
-          getSwitch('Unified Agent Loop').click();
+          getSwitch('Test Unset Flag').click();
         }
         getSwitch('Generated UI').click();
       });
@@ -535,7 +535,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
       if (otherPending === 'another setting') {
         expect(save).toHaveBeenCalledWith(
           'workspace',
-          'experimental.unifiedAgentLoop',
+          'experimental.testUnsetFlag',
           true,
         );
       }
@@ -726,8 +726,8 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['experimental.unifiedAgentLoop', true, true],
-    ['experimental.unifiedAgentLoop', false, false],
+    ['experimental.testUnsetFlag', true, true],
+    ['experimental.testUnsetFlag', false, false],
     ['tools.webSearch.enabled', undefined, true],
     ['tools.shell.enableInteractiveShell', undefined, true],
   ] as const)(
@@ -790,7 +790,54 @@ describe('SettingsMessage user-scope editing', () => {
     );
   });
 
-  it('edits the model output language through the language callback, user scope only', async () => {
+  it('saves workspace output language through the selected settings bridge', async () => {
+    const setValue = vi.fn().mockResolvedValue(true);
+    const onOutputLanguageChange = vi.fn();
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            ...outputLanguageSetting('English'),
+            values: {
+              effective: 'English',
+              workspace: 'English',
+              userEffective: 'auto',
+            },
+            writableScopes: ['workspace'],
+          },
+        ],
+        setValue,
+      ),
+      { onOutputLanguageChange },
+    );
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="general.outputLanguage"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'French');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'general.outputLanguage',
+      'French',
+    );
+    expect(onOutputLanguageChange).not.toHaveBeenCalled();
+    clickUserTab(container);
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[name="general.outputLanguage"]',
+      )?.value,
+    ).toBe('');
+  });
+
+  it('keeps output language user-only for older daemons', async () => {
     const onOutputLanguageChange = vi.fn();
     const setValue = vi.fn();
     const container = renderPanel(
@@ -1421,7 +1468,7 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Compact Mode');
   });
 
-  it('keeps model.reasoningEffort out of the generic settings panel', () => {
+  it('offers the daemon reasoning tiers as a default model setting', async () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1432,15 +1479,23 @@ describe('SettingsMessage user-scope editing', () => {
       category: 'Model',
       requiresRestart: false,
       default: undefined,
-      options: [{ value: 'none', label: 'None' }],
+      options: [{ value: 'high', label: 'High' }],
       values: { effective: undefined },
     };
-    const container = renderPanel(
-      makeState([boolSetting(), reasoningEffort], setValue),
+    const container = renderPanel(makeState([reasoningEffort], setValue));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]',
+    )!;
+    expect(trigger.textContent).toContain('Not set');
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(option.textContent).toBe('High');
+    await act(async () => option.click());
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'model.reasoningEffort',
+      'high',
     );
-
-    expect(container.textContent).toContain('Test Flag');
-    expect(container.textContent).not.toContain('Reasoning Effort');
   });
 
   it('shows connected models and Add Model before Fast Model', () => {
@@ -1471,24 +1526,11 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const actions = block!.querySelector<HTMLButtonElement>(
-      'button[aria-label="Model actions · GPT-4o"]',
+    const radio = block!.querySelector<HTMLInputElement>(
+      'input[aria-label="GPT-4o · Current"]',
     );
-    expect(actions).toBeTruthy();
-    act(() => {
-      actions!.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    const setCurrent = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Set current');
-    expect(setCurrent).toBeTruthy();
-    act(() => {
-      setCurrent!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, button: 0 }),
-      );
-    });
+    expect(radio).toBeTruthy();
+    act(() => radio!.click());
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );

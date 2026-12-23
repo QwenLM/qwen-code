@@ -209,6 +209,7 @@ class LocalManagedHookModelScope {
     const commit = async (
       state: 'started' | 'output_committed' | 'abandoned',
       usageRef: ManagedSessionDurableRef | null,
+      batchWithNext = false,
     ) => {
       this.assertOwner();
       const commandId = managedCommandId(`${attemptId}:${state}`);
@@ -241,6 +242,7 @@ class LocalManagedHookModelScope {
           },
         }),
         { class: 'harness', activation },
+        { batchWithNext },
       );
     };
     await commit('started', null);
@@ -305,7 +307,11 @@ class LocalManagedHookModelScope {
         const usageRef =
           diagnosticsRef ??
           (await this.session.resources.publish(usageKind, usageBytes));
-        await commit(success ? 'output_committed' : 'abandoned', usageRef);
+        await commit(
+          success ? 'output_committed' : 'abandoned',
+          usageRef,
+          success && kind === 'hosted',
+        );
         return;
       }
       this.assertOwner();

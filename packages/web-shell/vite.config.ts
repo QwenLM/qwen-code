@@ -1,5 +1,7 @@
 import { pierreResources } from './pierre-build';
+import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
+import { staticCompression } from './static-compression-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
@@ -241,6 +243,7 @@ export default defineConfig(({ command }) => ({
     ],
   },
   plugins: [
+    webShellThemes(),
     pierreResources(),
     exceljsBrowser(),
     react(),
@@ -250,6 +253,11 @@ export default defineConfig(({ command }) => ({
       configureServer: configureDevelopmentMiddleware,
       configurePreviewServer: configureDevelopmentMiddleware,
     },
+    // CI unit-test trees transfer via tar.xz; precompressed .br/.gz companions
+    // are incompressible and unused by test shards, inflating the artifact by ~33 MiB.
+    ...(command === 'build' && process.env['QWEN_CI_TEST_TREE'] !== '1'
+      ? [staticCompression()]
+      : []),
   ],
   worker: {
     plugins: () => [exceljsBrowser()],
@@ -330,6 +338,7 @@ export default defineConfig(({ command }) => ({
       [MANAGED_AGENT_PUBLIC_ROUTE_PROXY]: managedAgentJavaProxy,
       '/health': daemonProxy,
       '/capabilities': daemonProxy,
+      '/api/preview-bridge/sessions': daemonProxy,
       // Web Shell brand (`GET /brand`). Without it the SPA fallback answers with
       // index.html in dev; the client swallows the parse failure and silently
       // keeps the built-in name and logo, so a locally configured `ui.brand`
@@ -342,6 +351,7 @@ export default defineConfig(({ command }) => ({
       // parsing in dev.
       '/daemon/status': daemonProxy,
       '/daemon/cleanup': daemonProxy,
+      '/daemon/inbox/agent': daemonProxy,
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,

@@ -32,6 +32,8 @@ RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 run_id="$1"
 attempt="$2"
 pages="${RUNNER_TEMP}/cancel-jobs-${run_id}-${attempt}.json"
+timeouts="${RUNNER_TEMP}/timeout-jobs-${run_id}-${attempt}"
+: > "${timeouts}"
 
 if ! gh api "repos/${REPO}/actions/runs/${run_id}/attempts/${attempt}/jobs?per_page=100" \
   --paginate > "${pages}" 2>/dev/null; then
@@ -68,7 +70,7 @@ concurrency_found=false
 cancelled_seen=false
 executed_seen=false
 read_failed=false
-while IFS=$'\t' read -r _ check_run_id steps_run; do
+while IFS=$'\t' read -r job_id check_run_id steps_run; do
   [[ -n "${check_run_id}" ]] || continue
   cancelled_seen=true
   if [[ "${steps_run:-0}" -gt 0 ]]; then
@@ -87,6 +89,7 @@ while IFS=$'\t' read -r _ check_run_id steps_run; do
   fi
   if grep -qiE 'exceeded the maximum execution time' <<< "${annotations}"; then
     timeout_found=true
+    printf '%s\n' "${job_id}" >> "${timeouts}"
   fi
   if grep -qiE 'Canceling since a higher priority|shutdown signal|operation was canceled' <<< "${annotations}"; then
     concurrency_found=true

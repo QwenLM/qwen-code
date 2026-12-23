@@ -28,6 +28,7 @@ import org.springframework.jdbc.core.RowMapper;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -149,6 +150,55 @@ final class AgentStoreRows {
     static final String SESSION_WITH_STREAM =
             "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", es.last_sequence AS list_last_sequence, es.replay_floor_sequence AS list_floor_sequence, es.gmt_modified AS list_last_activity FROM ma_session LEFT JOIN ma_event_stream es ON es.tenant_id = ma_session.tenant_id AND es.session_id = ma_session.session_id AND es.stream_kind = 'SESSION' AND es.stream_id = ''";
 
+    /**
+     * The SELECT + JOIN projection {@link #sessionListMapper} reads. Co-located
+     * with the mapper so adding a column to one cannot silently break the other
+     * consumer: session listing and full-text session search both build on it.
+     * Callers append their own {@code WHERE} clause.
+     */
+    static final String SESSION_LIST_SELECT_FROM =
+            "SELECT ma_session.tenant_id, ma_session.session_id, ma_session.agent_id,"
+                    + " ma_session.agent_revision, ma_session.title, ma_session.status,"
+                    + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
+                    + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
+                    + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
+                    + " ma_session.public_child_agents_version, ma_session.model_config_digest,"
+                    + " ma_session.is_model_config_reasoning, ma_session.memory_store_id,"
+                    + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
+                    + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
+                    + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
+                    + " COALESCE(es.last_sequence, 0) AS list_last_sequence,"
+                    + " COALESCE(es.replay_floor_sequence, 0) AS list_floor_sequence,"
+                    + " w.tenant_id AS worktree_tenant_id, w.session_id AS worktree_session_id,"
+                    + " w.workspace_id AS worktree_workspace_id, w.worktree_id AS worktree_worktree_id,"
+                    + " w.state AS worktree_state, w.plan_json AS worktree_plan_json,"
+                    + " w.identity_json AS worktree_identity_json, w.operation_id AS worktree_operation_id,"
+                    + " w.revision AS worktree_revision, w.failure_code AS worktree_failure_code,"
+                    + " w.owner_actor_key AS worktree_owner_actor_key, o.claim_owner AS worktree_claim_owner,"
+                    + " o.claim_generation AS worktree_claim_generation, o.claim_until AS worktree_claim_until,"
+                    + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
+                    + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
+                    + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
+                    + " es.stream_kind = 'SESSION' AND es.stream_id = ''"
+                    + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
+                    + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
+                    + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
+                    + " AND o.operation_id = w.operation_id";
+
+    /**
+     * Visibility predicate shared by session listing and full-text session search
+     * (tenant, non-deleted public session, workspace grant, and owner-only check).
+     * Expects parameters in order: {@code (tenantId, actorId, actorId)}.
+     */
+    static final String AUTHORIZED_SESSION_WHERE =
+            " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
+                    + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
+                    + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
+                    + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
+                    + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
+                    + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
+                    + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)";
+
     final RowMapper<SessionRecord> sessionMapper;
 
     final RowMapper<SessionRecord> sessionListMapper;
@@ -175,7 +225,8 @@ final class AgentStoreRows {
                 result.getString("tool_profile"),
                 result.getString("agent_definition_digest"), result.getInt("public_child_agents_version"),
                 result.getString("model_config_digest"), result.getString("memory_store_id"), result.getBoolean("owner_only"),
-                result.getString("preview"), counters.lastActivity());
+                result.getString("preview"), counters.lastActivity(),
+                result.getBoolean("is_model_config_reasoning"));
     }
 
     private static Long optionalLong(ResultSet result, String column)
@@ -255,6 +306,14 @@ final class AgentStoreRows {
         return findSession(tenantId, sessionId).orElseThrow(() ->
                 new ManagedAgentException(404, "session_not_found",
                         "The Session was not found."));
+    }
+
+    void lockSession(String tenantId, String sessionId) {
+        // Takes the Session row lock without reading it. Lifecycle operations use
+        // it to match admission's Session -> operation -> head order without
+        // creating a root when a stale caller names a missing Session.
+        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
+                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
     record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
@@ -345,10 +404,37 @@ final class AgentStoreRows {
         return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
     }
 
+    // Session, then Turn, then stream: the order every Turn writer takes, so an ordinary Harness
+    // event batch can lock only its Turn and the stream (#20962).
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
             String turnId, boolean lockStream) {
-        return new LockedSessionTurn(requireSessionPolicyForUpdate(tenantId, sessionId, lockStream).session(),
-                requireTurnForUpdate(tenantId, sessionId, turnId));
+        SessionRecord session = requireSessionForUpdate(tenantId, sessionId);
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedSessionTurn(lockStream ? requireSessionWithStreamForUpdate(tenantId, sessionId) : session, turn);
+    }
+
+    record LockedIngestTurn(TurnRecord turn, long lastSequence) {
+    }
+
+    // Only a batch that ends its Turn writes the Session row.
+    LockedIngestTurn requireIngestTurnForUpdate(String tenantId, String sessionId, String turnId,
+            boolean appends, boolean ends) {
+        if (ends) {
+            var locked = requireSessionTurnForUpdate(tenantId, sessionId, turnId, appends);
+            return new LockedIngestTurn(locked.turn(), locked.session().lastSequence());
+        }
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedIngestTurn(turn, appends ? lockSessionSequence(tenantId, sessionId) : 0);
+    }
+
+    long lockSessionSequence(String tenantId, String sessionId) {
+        List<Long> sequence = jdbc.queryForList("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                Long.class, tenantId, sessionId);
+        if (sequence.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return sequence.getFirst();
     }
 
     TurnRecord requireTurn(String tenantId, String sessionId,
@@ -454,14 +540,27 @@ final class AgentStoreRows {
         return false;
     }
 
+    /** Leads with the creation time, as UUIDv7 does, so global indexes append new ids instead of scattering them. */
     static String publicId(String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString()
-                .replace("-", "");
+        return prefix + "_" + String.format("%012x", System.currentTimeMillis())
+                + UUID.randomUUID().toString().replace("-", "").substring(12);
     }
 
     record StreamCounters(long lastSequence, long floorSequence, Long lastActivity) {}
 
     static String placeholders(int count) {
         return String.join(", ", Collections.nCopies(count, "?"));
+    }
+
+    /** One IN list per tenant: MySQL plans it like a tenant-and-key OR per key, but parses and optimizes it faster. */
+    static String keysByTenant(String tenantColumn, String keyColumn, Map<String, List<String>> keys,
+            List<Object> arguments) {
+        List<String> groups = new ArrayList<>(keys.size());
+        keys.forEach((tenant, ids) -> {
+            arguments.add(tenant);
+            arguments.addAll(ids);
+            groups.add("(" + tenantColumn + " = ? AND " + keyColumn + " IN (" + placeholders(ids.size()) + "))");
+        });
+        return "(" + String.join(" OR ", groups) + ")";
     }
 }

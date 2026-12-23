@@ -16,7 +16,6 @@ import {
 } from './managed-config-install.js';
 import { assertManagedSessionDomainRecordContent } from './managed-skill-activation.js';
 import type { SessionWriterLease } from '../services/session-writer-lease.js';
-import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
 import { acquireLocalManagedSessionWriter } from './local-managed-session-writer.js';
 import {
@@ -75,13 +74,14 @@ import {
   assertManagedSessionTransaction,
   boundedString,
   createManagedSessionEventInterner,
-  managedSessionEventsDigest,
   managedSessionKeysEqual,
   managedSessionReaderFacingBody,
   parseManagedSessionCommitMarker,
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  parsedManagedSessionCommitDigest,
+  parsedManagedSessionEventsDigest,
   validateManagedReaderFacingRecord,
   type ManagedSessionActorClass,
   type ManagedSessionDomain,
@@ -144,6 +144,7 @@ import {
   managedSessionActivationStateFrom,
   managedSessionCommandKey,
   type ManagedSessionActivationState,
+  type ManagedSessionAppendOptions,
   type ManagedSessionCommitProof,
   type ManagedSessionCommitReceipt,
   type ManagedSessionCommittedTransaction,
@@ -1378,9 +1379,16 @@ export class LocalManagedSessionAuthority {
     command: ManagedSessionCommand,
     event: (sequence: number) => unknown,
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionCommitReceipt> {
     return this.runSerial(() =>
-      this.commit(command, [event(this.committed + 1)], [actor]),
+      this.commit(
+        command,
+        [event(this.committed + 1)],
+        [actor],
+        undefined,
+        options,
+      ),
     );
   }
 
@@ -3664,7 +3672,7 @@ export class LocalManagedSessionAuthority {
       refs = [
         maintenance.requestRef,
         maintenance.candidateRef,
-        ...(maintenance.schemaVersion === 2 ? [maintenance.modelStatsRef] : []),
+        ...(maintenance.schemaVersion === 1 ? [] : [maintenance.modelStatsRef]),
       ];
     } else if (domain === 'team_task') {
       const task = parseTeamTask(record);
@@ -3770,6 +3778,14 @@ export class LocalManagedSessionAuthority {
     return this.runSerial(async () => undefined);
   }
 
+  /**
+   * Sends commits the store holds for a later one. A caller about to act
+   * outside the Harness on what it committed calls this first.
+   */
+  async sendHeldCommits(): Promise<void> {
+    await this.journal.sendHeldCommits?.();
+  }
+
   private runSerial<T>(operation: () => Promise<T>): Promise<T> {
     if (this.retirementPreparation) {
       return Promise.reject(
@@ -3859,6 +3875,7 @@ export class LocalManagedSessionAuthority {
     values: readonly unknown[],
     actors: readonly ManagedSessionActor[],
     extension?: { readonly eventId: string; readonly apply: () => void },
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionCommitReceipt> {
     this.assertCommandWritable(command);
     const key = managedSessionCommandKey(command.operation, command.commandId);
@@ -4014,7 +4031,7 @@ export class LocalManagedSessionAuthority {
     // Events first, marker last: a crash before the marker leaves the
     // transaction invisible rather than half applied.
     try {
-      await this.journal.appendTransaction(records, parsed);
+      await this.journal.appendTransaction(records, parsed, options);
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
       if (
@@ -4958,7 +4975,7 @@ export class LocalManagedSessionAuthority {
       firstSequence: events[0].sequence,
       lastSequence: events[events.length - 1].sequence,
       eventCount: events.length,
-      eventsDigest: managedSessionEventsDigest(events),
+      eventsDigest: parsedManagedSessionEventsDigest(events),
       previousCommitDigest: this.lastMarkerDigest,
     });
     const markerLine = JSON.stringify(marker);
@@ -4971,10 +4988,7 @@ export class LocalManagedSessionAuthority {
       );
     }
 
-    const commitDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    const commitDigest = parsedManagedSessionCommitDigest(marker);
 
     const records: unknown[] = [];
     let lastRecordUuid = this.lastRecordUuid;

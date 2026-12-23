@@ -22,6 +22,7 @@ import type { ComposerIntegrations } from './composer/composer-integrations';
 import type { LiveVoiceButtonHandle } from '../live/LiveVoiceButton';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { ChatEditor } from './ChatEditor';
+import { measureMobileLiveToolbarBudget } from './toolbarDropdown';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -487,6 +488,119 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
       expect(modelBtn.textContent).toContain('qwen-test');
     } finally {
       narrow.cleanup();
+    }
+  });
+});
+
+describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
+  it('uses the unwrapped visible right-children sum as a floor when a transient flex-wrap frame shrinks toolbarRight', () => {
+    const toolbarRight = document.createElement('div');
+    const voiceBtn = document.createElement('button');
+    const liveWrap = document.createElement('span');
+    const liveBtn = document.createElement('button');
+    liveBtn.setAttribute('data-web-shell-live-inline-trigger', '');
+    liveWrap.appendChild(liveBtn);
+    const stopBtn = document.createElement('button');
+    const sendBtn = document.createElement('button');
+    sendBtn.style.marginLeft = '2px';
+    const hiddenEl = document.createElement('span');
+    toolbarRight.append(voiceBtn, liveWrap, stopBtn, sendBtn, hiddenEl);
+    document.body.appendChild(toolbarRight);
+
+    const rectMap = new Map<Element, number>([
+      // Transient wrapped frame under-reports toolbarRight as 136px (88px after
+      // excluding liveInlineSpace=48) even though voice (44) + stop (44) +
+      // send (44 + 2px margin) + two 4px gaps = 142px (with liveWrap excluded).
+      [toolbarRight, 136],
+      [voiceBtn, 44],
+      [liveWrap, 44],
+      [liveBtn, 44],
+      [stopBtn, 44],
+      [sendBtn, 44],
+      [hiddenEl, 0],
+    ]);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        return { width: rectMap.get(this) ?? 0, height: 44 } as DOMRect;
+      });
+
+    try {
+      // With toolbarRight=136 and liveInlineSpace=48, raw rect width minus live
+      // is 88px (which would falsely give availableWidth=92 >= 50 -> fits=true),
+      // while unwrapped visible children (excluding liveWrap and hiddenEl) are
+      // 44 + 44 + (44 + 2) + 2*4 = 142px (availableWidth=38 < 50 -> fits=false).
+      const wrappedLiveEnabled = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: null,
+        isMobile: true,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: true,
+      });
+      expect(wrappedLiveEnabled).toEqual({
+        labelBudget: 38,
+        mobileLiveTriggerFits: false,
+      });
+
+      // On desktop (!isMobile), both the inline-Live subtraction and the
+      // unwrapped-children floor stay off even when Live is enabled; only the
+      // desktop width toggle space is subtracted.
+      const toggleBtn = document.createElement('button');
+      toolbarRight.appendChild(toggleBtn);
+      rectMap.set(toggleBtn, 32);
+      rectMap.set(toolbarRight, 124);
+      const desktopLiveEnabled = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: toggleBtn,
+        isMobile: false,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: true,
+      });
+      // effectiveRightWidth = 124 - (32 + 4) = 88 -> availableWidth = 92
+      // (enabling the floor on desktop would measure unwrapped children >= 142
+      // and drop labelBudget well below 92).
+      expect(desktopLiveEnabled).toEqual({
+        labelBudget: 92,
+        mobileLiveTriggerFits: false,
+      });
+      toggleBtn.remove();
+
+      // When Live is disabled on mobile, the unwrapped floor stays off so
+      // non-Live toolbars keep the pre-PR rect formula unchanged.
+      liveWrap.remove();
+      rectMap.set(toolbarRight, 88);
+      const liveDisabled = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: null,
+        isMobile: true,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: false,
+      });
+      expect(liveDisabled).toEqual({
+        labelBudget: 92,
+        mobileLiveTriggerFits: false,
+      });
+    } finally {
+      rectSpy.mockRestore();
+      toolbarRight.remove();
     }
   });
 });

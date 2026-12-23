@@ -90,6 +90,27 @@ describe('public highlightCode', () => {
     ]);
   });
 
+  it('isolates same-mode presets across cold and warm cache reads', async () => {
+    const request = {
+      code: 'if (ready) return "ok";',
+      language: 'ts',
+      theme: 'light' as const,
+    };
+    const classic = await highlightCode({
+      ...request,
+      presetId: 'classic-light',
+    });
+    const graphite = await highlightCode(request);
+    expect(classic).toMatch(/color:#cf222e">if</i);
+    expect(graphite).toMatch(/color:#6545a5">if</i);
+    expect(await highlightCode({ ...request, presetId: 'classic-light' })).toBe(
+      classic,
+    );
+    expect(await highlightCode({ ...request, presetId: 'ink-dark' })).toBe(
+      graphite,
+    );
+  });
+
   it('shares highlighted output and cache across both themes', async () => {
     const code = 'SELECT id FROM orders WHERE id = 1';
     const light = await highlightCode({

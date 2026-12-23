@@ -38,6 +38,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalPackageChildAgents() {
+        return call(delegate::supportsExternalPackageChildAgents);
+    }
+
+    @Override
     public String closeSession(OperationRecord operation) {
         return call(() -> delegate.closeSession(operation));
     }
@@ -81,6 +86,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
+    }
+
+    @Override
+    public boolean supportsReasoningEffort() {
+        return call(delegate::supportsReasoningEffort);
     }
 
     @Override

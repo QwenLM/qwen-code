@@ -168,6 +168,7 @@ const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Localization - users often set this first
   'general.language',
   'general.outputLanguage',
+  'general.displayLanguage',
 
   // Theme
   'ui.theme',
@@ -294,6 +295,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'goals', key: 'modelProposed' },
   { section: 'outboundCorrelation', key: 'allowDynamicHeaderValues' },
   { section: 'serve', key: 'tokenQr' },
+  { section: 'serve', key: 'allowedOrigins' },
   { section: 'serve', key: 'maxSessions' },
   { section: 'serve', key: 'maxSubSessionDepth' },
   // A repository must not spend daemon-wide gh budget or inject prompts into
@@ -305,10 +307,16 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'serve', key: 'cleanup' },
   // A repository must not redirect the Java runtime executed by local Managed.
   { section: 'managed', key: 'javaHome' },
+  // A repository must not redirect Managed local persistence or probe local
+  // env vars/files via database credential settings.
+  { section: 'managed', key: 'database' },
   { section: 'serve', key: 'oauth' },
   // A repository must not raise daemon autofix concurrency, enable the central
   // driver, or opt into automated worktree detach / branch cleanup.
   { section: 'serve', key: 'autofixPr' },
+  // A repository must not opt the daemon into background session archiving.
+  { section: 'serve', key: 'inboxAutopilot' },
+  { section: 'serve', key: 'inboxAgent' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
@@ -322,6 +330,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
  * the write — read it beside `WORKSPACE_RESTRICTED_SETTINGS`.
  */
 export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
+  // PR automation instructions and trusted-report markers decide what the
+  // operator's autofix loop does, so a cloned repository must not supply them.
+  'autofixPr',
   'advisorModel',
   'advisorMaxUses',
   'pluginConfigs',

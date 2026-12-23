@@ -2829,6 +2829,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(config.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-server',
       expect.objectContaining({ command: 'echo' }),
+      { firstParty: false },
     );
   });
 
@@ -2950,7 +2951,9 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     const addRuntimeSpy = config.addRuntimeMcpServer as ReturnType<
       typeof vi.fn
     >;
-    expect(addRuntimeSpy).toHaveBeenLastCalledWith('dup-srv', updatedConfig);
+    expect(addRuntimeSpy).toHaveBeenLastCalledWith('dup-srv', updatedConfig, {
+      firstParty: false,
+    });
     expect(updateConfig.mock.invocationCallOrder[0]).toBeLessThan(
       addRuntimeSpy.mock.invocationCallOrder.at(-1)!,
     );

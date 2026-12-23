@@ -137,4 +137,25 @@ describe('FontSizeQuickSwitcher', () => {
       '[@media(hover:none)_and_(pointer:coarse)]:min-w-9',
     );
   });
+
+  it('renders a borderless aligned menu row when menuRow is set', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <FontScaleProvider standalone>
+            <FontSizeQuickSwitcher showLabel menuRow />
+          </FontScaleProvider>
+        </I18nProvider>,
+      );
+    });
+    const group = host.querySelector<HTMLElement>(
+      '[data-web-shell-font-scale-switcher="full"]',
+    )!;
+    expect(group.className).not.toContain('border-sidebar-border/70');
+    expect(group.querySelector('svg')).not.toBeNull();
+    expect(group.textContent).toContain('Text size');
+    expect(
+      group.querySelector('[data-web-shell-font-scale-value]')?.textContent,
+    ).toBe('100%');
+  });
 });

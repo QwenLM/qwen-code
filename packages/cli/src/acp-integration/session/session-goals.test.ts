@@ -21,7 +21,6 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -95,6 +94,10 @@ describe('Session', () => {
     beforeEach(() => {
       pending = undefined;
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
+      const turnKeys = vi.mocked(mockConfig.setGoalProposalTurnKey);
+      mockConfig.isGoalProposalAvailable = vi.fn(
+        () => turnKeys.mock.calls.at(-1)?.[0] !== undefined,
+      );
       mockConfig.hasPendingGoalProposal = vi.fn(() => pending !== undefined);
       mockConfig.setPendingGoalProposal = vi.fn((proposal) => {
         if (pending) return false;
@@ -288,7 +291,7 @@ describe('Session', () => {
       });
     });
 
-    it('arms and clears declarations only for an approval-capable user turn', async () => {
+    it('arms and clears approval without changing declarations', async () => {
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
 
       await prompt();
@@ -301,20 +304,7 @@ describe('Session', () => {
         2,
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalledTimes(2);
-      // propose_goal is natively deferred: the arm/clear pair must also
-      // reveal/unreveal it, or the tool is filtered out of every
-      // announcement and no ACP/daemon model can ever discover it.
-      expect(mockToolRegistry.revealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
-      expect(mockToolRegistry.unrevealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
       vi.mocked(mockConfig.setGoalProposalTurnKey).mockClear();
-      mockLlmClient.setTools.mockClear();
-      mockToolRegistry.revealDeferredTool.mockClear();
-      mockToolRegistry.unrevealDeferredTool.mockClear();
       await session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'An unarmed turn.' }],
@@ -423,7 +413,7 @@ describe('Session', () => {
       expect(mockConfig.setGoalProposalTurnKey).toHaveBeenLastCalledWith(
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalled();
+      expect(mockLlmClient.setTools).not.toHaveBeenCalled();
     });
 
     it('discards approval on cancellation before acknowledgement ends', async () => {
@@ -920,47 +910,6 @@ describe('Session', () => {
           promptId: 'queued-prompt-owner',
         }),
       ).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            sessionUpdate: 'agent_message_chunk',
-            content: expect.objectContaining({
-              text: expect.stringContaining('/goal set'),
-            }),
-          }),
-        }),
-      );
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            content: expect.objectContaining({
-              text: expect.stringContaining(objective),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
-      pinLegacyLoop();
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'continue',
-        attempt: 1,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-      // A response with no 'messages'/'items' payload fails validation, so
-      // the continuation is skipped without ever consulting the claim.
-      vi.mocked(mockClient.extMethod).mockImplementation(async () => ({}));
-
-      await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
 
       expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
       expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();

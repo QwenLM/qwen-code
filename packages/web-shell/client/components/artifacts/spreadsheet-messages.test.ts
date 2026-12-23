@@ -27,6 +27,7 @@ describe('spreadsheet and CSV preview messages', () => {
       ['ZH_TW', realMessages.SPREADSHEET_MESSAGES_ZH_TW],
       ['RU', realMessages.SPREADSHEET_MESSAGES_RU],
       ['AR', realMessages.SPREADSHEET_MESSAGES_AR],
+      ['JA', realMessages.SPREADSHEET_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(catalog).sort(), `Locale ${label} key parity`).toEqual(
         enKeys,

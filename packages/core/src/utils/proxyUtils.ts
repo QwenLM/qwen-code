@@ -63,3 +63,85 @@ export function normalizeProxyUrl(
   // HTTP is the default for most proxy configurations
   return `http://${trimmed}`;
 }
+
+export function readProxyEnv(
+  env: Readonly<NodeJS.ProcessEnv>,
+  lowerKey: 'http_proxy' | 'https_proxy',
+  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
+): string | undefined {
+  const raw = env[lowerKey] ?? env[upperKey];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+export function proxyForProtocol(
+  env: Readonly<NodeJS.ProcessEnv>,
+  protocol: string,
+): string | undefined {
+  const httpProxy = readProxyEnv(env, 'http_proxy', 'HTTP_PROXY');
+  if (protocol === 'http:') return httpProxy;
+  if (protocol === 'https:') {
+    return readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') ?? httpProxy;
+  }
+  return undefined;
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
+export function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
+  const value = noProxy.trim();
+  if (value === '') return false;
+  if (value === '*') return true;
+  const hostname = stripIpv6Brackets(url.hostname.toLowerCase());
+  const port = url.port
+    ? Number.parseInt(url.port, 10)
+    : url.protocol === 'https:'
+      ? 443
+      : url.protocol === 'http:'
+        ? 80
+        : 0;
+  for (const token of value.split(/[,\s]+/)) {
+    if (token === '') continue;
+    if (token === '*') return true;
+    let hostToken = token;
+    let entryPort = 0;
+    const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);
+    if (bracketed) {
+      hostToken = bracketed[1]!;
+      entryPort = bracketed[2] ? Number.parseInt(bracketed[2], 10) : 0;
+    } else if (token.indexOf(':') === token.lastIndexOf(':')) {
+      // Only a plain `host:port` carries a single colon. IPv6 literals have
+      // two or more colons and only take a port when bracketed (`[::1]:8443`).
+      const match = /^(.+):(\d+)$/.exec(token);
+      if (match) {
+        hostToken = match[1]!;
+        entryPort = Number.parseInt(match[2]!, 10);
+      }
+    }
+    const entryHost = stripIpv6Brackets(hostToken)
+      .replace(/^\*?\./, '')
+      .toLowerCase();
+    if (!entryHost) continue;
+    if (entryPort && entryPort !== port) continue;
+    if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveProxyUrlForTarget(
+  url: URL,
+  env: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  const noProxy = env['no_proxy'] ?? env['NO_PROXY'] ?? '';
+  if (isExcludedByNoProxy(url, noProxy)) return undefined;
+  const rawProxy = proxyForProtocol(env, url.protocol);
+  if (!rawProxy) return undefined;
+  return normalizeProxyUrl(rawProxy);
+}

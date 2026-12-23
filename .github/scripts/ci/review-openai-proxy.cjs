@@ -3,6 +3,7 @@ const { Readable } = require('node:stream');
 const { timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
 
 // IPv4 only: run-with-openai-proxy.sh interpolates the bind host unbracketed
 // into http:// URLs, where an IPv6 literal is not a valid host.
@@ -52,18 +53,65 @@ function bearerMatches(header) {
     timingSafeEqual(presented, tokenBuf)
   );
 }
-if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
+function loadBundledUndici() {
+  if (process.env.UNDICI_MODULE) {
+    return require(process.env.UNDICI_MODULE);
+  }
+  const candidates = [];
   try {
-    // npm is bundled in the proxy image; its pinned Undici supplies Node
-    // fetch's proxy dispatcher. Runner egress settings arrive explicitly.
-    const { EnvHttpProxyAgent, setGlobalDispatcher } = require(
-      process.env.UNDICI_MODULE ||
-        '/usr/local/lib/node_modules/npm/node_modules/undici',
+    candidates.push(
+      path.resolve(
+        path.dirname(fs.realpathSync(process.execPath)),
+        '..',
+        'lib',
+        'node_modules',
+        'npm',
+        'node_modules',
+        'undici',
+      ),
     );
+  } catch {
+    // Fall back to standard system npm paths below.
+  }
+  candidates.push(
+    '/usr/local/lib/node_modules/npm/node_modules/undici',
+    '/usr/lib/node_modules/npm/node_modules/undici',
+  );
+  let lastError;
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+const hasEgressProxy = Boolean(
+  process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    process.env.https_proxy ||
+    process.env.http_proxy,
+);
+const nativeEnvProxy =
+  (process.env.NODE_USE_ENV_PROXY === '1' ||
+    process.execArgv.includes('--use-env-proxy')) &&
+  process.allowedNodeEnvironmentFlags.has('--use-env-proxy');
+if (hasEgressProxy && (process.env.UNDICI_MODULE || !nativeEnvProxy)) {
+  try {
+    // npm is bundled with Node; its pinned Undici supplies Node fetch's proxy
+    // dispatcher when native env proxy is not enabled (or when explicitly
+    // overridden via UNDICI_MODULE).
+    const { EnvHttpProxyAgent, setGlobalDispatcher } = loadBundledUndici();
     setGlobalDispatcher(new EnvHttpProxyAgent());
   } catch (error) {
-    console.error('Cannot configure proxy egress:', error.message);
-    process.exit(1);
+    // Node >=22.21 supports native env proxy via NODE_USE_ENV_PROXY=1 when
+    // npm's bundled undici path is absent (e.g. disposable or ECS runners).
+    if (!nativeEnvProxy) {
+      console.error('Cannot configure proxy egress:', error.message);
+      process.exit(1);
+    }
   }
 }
 const ALLOWED_ENDPOINTS = new Map([
