@@ -48,19 +48,27 @@ public class JdbcSessionMessageRelayStore
     private static final List<String> DOMAINS = List.of("session_message",
             "session_command");
 
+    // The relay works one Session tree at a time, so each entry names its
+    // sender's root.
+    private static final String ROOT_SESSION =
+            "COALESCE(s.root_session_id, r.session_id) AS root_session_id";
+    private static final String SENDER_JOIN = " LEFT JOIN ma_session s"
+            + " ON s.tenant_id = r.tenant_id AND s.session_id = r.session_id";
+
     // The entries still owing a handover. Only outbox entries reach these
     // states (a receipt opens accepted; a command receipt opens consumed),
     // and a terminal ledger row means the relay already finished with the
     // entry. The query's domain binds one channel: session_message, or
     // H4e-b3's session_command, which discovery drives independently.
     private static final String HANDOVER_SQL =
-            "SELECT r.tenant_id, r.session_id, r.record_id, r.domain, r.delivery_state,"
-                    + " r.record_resource_id"
+            "SELECT r.tenant_id, r.session_id, " + ROOT_SESSION + ", r.record_id, r.domain,"
+                    + " r.delivery_state, r.record_resource_id"
                     + " FROM ma_session_record r"
                     + " LEFT JOIN ma_delivery l"
                     + " ON l.delivery_kind = 'SESSION_MESSAGE'"
                     + " AND l.tenant_id = r.tenant_id AND l.source_session_id = r.session_id"
                     + " AND l.delivery_id = r.record_id"
+                    + SENDER_JOIN
                     + " WHERE r.domain = ?"
                     + " AND r.delivery_state IN ('planned', 'accepting',"
                     + " 'unknown')"
@@ -76,8 +84,8 @@ public class JdbcSessionMessageRelayStore
     // relay even after its journal has advanced past handover. A receipt
     // in the target Session has no matching source ledger row.
     private static final String OPEN_LEDGER_SQL =
-            "SELECT r.tenant_id, r.session_id, r.record_id, r.domain, r.delivery_state,"
-                    + " r.record_resource_id"
+            "SELECT r.tenant_id, r.session_id, " + ROOT_SESSION + ", r.record_id, r.domain,"
+                    + " r.delivery_state, r.record_resource_id"
                     + " FROM ma_delivery l"
                     + " CROSS JOIN (SELECT 'session_message' AS domain UNION ALL SELECT 'session_command') d"
                     + " JOIN ma_session_record r"
@@ -85,6 +93,7 @@ public class JdbcSessionMessageRelayStore
                     + " AND r.session_id = l.source_session_id"
                     + " AND r.domain = d.domain"
                     + " AND r.record_id = l.delivery_id"
+                    + SENDER_JOIN
                     + " WHERE l.delivery_kind = 'SESSION_MESSAGE' AND l.transport_state IN ('relaying', 'delivered')"
                     + " AND l.available_at <= " + ManagedSchemaTime.SQL_NOW
                     + " AND (l.claim_until IS NULL OR l.claim_until <= " + ManagedSchemaTime.SQL_NOW
@@ -117,8 +126,9 @@ public class JdbcSessionMessageRelayStore
     private PendingMessage pending(ResultSet result, int row)
             throws SQLException {
         return new PendingMessage(result.getString("tenant_id"),
-                result.getString("session_id"), result.getString("record_id"),
-                result.getString("domain"),
+                result.getString("session_id"),
+                result.getString("root_session_id"),
+                result.getString("record_id"), result.getString("domain"),
                 result.getString("delivery_state"),
                 result.getString("record_resource_id"));
     }
@@ -240,6 +250,14 @@ public class JdbcSessionMessageRelayStore
                         + " AND available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (claim_owner = ? OR claim_until < " + ManagedSchemaTime.SQL_NOW + ")",
                 owner, leaseMillis, now, tenantId, ManagedSchemaKeys.identity(senderSessionId), messageId, owner);
         return claimed == 1 ? find(tenantId, senderSessionId, messageId) : null;
+    }
+
+    public boolean renew(MessageRow row, String owner, long leaseMillis) {
+        return jdbc.update("UPDATE ma_delivery SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?"
+                        + " WHERE delivery_kind = 'SESSION_MESSAGE' AND tenant_id = ? AND source_scope_id = ?"
+                        + " AND delivery_id = ? AND claim_owner = ? AND claim_generation = ?",
+                leaseMillis, row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()),
+                row.messageId(), owner, row.claimGeneration()) == 1;
     }
 
     public MessageRow find(String tenantId, String senderSessionId, String messageId) {

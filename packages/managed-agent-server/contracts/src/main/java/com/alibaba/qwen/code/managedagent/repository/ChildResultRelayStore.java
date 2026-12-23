@@ -130,6 +130,9 @@ public interface ChildResultRelayStore {
     public RelayRow claim(String tenantId, String parentSessionId, String childRunId, String creationKey,
             String owner, long leaseMillis, long now);
 
+    /** Keeps a running step's claim alive; false once the row was taken over or settled. */
+    public boolean renew(RelayRow row, String owner, long leaseMillis);
+
     public RelayRow find(String tenantId, String parentSessionId, String childRunId);
 
     public String findLineageChild(String tenantId, String parentSessionId,

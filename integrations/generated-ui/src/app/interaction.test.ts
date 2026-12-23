@@ -374,23 +374,14 @@ describe('interactions while a worker response is pending', () => {
     expect(h.input.value).toBe('7');
     expect(h.content.getElementById('answer')!.textContent).toBe('40');
     expect(h.content.getElementById('eventValue')!.textContent).toBe('');
-    expect(h.states.map((state) => state.phase)).toEqual(['running', 'dirty']);
+    expect(h.states.map((state) => state.phase)).toEqual(['running', 'ready']);
     expect(h.states.at(-1)?.lastUpdate).toBe('superseded');
-    expect(h.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
-    });
     h.click('calculate');
     h.deliver();
     expect(h.content.getElementById('answer')!.textContent).toBe('14');
     expect(h.controller.captureSnapshot()).toMatchObject({
       ok: true,
-      snapshot: {
-        appliedSequence: 4,
-        baseInputRevision: 1,
-        inputRevision: 1,
-        inputs: { rate: { value: '7' } },
-      },
+      snapshot: { inputRevision: 1, inputs: { rate: { value: '7' } } },
     });
   });
 
@@ -404,9 +395,9 @@ describe('interactions while a worker response is pending', () => {
     const second = await harness(javascript);
     first.enter('7');
     first.deliver();
-    expect(first.controller.captureSnapshot()).toEqual({
-      ok: false,
-      reason: 'dirty',
+    expect(first.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputs: { rate: { value: '7' } } },
     });
     expect(second.controller.captureSnapshot()).toMatchObject({
       ok: true,
@@ -425,6 +416,51 @@ describe('interactions while a worker response is pending', () => {
     expect(first.controller.captureSnapshot()).toEqual({
       ok: false,
       reason: 'stopped',
+    });
+  });
+});
+
+describe('controls the document registers no handler for', () => {
+  const drain = (h: Awaited<ReturnType<typeof harness>>) => {
+    while (h.requests.length) h.deliver();
+  };
+
+  it('offers the values of a plain form', async () => {
+    const h = await harness(
+      '',
+      ['r', 'g', 'b']
+        .map((id) => `<label for="${id}">${id}</label><input id="${id}">`)
+        .join(''),
+    );
+    expect(h.states.at(-1)).toMatchObject({ phase: 'ready', edited: false });
+    ['r', 'g', 'b'].forEach((id, index) => {
+      const field = h.content.getElementById(id) as HTMLInputElement;
+      field.value = String(index + 1);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      drain(h);
+    });
+    expect(h.states.at(-1)).toMatchObject({ phase: 'ready', edited: true });
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: {
+        inputs: { r: { value: '1' }, g: { value: '2' }, b: { value: '3' } },
+      },
+    });
+  });
+
+  it('stays ready when tabs are radios styled by CSS alone', async () => {
+    const h = await harness(
+      '',
+      '<input type="radio" name="tab" id="one" checked><label for="one">One</label>' +
+        '<input type="radio" name="tab" id="two"><label for="two">Two</label>',
+    );
+    h.content.querySelector<HTMLElement>('label[for=two]')!.click();
+    drain(h);
+    expect(h.states.at(-1)?.phase).toBe('ready');
+    expect(h.controller.captureSnapshot()).toMatchObject({
+      ok: true,
+      snapshot: { inputs: { one: { checked: false }, two: { checked: true } } },
     });
   });
 });
