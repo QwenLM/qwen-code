@@ -190,6 +190,7 @@ import {
   resolveArtifactWorkspaceOwner,
   type ArtifactWorkspaceActions,
 } from './useArtifactWorkspaceTarget';
+import { filePreviewId, type DaemonFileScope } from './daemon-workspace-files';
 import {
   MonitorTaskDetail,
   ShellTaskDetail,
@@ -535,6 +536,7 @@ interface ArtifactPanelProps {
   panelWidth?: number;
   workspaceCwd?: string;
   currentSessionId?: string;
+  fileScope?: DaemonFileScope;
   currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
@@ -551,6 +553,7 @@ interface ArtifactPanelProps {
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
     workspaceId?: string,
+    filesTabId?: string,
   ) => void;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
@@ -696,6 +699,7 @@ interface ArtifactPanelProps {
 
 function WorkspaceFilesPane({
   tab,
+  fileScope,
   workspaceCwd,
   onOpenFilePreview,
   onReferenceFile,
@@ -705,7 +709,7 @@ function WorkspaceFilesPane({
   tab: Extract<ArtifactPanelTab, { kind: 'files' }>;
 } & Pick<
   ArtifactPanelProps,
-  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile'
+  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile' | 'fileScope'
 >) {
   const { t, language } = useI18n();
   const daemonTarget = useDaemonTargetOptional();
@@ -714,7 +718,7 @@ function WorkspaceFilesPane({
     [],
   );
   const PierreFilePreview = useMemo(() => lazy(loadPierreFilePreview), []);
-  const target = useArtifactWorkspaceTarget(tab.workspaceCwd);
+  const target = useArtifactWorkspaceTarget(tab.workspaceCwd, fileScope);
   const actions =
     target?.workspaceId === tab.workspaceId ? target?.actions : undefined;
   if (!actions) {
@@ -767,11 +771,17 @@ function WorkspaceFilesPane({
         }
       >
         <WorkspaceFileBrowser
-          key={`${tab.workspaceCwd}:${tab.workspaceId ?? ''}`}
-          workspaceCwd={tab.workspaceCwd}
+          key={fileScope?.query ?? tab.id}
+          workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
           actions={actions}
+          edit={target?.edit}
           onOpenPreview={(path) =>
-            onOpenFilePreview(path, tab.workspaceCwd, tab.workspaceId)
+            onOpenFilePreview(
+              path,
+              tab.workspaceCwd,
+              tab.workspaceId,
+              fileScope?.id,
+            )
           }
           onReferenceFile={
             tab.workspaceCwd === workspaceCwd ? onReferenceFile : undefined
@@ -817,6 +827,7 @@ export function ArtifactPanel({
   panelWidth,
   workspaceCwd,
   currentSessionId,
+  fileScope,
   currentModel,
   loading,
   restoring = false,
@@ -980,6 +991,7 @@ export function ArtifactPanel({
     !tabs.some(
       (tab) =>
         tab.kind === 'files' &&
+        (!fileScope || tab.id === fileScope.id) &&
         tab.workspaceCwd === workspaceCwd &&
         tab.workspaceId === filesOwner?.id,
     );
@@ -997,6 +1009,12 @@ export function ArtifactPanel({
       : undefined;
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
+    activeTab?.kind === 'file' && activeTab.id.startsWith('files-preview:')
+      ? fileScope &&
+        activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath)
+        ? fileScope
+        : null
+      : undefined,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1504,6 +1522,9 @@ export function ArtifactPanel({
             hidden={tab.id !== activeTab?.id}
           >
             <WorkspaceFilesPane
+              fileScope={
+                fileScope && fileScope.id !== tab.id ? null : fileScope
+              }
               onClose={() => onCloseTab(tab.id)}
               tab={tab}
               workspaceCwd={workspaceCwd}
