@@ -29,7 +29,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
 }));
-vi.mock('./proxy.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
   resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
 }));
 
