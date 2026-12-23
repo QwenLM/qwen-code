@@ -44,7 +44,11 @@ interface OpenAiRequestLog {
 
 type MockResponder = (req: OpenAiRequestLog) => Record<string, unknown>;
 
-function textCompletion(content: string, finishReason = 'stop') {
+function textCompletion(
+  content: string,
+  finishReason: string | null = 'stop',
+  omitFinishReason = false,
+) {
   return {
     id: `cmpl-${randomUUID().slice(0, 8)}`,
     model: 'local',
@@ -54,7 +58,7 @@ function textCompletion(content: string, finishReason = 'stop') {
       {
         index: 0,
         message: { role: 'assistant', content },
-        finish_reason: finishReason,
+        ...(omitFinishReason ? {} : { finish_reason: finishReason }),
       },
     ],
     usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
@@ -533,6 +537,40 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(readFileSync(transcriptPath, 'utf8')).not.toContain(
         'Throttling: TPM(1/1)',
       );
+
+      // 7. Missing or null provider finish_reason must not default to STOP.
+      for (const [label, responder] of [
+        [
+          'omitted',
+          () => textCompletion('The cause of the failure is', null, true),
+        ],
+        ['null', () => textCompletion('The cause of the failure is', null)],
+      ] as const) {
+        const key = randomUUID();
+        const before = requests.length;
+        queue.push(() =>
+          toolCompletion([
+            {
+              id: `missing_finish_${label}`,
+              name: 'read_file',
+              args: { path: 'src/service.ts' },
+            },
+          ]),
+        );
+        queue.push(responder);
+        const outcome = await restored.runReadOnly(
+          { key, decisionId: randomUUID(), action: 'dispatch_playbook' },
+          `Diagnose ${label} finish reason.`,
+          assertCurrent,
+        );
+        expect(outcome.terminal).toBe('error');
+        expect(outcome.ceiling).toBe('read-only-workspace');
+        expect(turns.completedTurn(workspaceId, key)).toBeUndefined();
+        expect(requests.length).toBe(before + 2);
+        expect(readFileSync(transcriptPath, 'utf8')).not.toContain(
+          'The cause of the failure is',
+        );
+      }
 
       await restored.close();
       expect(existsSync(marker)).toBe(false);

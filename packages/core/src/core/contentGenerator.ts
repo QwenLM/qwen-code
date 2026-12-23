@@ -76,6 +76,12 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    * rather than withheld for a replay that can no longer happen.
    */
   continuationInFlight?: boolean;
+  /**
+   * Local control signal, never sent on the wire: preserve an absent or null
+   * provider finish reason instead of defaulting it to STOP. Restricted
+   * read-only turns opt in so missing finish metadata fails closed.
+   */
+  preserveMissingFinishReason?: boolean;
 };
 
 /**

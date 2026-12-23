@@ -21,6 +21,7 @@ import type { InboxCase, InboxCaseStore } from './case-store.js';
 import type { InboxAgentExecutor } from './executor.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
+import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
 import {
   READONLY_DIAGNOSIS_FALLBACK_SUMMARY,
   readVerifiedReadOnlyDiagnosisSummary,
@@ -698,8 +699,14 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           }
           check(key && receipt);
           store.acknowledge(id, key, receipt);
-        } catch {
-          if (key && !attempted && action !== 'archive_session')
+        } catch (error) {
+          if (
+            key &&
+            action !== 'archive_session' &&
+            isRestrictedNotDeliveredError(error)
+          ) {
+            store.notDelivered(id, key);
+          } else if (key && !attempted && action !== 'archive_session')
             store.notDelivered(id, key);
           else if (key) {
             const state = store.get(id).case.state;

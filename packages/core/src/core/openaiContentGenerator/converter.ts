@@ -1641,12 +1641,17 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
   );
 }
 
+export interface ConvertOpenAIResponseOptions {
+  preserveMissingFinishReason?: boolean;
+}
+
 /**
  * Convert OpenAI response to Gemini format.
  */
 export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
+  options?: ConvertOpenAIResponseOptions,
 ): GenerateContentResponse {
   const choice = openaiResponse.choices?.[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
@@ -1697,15 +1702,17 @@ export function convertOpenAIResponseToLlm(
       }
     }
 
+    const finishReason =
+      options?.preserveMissingFinishReason === true && !choice.finish_reason
+        ? undefined
+        : mapOpenAIFinishReasonToLlm(choice.finish_reason || 'stop');
     response.candidates = [
       {
         content: {
           parts,
           role: 'model' as const,
         },
-        finishReason: mapOpenAIFinishReasonToLlm(
-          choice.finish_reason || 'stop',
-        ),
+        ...(finishReason !== undefined ? { finishReason } : {}),
         index: 0,
         safetyRatings: [],
       },

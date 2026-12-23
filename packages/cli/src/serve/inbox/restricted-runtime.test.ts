@@ -25,6 +25,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import {
   createInboxRestrictedRuntime,
   createRestrictedModelSettingsReader,
@@ -726,6 +727,25 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(f.runtime.activeCount()).toBe(1);
     expect(f.admission.supports(f.workspaceId, 'create_session')).toBe(false);
     await expect(f.admission.admit(f.makeOp())).rejects.toThrow();
+  });
+
+  it('removes an uncommitted claim when restricted creation rejects before spawn', async () => {
+    const f = await createRuntimeFixture({
+      connectImpl: async () => {
+        throw new RestrictedNotDeliveredError(
+          new Error('TotalSessionLimitExceeded'),
+        );
+      },
+    });
+    const op = f.makeOp();
+    await expect(f.admission.admit(op)).rejects.toBeInstanceOf(
+      RestrictedNotDeliveredError,
+    );
+    expect(f.runtime.activeCount()).toBe(0);
+    expect(existsSync(join(f.stateDir, 'restricted-admission', op.key))).toBe(
+      false,
+    );
+    expect(await f.admission.lookup(f.workspaceId, op.key)).toBeUndefined();
   });
 
   it('reclaims idle workers while preserving transcript and receipt, and spares busy workers', async () => {

@@ -64,7 +64,7 @@ async function history(service: SessionService, input: Opening) {
   );
   const ledger = await readPromptLedgerRecordsAsync(
     service.getPromptLedgerPath(sessionId),
-    { maxBytes: 1024 * 1024 },
+    { maxBytes: 1024 * 1024, strict: true },
   );
   check(!danglingInFlightPromptIds(ledger).length);
   const lines = (await readFile(path, 'utf8')).split('\n');
