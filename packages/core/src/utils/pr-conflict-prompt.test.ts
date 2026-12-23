@@ -60,6 +60,12 @@ describe('buildPrConflictResolutionPrompt', () => {
     }
   });
 
+  it('requires verification before pushing and forbids auto-merge in Japanese', () => {
+    const prompt = buildPrConflictResolutionPrompt({ number: 7 }, 'ja');
+    expect(prompt).toContain('検証に合格した場合のみ');
+    expect(prompt).toContain('PR を自動的にマージしないでください');
+  });
+
   it('omits shallow recovery when shallowUnrelatedHistories is false or absent, and omits --no-filter when partialCloneFilter is absent', () => {
     const normal = buildPrConflictResolutionPrompt({
       number: 12,

@@ -40,9 +40,10 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 - `inspectWorktreeBaseFreshness(workspaceCwd)` runs local-only git probes (`--no-optional-locks`, `NO_EXEC_CONFIG`, 5s timeout, fail-open) to resolve `refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`), compute `behindCount` / `aheadCount`, and detect `isShallow` / `unrelatedHistories`.
 - `resolveDefaultWorktreeBase(args)` upgrades the base commit to `remoteDefaultCommit` (setting `carryDirtyState: false`) **only** when all four safety invariants hold:
   1. No explicit `worktree.baseRef` or `worktree.branch` was requested.
-  2. The main checkout is on the default branch (`refs/heads/<default>`) or detached at the old default branch tip.
-  3. The main checkout is clean (`git status --porcelain --untracked-files=normal` is empty).
+  2. The main checkout is on the default branch (`refs/heads/<default>`), detached at its local tip, or detached on the remote default's first-parent history without rewinding the local default. A merged side commit alone does not qualify.
+  3. The main checkout is clean (`git status --porcelain --untracked-files=normal` is empty) and its index is not locked.
   4. `HEAD` is a strict ancestor of the remote default branch (`aheadCount === 0 && behindCount > 0`, not `unrelatedHistories`).
+- A session records the original local branch and HEAD separately from `worktreeBase`, so the return handoff verifies local movement against the checkout the user actually left.
 - `WorktreeStandbyPool` accepts an optional `baseCommit` on `warm()` / `warmForWorkspace()` and carries forward the claimed target `baseCommit` when refilling, preventing repeated stale-HEAD standby misses.
 
 ### C2: Shallow-Aware Preflight & Unified Conflict Prompt
@@ -50,7 +51,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 - **Core preflight (`packages/core/src/utils/git-conflict-preflight.ts`)**: Runs `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>` with strict ref validation (`isSafeGitBaseRef`), bounded file list (`maxFiles = 30`), `behindCount` / `aheadCount`, `isShallow`, and `partialCloneFilter`. When `merge-base` is absent or `merge-tree` reports unrelated histories on a shallow repository, returns `status: 'unavailable', reason: 'shallow_unrelated_histories'` instead of generic `'error'`.
 - **Shared prompt builder (`packages/core/src/utils/pr-conflict-prompt.ts`)**: Zero-Node-dependency 6-language (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`) prompt builder injecting branch context, behind count, bounded conflicted file list, safe shallow deepen instructions (explicitly forbidding `--allow-unrelated-histories`), `git diff --name-only --diff-filter=U` guardrail, deleted/renamed symbol reference check, targeted verification, post-push `mergeable` re-read, and no-auto-merge guardrail. Consumed by `inbox/plan.ts` and `autofix-central-driver.ts`, and mirrored without Node imports in `packages/web-shell/client/components/status-actions/pr-messages.ts`.
 - **Daemon read route (`packages/serve/src/routes/workspace-git-conflict-preflight.ts`)**: `GET /workspaces/:workspace/git/conflict-preflight` (`selected-runtime` ownership, strict trust & generation guard, no primary fallback). Optional `sessionId` resolves and verifies the owned managed worktree (containment + `git-common-dir` + strict sidecar + marker + `gitdir` back-pointer) and fails closed with `400 invalid_session_worktree`.
-- **SDK & Web Shell wiring**: `WorkspaceDaemonClient.getGitConflictPreflight` (`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`) is wired into `App.tsx` via `createWorkspaceConflictPreflightFetcher` (`pr-suggestion-runtime.ts`) and consumed fail-open inside `usePrSuggestions`.
+- **SDK & Web Shell wiring**: `WorkspaceDaemonClient.getGitConflictPreflight` (`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`) is wired into `App.tsx` via `createWorkspaceConflictPreflightFetcher` (`pr-suggestion-runtime.ts`) and consumed fail-open inside `usePrSuggestions`. When the PR head SHA is known, the checkout SHA must match. A mismatch or malformed file list leaves the original PR prompt and actions available without local hints.
 
 ### C3: Fast Bind & Unknown-Mergeable Refresh (`packages/serve/src/server/session-pr-fast-refresh.ts`)
 

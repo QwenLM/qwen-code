@@ -425,6 +425,27 @@ describe('resolveDefaultWorktreeBase safety invariants', () => {
     expect(detachedNoLocalMain.baseBranch).toBe('main');
   });
 
+  it('does not mistake a merged side branch for an old detached default', async () => {
+    const { repoDir, pusherDir } = makeRepoWithOrigin();
+    git(pusherDir, 'switch', '-qc', 'side', 'main~2');
+    const side = commitFile(pusherDir, 'side.txt', 'side\n', 'side');
+    git(pusherDir, 'switch', '-q', 'main');
+    git(pusherDir, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+    git(pusherDir, 'push', '-q', 'origin', 'main');
+    git(repoDir, 'fetch', '-q', 'origin');
+    for (const [commit, expected] of [
+      [side, false],
+      [git(repoDir, 'rev-parse', 'origin/main~1'), true],
+    ] as const) {
+      git(repoDir, 'checkout', '-q', '--detach', commit);
+      const result = await resolveDefaultWorktreeBase({
+        workspaceCwd: repoDir,
+        headCommit: commit,
+      });
+      expect(result.upgradedToRemoteBase).toBe(expected);
+    }
+  });
+
   it('never upgrades when explicitBaseRef or explicitBranch is provided', async () => {
     const fixture = makeRepoWithOrigin({ remoteAheadCommits: 2 });
 
@@ -822,7 +843,29 @@ describe('POST /session default worktree base integration', () => {
     if (sidecar.state === 'valid') {
       expect(sidecar.session.worktreeBase).toBe(fixture.remoteCommit);
       expect(sidecar.session.originalBranch).toBe('main');
+      expect(sidecar.session.originalHeadCommit).toBe(fixture.initialCommit);
     }
+    const back = await request(app)
+      .post(`/session/${res.body.sessionId}/worktree-handoff`)
+      .send({ to: 'local' });
+    expect(back.status).toBe(200);
+    expect(back.body.worktree).toBeNull();
+    expect(git(fixture.repoDir, 'rev-parse', 'HEAD')).toBe(
+      fixture.initialCommit,
+    );
+  });
+
+  it('preserves the source index lock refusal on a clean behind checkout', async () => {
+    const { repoDir } = makeRepoWithOrigin();
+    const { app } = makeRouteApp(repoDir);
+    const lock = path.join(repoDir, '.git', 'index.lock');
+    writeFileSync(lock, 'held');
+    const res = await request(app)
+      .post('/session')
+      .send({ worktree: { slug: 'locked' } });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('worktree_git_locked');
+    expect(readFileSync(lock, 'utf8')).toBe('held');
   });
 
   it('keeps local HEAD and carries dirty state when a behind default-branch checkout is dirty', async () => {

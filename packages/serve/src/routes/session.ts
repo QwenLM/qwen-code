@@ -2650,7 +2650,8 @@ export function registerSessionRoutes(
           baseBranch?: string;
         }
       | undefined;
-    let worktreeBaseBranch: string | undefined;
+    let originalBranch: string | undefined;
+    let originalHeadCommit: string | undefined;
     let worktreeBaseCommit: string | undefined;
     let worktreeRootParsed: ParsedWorktreeRoot | undefined;
     let worktreeAllowedRoots: string[] | undefined;
@@ -3002,14 +3003,14 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const [baseBranch, headCommit] = await Promise.all([
+        [originalBranch, originalHeadCommit] = await Promise.all([
           wtService.getCurrentBranch().catch(() => undefined),
           getHeadCommit(workspaceCwd),
         ]);
         const resolvedBase = await resolveSessionWorktreeBase({
           workspaceCwd,
-          headCommit,
-          baseBranch,
+          headCommit: originalHeadCommit,
+          baseBranch: originalBranch,
           explicitBaseRef: createOptions.baseRef,
           resolvedBaseCommit: createOptions.resolvedBaseCommit,
           explicitBranch: createOptions.branch,
@@ -3018,8 +3019,9 @@ export function registerSessionRoutes(
         });
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
-        ({ worktreeBaseBranch, worktreeBaseCommit } = resolvedBase);
-        const { carryDirtyState, createBaseRef } = resolvedBase;
+        worktreeBaseCommit = resolvedBase.worktreeBaseCommit;
+        const { carryDirtyState, createBaseRef, worktreeBaseBranch } =
+          resolvedBase;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -3284,8 +3286,8 @@ export function registerSessionRoutes(
             worktreeBranch: meta.branch,
             originalCwd: workspaceCwd,
             workspaceCwd,
-            originalBranch: worktreeBaseBranch ?? '',
-            originalHeadCommit: worktreeBaseCommit ?? '',
+            originalBranch: originalBranch ?? '',
+            originalHeadCommit: originalHeadCommit ?? '',
             worktreeBase: worktreeBaseCommit,
             // Record the carried overlay so the orphan reaper can exempt it
             // (R9-6). Absent when the creation carried nothing.

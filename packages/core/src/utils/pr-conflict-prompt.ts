@@ -346,7 +346,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
       '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
       '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
-      '4. 影響を受けるビルド、型チェック、単体テストを実行し、プッシュ後に PR の `mergeable` と `mergeStateStatus` を再確認して競合が解消されたことを確認します。',
+      '4. 関連するビルド、型チェック、単体テストを実行し、検証に合格した場合のみコミットして PR のヘッドブランチにプッシュしてください。',
+      '5. プッシュ後に `mergeable` と `mergeStateStatus` を再取得して競合が解消されたことを確認してください。PR を自動的にマージしないでください。',
     ],
   },
 };

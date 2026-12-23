@@ -79,6 +79,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       status: 'conflicting' as const,
       baseRef: 'origin/main',
       headRef: 'feat/web-shell-unified-changes-panel',
+      headSha: '91c4e2b156ed'.padEnd(40, '0'),
       behindCount: 404,
       conflictedFiles: [
         'packages/web-shell/client/App.tsx',
@@ -199,7 +200,23 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     fireEvent.click(detailButton!);
     expect(submit).toHaveBeenCalledTimes(1);
 
-    // Same observedAt=t0 with failing check creates a new suggestion key -> bar reappears in Resolving… state
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+    expect(detailsContainer.textContent).not.toContain(
+      'Resolve conflicts & push',
+    );
+    expect(detailsContainer.textContent).toContain('Summarize');
+    rerender(
+      <Harness
+        session={makeConflictSession(t0)}
+        language="en"
+        options={baseOptions}
+      />,
+    );
+    expect(screen.getByText('Resolving…').closest('button')?.disabled).toBe(
+      true,
+    );
+
+    // A failing check changes the fingerprint without advancing the observation.
     const sameObservedSession = makeConflictSession(t0);
     Object.assign(sameObservedSession.prs![0]!.activity!, {
       checks: 'failing',
@@ -228,6 +245,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       />,
     );
     expect(screen.queryByText('Resolving…')).toBeNull();
+    expect(screen.getByText('Fix all').closest('button')?.disabled).toBe(false);
   });
 
   it('displays shallow indicator in the bar when preflight reports shallow_unrelated_histories', async () => {

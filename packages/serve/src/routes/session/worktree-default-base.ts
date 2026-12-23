@@ -6,6 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { probeExistingGitIndexLock } from '@qwen-code/qwen-code-core/services/git-index-lock.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
@@ -159,6 +160,8 @@ async function isOnDefaultBranchOrOldDefaultDetached(
   cwd: string,
   headCommit: string,
   remoteDefaultBranch: string,
+  remoteDefaultCommit: string,
+  behindCount: number,
   gitOpts: GitRunOptions,
 ): Promise<boolean> {
   const defaultLocalRef = `refs/heads/${remoteDefaultBranch}`;
@@ -197,15 +200,26 @@ async function isOnDefaultBranchOrOldDefaultDetached(
   if (pointingRefs.some((ref) => ref !== defaultLocalRef)) {
     return false;
   }
-  if (!localDefaultCommit) {
-    return true;
+  if (localDefaultCommit) {
+    const ancestor = await runGit(
+      cwd,
+      ['merge-base', '--is-ancestor', localDefaultCommit, headCommit],
+      gitOpts,
+    );
+    if (!ancestor.ok) return false;
   }
-  const ancestorRes = await runGit(
+  // A merged feature is an ancestor too, but not on the default branch's first-parent path.
+  const mainline = await runGit(
     cwd,
-    ['merge-base', '--is-ancestor', localDefaultCommit, headCommit],
+    [
+      'rev-list',
+      '--first-parent',
+      `--max-count=${behindCount + 1}`,
+      remoteDefaultCommit,
+    ],
     gitOpts,
   );
-  return ancestorRes.ok;
+  return mainline.ok && mainline.stdout.split('\n').includes(headCommit);
 }
 
 async function isWorkspaceClean(
@@ -442,9 +456,11 @@ export async function resolveDefaultWorktreeBase(
     args.workspaceCwd,
     args.headCommit,
     freshness.remoteDefaultBranch,
+    freshness.remoteDefaultCommit,
+    freshness.behindCount,
     gitOpts,
   );
-  if (!onDefault) {
+  if (!onDefault || (await probeExistingGitIndexLock(args.workspaceCwd))) {
     return keepLocal();
   }
 

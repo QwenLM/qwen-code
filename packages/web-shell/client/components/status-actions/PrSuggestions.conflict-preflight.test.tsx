@@ -95,6 +95,37 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
     expect(await slowPromise).toBeNull();
   });
 
+  it('only uses well-formed snapshots for the requested PR head', async () => {
+    const request = {
+      workspaceCwd: '/repo',
+      sessionId: 's1',
+      prNumber: 1,
+      prUrl: 'https://github.com/o/r/pull/1',
+      headSha: 'ABCDEF123456',
+    };
+    const snapshot = {
+      status: 'conflicting' as const,
+      headSha: 'abcdef123456'.padEnd(40, '0'),
+      conflictedFiles: ['right.ts'],
+    };
+    const probe = (data: unknown) =>
+      probePrConflictPreflight(
+        async () => data as PrConflictPreflightData,
+        request,
+      );
+    expect(await probe(snapshot)).toEqual(snapshot);
+    for (const change of [
+      { headSha: 'b'.repeat(40) },
+      { headSha: undefined },
+      { conflictedFiles: [null] },
+      { conflictedFiles: 'not-an-array' },
+      { headRef: 7 },
+      { partialCloneFilter: {} },
+    ]) {
+      expect(await probe({ ...snapshot, ...change })).toBeNull();
+    }
+  });
+
   it('merges PR branch refs with preflight results including shallow_unrelated_histories', () => {
     expect(
       buildConflictPromptDetails(
@@ -129,6 +160,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
         status: 'conflicting',
         baseRef: 'origin/main',
         headRef: 'feat/web-shell-unified-changes-panel',
+        headSha: 'a'.repeat(40),
         behindCount: 404,
         isShallow: false,
         conflictedFiles: [
@@ -304,6 +336,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
       async (): Promise<PrConflictPreflightData> => ({
         status: 'conflicting',
         baseRef: 'origin/main',
+        headSha: 'a'.repeat(40),
         behindCount: 12,
         isShallow: false,
         conflictedFiles: ['src/strict-mode.ts'],

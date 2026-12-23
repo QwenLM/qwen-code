@@ -809,7 +809,7 @@ export interface CreateSessionRequest {
    */
   worktree?: {
     slug?: string;
-    /** Optional branch, tag, or commit SHA; defaults to workspace HEAD. */
+    /** Optional branch, tag, or commit SHA. With both fields omitted, a clean, behind default checkout may use the newer origin default instead of HEAD. */
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;

@@ -681,7 +681,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitMode.worktreeBaseRefLabel': 'المرجع الأساسي',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
   'gitMode.worktreeHint':
-    'اختياري — اترك المرجع فارغًا لاستخدام HEAD الحالي، واترك الفرع فارغًا للبقاء منفصلًا',
+    'اترك المرجع فارغًا للاختيار التلقائي أو أدخل HEAD لاستخدام الالتزام الحالي. اترك الفرع فارغًا للبقاء في وضع منفصل.',
   'gitMode.confirmWorktree': 'إنشاء worktree',
   'gitMode.resetToCurrent': 'إعادة التعيين إلى الفرع الحالي',
   'gitLog.title': 'السجل',

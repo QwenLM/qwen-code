@@ -42,6 +42,7 @@ import {
   derivePrAttention,
   ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
+  matchesHexShaPrefix,
   subscribePrAttentionAck,
 } from '../../utils/prAttention';
 import { derivePrSuggestionPlan } from '../../utils/pr-suggestions';
@@ -69,6 +70,7 @@ export interface PrConflictPreflightData {
   readonly reason?: string;
   readonly baseRef?: string;
   readonly headRef?: string;
+  readonly headSha?: string;
   readonly behindCount?: number;
   readonly aheadCount?: number;
   readonly isShallow?: boolean;
@@ -125,12 +127,22 @@ export function buildWorkspaceConflictPreflightPath(
 }
 
 function isValidConflictPreflightData(
-  value: unknown,
+  value: PrConflictPreflightData | null | undefined,
+  headSha?: string,
 ): value is PrConflictPreflightData {
-  if (!value || typeof value !== 'object') return false;
-  const status = (value as { status?: unknown }).status;
+  if (!value) return false;
+  const { status, conflictedFiles } = value;
   return (
-    status === 'clean' || status === 'conflicting' || status === 'unavailable'
+    (status === 'clean' ||
+      status === 'conflicting' ||
+      status === 'unavailable') &&
+    (!headSha || matchesHexShaPrefix(value.headSha, headSha)) &&
+    [value.headRef, value.baseRef, value.partialCloneFilter].every(
+      (field) => field === undefined || typeof field === 'string',
+    ) &&
+    (conflictedFiles === undefined ||
+      (Array.isArray(conflictedFiles) &&
+        conflictedFiles.every((file) => typeof file === 'string')))
   );
 }
 
@@ -168,7 +180,9 @@ export async function probePrConflictPreflight(
         .catch(() => null),
       timeoutPromise,
     ]);
-    return isValidConflictPreflightData(result) ? result : null;
+    return isValidConflictPreflightData(result, request.headSha)
+      ? result
+      : null;
   } catch {
     return null;
   } finally {
@@ -521,11 +535,13 @@ function computePrSuggestions({
       });
 
     if (needDetails) {
-      const detailActions = promptsByKind.map(({ kind, prompt }) => ({
-        kind,
-        label: `PR #${target.number}: ${text.labels[kind]}`,
-        prompt,
-      }));
+      const detailActions = promptsByKind
+        .filter(({ kind }) => !resolvingConflict || !isFixSubmitKind(kind))
+        .map(({ kind, prompt }) => ({
+          kind,
+          label: `PR #${target.number}: ${text.labels[kind]}`,
+          prompt,
+        }));
       detailsResult = (
         <FollowupSuggestions
           key={owner + key}
@@ -538,15 +554,16 @@ function computePrSuggestions({
             if (!action) return false;
             const dispatchNow = () =>
               submit(edited ?? action.prompt, () => {
-                const value =
-                  action.kind === 'analyze' ? `analysis:${key}` : key;
-                setHandled((previous) => new Map(previous).set(owner, value));
                 if (isConflictSubmitKind(action.kind, attention.hasConflict)) {
                   conflictOptimistic.markResolving({
                     sessionId: session.sessionId,
                     prNumber: target.number,
                     observedAt,
                   });
+                } else {
+                  const value =
+                    action.kind === 'analyze' ? `analysis:${key}` : key;
+                  setHandled((previous) => new Map(previous).set(owner, value));
                 }
                 clear();
               });
