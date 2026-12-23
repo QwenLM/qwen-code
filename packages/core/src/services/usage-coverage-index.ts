@@ -20,8 +20,10 @@ const TAIL_ANCHOR_BYTES = 256;
 const CHUNK_BYTES = 256 * 1024;
 const ASYNC_YIELD_SLICE_MS = 8;
 const MAX_CATCHUP_ROUNDS = 3;
-const NONBLOCK_READ_FLAGS =
-  fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+
+function getNonblockReadFlags(): number {
+  return (fs.constants?.O_RDONLY ?? 0) | (fs.constants?.O_NONBLOCK ?? 0);
+}
 
 let maxCachedCoverageKeys = DEFAULT_MAX_CACHED_COVERAGE_KEYS;
 
@@ -73,7 +75,6 @@ interface CoverageIndexCacheEntry {
   committedBySession: Map<string, Map<string, CoverageEntry>>;
   keyCount: number;
   trailingRecords: ProjectedCoverageRecord[];
-  snapshotStamp: string;
 }
 
 type AsyncEnsureResult =
@@ -205,6 +206,37 @@ function foldProjectedRecord(
   entry.windows.length = write;
   entry.windows.push({ startTime, timestamp });
   return addedKey;
+}
+
+function mergeCoverageDelta(
+  target: Map<string, Map<string, CoverageEntry>>,
+  delta: Map<string, Map<string, CoverageEntry>>,
+): number {
+  let addedKeys = 0;
+  for (const [sessionId, deltaProjects] of delta) {
+    for (const [project, deltaEntry] of deltaProjects) {
+      if (deltaEntry.legacy) {
+        addedKeys += foldProjectedRecord(target, {
+          sessionId,
+          project,
+          legacy: true,
+          startTime: 0,
+          timestamp: 0,
+        });
+      } else {
+        for (const w of deltaEntry.windows) {
+          addedKeys += foldProjectedRecord(target, {
+            sessionId,
+            project,
+            legacy: false,
+            startTime: w.startTime,
+            timestamp: w.timestamp,
+          });
+        }
+      }
+    }
+  }
+  return addedKeys;
 }
 
 function isCoveredByIndex(
@@ -361,6 +393,113 @@ interface RangeScanOutcome {
   oversized: boolean;
 }
 
+interface RangeScanState {
+  headAnchor: Buffer;
+  rollingAnchor: Buffer;
+  carry: Buffer;
+  completeEndBytes: number;
+  oversized: boolean;
+}
+
+function createRangeScanState(
+  startByte: number,
+  initialHeadAnchor?: Buffer,
+  initialTailAnchor?: Buffer,
+): RangeScanState {
+  return {
+    headAnchor:
+      initialHeadAnchor && initialHeadAnchor.length > 0
+        ? Buffer.from(initialHeadAnchor)
+        : Buffer.alloc(0),
+    rollingAnchor:
+      initialTailAnchor && initialTailAnchor.length > 0
+        ? Buffer.from(initialTailAnchor)
+        : Buffer.alloc(0),
+    carry: Buffer.alloc(0),
+    completeEndBytes: startByte,
+    oversized: false,
+  };
+}
+
+function buildRangeScanOutcome(
+  state: RangeScanState,
+  trailingRecords: ProjectedCoverageRecord[],
+  oversized: boolean,
+): RangeScanOutcome {
+  return {
+    completeEndBytes: state.completeEndBytes,
+    headAnchorBytes: state.headAnchor,
+    tailAnchorOffset: Math.max(
+      0,
+      state.completeEndBytes - state.rollingAnchor.length,
+    ),
+    tailAnchorBytes: state.rollingAnchor,
+    trailingRecords,
+    oversized,
+  };
+}
+
+function consumeRangeLine(
+  state: RangeScanState,
+  chunk: Buffer,
+  lineStart: number,
+  nlIndex: number,
+  key: string,
+  onCommitted: (projected: ProjectedCoverageRecord) => boolean,
+): boolean {
+  const segWithNl = chunk.subarray(lineStart, nlIndex + 1);
+  const segNoNl = chunk.subarray(lineStart, nlIndex);
+  const fullLineBuf =
+    state.carry.length > 0 ? Buffer.concat([state.carry, segNoNl]) : segNoNl;
+  if (state.carry.length > 0) {
+    state.headAnchor = appendHeadAnchor(state.headAnchor, state.carry);
+    state.rollingAnchor = appendRollingAnchor(state.rollingAnchor, state.carry);
+    state.completeEndBytes += state.carry.length;
+    state.carry = Buffer.alloc(0);
+  }
+  state.headAnchor = appendHeadAnchor(state.headAnchor, segWithNl);
+  state.rollingAnchor = appendRollingAnchor(state.rollingAnchor, segWithNl);
+  state.completeEndBytes += segWithNl.length;
+  parseLineToProjected(fullLineBuf.toString('utf8'), key, (projected) => {
+    if (!state.oversized && !onCommitted(projected)) {
+      state.oversized = true;
+    }
+  });
+  return state.oversized;
+}
+
+function appendCarrySlice(
+  carry: Buffer,
+  chunk: Buffer,
+  lineStart: number,
+): Buffer {
+  if (lineStart >= chunk.length) return carry;
+  // Copy out of the reused chunk buffer so the next read cannot overwrite carry.
+  const rest = Buffer.from(chunk.subarray(lineStart));
+  return carry.length > 0 ? Buffer.concat([carry, rest]) : rest;
+}
+
+function finalizeRangeScan(
+  state: RangeScanState,
+  key: string,
+): RangeScanOutcome {
+  const trailingRecords: ProjectedCoverageRecord[] = [];
+  if (state.carry.length > 0) {
+    parseLineToProjected(state.carry.toString('utf8'), key, (projected) => {
+      if (!state.oversized) {
+        trailingRecords.push(projected);
+        if (trailingRecords.length > maxCachedCoverageKeys) {
+          state.oversized = true;
+        }
+      }
+    });
+    if (state.oversized) {
+      return buildRangeScanOutcome(state, [], true);
+    }
+  }
+  return buildRangeScanOutcome(state, trailingRecords, false);
+}
+
 function scanRangeSync(options: {
   fd: number;
   key: string;
@@ -371,33 +510,19 @@ function scanRangeSync(options: {
   onCommitted: (projected: ProjectedCoverageRecord) => boolean;
 }): RangeScanOutcome {
   const { fd, key, startByte, endByteInclusive, onCommitted } = options;
-  let headAnchor: Buffer =
-    options.initialHeadAnchor && options.initialHeadAnchor.length > 0
-      ? Buffer.from(options.initialHeadAnchor)
-      : Buffer.alloc(0);
-  let rollingAnchor: Buffer =
-    options.initialTailAnchor && options.initialTailAnchor.length > 0
-      ? Buffer.from(options.initialTailAnchor)
-      : Buffer.alloc(0);
-
+  const state = createRangeScanState(
+    startByte,
+    options.initialHeadAnchor,
+    options.initialTailAnchor,
+  );
   if (endByteInclusive < startByte) {
-    return {
-      completeEndBytes: startByte,
-      headAnchorBytes: headAnchor,
-      tailAnchorOffset: Math.max(0, startByte - rollingAnchor.length),
-      tailAnchorBytes: rollingAnchor,
-      trailingRecords: [],
-      oversized: false,
-    };
+    return buildRangeScanOutcome(state, [], false);
   }
 
   const chunkBuf = Buffer.allocUnsafe(
     Math.min(CHUNK_BYTES, endByteInclusive - startByte + 1),
   );
   let offset = startByte;
-  let carry: Buffer = Buffer.alloc(0);
-  let completeEndBytes = startByte;
-  let oversized = false;
 
   while (offset <= endByteInclusive) {
     const want = Math.min(chunkBuf.length, endByteInclusive - offset + 1);
@@ -408,61 +533,15 @@ function scanRangeSync(options: {
     let lineStart = 0;
     for (let i = 0; i < chunk.length; i++) {
       if (chunk[i] !== 0x0a) continue;
-      const segWithNl = chunk.subarray(lineStart, i + 1);
-      const segNoNl = chunk.subarray(lineStart, i);
-      const fullLineBuf =
-        carry.length > 0 ? Buffer.concat([carry, segNoNl]) : segNoNl;
-      if (carry.length > 0) {
-        headAnchor = appendHeadAnchor(headAnchor, carry);
-        rollingAnchor = appendRollingAnchor(rollingAnchor, carry);
-        completeEndBytes += carry.length;
-        carry = Buffer.alloc(0);
-      }
-      headAnchor = appendHeadAnchor(headAnchor, segWithNl);
-      rollingAnchor = appendRollingAnchor(rollingAnchor, segWithNl);
-      completeEndBytes += segWithNl.length;
-      parseLineToProjected(fullLineBuf.toString('utf8'), key, (projected) => {
-        if (!oversized && !onCommitted(projected)) {
-          oversized = true;
-        }
-      });
-      if (oversized) {
-        return {
-          completeEndBytes,
-          headAnchorBytes: headAnchor,
-          tailAnchorOffset: Math.max(
-            0,
-            completeEndBytes - rollingAnchor.length,
-          ),
-          tailAnchorBytes: rollingAnchor,
-          trailingRecords: [],
-          oversized: true,
-        };
+      if (consumeRangeLine(state, chunk, lineStart, i, key, onCommitted)) {
+        return buildRangeScanOutcome(state, [], true);
       }
       lineStart = i + 1;
     }
-    if (lineStart < chunk.length) {
-      // Copy out of the reused chunkBuf so the next readSync cannot overwrite `carry`.
-      const rest = Buffer.from(chunk.subarray(lineStart));
-      carry = carry.length > 0 ? Buffer.concat([carry, rest]) : rest;
-    }
+    state.carry = appendCarrySlice(state.carry, chunk, lineStart);
   }
 
-  const trailingRecords: ProjectedCoverageRecord[] = [];
-  if (carry.length > 0) {
-    parseLineToProjected(carry.toString('utf8'), key, (projected) => {
-      trailingRecords.push(projected);
-    });
-  }
-
-  return {
-    completeEndBytes,
-    headAnchorBytes: headAnchor,
-    tailAnchorOffset: Math.max(0, completeEndBytes - rollingAnchor.length),
-    tailAnchorBytes: rollingAnchor,
-    trailingRecords,
-    oversized: false,
-  };
+  return finalizeRangeScan(state, key);
 }
 
 async function scanRangeAsync(options: {
@@ -475,33 +554,19 @@ async function scanRangeAsync(options: {
   onCommitted: (projected: ProjectedCoverageRecord) => boolean;
 }): Promise<RangeScanOutcome> {
   const { handle, key, startByte, endByteInclusive, onCommitted } = options;
-  let headAnchor: Buffer =
-    options.initialHeadAnchor && options.initialHeadAnchor.length > 0
-      ? Buffer.from(options.initialHeadAnchor)
-      : Buffer.alloc(0);
-  let rollingAnchor: Buffer =
-    options.initialTailAnchor && options.initialTailAnchor.length > 0
-      ? Buffer.from(options.initialTailAnchor)
-      : Buffer.alloc(0);
-
+  const state = createRangeScanState(
+    startByte,
+    options.initialHeadAnchor,
+    options.initialTailAnchor,
+  );
   if (endByteInclusive < startByte) {
-    return {
-      completeEndBytes: startByte,
-      headAnchorBytes: headAnchor,
-      tailAnchorOffset: Math.max(0, startByte - rollingAnchor.length),
-      tailAnchorBytes: rollingAnchor,
-      trailingRecords: [],
-      oversized: false,
-    };
+    return buildRangeScanOutcome(state, [], false);
   }
 
   const chunkBuf = Buffer.allocUnsafe(
     Math.min(CHUNK_BYTES, endByteInclusive - startByte + 1),
   );
   let offset = startByte;
-  let carry: Buffer = Buffer.alloc(0);
-  let completeEndBytes = startByte;
-  let oversized = false;
   let sliceStart = performance.now();
 
   while (offset <= endByteInclusive) {
@@ -513,67 +578,31 @@ async function scanRangeAsync(options: {
     let lineStart = 0;
     for (let i = 0; i < chunk.length; i++) {
       if (chunk[i] !== 0x0a) continue;
-      const segWithNl = chunk.subarray(lineStart, i + 1);
-      const segNoNl = chunk.subarray(lineStart, i);
-      const fullLineBuf =
-        carry.length > 0 ? Buffer.concat([carry, segNoNl]) : segNoNl;
-      if (carry.length > 0) {
-        headAnchor = appendHeadAnchor(headAnchor, carry);
-        rollingAnchor = appendRollingAnchor(rollingAnchor, carry);
-        completeEndBytes += carry.length;
-        carry = Buffer.alloc(0);
-      }
-      headAnchor = appendHeadAnchor(headAnchor, segWithNl);
-      rollingAnchor = appendRollingAnchor(rollingAnchor, segWithNl);
-      completeEndBytes += segWithNl.length;
-      parseLineToProjected(fullLineBuf.toString('utf8'), key, (projected) => {
-        if (!oversized && !onCommitted(projected)) {
-          oversized = true;
-        }
-      });
-      if (oversized) {
-        return {
-          completeEndBytes,
-          headAnchorBytes: headAnchor,
-          tailAnchorOffset: Math.max(
-            0,
-            completeEndBytes - rollingAnchor.length,
-          ),
-          tailAnchorBytes: rollingAnchor,
-          trailingRecords: [],
-          oversized: true,
-        };
+      if (consumeRangeLine(state, chunk, lineStart, i, key, onCommitted)) {
+        return buildRangeScanOutcome(state, [], true);
       }
       lineStart = i + 1;
       if (performance.now() - sliceStart >= ASYNC_YIELD_SLICE_MS) {
-        // Copy any remaining chunk tail before yielding, though `chunkBuf` is
-        // local to this call; yielding keeps HTTP/health responsive during the
-        // one-time cold build on large usage_record.jsonl files.
         await new Promise<void>((resolve) => setImmediate(resolve));
         sliceStart = performance.now();
       }
     }
-    if (lineStart < chunk.length) {
-      const rest = Buffer.from(chunk.subarray(lineStart));
-      carry = carry.length > 0 ? Buffer.concat([carry, rest]) : rest;
-    }
+    state.carry = appendCarrySlice(state.carry, chunk, lineStart);
   }
 
-  const trailingRecords: ProjectedCoverageRecord[] = [];
-  if (carry.length > 0) {
-    parseLineToProjected(carry.toString('utf8'), key, (projected) => {
-      trailingRecords.push(projected);
-    });
-  }
+  return finalizeRangeScan(state, key);
+}
 
-  return {
-    completeEndBytes,
-    headAnchorBytes: headAnchor,
-    tailAnchorOffset: Math.max(0, completeEndBytes - rollingAnchor.length),
-    tailAnchorBytes: rollingAnchor,
-    trailingRecords,
-    oversized: false,
-  };
+function lineCoversTarget(
+  rawLine: string,
+  key: string,
+  target: UsageSummaryRecord,
+): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return false;
+  return jsonl
+    .parseLineTolerantWithIntegrity<UsageSummaryRecord>(trimmed, key)
+    .records.some((row) => isTranscriptAlreadyCovered(row, target));
 }
 
 function streamingMatchSync(
@@ -587,13 +616,6 @@ function streamingMatchSync(
   const chunkBuf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size));
   let offset = 0;
   let carry: Buffer = Buffer.alloc(0);
-  const checkLine = (rawLine: string): boolean => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return false;
-    return jsonl
-      .parseLineTolerantWithIntegrity<UsageSummaryRecord>(trimmed, key)
-      .records.some((row) => isTranscriptAlreadyCovered(row, target));
-  };
   while (offset < size) {
     const want = Math.min(chunkBuf.length, size - offset);
     const bytesRead = fs.readSync(fd, chunkBuf, 0, want, offset);
@@ -607,15 +629,16 @@ function streamingMatchSync(
       const fullLineBuf =
         carry.length > 0 ? Buffer.concat([carry, segNoNl]) : segNoNl;
       carry = Buffer.alloc(0);
-      if (checkLine(fullLineBuf.toString('utf8'))) return true;
+      if (lineCoversTarget(fullLineBuf.toString('utf8'), key, target)) {
+        return true;
+      }
       lineStart = i + 1;
     }
-    if (lineStart < chunk.length) {
-      const rest = Buffer.from(chunk.subarray(lineStart));
-      carry = carry.length > 0 ? Buffer.concat([carry, rest]) : rest;
-    }
+    carry = appendCarrySlice(carry, chunk, lineStart);
   }
-  return carry.length > 0 && checkLine(carry.toString('utf8'));
+  return (
+    carry.length > 0 && lineCoversTarget(carry.toString('utf8'), key, target)
+  );
 }
 
 async function streamingMatchAsync(
@@ -630,13 +653,6 @@ async function streamingMatchAsync(
   let offset = 0;
   let carry: Buffer = Buffer.alloc(0);
   let sliceStart = performance.now();
-  const checkLine = (rawLine: string): boolean => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return false;
-    return jsonl
-      .parseLineTolerantWithIntegrity<UsageSummaryRecord>(trimmed, key)
-      .records.some((row) => isTranscriptAlreadyCovered(row, target));
-  };
   while (offset < size) {
     const want = Math.min(chunkBuf.length, size - offset);
     const { bytesRead } = await handle.read(chunkBuf, 0, want, offset);
@@ -650,19 +666,20 @@ async function streamingMatchAsync(
       const fullLineBuf =
         carry.length > 0 ? Buffer.concat([carry, segNoNl]) : segNoNl;
       carry = Buffer.alloc(0);
-      if (checkLine(fullLineBuf.toString('utf8'))) return true;
+      if (lineCoversTarget(fullLineBuf.toString('utf8'), key, target)) {
+        return true;
+      }
       lineStart = i + 1;
       if (performance.now() - sliceStart >= ASYNC_YIELD_SLICE_MS) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         sliceStart = performance.now();
       }
     }
-    if (lineStart < chunk.length) {
-      const rest = Buffer.from(chunk.subarray(lineStart));
-      carry = carry.length > 0 ? Buffer.concat([carry, rest]) : rest;
-    }
+    carry = appendCarrySlice(carry, chunk, lineStart);
   }
-  return carry.length > 0 && checkLine(carry.toString('utf8'));
+  return (
+    carry.length > 0 && lineCoversTarget(carry.toString('utf8'), key, target)
+  );
 }
 
 function touchCacheEntry(key: string, entry: CoverageIndexCacheEntry): void {
@@ -694,6 +711,7 @@ function classifyCacheAgainstStat(
     before.ino === 0n ||
     before.dev !== cached.dev ||
     before.ino !== cached.ino ||
+    before.size < cached.size ||
     targetSize < cached.parsedBytes ||
     before.mtimeNs < cached.mtimeNs
   ) {
@@ -711,6 +729,93 @@ function classifyCacheAgainstStat(
   return 'exact';
 }
 
+function isMissingOrDirError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR';
+}
+
+function isSameFileGrowth(
+  before: fs.BigIntStats,
+  after: fs.BigIntStats,
+): boolean {
+  return (
+    after.ino !== 0n &&
+    after.dev === before.dev &&
+    after.ino === before.ino &&
+    after.size > before.size
+  );
+}
+
+function createDeltaCollector(cached: CoverageIndexCacheEntry) {
+  const deltaBySession = new Map<string, Map<string, CoverageEntry>>();
+  let deltaNewKeys = 0;
+  return {
+    deltaBySession,
+    onCommitted: (projected: ProjectedCoverageRecord): boolean => {
+      const added = foldProjectedRecord(deltaBySession, projected);
+      if (
+        added === 1 &&
+        !cached.committedBySession
+          .get(projected.sessionId)
+          ?.has(projected.project)
+      ) {
+        deltaNewKeys++;
+      }
+      return cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys;
+    },
+  };
+}
+
+function applyIncrementalOutcome(
+  key: string,
+  cached: CoverageIndexCacheEntry,
+  before: fs.BigIntStats,
+  outcome: RangeScanOutcome,
+  deltaBySession: Map<string, Map<string, CoverageEntry>>,
+): boolean {
+  cached.keyCount += mergeCoverageDelta(
+    cached.committedBySession,
+    deltaBySession,
+  );
+  if (cached.keyCount > maxCachedCoverageKeys) {
+    coverageCache.delete(key);
+    return false;
+  }
+  cached.size = before.size;
+  cached.mtimeNs = before.mtimeNs;
+  cached.ctimeNs = before.ctimeNs;
+  cached.parsedBytes = outcome.completeEndBytes;
+  cached.headAnchorBytes = outcome.headAnchorBytes;
+  cached.tailAnchorOffset = outcome.tailAnchorOffset;
+  cached.tailAnchorBytes = outcome.tailAnchorBytes;
+  cached.trailingRecords = outcome.trailingRecords;
+  touchCacheEntry(key, cached);
+  stats.incrementalReads++;
+  return true;
+}
+
+function buildCacheEntry(
+  before: fs.BigIntStats,
+  outcome: RangeScanOutcome,
+  committedBySession: Map<string, Map<string, CoverageEntry>>,
+  keyCount: number,
+): CoverageIndexCacheEntry {
+  return {
+    dev: before.dev,
+    ino: before.ino,
+    size: before.size,
+    mtimeNs: before.mtimeNs,
+    ctimeNs: before.ctimeNs,
+    parsedBytes: outcome.completeEndBytes,
+    headAnchorBytes: outcome.headAnchorBytes,
+    tailAnchorOffset: outcome.tailAnchorOffset,
+    tailAnchorBytes: outcome.tailAnchorBytes,
+    committedBySession,
+    keyCount,
+    trailingRecords: outcome.trailingRecords,
+  };
+}
+
 function refreshCoverageSync(
   fd: number,
   key: string,
@@ -719,100 +824,71 @@ function refreshCoverageSync(
     const before = fs.fstatSync(fd, { bigint: true });
     const targetSize = Number(before.size);
     const cached = coverageCache.get(key);
-    let mode = classifyCacheAgainstStat(cached, before);
+    const mode = classifyCacheAgainstStat(cached, before);
 
-    if (mode === 'exact' && cached) {
-      if (
-        verifyAnchorsSync(
-          fd,
-          cached.headAnchorBytes,
-          cached.tailAnchorOffset,
-          cached.tailAnchorBytes,
-        )
-      ) {
-        const after = fs.fstatSync(fd, { bigint: true });
-        if (fileStamp(after) === fileStamp(before)) {
-          cached.snapshotStamp = fileStamp(before);
-          touchCacheEntry(key, cached);
-          stats.exactHits++;
-          return { kind: 'cached', entry: cached };
-        }
-        continue;
+    if (
+      mode === 'exact' &&
+      cached &&
+      verifyAnchorsSync(
+        fd,
+        cached.headAnchorBytes,
+        cached.tailAnchorOffset,
+        cached.tailAnchorBytes,
+      )
+    ) {
+      const after = fs.fstatSync(fd, { bigint: true });
+      if (fileStamp(after) === fileStamp(before)) {
+        touchCacheEntry(key, cached);
+        stats.exactHits++;
+        return { kind: 'cached', entry: cached };
       }
-      mode = 'rebuild';
+      continue;
     }
 
-    if (mode === 'incremental' && cached) {
-      if (
+    if (
+      mode === 'incremental' &&
+      cached &&
+      verifyAnchorsSync(
+        fd,
+        cached.headAnchorBytes,
+        cached.tailAnchorOffset,
+        cached.tailAnchorBytes,
+      )
+    ) {
+      const { deltaBySession, onCommitted } = createDeltaCollector(cached);
+      const outcome = scanRangeSync({
+        fd,
+        key,
+        startByte: cached.parsedBytes,
+        endByteInclusive: targetSize - 1,
+        initialHeadAnchor: cached.headAnchorBytes,
+        initialTailAnchor: cached.tailAnchorBytes,
+        onCommitted,
+      });
+      if (outcome.oversized) {
+        coverageCache.delete(key);
+        return { kind: 'oversized' };
+      }
+      const after = fs.fstatSync(fd, { bigint: true });
+      const stable = fileStamp(after) === fileStamp(before);
+      const grewSameFile =
+        !stable &&
+        isSameFileGrowth(before, after) &&
         verifyAnchorsSync(
           fd,
-          cached.headAnchorBytes,
-          cached.tailAnchorOffset,
-          cached.tailAnchorBytes,
-        )
-      ) {
-        const deltaCommitted: ProjectedCoverageRecord[] = [];
-        const outcome = scanRangeSync({
-          fd,
-          key,
-          startByte: cached.parsedBytes,
-          endByteInclusive: targetSize - 1,
-          initialHeadAnchor: cached.headAnchorBytes,
-          initialTailAnchor: cached.tailAnchorBytes,
-          onCommitted: (projected) => {
-            if (deltaCommitted.length > maxCachedCoverageKeys) {
-              return false;
-            }
-            deltaCommitted.push(projected);
-            return true;
-          },
-        });
-        if (outcome.oversized) {
-          coverageCache.delete(key);
+          outcome.headAnchorBytes,
+          outcome.tailAnchorOffset,
+          outcome.tailAnchorBytes,
+        );
+      if (stable || grewSameFile) {
+        if (
+          !applyIncrementalOutcome(key, cached, before, outcome, deltaBySession)
+        ) {
           return { kind: 'oversized' };
         }
-        const after = fs.fstatSync(fd, { bigint: true });
-        const stable = fileStamp(after) === fileStamp(before);
-        const grewSameFile =
-          !stable &&
-          after.ino !== 0n &&
-          after.dev === before.dev &&
-          after.ino === before.ino &&
-          after.size > before.size &&
-          verifyAnchorsSync(
-            fd,
-            outcome.headAnchorBytes,
-            outcome.tailAnchorOffset,
-            outcome.tailAnchorBytes,
-          );
-        if (stable || grewSameFile) {
-          for (const rec of deltaCommitted) {
-            cached.keyCount += foldProjectedRecord(
-              cached.committedBySession,
-              rec,
-            );
-            if (cached.keyCount > maxCachedCoverageKeys) {
-              coverageCache.delete(key);
-              return { kind: 'oversized' };
-            }
-          }
-          cached.size = before.size;
-          cached.mtimeNs = before.mtimeNs;
-          cached.ctimeNs = before.ctimeNs;
-          cached.parsedBytes = outcome.completeEndBytes;
-          cached.headAnchorBytes = outcome.headAnchorBytes;
-          cached.tailAnchorOffset = outcome.tailAnchorOffset;
-          cached.tailAnchorBytes = outcome.tailAnchorBytes;
-          cached.trailingRecords = outcome.trailingRecords;
-          cached.snapshotStamp = stable ? fileStamp(before) : '';
-          touchCacheEntry(key, cached);
-          stats.incrementalReads++;
-          if (stable) return { kind: 'cached', entry: cached };
-          continue;
-        }
-        continue;
+        if (stable) return { kind: 'cached', entry: cached };
       }
-      mode = 'rebuild';
+      continue;
     }
 
     // Full rebuild from byte 0.
@@ -837,10 +913,7 @@ function refreshCoverageSync(
     const stable = fileStamp(after) === fileStamp(before);
     const grewSameFile =
       !stable &&
-      after.ino !== 0n &&
-      after.dev === before.dev &&
-      after.ino === before.ino &&
-      after.size > before.size &&
+      isSameFileGrowth(before, after) &&
       verifyAnchorsSync(
         fd,
         outcome.headAnchorBytes,
@@ -848,21 +921,12 @@ function refreshCoverageSync(
         outcome.tailAnchorBytes,
       );
     stats.fullRebuilds++;
-    const entry: CoverageIndexCacheEntry = {
-      dev: before.dev,
-      ino: before.ino,
-      size: before.size,
-      mtimeNs: before.mtimeNs,
-      ctimeNs: before.ctimeNs,
-      parsedBytes: outcome.completeEndBytes,
-      headAnchorBytes: outcome.headAnchorBytes,
-      tailAnchorOffset: outcome.tailAnchorOffset,
-      tailAnchorBytes: outcome.tailAnchorBytes,
+    const entry = buildCacheEntry(
+      before,
+      outcome,
       committedBySession,
       keyCount,
-      trailingRecords: outcome.trailingRecords,
-      snapshotStamp: stable ? fileStamp(before) : '',
-    };
+    );
     if (before.ino !== 0n && (stable || grewSameFile)) {
       touchCacheEntry(key, entry);
       if (stable) return { kind: 'cached', entry };
@@ -889,31 +953,29 @@ async function refreshCoverageAsync(
     }
     const targetSize = Number(before.size);
     const cached = coverageCache.get(key);
-    let mode = classifyCacheAgainstStat(cached, before);
+    const mode = classifyCacheAgainstStat(cached, before);
 
-    if (mode === 'exact' && cached) {
-      if (
-        await verifyAnchorsAsync(
-          handle,
-          cached.headAnchorBytes,
-          cached.tailAnchorOffset,
-          cached.tailAnchorBytes,
-        )
-      ) {
-        const after = await handle.stat({ bigint: true });
-        if (fileStamp(after) === fileStamp(before)) {
-          // Re-check cache wasn't evicted or superseded while awaiting stat.
-          const current = coverageCache.get(key);
-          if (current === cached && cached.keyCount <= maxCachedCoverageKeys) {
-            cached.snapshotStamp = fileStamp(before);
-            touchCacheEntry(key, cached);
-          }
-          stats.exactHits++;
-          return { kind: 'cached', entry: cached };
+    if (
+      mode === 'exact' &&
+      cached &&
+      (await verifyAnchorsAsync(
+        handle,
+        cached.headAnchorBytes,
+        cached.tailAnchorOffset,
+        cached.tailAnchorBytes,
+      ))
+    ) {
+      const after = await handle.stat({ bigint: true });
+      if (fileStamp(after) === fileStamp(before)) {
+        // Re-check cache wasn't evicted or superseded while awaiting stat.
+        const current = coverageCache.get(key);
+        if (current === cached && cached.keyCount <= maxCachedCoverageKeys) {
+          touchCacheEntry(key, cached);
         }
-        continue;
+        stats.exactHits++;
+        return { kind: 'cached', entry: cached };
       }
-      mode = 'rebuild';
+      continue;
     }
 
     if (mode === 'incremental' && cached) {
@@ -926,7 +988,7 @@ async function refreshCoverageAsync(
           cached.tailAnchorBytes,
         )
       ) {
-        const deltaCommitted: ProjectedCoverageRecord[] = [];
+        const { deltaBySession, onCommitted } = createDeltaCollector(cached);
         const outcome = await scanRangeAsync({
           handle,
           key,
@@ -934,26 +996,19 @@ async function refreshCoverageAsync(
           endByteInclusive: targetSize - 1,
           initialHeadAnchor: cached.headAnchorBytes,
           initialTailAnchor: cached.tailAnchorBytes,
-          onCommitted: (projected) => {
-            if (deltaCommitted.length > maxCachedCoverageKeys) {
-              return false;
-            }
-            deltaCommitted.push(projected);
-            return true;
-          },
+          onCommitted,
         });
         if (outcome.oversized) {
-          coverageCache.delete(key);
+          if (coverageCache.get(key) === cached) {
+            coverageCache.delete(key);
+          }
           return { kind: 'oversized' };
         }
         const after = await handle.stat({ bigint: true });
         const stable = fileStamp(after) === fileStamp(before);
         const grewSameFile =
           !stable &&
-          after.ino !== 0n &&
-          after.dev === before.dev &&
-          after.ino === before.ino &&
-          after.size > before.size &&
+          isSameFileGrowth(before, after) &&
           (await verifyAnchorsAsync(
             handle,
             outcome.headAnchorBytes,
@@ -970,33 +1025,27 @@ async function refreshCoverageAsync(
           ) {
             continue;
           }
-          for (const rec of deltaCommitted) {
-            cached.keyCount += foldProjectedRecord(
-              cached.committedBySession,
-              rec,
-            );
-            if (cached.keyCount > maxCachedCoverageKeys) {
-              coverageCache.delete(key);
-              return { kind: 'oversized' };
-            }
+          if (
+            !applyIncrementalOutcome(
+              key,
+              cached,
+              before,
+              outcome,
+              deltaBySession,
+            )
+          ) {
+            return { kind: 'oversized' };
           }
-          cached.size = before.size;
-          cached.mtimeNs = before.mtimeNs;
-          cached.ctimeNs = before.ctimeNs;
-          cached.parsedBytes = outcome.completeEndBytes;
-          cached.headAnchorBytes = outcome.headAnchorBytes;
-          cached.tailAnchorOffset = outcome.tailAnchorOffset;
-          cached.tailAnchorBytes = outcome.tailAnchorBytes;
-          cached.trailingRecords = outcome.trailingRecords;
-          cached.snapshotStamp = stable ? fileStamp(before) : '';
-          touchCacheEntry(key, cached);
-          stats.incrementalReads++;
           if (stable) return { kind: 'cached', entry: cached };
-          continue;
         }
         continue;
       }
-      mode = 'rebuild';
+    }
+
+    // Drop the invalidated entry before rebuilding so a same-inode truncation
+    // cannot be blocked by `touchCacheEntry`'s monotonic size guard.
+    if (cached && coverageCache.get(key) === cached) {
+      coverageCache.delete(key);
     }
 
     // Full rebuild from byte 0 (streaming + cooperative yields).
@@ -1020,10 +1069,7 @@ async function refreshCoverageAsync(
     const stable = fileStamp(after) === fileStamp(before);
     const grewSameFile =
       !stable &&
-      after.ino !== 0n &&
-      after.dev === before.dev &&
-      after.ino === before.ino &&
-      after.size > before.size &&
+      isSameFileGrowth(before, after) &&
       (await verifyAnchorsAsync(
         handle,
         outcome.headAnchorBytes,
@@ -1031,21 +1077,12 @@ async function refreshCoverageAsync(
         outcome.tailAnchorBytes,
       ));
     stats.fullRebuilds++;
-    const entry: CoverageIndexCacheEntry = {
-      dev: before.dev,
-      ino: before.ino,
-      size: before.size,
-      mtimeNs: before.mtimeNs,
-      ctimeNs: before.ctimeNs,
-      parsedBytes: outcome.completeEndBytes,
-      headAnchorBytes: outcome.headAnchorBytes,
-      tailAnchorOffset: outcome.tailAnchorOffset,
-      tailAnchorBytes: outcome.tailAnchorBytes,
+    const entry = buildCacheEntry(
+      before,
+      outcome,
       committedBySession,
       keyCount,
-      trailingRecords: outcome.trailingRecords,
-      snapshotStamp: stable ? fileStamp(before) : '',
-    };
+    );
     if (before.ino !== 0n && (stable || grewSameFile)) {
       touchCacheEntry(key, entry);
       if (stable) return { kind: 'cached', entry };
@@ -1080,15 +1117,13 @@ async function ensureCoverageLoadedAsync(
   const flight = (async (): Promise<AsyncEnsureResult> => {
     let handle: fs.promises.FileHandle | undefined;
     try {
-      handle = await fs.promises.open(key, NONBLOCK_READ_FLAGS);
+      handle = await fs.promises.open(key, getNonblockReadFlags());
       return await refreshCoverageAsync(handle, key);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
-        coverageCache.delete(key);
+      coverageCache.delete(key);
+      if (isMissingOrDirError(error)) {
         return { kind: 'missing' };
       }
-      coverageCache.delete(key);
       throw error;
     } finally {
       await handle?.close().catch(() => {});
@@ -1125,13 +1160,12 @@ export async function isTranscriptCoveredInUsageHistoryAsync(
   // Oversized index fallback: stream the file directly without caching.
   let handle: fs.promises.FileHandle | undefined;
   try {
-    handle = await fs.promises.open(key, NONBLOCK_READ_FLAGS);
+    handle = await fs.promises.open(key, getNonblockReadFlags());
     const st = await handle.stat({ bigint: true });
     if (!st.isFile()) return false;
     return await streamingMatchAsync(handle, key, target, Number(st.size));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
+    if (isMissingOrDirError(error)) {
       return false;
     }
     debugLogger.debug(
@@ -1156,7 +1190,7 @@ export function isTranscriptCoveredInUsageHistorySync(
   const key = path.resolve(usagePath);
   let fd: number | undefined;
   try {
-    fd = fs.openSync(key, NONBLOCK_READ_FLAGS);
+    fd = fs.openSync(key, getNonblockReadFlags());
     const st = fs.fstatSync(fd, { bigint: true });
     if (!st.isFile()) {
       coverageCache.delete(key);
@@ -1169,12 +1203,10 @@ export function isTranscriptCoveredInUsageHistorySync(
     const latest = fs.fstatSync(fd, { bigint: true });
     return streamingMatchSync(fd, key, target, Number(latest.size));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
-      coverageCache.delete(key);
+    coverageCache.delete(key);
+    if (isMissingOrDirError(error)) {
       return false;
     }
-    coverageCache.delete(key);
     throw error;
   } finally {
     if (fd !== undefined) {

@@ -679,6 +679,123 @@ describe('usage salvage incremental coverage index', () => {
     expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
   });
 
+  it('invalidates stale trailingRecords when a newline-less tail is truncated back to parsedBytes or 0', async () => {
+    const recHead = makeRecord({
+      sessionId: 'tail-trunc-head',
+      runScoped: true,
+    });
+    const recTail = makeRecord({
+      sessionId: 'tail-trunc-tail',
+      runScoped: true,
+    });
+    const headLine = `${JSON.stringify(recHead)}\n`;
+    const tailNoNl = JSON.stringify(recTail);
+
+    await writeFile(usageFile, headLine + tailNoNl, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recTail)).toBe(
+      true,
+    );
+
+    // Truncating off only the newline-less tail leaves size === parsedBytes.
+    fs.truncateSync(usageFile, Buffer.byteLength(headLine));
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recTail)).toBe(
+      false,
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recHead)).toBe(
+      true,
+    );
+
+    // Same regression for a single newline-less line truncated to 0 bytes.
+    resetUsageCoverageIndexCacheForTesting();
+    await writeFile(usageFile, tailNoNl, 'utf8');
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recTail),
+    ).toBe(true);
+    fs.truncateSync(usageFile, 0);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recTail),
+    ).toBe(false);
+  });
+
+  it('caches the rebuilt index after same-inode truncation on the async path', async () => {
+    const rec1 = makeRecord({ sessionId: 'trunc-async-1', runScoped: true });
+    const rec2 = makeRecord({ sessionId: 'trunc-async-2', runScoped: true });
+    const line1 = `${JSON.stringify(rec1)}\n`;
+    const line2 = `${JSON.stringify(rec2)}\n`;
+    await writeFile(usageFile, line1 + line2, 'utf8');
+
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, rec2)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    // Truncate in-place (same inode, smaller size), then query twice async:
+    // first call rebuilds once, second call must hit the newly cached smaller entry.
+    fs.truncateSync(usageFile, Buffer.byteLength(line1));
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, rec2)).toBe(
+      false,
+    );
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, rec1)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 2,
+      exactHits: 1,
+    });
+  });
+
+  it('counts unique keys rather than appended lines against maxKeys during incremental updates', async () => {
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 2 });
+    const k1 = makeRecord({ sessionId: 'inc-k1', runScoped: true });
+    const k2 = makeRecord({ sessionId: 'inc-k2', runScoped: true });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(k1)}\n${JSON.stringify(k2)}\n`,
+      'utf8',
+    );
+
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, k1)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    // Append 5 records for existing key k1: distinct key count stays 2 <= maxKeys.
+    const extraForK1 = Array.from({ length: 5 }, (_, i) =>
+      JSON.stringify(
+        makeRecord({
+          sessionId: 'inc-k1',
+          startTime: k1.startTime + i * 1000,
+          timestamp: k1.timestamp + (i + 1) * 1000,
+          runScoped: true,
+        }),
+      ),
+    );
+    fs.appendFileSync(usageFile, `${extraForK1.join('\n')}\n`, 'utf8');
+
+    const widened = makeRecord({
+      sessionId: 'inc-k1',
+      startTime: k1.startTime + 4000,
+      timestamp: k1.timestamp + 5000,
+      runScoped: true,
+    });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, widened)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 1,
+      streamingFallbackScans: 0,
+    });
+
+    // Appending a 3rd distinct key exceeds maxKeys=2 and falls back to streaming.
+    const k3 = makeRecord({ sessionId: 'inc-k3', runScoped: true });
+    fs.appendFileSync(usageFile, `${JSON.stringify(k3)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, k3)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().streamingFallbackScans).toBe(
+      1,
+    );
+  });
+
   it('returns false safely for missing files or directories', async () => {
     const rec = makeRecord({ sessionId: 'missing', runScoped: true });
     expect(
