@@ -1542,6 +1542,8 @@ export const ZH: Messages = {
   'restartRecovery.inFlight': '进程中断',
   'restartRecovery.daemonShutdown': 'Daemon 重启',
   'restartRecovery.interrupted': '已中断',
+  'restartRecovery.circuitBroken':
+    '连续异常崩溃已触发熔断，自动续跑已暂停；请人工确认后再继续或忽略。',
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',

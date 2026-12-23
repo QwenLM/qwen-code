@@ -3553,7 +3553,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
   });
 
   it('settles a takeover whose parked turn holds nothing unanswerable (#13847)', async () => {
-    await parkBlockedTextTurn(true);
+    await parkBlockedTextTurn(true, true);
     const server = await replacementApp();
     const loadBody = {
       managedSessionStore: storeFor(BOOT_ID_2),

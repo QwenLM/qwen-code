@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import {
+  AOT_INTEGRITY,
   OPENTUI_COMMON_ASSETS,
   copyOpenTuiAddon,
   pruneAotCliOnlyChunks,
@@ -61,6 +62,32 @@ it('keeps the AOT archive separate from both existing channels', () => {
   expect(standaloneArchiveName('linux-x64', 'bun', true)).toBe(
     'qwen-code-linux-x64-bun-aot-preview.tar.gz',
   );
+  expect(standaloneArchiveName('linux-arm64')).toBe(
+    'qwen-code-linux-arm64.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun')).toBe(
+    'qwen-code-linux-arm64-opentui-preview.tar.gz',
+  );
+  expect(standaloneArchiveName('linux-arm64', 'bun', true)).toBe(
+    'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+  );
+});
+
+it('pins sha512 integrity digests for linux-x64, linux-arm64, and darwin-arm64 AOT tarballs', () => {
+  expect([...AOT_INTEGRITY.entries()]).toEqual([
+    [
+      'linux-x64',
+      'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
+    ],
+    [
+      'linux-arm64',
+      '2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==',
+    ],
+    [
+      'darwin-arm64',
+      '4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==',
+    ],
+  ]);
 });
 
 it('rejects unsupported AOT targets before unpacking a runtime', () => {
@@ -106,7 +133,6 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
-
 it('keeps OPENTUI_COMMON_ASSETS in sync with opentui-package-assets.js', () => {
   expect(OPENTUI_COMMON_ASSETS).toEqual(PACKAGE_OPENTUI_COMMON_ASSETS);
 });
@@ -287,6 +313,12 @@ it('omits macOS Seatbelt sandbox profiles on non-darwin targets only', () => {
     shouldCopyDistEntryForTarget(
       'sandbox-macos-permissive-open.sb',
       'linux-x64',
+    ),
+  ).toBe(false);
+  expect(
+    shouldCopyDistEntryForTarget(
+      'sandbox-macos-permissive-open.sb',
+      'linux-arm64',
     ),
   ).toBe(false);
   expect(

@@ -65,6 +65,7 @@ import {
   withStreamGuards,
 } from '../stream-guards.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { getToolCallPreparations } from '../tool-call-preparation.js';
 import { markFlushedToolCallPark } from '../stream-transport-retry.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
@@ -990,7 +991,10 @@ export class ContentGenerationPipeline {
             perRequestAc.abort();
           }
         }
-        return drainThenCleanup();
+        const output = drainThenCleanup();
+        return this.config.cliConfig.batchesStreamReads?.()
+          ? mergeDecodedText(output, () => perRequestAc.abort())
+          : output;
       },
     );
   }
