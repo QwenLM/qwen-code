@@ -37,17 +37,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const defaultRootDir = path.resolve(__dirname, '..');
 const TEST_FILE_RE = /\.(test|spec)\.(d\.)?[mc]?[jt]s(\.map)?$/;
-// The docker-sandbox E2E leg builds its image by running this script, so an
-// over-budget package turns main's E2E run red as well as blocking publishing.
-// The 160 MiB cap shipped with 485,056 bytes of headroom on 2026-12-03; the JS
-// REPL host (+210,668), the session-scan binaries (+148,273 net), the renderer
-// chunks (+94,182), and locales, user docs, and Web Shell assets (+90,970)
-// then pushed main's installed-npm prepare to 167,831,197 bytes, which skipped
-// all nine acceptance cases. That is
-// first-party feature payload, not a dependency regression, and a worktree
-// build of the same tree measures 82,850 bytes lower, so the lane's absolute
-// number is what this constant tracks. 161 MiB leaves 989,539 bytes to the cap.
-const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 161 * 1024 * 1024;
+// The docker-sandbox E2E leg and Desktop Checks build by running this script,
+// so an over-budget package turns main's E2E and Desktop packaging runs red as
+// well as blocking publishing. After the 161 MiB re-track (#19240), shipped
+// first-party payload — Web Shell precompressed static assets (#21605), Harness
+// package updates (#22141), and new CLI/serve/Web Shell features — pushed both
+// the npm tarball (~161.5 MiB) and the desktop --host-runtime build (~162.6 MiB)
+// over 161 MiB with no dependency regression. Re-track the tripwire to 176 MiB
+// so both layouts retain ~13–14 MiB of headroom while still catching accidental
+// bundle bloat.
+const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 176 * 1024 * 1024;
 const PACKAGE_TEXT_FILE_RE =
   /\.(?:[cm]?[jt]sx?|json|md|html|css|txt|ya?ml|sh|svg|map)$/i;
 const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
@@ -1315,9 +1314,9 @@ function assertPreparedPackageSize(distDir, maxUnpackedBytes) {
 }
 
 // Host-runtime builds (used by the desktop app) keep cross-platform vendor
-// binaries inside dist/vendor, leaving less headroom under the 161 MiB cap.
+// binaries inside dist/vendor, leaving less headroom under the unpacked cap.
 // Drop .br companions and keep .gz + raw files so every client (localhost and
-// plain-HTTP LAN) still receives precompressed assets while freeing ~7.4 MiB.
+// plain-HTTP LAN) still receives precompressed assets while freeing ~7.8 MiB.
 function pruneHostRuntimeWebShellBrotli(distDir) {
   const webShellDir = path.join(distDir, 'web-shell');
   if (!fs.existsSync(webShellDir)) return;

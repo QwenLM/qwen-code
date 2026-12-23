@@ -2542,12 +2542,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 161 MiB default unpacked size budget', () => {
+  it('enforces a 176 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 175 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2557,7 +2557,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 161 * 1024 * 1024);
+    truncateSync(largeFile, 176 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2565,7 +2565,7 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 184549376 bytes/,
     );
   });
 
