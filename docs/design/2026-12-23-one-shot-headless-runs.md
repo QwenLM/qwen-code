@@ -73,7 +73,7 @@ In Ask Permissions, Auto-Edit and Plan, Shell and Monitor join the list of tools
 | ------------------------------------------ | ------------------------ | -------------------------- | ---------------------------------- |
 | Ask Permissions (no mode named), Auto-Edit | runs                     | runs                       | declined                           |
 | Plan                                       | runs                     | as Plan mode decides today | declined                           |
-| Auto, when chosen                          | runs                     | as today                   | the classifier decides             |
+| Auto, when chosen                          | runs                     | as today, except writes    | the classifier decides             |
 | YOLO                                       | runs                     | runs                       | runs; Monitor is no longer removed |
 | Untrusted folder, or safe mode             | hidden, as today         | as today                   | as today                           |
 | Tool execution sandbox on                  | none: every command asks | as today                   | as today                           |
@@ -99,7 +99,7 @@ In Auto the classifier still reviews the launch of an external executor. For in-
 
 These rules apply to one-shot runs only. Interactive sessions and stream-JSON input keep today's Auto, because someone can answer there.
 
-- **File edits** in the workspace run without a rule, and edits of protected files such as the product's own configuration go to the classifier, both as in an interactive session. A command that writes, such as `touch x` or `rm -rf build`, goes to the classifier. Today all of them need an allow rule, because nobody can answer when the classifier cannot decide. That case now declines one call and does no other harm.
+- **File edits** in the workspace run without a rule, and edits of protected files such as the product's own configuration go to the classifier, both as in an interactive session. Today one-shot Auto requires a separate file tool rule for commands that write, such as `touch x` or `rm -rf build`. Under this proposal the classifier decides whether to run them, even if a Shell allow rule matches. The extra file tool rule is no longer required. If the classifier cannot decide, only that call is declined unless a hook approves it.
 - **Outside the workspace**, reads with the file tools, file edits, and commands started in an outside directory go to the classifier. Today they are declined without asking it. `cat ../secret.txt` goes there too, and the choice of tool should not change the answer. The classifier must then see the path: today the file-reading tools pass it their name only.
 - **Every call is judged on its own.** A call that the classifier blocks or cannot judge is declined, and the next one is judged again, also when it repeats the first. Today the classifier is no longer asked after three blocks in a row, two failures in a row or 20 blocks in total, and the calls that need it are declined unseen: in the first two cases until some call runs without approval, in the last for the rest of the run. That pause hands over to a person, and there is none.
 - The message for a blocked call must not suggest repeating it to get a manual approval, as it does today.
@@ -116,7 +116,7 @@ A hook cannot approve:
 - a call that the classifier blocked; it can approve one that the classifier could not judge;
 - a call that only a person may confirm: one for which a `PreToolUse` hook answered `ask`, `git commit --amend`, a destructive command that Auto holds back, or a question to the user.
 
-A `PreToolUse` hook that answers `allow` still approves nothing. The decision for the tools in `permissionsAllowOnly` must therefore move behind the hook, but stay where the calls of subagents pass. The same holds for a write inside a command, such as `touch x`: today a derived deny rule refuses it, which no hook can lift. It becomes a call that needs approval. Without a hook it is still declined, also when a Shell rule allows the command.
+A `PreToolUse` hook that answers `allow` still approves nothing. The decision for the tools in `permissionsAllowOnly` must therefore move behind the hook, but stay where the calls of subagents pass. In Ask Permissions and Plan, a write inside a command such as `touch x` currently hits a derived deny rule that no hook can lift. It becomes a call that needs approval. With only a Shell allow rule, the run still declines the write unless a hook approves it.
 
 ## What runs without approval
 
@@ -293,7 +293,8 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 - `git remote show origin`, `printenv` and `cat <<< "$TOKEN"` ask.
 - `ls 2>/dev/null` runs; `ls > out.txt`, `git 2>/dev/null push`, `git < /dev/null push` and `cat 2>/dev/null ../secret.txt` ask.
 - These still run: `cat *.txt`, `wc -l src/*.ts`, `cd src && cat a.ts`, `git log -S'text'`, `sort -k2 a`, `grep -rn --include=*.ts foo src`.
-- With a mode named and an allow rule for a command, that command behaves as before.
+- With a mode named, a matching Shell allow rule still covers what the command reads.
+- With only `Shell(touch *)` and no hook, Auto runs `touch x.txt` in the workspace if the classifier approves it and declines it if the classifier blocks it. Ask Permissions declines the same command.
 - The random-command comparison is repeated against the real implementation on Linux and macOS and finds no miss outside the list above.
 - A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes.
 - A background command that writes a file after the model's answer finishes, and the model gets its notice.
