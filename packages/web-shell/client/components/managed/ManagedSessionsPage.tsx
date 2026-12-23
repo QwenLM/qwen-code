@@ -121,12 +121,8 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
-import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
-import {
-  BindSessionPrDialog,
-  type BindSessionPrPayload,
-  type UnbindSessionPrPayload,
-} from '../dialogs/BindSessionPrDialogContent';
+import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
+import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
@@ -1107,121 +1103,14 @@ function ManagedSessionsContent({
     label: string;
   }>();
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
-  const [githubPrsWorkspace, setGithubPrsWorkspace] = useState<{
-    workspaceId: string;
-    label: string;
-    cwdRelative?: string;
-  }>();
-  const [bindPrTarget, setBindPrTarget] =
-    useState<ManagedAgentSessionSummary>();
-  const [bindPrBusy, setBindPrBusy] = useState(false);
-  const [unbindingPrNumber, setUnbindingPrNumber] = useState<number | null>(
-    null,
-  );
-  const [bindPrError, setBindPrError] = useState<string | undefined>();
-  useEffect(() => {
-    setGithubPrsWorkspace(undefined);
-    setBindPrTarget(undefined);
-    setBindPrError(undefined);
-  }, [provider]);
-
-  const applySessionPrs = useCallback(
-    (
-      targetSessionId: string,
-      nextPrs: NonNullable<ManagedAgentSessionSummary['prs']>,
-    ) => {
-      setSessions((rows) =>
-        rows.map((row) =>
-          row.sessionId === targetSessionId
-            ? { ...row, prs: nextPrs.length > 0 ? nextPrs : undefined }
-            : row,
-        ),
-      );
-      setBindPrTarget((prev) =>
-        prev && prev.sessionId === targetSessionId
-          ? { ...prev, prs: nextPrs.length > 0 ? nextPrs : undefined }
-          : prev,
-      );
-      setListRevision((current) => current + 1);
-    },
-    [],
-  );
-
-  const handleBindSessionPr = useCallback(
-    async (pr: BindSessionPrPayload | { ref: string }) => {
-      if (!bindPrTarget || !provider.githubPrs) return;
-      setBindPrBusy(true);
-      setBindPrError(undefined);
-      try {
-        const res = await provider.githubPrs.bindSessionPr(
-          'ref' in pr
-            ? { sessionId: bindPrTarget.sessionId, ref: pr.ref }
-            : {
-                sessionId: bindPrTarget.sessionId,
-                number: pr.number,
-                url: pr.url,
-                ...(pr.state ? { state: pr.state } : {}),
-              },
-          { clientId },
-        );
-        applySessionPrs(bindPrTarget.sessionId, res.prs);
-        setBindPrTarget(undefined);
-      } catch (err) {
-        setBindPrError(
-          err instanceof Error
-            ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
-            : t('sessionsOverview.bindPrFailed'),
-        );
-      } finally {
-        setBindPrBusy(false);
-      }
-    },
-    [applySessionPrs, bindPrTarget, clientId, provider.githubPrs, t],
-  );
-
-  const handleUnbindSessionPr = useCallback(
-    async (pr: UnbindSessionPrPayload) => {
-      if (!bindPrTarget || !provider.githubPrs) return;
-      setUnbindingPrNumber(pr.number);
-      setBindPrError(undefined);
-      try {
-        const res = await provider.githubPrs.unbindSessionPr(
-          {
-            sessionId: bindPrTarget.sessionId,
-            number: pr.number,
-            ...(pr.url ? { url: pr.url } : {}),
-          },
-          { clientId },
-        );
-        applySessionPrs(bindPrTarget.sessionId, res.prs);
-      } catch (err) {
-        setBindPrError(
-          err instanceof Error
-            ? `${t('sessionsOverview.unbindPrFailed')}: ${err.message}`
-            : t('sessionsOverview.unbindPrFailed'),
-        );
-      } finally {
-        setUnbindingPrNumber(null);
-      }
-    },
-    [applySessionPrs, bindPrTarget, clientId, provider.githubPrs, t],
-  );
-
-  const handleRefreshSessionPrs = useCallback(
-    async (target: ManagedAgentSessionSummary) => {
-      if (!provider.githubPrs) return;
-      try {
-        const res = await provider.githubPrs.refreshSessionPrs(
-          target.sessionId,
-          { clientId },
-        );
-        applySessionPrs(target.sessionId, res.prs);
-      } catch {
-        // Non-blocking refresh; keep existing bound PRs visible.
-      }
-    },
-    [applySessionPrs, clientId, provider.githubPrs],
-  );
+  const githubPrs = useManagedGitHubPrs({
+    provider,
+    interactive,
+    clientId,
+    t,
+    setSessions,
+    setListRevision,
+  });
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
@@ -1388,22 +1277,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
-      onBindPr={
-        interactive && provider.githubPrs
-          ? () => {
-              setBindPrError(undefined);
-              setBindPrTarget(session);
-            }
-          : undefined
-      }
-      onRefreshPrs={
-        interactive &&
-        provider.githubPrs &&
-        session.prs &&
-        session.prs.length > 0
-          ? () => void handleRefreshSessionPrs(session)
-          : undefined
-      }
+      {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
           ? (id, format) => void exportSession(id, format)
@@ -3243,12 +3117,7 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
-          onOpenGitHubPrs={
-            interactive && provider.githubPrs
-              ? (workspaceId, label, cwdRelative) =>
-                  setGithubPrsWorkspace({ workspaceId, label, cwdRelative })
-              : undefined
-          }
+          onOpenGitHubPrs={githubPrs.openWorkspace}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -4799,39 +4668,11 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
-          {interactive && githubPrsWorkspace && provider.githubPrs && (
-            <ManagedGitHubPrsDialog
-              key={`${provider.storageKey}:gh:${githubPrsWorkspace.workspaceId}`}
-              githubPrs={provider.githubPrs}
-              workspaceId={githubPrsWorkspace.workspaceId}
-              workspaceLabel={githubPrsWorkspace.label}
-              cwdRelative={githubPrsWorkspace.cwdRelative}
-              clientId={clientId}
-              sessions={lifecycleSummaries}
-              onOpenSession={openSession}
-              onClose={() => setGithubPrsWorkspace(undefined)}
-            />
-          )}
-          {interactive && bindPrTarget && provider.githubPrs && (
-            <BindSessionPrDialog
-              workspaceCwd={bindPrTarget.workspace?.workspaceId ?? ''}
-              busy={bindPrBusy}
-              error={bindPrError}
-              boundPrs={bindPrTarget.prs}
-              unbindingPrNumber={unbindingPrNumber}
-              adapter={{
-                bindReference: bindPrTarget.workspace?.workspaceId
-                  ? (ref) => handleBindSessionPr({ ref })
-                  : undefined,
-              }}
-              onSubmit={(pr) => void handleBindSessionPr(pr)}
-              onUnbind={(pr) => void handleUnbindSessionPr(pr)}
-              onClose={() => {
-                setBindPrTarget(undefined);
-                setBindPrError(undefined);
-              }}
-            />
-          )}
+          <ManagedGitHubPrsDialogs
+            controller={githubPrs}
+            sessions={lifecycleSummaries}
+            onOpenSession={openSession}
+          />
         </section>
         {deliverablePanel &&
           (deliverablePanelDocked ? (
