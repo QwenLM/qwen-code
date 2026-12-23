@@ -313,6 +313,8 @@ export interface WorkspaceGitHubPrDecisionRouteDeps {
   cacheTtlMs?: number;
   maxCacheEntries?: number;
   now?: () => number;
+  /** Optional companion hook invoked when an explicit refresh=1 is requested. */
+  onRefresh?: (cwd: string, prNumber: number) => void;
 }
 
 export function registerWorkspaceGitHubPrDecisionRoutes(
@@ -415,6 +417,12 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
 
       const abortScope = createRequestAbortScope(res);
       try {
+        if (refresh) {
+          deps.onRefresh?.(runtime.workspaceCwd, prNumber);
+          if (cwd !== runtime.workspaceCwd) {
+            deps.onRefresh?.(cwd, prNumber);
+          }
+        }
         const env = runtime.env.effectiveEnv ?? {};
         const envFingerprint = createHash('sha256')
           .update(

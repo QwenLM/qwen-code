@@ -5,8 +5,15 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
-import { lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { DaemonStatusIssue } from '../daemon-status.js';
@@ -65,7 +72,7 @@ async function inspectActiveTranscriptPresence(
   }
 }
 
-function restore(file: string): InboxEvents {
+function restore(file: string): { events: InboxEvents; restored: boolean } {
   try {
     const stat = lstatSync(file);
     if (
@@ -73,12 +80,14 @@ function restore(file: string): InboxEvents {
       stat.size <= 1024 * 1024 &&
       (!process.getuid ||
         (stat.uid === process.getuid() && !(stat.mode & 0o077)))
-    )
-      return new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+    ) {
+      const events = new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+      return { events, restored: events.restored };
+    }
   } catch {
     // Missing or damaged snapshots do not prevent daemon startup.
   }
-  return new InboxEvents();
+  return { events: new InboxEvents(), restored: false };
 }
 
 export function startInbox(
@@ -92,31 +101,63 @@ export function startInbox(
     .update(JSON.stringify([registry.primary.workspaceCwd, port]))
     .digest('hex');
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
-  const events = restore(file);
+  const { events, restored } = restore(file);
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
+  const listeners = new Set<() => void>();
+  const visibility = () =>
+    JSON.stringify(
+      registry
+        .list()
+        .filter((r) => r.trusted)
+        .map((r) => r.workspaceId)
+        .sort(),
+    );
+  let visible = '';
+  let notified = '';
   let saved = 0;
   let stopped = false;
-  let saving: Promise<void> | undefined;
   let reconciling: Promise<void> | undefined;
-  function flush() {
-    if (saving || saved === events.revision) return saving;
+  function durable() {
+    return saved === events.revision;
+  }
+  function notify(checkTrust = false) {
+    if (!listeners.size) return;
+    const next = checkTrust ? visibility() : visible;
+    const state = `${events.revision}:${durable() ? 1 : 0}:${next}`;
+    if (notified === state) return;
+    visible = next;
+    notified = state;
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        warn();
+      }
+    }
+  }
+  function persistAndNotify(checkTrust = false, forceFlush = false) {
+    if (forceFlush || listeners.size > 0) flush();
+    notify(checkTrust);
+  }
+  function flush(): boolean {
+    if (saved === events.revision) return true;
     const revision = events.revision;
     const tmp = `${file}.${randomUUID()}`;
-    const data = events.serialize();
-    saving = mkdir(dirname(file), { recursive: true, mode: 0o700 })
-      .then(() => writeFile(tmp, data, { flag: 'wx', mode: 0o600 }))
-      .then(() => rename(tmp, file))
-      .then(() => {
-        saved = revision;
-      })
-      .catch(async () => {
-        warn();
-        await unlink(tmp).catch(() => undefined);
-      })
-      .finally(() => {
-        saving = undefined;
-      });
-    return saving;
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, events.serialize(), { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, file);
+      saved = revision;
+      return true;
+    } catch {
+      warn();
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // The temporary file may not have been created.
+      }
+      return false;
+    }
   }
   function removeSession(runtime: WorkspaceRuntime, sessionId: string) {
     events.removeSession(runtime.workspaceId, sessionId);
@@ -154,7 +195,7 @@ export function startInbox(
       }
     }
     events.pruneCompleted();
-    void flush();
+    persistAndNotify(true, true);
   }
   async function reconcileDiskSessions() {
     if (stopped || reconciling) return reconciling;
@@ -202,11 +243,15 @@ export function startInbox(
             }
             if (!nowLiveActive) {
               removeSession(runtime, sessionId);
+              persistAndNotify();
             }
           }
         }
       }
-      if (!stopped) void flush();
+      if (!stopped) {
+        flush();
+        notify();
+      }
     })().finally(() => {
       reconciling = undefined;
     });
@@ -215,7 +260,10 @@ export function startInbox(
   async function sampleHealth() {
     try {
       const issues = await health();
-      if (!stopped) events.issues(issues);
+      if (!stopped) {
+        events.issues(issues);
+        persistAndNotify();
+      }
     } catch {
       // Keep previous issues until a successful health sample.
     }
@@ -233,6 +281,19 @@ export function startInbox(
   void sampleHealth();
   void reconcileDiskSessions();
   return {
+    restored,
+    durable,
+    subscribe(listener: () => void) {
+      if (!listeners.size) {
+        flush();
+        visible = visibility();
+        notified = `${events.revision}:${durable() ? 1 : 0}:${visible}`;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     current: () =>
       events.current(
         new Set(
@@ -242,6 +303,8 @@ export function startInbox(
             .map((r) => r.workspaceId),
         ),
       ),
+    fingerprint: (id: string) => events.fingerprintOf(id),
+    refs: () => events.refs(),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,
@@ -272,6 +335,7 @@ export function startInbox(
           !isRegularActiveTranscriptSync(runtime, sessionId)
         ) {
           removeSession(runtime, sessionId);
+          persistAndNotify();
           return;
         }
       }
@@ -283,15 +347,16 @@ export function startInbox(
       }
       observedSidecars.set(runtime, seen);
       events.prs(runtime.workspaceId, sessionId, prs);
+      persistAndNotify();
     },
     async stop() {
       stopped = true;
+      listeners.clear();
       clearInterval(timer);
       clearInterval(healthTimer);
       clearInterval(reconcileTimer);
       await reconciling;
-      await saving;
-      await flush();
+      flush();
     },
   };
 }
