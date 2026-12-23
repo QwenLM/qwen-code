@@ -7,6 +7,9 @@
 import type { FileHandle } from 'node:fs/promises';
 import { LIFECYCLE_INTERRUPTION_CODES } from './prompt-interruption.js';
 import {
+  isPromptLedgerAutoContinueAttemptRecord,
+  isPromptLedgerAwaitingUserInputRecord,
+  isPromptLedgerRecord,
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
   readPromptLedgerEntriesAsync,
@@ -31,6 +34,49 @@ function isTimestampInDateRange(at: number): boolean {
 export const DEFAULT_RESTART_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const MAX_RESTART_RECOVERY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_RESTART_RECOVERY_ITEMS = 200;
+/**
+ * Maximum number of consecutive unplanned crash auto-continuations permitted
+ * on an unfinished turn. The 4th unplanned interruption trips the circuit
+ * breaker and leaves the session for manual review.
+ */
+export const MAX_UNPLANNED_AUTO_CONTINUATIONS = 3;
+
+const AUTO_CONTINUABLE_INTERRUPTIONS: ReadonlySet<string> = new Set([
+  'daemon_shutdown',
+  'in_flight',
+  'daemon_lost',
+  'channel_closed',
+  'interrupted',
+]);
+
+export function isPlannedRestartInterruption(
+  interruption: string | undefined,
+): boolean {
+  return interruption === 'daemon_shutdown';
+}
+
+export function isAutoContinuableInterruption(
+  interruption: string | undefined,
+): boolean {
+  return (
+    interruption !== undefined &&
+    AUTO_CONTINUABLE_INTERRUPTIONS.has(interruption)
+  );
+}
+
+function isUnplannedLossTerminal(record: PromptLedgerTerminalRecord): boolean {
+  if (
+    record.code === 'workspace_removed' ||
+    record.code === 'trust_reconfigured'
+  ) {
+    return false;
+  }
+  if (record.terminal === 'interrupted') return true;
+  return (
+    record.terminal === 'error' &&
+    (record.code === 'daemon_lost' || record.code === 'channel_closed')
+  );
+}
 
 export interface RestartRecoveryItem {
   sessionId: string;
@@ -42,6 +88,16 @@ export interface RestartRecoveryItem {
    * `interrupted` when the terminal carries no code.
    */
   interruption: string;
+  /**
+   * True when automatic continuation halted after hitting the crash-loop limit
+   * (`MAX_UNPLANNED_AUTO_CONTINUATIONS`). Omitted for ordinary entries.
+   */
+  autoContinueCircuitBroken?: boolean;
+  /**
+   * Consecutive prior unplanned crash recoveries accumulated on this unfinished
+   * turn when `autoContinueCircuitBroken` is true.
+   */
+  unplannedRecoveryCount?: number;
 }
 
 export type RestartRecoveryState =
@@ -52,6 +108,16 @@ export type RestartRecoveryState =
     }
   | { kind: 'settled' }
   | { kind: 'missing' };
+
+export interface RestartRecoveryDetails {
+  state: RestartRecoveryState;
+  interruptedPromptId?: string;
+  knownPromptIds: ReadonlySet<string>;
+  unplannedRecoveryCount: number;
+  autoContinueCircuitBroken: boolean;
+  autoContinueAlreadyAttempted: boolean;
+  awaitingUserInput: boolean;
+}
 
 /**
  * Verifies asynchronously that the trailing window of a transcript has intact
@@ -153,22 +219,9 @@ export async function hasIntactRecoverySourceTail(
  * older than `sinceMs`. `missing` means there is no readable evidence; the
  * caller must not guess an outcome from it.
  */
-export async function readRestartRecoveryState(
-  ledgerPath: string,
-  signal?: AbortSignal,
-): Promise<RestartRecoveryState> {
-  signal?.throwIfAborted();
-  let entries: PromptLedgerEntry[];
-  try {
-    entries = await readPromptLedgerEntriesAsync(ledgerPath, {
-      tailBytes: LEDGER_TAIL_BYTES,
-      ...(signal ? { signal } : {}),
-    });
-  } catch {
-    signal?.throwIfAborted();
-    return { kind: 'missing' };
-  }
-
+export function evaluateRestartRecoveryEntries(
+  entries: readonly PromptLedgerEntry[],
+): RestartRecoveryDetails {
   let dismissedAtIndex = -1;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
@@ -184,10 +237,12 @@ export async function readRestartRecoveryState(
   const dismissedPromptIds = new Set<string>();
   const postWatermarkInFlightPromptIds = new Set<string>();
   const firstInFlightIndex = new Map<string, number>();
+  const knownPromptIds = new Set<string>();
   let supersededBeforeIndex = -1;
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!;
-    if (isPromptLedgerRecoveryDismissedRecord(entry)) continue;
+    if (!isPromptLedgerRecord(entry)) continue;
+    knownPromptIds.add(entry.promptId);
     if (index < dismissedAtIndex) {
       dismissedPromptIds.add(entry.promptId);
     }
@@ -212,13 +267,68 @@ export async function readRestartRecoveryState(
     }
   }
 
+  const unplannedRecoveredPromptIds = new Set<string>();
+  const attemptedPromptIds = new Set<string>();
+  const pendingAttemptedPromptIds = new Set<string>();
+  const supersededAutoContinuedPromptIds = new Set<string>();
+  const awaitingUserInputByPromptId = new Map<string, boolean>();
+  const terminalAwaitingUserInputPromptIds = new Set<string>();
+  let pendingUnplannedTerminalPromptId: string | undefined;
+
+  for (let index = dismissedAtIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (isPromptLedgerAutoContinueAttemptRecord(entry)) {
+      attemptedPromptIds.add(entry.promptId);
+      pendingAttemptedPromptIds.add(entry.promptId);
+      if (!isPlannedRestartInterruption(entry.cause)) {
+        unplannedRecoveredPromptIds.add(entry.promptId);
+      }
+      continue;
+    }
+    if (isPromptLedgerAwaitingUserInputRecord(entry)) {
+      awaitingUserInputByPromptId.set(entry.promptId, entry.pending);
+      continue;
+    }
+    if (!isPromptLedgerRecord(entry)) continue;
+    for (const attemptedPid of [...pendingAttemptedPromptIds]) {
+      if (attemptedPid !== entry.promptId) {
+        supersededAutoContinuedPromptIds.add(attemptedPid);
+        pendingAttemptedPromptIds.delete(attemptedPid);
+      }
+    }
+    if (!isPromptLedgerTerminalRecord(entry)) {
+      if (
+        pendingUnplannedTerminalPromptId !== undefined &&
+        pendingUnplannedTerminalPromptId !== entry.promptId
+      ) {
+        unplannedRecoveredPromptIds.add(pendingUnplannedTerminalPromptId);
+        pendingUnplannedTerminalPromptId = undefined;
+      }
+      continue;
+    }
+    if (entry.awaitingUserInput === true) {
+      terminalAwaitingUserInputPromptIds.add(entry.promptId);
+      awaitingUserInputByPromptId.set(entry.promptId, true);
+    }
+    if (isPlannedRestartInterruption(entry.code)) {
+      unplannedRecoveredPromptIds.clear();
+      pendingUnplannedTerminalPromptId = undefined;
+    } else if (isUnplannedLossTerminal(entry)) {
+      pendingUnplannedTerminalPromptId = entry.promptId;
+    } else {
+      unplannedRecoveredPromptIds.clear();
+      pendingUnplannedTerminalPromptId = undefined;
+    }
+  }
+
   let newestInFlight: PromptLedgerRecord | undefined;
   let newestTerminal: PromptLedgerTerminalRecord | undefined;
   let newestAt = -Infinity;
   const seenPromptIds = new Set<string>();
+  const activeInFlightPromptIds = new Set<string>();
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
-    if (isPromptLedgerRecoveryDismissedRecord(entry)) continue;
+    if (!isPromptLedgerRecord(entry)) continue;
     if (seenPromptIds.has(entry.promptId)) continue;
     seenPromptIds.add(entry.promptId);
     if (dismissedPromptIds.has(entry.promptId)) continue;
@@ -241,41 +351,127 @@ export async function readRestartRecoveryState(
     newestAt = Math.max(newestAt, entry.at);
     if (!terminalRecord) {
       if (index < supersededBeforeIndex) continue;
+      if (supersededAutoContinuedPromptIds.has(entry.promptId)) continue;
+      activeInFlightPromptIds.add(entry.promptId);
       newestInFlight ??= entry;
     } else {
       newestTerminal ??= entry;
     }
   }
 
+  const baseEmpty = (state: RestartRecoveryState): RestartRecoveryDetails => ({
+    state,
+    knownPromptIds,
+    unplannedRecoveryCount: 0,
+    autoContinueCircuitBroken: false,
+    autoContinueAlreadyAttempted: false,
+    awaitingUserInput: false,
+  });
+
   if (newestAt === -Infinity) {
-    return dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' };
+    return baseEmpty(
+      dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' },
+    );
   }
 
+  const isPromptAwaitingUserInput = (promptId: string): boolean =>
+    terminalAwaitingUserInputPromptIds.has(promptId) ||
+    awaitingUserInputByPromptId.get(promptId) === true;
+
   if (newestInFlight !== undefined) {
+    const interruptedPromptId = newestInFlight.promptId;
+    const unplannedRecoveryCount = unplannedRecoveredPromptIds.size;
+    let awaitingUserInput = false;
+    for (const activePromptId of activeInFlightPromptIds) {
+      if (isPromptAwaitingUserInput(activePromptId)) {
+        awaitingUserInput = true;
+        break;
+      }
+    }
     return {
-      kind: 'interrupted',
-      interruption: 'in_flight',
-      lastActivityAt: new Date(newestAt).toISOString(),
+      state: {
+        kind: 'interrupted',
+        interruption: 'in_flight',
+        lastActivityAt: new Date(newestAt).toISOString(),
+      },
+      interruptedPromptId,
+      knownPromptIds,
+      unplannedRecoveryCount,
+      autoContinueCircuitBroken:
+        unplannedRecoveryCount >= MAX_UNPLANNED_AUTO_CONTINUATIONS,
+      autoContinueAlreadyAttempted: attemptedPromptIds.has(interruptedPromptId),
+      awaitingUserInput,
     };
   }
   if (newestTerminal === undefined) {
-    return dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' };
+    return baseEmpty(
+      dismissedAtIndex >= 0 ? { kind: 'settled' } : { kind: 'missing' },
+    );
   }
 
   const code = newestTerminal.code;
   const interruptedByLifecycle =
     newestTerminal.terminal === 'error' &&
     typeof code === 'string' &&
-    LIFECYCLE_INTERRUPTION_CODES.has(code);
+    (code === 'daemon_lost' || LIFECYCLE_INTERRUPTION_CODES.has(code));
   if (newestTerminal.terminal !== 'interrupted' && !interruptedByLifecycle) {
-    return { kind: 'settled' };
+    return baseEmpty({ kind: 'settled' });
   }
+  const interruption =
+    typeof code === 'string' && TERMINAL_CODE_PATTERN.test(code)
+      ? code
+      : 'interrupted';
+  const interruptedPromptId = newestTerminal.promptId;
+  const unplannedRecoveryCount = isPlannedRestartInterruption(interruption)
+    ? 0
+    : unplannedRecoveredPromptIds.size;
   return {
-    kind: 'interrupted',
-    interruption:
-      typeof code === 'string' && TERMINAL_CODE_PATTERN.test(code)
-        ? code
-        : 'interrupted',
-    lastActivityAt: new Date(newestAt).toISOString(),
+    state: {
+      kind: 'interrupted',
+      interruption,
+      lastActivityAt: new Date(newestAt).toISOString(),
+    },
+    interruptedPromptId,
+    knownPromptIds,
+    unplannedRecoveryCount,
+    autoContinueCircuitBroken:
+      !isPlannedRestartInterruption(interruption) &&
+      isAutoContinuableInterruption(interruption) &&
+      unplannedRecoveryCount >= MAX_UNPLANNED_AUTO_CONTINUATIONS,
+    autoContinueAlreadyAttempted: attemptedPromptIds.has(interruptedPromptId),
+    awaitingUserInput: isPromptAwaitingUserInput(interruptedPromptId),
   };
+}
+
+export async function readRestartRecoveryDetails(
+  ledgerPath: string,
+  signal?: AbortSignal,
+): Promise<RestartRecoveryDetails> {
+  signal?.throwIfAborted();
+  let entries: PromptLedgerEntry[];
+  try {
+    entries = await readPromptLedgerEntriesAsync(ledgerPath, {
+      tailBytes: LEDGER_TAIL_BYTES,
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    signal?.throwIfAborted();
+    return {
+      state: { kind: 'missing' },
+      knownPromptIds: new Set(),
+      unplannedRecoveryCount: 0,
+      autoContinueCircuitBroken: false,
+      autoContinueAlreadyAttempted: false,
+      awaitingUserInput: false,
+    };
+  }
+  return evaluateRestartRecoveryEntries(entries);
+}
+
+export async function readRestartRecoveryState(
+  ledgerPath: string,
+  signal?: AbortSignal,
+): Promise<RestartRecoveryState> {
+  const details = await readRestartRecoveryDetails(ledgerPath, signal);
+  return details.state;
 }

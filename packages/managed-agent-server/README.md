@@ -1583,8 +1583,7 @@ seconds except for `runtime-broker.retention.max-age`,
 which binds as days, and the millisecond-bound settings below.
 Millisecond-bound settings — `auth.allowed-drift` (so
 a stale `300000` keeps meaning five minutes instead of widening the
-signature-replay window to ~83 hours), the sub-second `events.batch-interval`
-and `events.materialize-interval`,
+signature-replay window to ~83 hours), the sub-second `events.materialize-interval`,
 `runtime-broker.child-workspace-git-timeout`, `runtime-broker.retention.scan-delay`,
 `runtime-broker.mcp-parking.idle-duration`, `runtime-broker.mcp-parking.scan-delay`,
 `automation.scan-delay`,
@@ -2285,10 +2284,16 @@ generation:
 
 ```bash
 npm run test:e2e:managed-harness-restart-failover
+npm run test:e2e:managed-harness-restart-before-first-attempt
 npm run test:e2e:managed-harness-restart-inflight-failover
 npm run test:e2e:managed-harness-restart-continuation-failover
 npm run test:e2e:managed-harness-restart-model-round-failover
 ```
+
+The before-first-attempt arm kills the replacement Harness as well, after it
+accepted the second Turn and before it asked the model anything. The third
+Harness must start that Turn from its accepted input: one Turn, one admission
+and one model request, which holds the prompt once.
 
 The model-round arm creates a Session with no Workspace, publishes a prefix
 from its first model round, and kills the Harness twice. Each replacement must

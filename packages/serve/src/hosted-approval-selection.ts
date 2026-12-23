@@ -72,13 +72,10 @@ export async function readHostedTurnApprovalSelection(
     ManagedSessionApprovalSelection | undefined
   >,
 ): Promise<HostedApprovalSelection | undefined> {
-  const accepted = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
-    .findLast(
-      (event) =>
-        event.kind === 'input.accepted' &&
-        event.payload['inputId'] === promptId,
-    );
+  const accepted = session.authority.findLastEvent(
+    (event) =>
+      event.kind === 'input.accepted' && event.payload['inputId'] === promptId,
+  );
   if (accepted?.payload['source'] !== 'hosted-harness') {
     if (!accepted || !readWakeSelection) return undefined;
     const selection = parseHostedApprovalSelection(await readWakeSelection());

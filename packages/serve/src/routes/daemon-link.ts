@@ -10,6 +10,10 @@ import {
   APPROVAL_MODES,
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
@@ -119,6 +123,14 @@ const LAUNCH_FIELDS: Record<
   },
   name: { required: false, valid: (v) => text(v, 200) },
   model: { required: false, valid: (v) => text(v, 256) },
+  callerReasoningEffort: {
+    required: false,
+    valid: (v) =>
+      v === 'default' ||
+      v === 'none' ||
+      (typeof v === 'string' &&
+        REASONING_EFFORT_TIERS.includes(v as ReasoningEffort)),
+  },
 };
 
 interface LaunchRequest {
@@ -134,6 +146,7 @@ interface LaunchRequest {
   sessionId?: string;
   name?: string;
   model?: string;
+  callerReasoningEffort?: ReasoningEffort | 'default' | 'none';
 }
 
 /**
@@ -337,6 +350,7 @@ export function registerDaemonLinkRoutes(
       res.json({
         protocolVersion: DAEMON_LINK_PROTOCOL_VERSION,
         supportsSessionFollowUp: true,
+        supportsCallerReasoningEffort: true,
         workspaceId: resolution.workspaceId,
         workspaceCwd: resolution.workspaceCwd,
         workspaceGeneration: resolution.workspaceGeneration,
@@ -488,6 +502,7 @@ export function registerDaemonLinkRoutes(
       };
       const caller = {
         approvalMode: launch.approvalMode,
+        resolveParentReasoningEffort: async () => launch.callerReasoningEffort,
         assertCurrent() {
           if (streamClosed) {
             throw new Error('The launch stream closed before dispatch.');

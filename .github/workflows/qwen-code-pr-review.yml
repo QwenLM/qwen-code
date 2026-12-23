@@ -426,6 +426,8 @@ jobs:
           PRECHECK_VERIFIED_WRITE: '${{ needs.precheck-pr.outputs.verified_write_permission }}'
           PR_AUTHOR: '${{ github.event.pull_request.user.login || github.event.issue.user.login }}'
           DISPATCH_PR_NUMBER: '${{ github.event.inputs.pr_number }}'
+          COMMENT_ID: '${{ github.event.comment.id }}'
+          RESOLVE_ACK_ELIGIBLE: "${{ github.repository == 'QwenLM/qwen-code' && github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.state == 'open' && (github.event.comment.body == '@qwen-code /resolve' || startsWith(github.event.comment.body, '@qwen-code /resolve ') || startsWith(github.event.comment.body, format('@qwen-code /resolve{0}', fromJSON('\"\\n\"'))) || startsWith(github.event.comment.body, format('@qwen-code /resolve{0}', fromJSON('\"\\r\"')))) }}"
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config. This
@@ -585,6 +587,13 @@ jobs:
             esac
           fi
           echo "verified_write_permission=$verified_write_permission" >> "$GITHUB_OUTPUT"
+          if [ "$principal_can_write" = "true" ] && [ "${RESOLVE_ACK_ELIGIBLE:-false}" = "true" ] && [ -n "${COMMENT_ID:-}" ]; then
+            gh api \
+              --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}/reactions" \
+              -f content='eyes' > /dev/null ||
+              echo "Failed to add resolve acknowledgement reaction; continuing." >&2
+          fi
 
   review-pr:
     needs:
@@ -4551,16 +4560,18 @@ jobs:
     concurrency:
       group: 'qwen-pr-head-write-${{ github.event.issue.number || github.event.inputs.pr_number }}'
       cancel-in-progress: false
-    # Least-privilege: every write in this job (push, PR comments, the
-    # acknowledge reaction) uses an explicit PAT, so the implicit GITHUB_TOKEN
-    # needs no write scopes. Keeping it read-only guarantees no step in the
-    # conflict-resolution path can reach a writable ambient token.
+    # Least-privilege: this job never holds any write PAT. PR metadata reads
+    # use the read-only GITHUB_TOKEN, and all GitHub writes (acknowledgement
+    # reaction in `authorize`; branch push and result/skip comments in
+    # `publish-resolution`) stay outside the agent job.
     permissions:
       contents: 'read'
+      pull-requests: 'read'
     # Consumed by publish-resolution. All of these are written before the
     # agent step runs (or by the runner about it), never by the agent.
     outputs:
       decision: '${{ steps.prepare.outputs.decision }}'
+      skip_reason: '${{ steps.prepare.outputs.skip_reason }}'
       pr_number: '${{ steps.resolve.outputs.pr_number }}'
       agent_outcome: '${{ steps.resolve_conflicts.outcome }}'
       agent_run_attempt: '${{ steps.resolve.outputs.run_attempt }}'
@@ -4586,20 +4597,6 @@ jobs:
             git worktree prune -v || true
           fi
           echo "stale resolve workspace cleaned"
-
-      - name: 'Acknowledge resolve request'
-        if: "github.event_name == 'issue_comment'"
-        env:
-          # Explicit PAT (not the implicit GITHUB_TOKEN): the job token is
-          # contents:read only, so the reaction write goes through the bot PAT.
-          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          COMMENT_ID: '${{ github.event.comment.id }}'
-        run: |-
-          gh api \
-            --method POST \
-            "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}/reactions" \
-            -f content='eyes' > /dev/null ||
-            echo "Failed to add resolve acknowledgement reaction; continuing." >&2
 
       - name: 'Resolve pull request'
         id: 'resolve'
@@ -4627,6 +4624,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Copy the loopback model proxy script from the trusted default branch
+      # into a root-owned directory BEFORE checking out the untrusted PR head.
+      - name: 'Stage trusted loopback proxy script'
+        id: 'stage_proxy_script'
+        run: |-
+          set -euo pipefail
+          proxy_script_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-proxy-script.XXXXXX")"
+          sudo -n chown root:root "${proxy_script_dir}"
+          sudo -n chmod 0700 "${proxy_script_dir}"
+          sudo -n install -m 0600 -o root -g root \
+            .github/scripts/ci/review-openai-proxy.cjs \
+            "${proxy_script_dir}/review-openai-proxy.cjs"
+          echo "proxy_script=${proxy_script_dir}/review-openai-proxy.cjs" >> "$GITHUB_OUTPUT"
+
       - name: 'Set up Node.js'
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
@@ -4636,7 +4647,7 @@ jobs:
       - name: 'Prepare pull request branch'
         id: 'prepare'
         env:
-          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           PR_NUMBER: '${{ steps.resolve.outputs.pr_number }}'
         run: |-
           set -euo pipefail
@@ -4787,6 +4798,35 @@ jobs:
           npm install -g --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${QWEN_CLI_VERSION}"
           qwen --version
 
+      # Credential staging gets its own step so the only shell whose exec-time
+      # environment holds REVIEW_OPENAI_API_KEY exits before the agent step
+      # starts, and the key file is root-owned (0600) so the unprivileged
+      # resolve-agent UID cannot read it or the proxy's /proc memory.
+      - name: 'Stage model credential for loopback proxy'
+        id: 'stage_model_proxy'
+        if: "steps.prepare.outputs.decision == 'run'"
+        env:
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
+        run: |-
+          set -euo pipefail
+          if [ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]; then
+            echo '::error::REVIEW_OPENAI_API_KEY secret is required.'
+            exit 1
+          fi
+          if [ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]; then
+            echo '::error::REVIEW_OPENAI_BASE_URL secret is required.'
+            exit 1
+          fi
+          umask 077
+          proxy_state="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-proxy.XXXXXX")"
+          sudo -n chown root:root "${proxy_state}"
+          sudo -n chmod 0700 "${proxy_state}"
+          printf '%s' "${UPSTREAM_OPENAI_API_KEY}" | sudo -n tee "${proxy_state}/key" > /dev/null
+          printf '%s' "${UPSTREAM_OPENAI_BASE_URL}" | sudo -n tee "${proxy_state}/base-url" > /dev/null
+          sudo -n chmod 0600 "${proxy_state}/key" "${proxy_state}/base-url"
+          echo "proxy_state_dir=${proxy_state}" >> "$GITHUB_OUTPUT"
+
       # The agent is invoked directly rather than through qwen-code-action so
       # that its process environment can be controlled: the action runs the
       # CLI with the runner's real $GITHUB_ENV / $GITHUB_PATH, and anything
@@ -4804,9 +4844,9 @@ jobs:
         # step with this value; a test pins the pair.
         timeout-minutes: 75
         env:
-          OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ vars.QWEN_PR_REVIEW_MODEL }}'
+          PROXY_STATE_DIR: '${{ steps.stage_model_proxy.outputs.proxy_state_dir }}'
+          PROXY_SCRIPT: '${{ steps.stage_proxy_script.outputs.proxy_script }}'
           # Written to a per-run QWEN_HOME by the run block below. Until
           # #9252 this block was passed to the action under the wrong input
           # name and silently dropped, so every /resolve ran without the turn
@@ -4898,10 +4938,97 @@ jobs:
             - If you cannot confidently resolve the conflict, do not commit. Write `${{ env.WORKDIR }}/failure.md` with the blocker and what you learned.
         run: |-
           set -euo pipefail
+          if [ -z "${PROXY_STATE_DIR:-}" ] || [ -z "${PROXY_SCRIPT:-}" ] ||
+            ! sudo -n test -s "${PROXY_STATE_DIR}/key" ||
+            ! sudo -n test -s "${PROXY_STATE_DIR}/base-url" ||
+            ! sudo -n test -s "${PROXY_SCRIPT}"; then
+            echo '::error::Staged model credential or loopback proxy script is missing.'
+            exit 1
+          fi
+
+          # Run the unsandboxed conflict-resolution agent as an unprivileged UID
+          # with no sudo rights so it cannot inspect the root-owned loopback
+          # proxy's /proc memory, staged key directory, or runner command files.
+          id -u resolve-agent >/dev/null 2>&1 || sudo -n useradd --system --create-home --user-group resolve-agent
+          if sudo -n /usr/sbin/runuser -u resolve-agent -- sudo -n true 2>/dev/null; then
+            echo '::error::resolve-agent must not have sudo privileges.'
+            exit 1
+          fi
+
+          runner_uid="$(id -u)"
+          runner_gid="$(id -g)"
+          proxy_key="${PROXY_STATE_DIR}/key"
+          proxy_port_file="${PROXY_STATE_DIR}/port"
+          proxy_pid=''
+          decoy_dir=''
+          acl_ancestors=()
+          agent_log_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-logs.XXXXXX")"
+          QWEN_HOME="${RUNNER_TEMP:?}/qwen-resolve-home"
+          cleanup() {
+            if [ -n "${proxy_pid}" ]; then
+              sudo -n pkill -P "${proxy_pid}" 2>/dev/null || true
+              sudo -n kill "${proxy_pid}" 2>/dev/null || true
+              wait "${proxy_pid}" 2>/dev/null || true
+            fi
+            sudo -n rm -rf -- "${PROXY_STATE_DIR}" 2>/dev/null || true
+            if [ -n "${decoy_dir}" ]; then
+              sudo -n rm -rf -- "${decoy_dir}" 2>/dev/null || true
+            fi
+            sudo -n chown -R "${runner_uid}:${runner_gid}" "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
+            sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" "${WORKDIR}" 2>/dev/null || true
+            for ancestor in ${acl_ancestors[@]+"${acl_ancestors[@]}"}; do
+              sudo -n setfacl -x u:resolve-agent -- "$ancestor" 2>/dev/null || true
+            done
+            if [ -d "${agent_log_dir}" ] && [ -d "${WORKDIR}" ]; then
+              rm -rf -- "${WORKDIR}/agent.stream-json.log" "${WORKDIR}/agent.stderr.log" 2>/dev/null || true
+              cp -f "${agent_log_dir}/agent.stream-json.log" "${WORKDIR}/agent.stream-json.log" 2>/dev/null || true
+              cp -f "${agent_log_dir}/agent.stderr.log" "${WORKDIR}/agent.stderr.log" 2>/dev/null || true
+            fi
+            rm -rf -- "${agent_log_dir}" 2>/dev/null || true
+            sudo -n rm -rf -- "$QWEN_HOME" 2>/dev/null || true
+          }
+          trap cleanup EXIT INT TERM
+
+          upstream_base_url="$(sudo -n cat "${PROXY_STATE_DIR}/base-url")"
+          sudo -n rm -f -- "${PROXY_STATE_DIR}/base-url"
+          proxy_token="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          node_bin="$(command -v node)"
+          sudo -n env \
+            PROXY_TOKEN="${proxy_token}" \
+            UPSTREAM_API_KEY_FILE="${proxy_key}" \
+            UPSTREAM_BASE_URL="${upstream_base_url}" \
+            OPENAI_PROXY_BIND_HOST='127.0.0.1' \
+            OPENAI_PROXY_PORT=0 \
+            OPENAI_PROXY_PORT_FILE="${proxy_port_file}" \
+            NO_PROXY='127.0.0.1,localhost,::1' \
+            no_proxy='127.0.0.1,localhost,::1' \
+            NODE_USE_ENV_PROXY=1 \
+            "${node_bin}" "${PROXY_SCRIPT}" &
+          proxy_pid="$!"
+
+          for _ in {1..40}; do
+            sudo -n test -s "${proxy_port_file}" && break
+            if ! sudo -n kill -0 "${proxy_pid}" 2>/dev/null; then
+              echo '::error::Loopback model proxy exited before publishing a port.'
+              exit 1
+            fi
+            sleep 0.25
+          done
+          proxy_port="$(sudo -n cat "${proxy_port_file}" 2>/dev/null || true)"
+          if [ -z "${proxy_port}" ]; then
+            echo '::error::Loopback model proxy did not publish a listening port.'
+            exit 1
+          fi
+          proxy_health="$(curl --max-time 5 --noproxy '*' -fsS "http://127.0.0.1:${proxy_port}/__health" || true)"
+          if [ "${proxy_health}" != 'ok' ]; then
+            echo '::error::Loopback model proxy health check failed.'
+            exit 1
+          fi
+          sudo -n rm -f -- "${proxy_key}"
+
           # Per-run agent home: the settings above and nothing inherited from
           # the runner user's ~/.qwen.
-          QWEN_HOME="${RUNNER_TEMP:?}/qwen-resolve-home"
-          rm -rf "$QWEN_HOME"
+          sudo -n rm -rf "$QWEN_HOME"
           mkdir -p "$QWEN_HOME"
           printf '%s\n' "$QWEN_SETTINGS" > "$QWEN_HOME/settings.json"
           export QWEN_HOME
@@ -4919,9 +5046,10 @@ jobs:
           fi
           # The agent runs no-sandbox with arbitrary shell and, on a fork PR,
           # reads attacker-authored files. The runner applies whatever a step
-          # appends to $GITHUB_PATH / $GITHUB_ENV to every LATER step — the
-          # credentialed push included — so every runner command file is
-          # pointed at an invocation-scoped decoy that dies with this step.
+          # appends to $GITHUB_PATH / $GITHUB_ENV to every LATER step — so every
+          # runner command file is pointed at an invocation-scoped decoy that
+          # dies with this step, and the agent executes under an unprivileged
+          # UID without access to runner files or the root-owned loopback proxy.
           # This shield is copied inline in 'Run review' (run_review_once):
           # keep the decoy set aligned, edit both copies together. Command
           # parsing is switched off around the agent for the same reason: a
@@ -4930,6 +5058,19 @@ jobs:
           # parsing early. Nothing credentialed follows in this job; the
           # publish job starts from a clean runner (see the settings block).
           decoy_dir="$(mktemp -d "${RUNNER_TEMP}/qwen-resolve-decoy.XXXXXX")"
+          # Traversal for resolve-agent alone: a per-UID ACL entry that cleanup
+          # removes again. Opening the mode bits to "other" would hand every
+          # local UID a path into the runner's home, work tree and temp dir.
+          for ancestor in "$HOME" "$(dirname "$GITHUB_WORKSPACE")" "$(dirname "$(dirname "$GITHUB_WORKSPACE")")" "$RUNNER_TEMP"; do
+            [ -d "$ancestor" ] || continue
+            sudo -n setfacl -m u:resolve-agent:x -- "$ancestor"
+            acl_ancestors+=("$ancestor")
+          done
+          sudo -n chown -R resolve-agent:resolve-agent "$GITHUB_WORKSPACE" "${WORKDIR}" "$QWEN_HOME" "$decoy_dir"
+          if ! sudo -n /usr/sbin/runuser -u resolve-agent -- env -i HOME=/home/resolve-agent PATH="$PATH" git rev-parse --is-inside-work-tree > /dev/null; then
+            echo '::error::resolve-agent cannot traverse or access the checkout worktree.'
+            exit 1
+          fi
           stop_token="qwen-resolve-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -4938,25 +5079,39 @@ jobs:
           # process tree before the resume below and the command-file
           # truncation can run. 4440s sits just under the 75-minute step
           # timeout, which stays the outer backstop.
-          GITHUB_PATH="$decoy_dir/github-path" \
-          GITHUB_ENV="$decoy_dir/github-env" \
-          GITHUB_OUTPUT="$decoy_dir/github-output" \
-          GITHUB_STEP_SUMMARY="$decoy_dir/github-step-summary" \
-          timeout --kill-after=10s 4440s qwen \
-            --auth-type openai \
-            --approval-mode yolo \
-            "${MODEL_ARGS[@]}" \
-            --prompt "$PROMPT" \
-            --output-format stream-json \
-            > "${WORKDIR}/agent.stream-json.log" 2> "${WORKDIR}/agent.stderr.log"
+          # Redirect stdout/stderr into the runner-owned agent_log_dir (not the
+          # resolve-agent-owned WORKDIR, which the outer runner shell cannot
+          # write to after chown); cleanup copies both logs back into WORKDIR.
+          sudo -n /usr/sbin/runuser -u resolve-agent -- env -i \
+            HOME=/home/resolve-agent \
+            USER=resolve-agent \
+            LANG=C.UTF-8 \
+            LC_ALL=C.UTF-8 \
+            TMPDIR=/tmp \
+            PATH="$PATH" \
+            QWEN_HOME="$QWEN_HOME" \
+            OPENAI_API_KEY="$proxy_token" \
+            OPENAI_BASE_URL="http://127.0.0.1:${proxy_port}" \
+            NO_PROXY='127.0.0.1,localhost,::1' \
+            no_proxy='127.0.0.1,localhost,::1' \
+            GITHUB_PATH="$decoy_dir/github-path" \
+            GITHUB_ENV="$decoy_dir/github-env" \
+            GITHUB_OUTPUT="$decoy_dir/github-output" \
+            GITHUB_STEP_SUMMARY="$decoy_dir/github-step-summary" \
+            timeout --kill-after=10s 4440s qwen \
+              --auth-type openai \
+              --approval-mode yolo \
+              "${MODEL_ARGS[@]}" \
+              --prompt "$PROMPT" \
+              --output-format stream-json \
+              > "${agent_log_dir}/agent.stream-json.log" 2> "${agent_log_dir}/agent.stderr.log"
           status=$?
           # The decoys only mask THIS invocation's environment: the real
-          # runner command files stay discoverable by the agent (this step's
-          # parent-shell /proc/<pid>/environ is same-uid readable,
-          # $RUNNER_TEMP is enumerable), and anything planted there applies to
-          # every later step — shell lookup included. This step writes nothing
-          # to them and downstream reads only runner-tracked values, so
-          # truncate all four on every exit path before the step ends.
+          # runner command files stay discoverable by the agent, and anything
+          # planted there applies to every later step — shell lookup included.
+          # This step writes nothing to them and downstream reads only
+          # runner-tracked values, so truncate all four on every exit path
+          # before the step ends.
           : > "${GITHUB_ENV:?}" || true
           : > "${GITHUB_PATH:?}" || true
           : > "${GITHUB_OUTPUT:?}" || true
@@ -4964,10 +5119,11 @@ jobs:
           # Diagnostics stay inside the parsing-off window: agent output is
           # untrusted text. The full logs travel with the run artifact.
           echo "qwen exited with ${status}; last stderr lines:"
-          tail -n 40 "${WORKDIR}/agent.stderr.log" || true
+          tail -n 40 "${agent_log_dir}/agent.stderr.log" || true
           printf '\n::%s::\n' "$stop_token"
           set -e
-          rm -rf "$decoy_dir"
+          sudo -n rm -rf "$decoy_dir"
+          decoy_dir=''
           exit "$status"
 
       # The agent job ends here. Everything the publish job needs travels
@@ -5030,37 +5186,29 @@ jobs:
           path: '${{ env.WORKDIR }}/'
           if-no-files-found: 'ignore'
 
-      - name: 'Report skipped request'
-        # always(): the prepare step's EXIT trap writes decision=failed when it
-        # crashes, but a bare if implicitly requires success() — so without
-        # always() this step is skipped on the very crash it must report.
-        if: "${{ always() && (steps.prepare.outputs.decision == 'skip' || steps.prepare.outputs.decision == 'unsupported' || steps.prepare.outputs.decision == 'failed') }}"
-        env:
-          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          PR_NUMBER: '${{ steps.resolve.outputs.pr_number }}'
-          SKIP_REASON: '${{ steps.prepare.outputs.skip_reason }}'
+      # Covers a job that fails between staging and the agent step, whose own
+      # trap would then never run: staged credentials and proxy scripts must
+      # not survive on the runner. Globs RUNNER_TEMP directly rather than
+      # reading an env var.
+      - name: 'Discard staged model credential'
+        if: 'always()'
         run: |-
           set -euo pipefail
-          {
-            echo "<!-- qwen-resolve-result -->"
-            echo "Qwen Code did not run conflict resolution for this request."
-            echo
-            echo "${SKIP_REASON}"
-          } > "${WORKDIR}/report.md"
-          # Best-effort, matching 'Report result': a transient API error here must
-          # not abort the step under set -e and swallow the only failure signal.
-          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "${WORKDIR}/report.md" ||
-            echo "::warning::Resolve was skipped, but posting the skip-reason comment failed."
+          for staged in "${RUNNER_TEMP}"/qwen-resolve-proxy.?????? "${RUNNER_TEMP}"/qwen-resolve-proxy-script.??????; do
+            [ -e "${staged}" ] || continue
+            sudo -n rm -rf -- "${staged}"
+          done
 
-  # Publishes what the agent job produced — verification, push and the result
-  # comment — on a runner that never executed the agent. It starts from a
-  # fresh checkout, fetches the base and head refs from GitHub itself, and
-  # takes from the agent job only the run artifact (a git bundle and the
-  # report files), each verified or sanitised before use. The push token lives
-  # only in this job.
+  # Publishes what the agent job produced — verification, push, and both result
+  # and skip comments — on a runner that never executed the agent. For `run`
+  # decisions it starts from a fresh checkout, fetches the base and head refs
+  # from GitHub itself, and takes from the agent job only the run artifact (a
+  # git bundle and the report files), each verified or sanitised before use.
+  # The push/comment PAT lives only in this job (and the read-only/ack
+  # `authorize` gate), never in `resolve-pr`.
   publish-resolution:
     needs: ['resolve-pr']
-    if: "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}"
+    if: "${{ always() && (needs.resolve-pr.outputs.decision == 'run' || needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}"
     runs-on: 'ubuntu-latest'
     timeout-minutes: 20
     # A PER-RUN group, deliberately NOT the shared qwen-pr-head-write-<pr> one.
@@ -5090,6 +5238,7 @@ jobs:
       PR_NUMBER: '${{ needs.resolve-pr.outputs.pr_number }}'
     steps:
       - name: 'Checkout base branch'
+        if: "${{ needs.resolve-pr.outputs.decision == 'run' }}"
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ github.event.repository.default_branch }}'
@@ -5097,6 +5246,7 @@ jobs:
           persist-credentials: false
 
       - name: 'Download run artifacts'
+        if: "${{ needs.resolve-pr.outputs.decision == 'run' }}"
         # A cancelled or crashed agent job may have uploaded nothing; the
         # import in 'Resolution check' reports that as an infrastructure
         # failure instead of letting this step end the job without a comment.
@@ -5113,7 +5263,7 @@ jobs:
 
       - name: 'Resolution check'
         id: 'verify'
-        if: '${{ always() }}'
+        if: "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}"
         # Refs are passed as env vars and only referenced as "$BASE_REF" /
         # "$HEAD_FETCH_REF" inside the script. They must never be inlined as
         # ${{ ... }}: branch names legally contain `$(...)`/backticks, so textual
@@ -5286,7 +5436,7 @@ jobs:
           echo "outcome=fixed" >> "$GITHUB_OUTPUT"
 
       - name: 'Report result'
-        if: '${{ always() }}'
+        if: "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}"
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PUSH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
@@ -5612,11 +5762,33 @@ jobs:
       # Only populated when a moved head was replayed: the tree that was
       # actually pushed, beside the attempt-suffixed run artifact that holds
       # the original resolution. always() so it still runs when 'Report
-      # result' exits 1; the job-level gate already carries the decision check.
+      # result' exits 1.
       - name: 'Upload pushed tree'
-        if: '${{ always() }}'
+        if: "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}"
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'qwen-resolve-pr-${{ needs.resolve-pr.outputs.pr_number }}-pushed'
           path: '${{ env.WORKDIR }}/pushed/'
           if-no-files-found: 'ignore'
+
+      - name: 'Report skipped request'
+        # always(): the prepare step's EXIT trap writes decision=failed when it
+        # crashes, so publish-resolution must still post the skip/failure
+        # comment even though resolve-pr failed before the agent ran.
+        if: "${{ always() && (needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}"
+        env:
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          SKIP_REASON: '${{ needs.resolve-pr.outputs.skip_reason }}'
+        run: |-
+          set -euo pipefail
+          mkdir -p "${WORKDIR}"
+          {
+            echo "<!-- qwen-resolve-result -->"
+            echo "Qwen Code did not run conflict resolution for this request."
+            echo
+            echo "${SKIP_REASON}"
+          } > "${WORKDIR}/report.md"
+          # Best-effort, matching 'Report result': a transient API error here must
+          # not abort the step under set -e and swallow the only failure signal.
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "${WORKDIR}/report.md" ||
+            echo "::warning::Resolve was skipped, but posting the skip-reason comment failed."

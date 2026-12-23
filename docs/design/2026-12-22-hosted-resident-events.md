@@ -2,9 +2,9 @@
 
 [English](2026-12-22-hosted-resident-events.md) | [简体中文](2026-12-22-hosted-resident-events.zh-CN.md)
 
-Status: 2026-12-22. Phase 1 is implemented. Phase 2 is a proposal; a throwaway prototype of its compression was tested and then removed. Code references are to `main` at `914df39cec`.
+Status: 2026-12-23. Phases 1 and 2 are implemented. Measurements marked as cloud results come from phase 1 and from a prototype of phase 2, not from the final code. Code references are to `main` at `914df39cec`.
 
-**Recommendation:** ship phase 1 (a cheaper history projection). Hold phase 2 (compressing old events) until memory is shown to be the limit. Neither phase is expected to fix the throughput loss of the 60-minute cloud run, for the reasons in [What this does not explain](#what-this-does-not-explain).
+**Summary:** phase 1 makes the history projection cheaper. Phase 2 compresses old events in the process, because marking the retained heap turned out to be the largest growing CPU cost in the cloud. Compression slows that growth. It does not stop it, and it does not by itself sustain 100 Turns/s for an hour. See [What the cloud runs showed](#what-the-cloud-runs-showed).
 
 ## Problem
 
@@ -74,21 +74,34 @@ Objects therefore cost about 1.5–2.3 ms per Turn for each extra GB, and compre
 
 An earlier version of this comparison showed a cost several times larger. It was wrong: the driver forces two full collections in its last round, and their CPU was counted. Rounds with forced collections are excluded above.
 
-## What this does not explain
+## What the cloud runs showed
 
-At one hour each process had served about 110,000 Turns, so events held about 0.5 GB. By the slope above, they account for about 0.7–1.1 ms per Turn, and the whole 1.1 GB of heap growth for about 1.7–2.6 ms. The cloud's CPU outside the main thread grew by **17 ms per Turn**. Holding 1.1 million small `ArrayBuffer`s, the cloud's hourly number, added only 0.9 ms locally.
+The slope above predicted that the whole 1.1 GB of heap growth would cost about 1.7–2.6 ms per Turn. The cloud's CPU outside the main thread grew by 17 ms. Two later runs show where that CPU goes.
 
-So most of that growth has no known cause. It was computed as process CPU minus main-thread CPU, and no run has recorded which threads used it. The next cloud run should record CPU per thread (`/proc/<pid>/task/*/stat`, with thread names) every 30 seconds, together with `--trace-gc`. That run decides what to do about throughput. This document does not.
+**Which threads.** A [run with CPU per thread](https://github.com/QwenLM/qwen-code/issues/20962#issuecomment-7972815587) on 8 vCPUs attributes 20.8 of the 30.2 ms per Turn of growth to V8 worker threads. In late samples 94–96% of their work is garbage collection, mostly concurrent marking. One full collection cost about 5.2 s of worker CPU there, against about 1.0 s locally at a similar heap size. The reason for that gap is not known, so local slopes understate what retained objects cost in the cloud.
+
+**What compression saves.** An [A/B test of a prototype](https://github.com/QwenLM/qwen-code/issues/20962#issuecomment-7985353637) ran two pairs of 60-minute windows in opposite order:
+
+| Compression relative to objects                      | Pair 1    | Pair 2                  |
+| ---------------------------------------------------- | --------- | ----------------------- |
+| Median heap after a full collection, last 10 minutes | −273 MB   | −274 MB                 |
+| Growth of V8 worker CPU per Turn                     | −23%      | −31%                    |
+| Main-thread CPU per Turn, first 10 minutes           | +0.76 ms  | −0.58 ms                |
+| First rejected Turn (`409`)                          | 7 s later | none, against minute 41 |
+
+The first two rows are consistent. The last two are not: the second window of each pair used more main-thread CPU whichever variant it ran, and the first rejection varied too much to attribute.
+
+**What remains unexplained.** All four windows show a sudden rise in CPU near minute 55, with and without compression. A burst of resource reads comes just before it. Its cause is being investigated separately and is not part of this design.
 
 ## Goals
 
 - Each old Turn adds less CPU to every later Turn.
-- If phase 2 is done, retained event objects fall by about three quarters, with no change to any caller.
+- Retained event objects fall by more than half, and no Turn decodes compressed events on its normal path.
 
 Non-goals:
 
 - Moving events out of the process. That needs asynchronous readers at about 117 call sites, and a design for old-history consumers that [HTTP Snapshot Recovery](2026-10-26-managed-http-snapshot-recovery.md) requires first.
-- Changing the Store protocol, the journal, recovery images or local JSONL Sessions.
+- Changing the Store protocol, the journal, the content of recovery images or local JSONL Sessions.
 - `VerifiedResourceCache`, which retains more than events do and is separate work.
 
 ## Phase 1: a cheaper history projection
@@ -120,21 +133,31 @@ An earlier version of this design planned indexes by event kind to replace the f
 
 Lists per kind are no faster, because merging them costs about as much as skipping the other events. A dedicated list saves at most about 5 µs of a 400 µs projection.
 
-Answers updated on every commit, such as the set of unsettled inputs, would remove a scan completely. In the earlier cloud run at minute 16, however, `unsettledInputs`, `acceptedInputSequence` and `excludedHostedPrompts` together took only 0.1 ms per Turn, and each such answer is state that must always agree with the log. Indexes become worth that once reading an old event means decoding it, which is phase 2.
+Answers updated on every commit, such as the set of unsettled inputs, would remove a scan completely. In the earlier cloud run at minute 16, however, `unsettledInputs`, `acceptedInputSequence` and `excludedHostedPrompts` together took only 0.1 ms per Turn, and each such answer is state that must always agree with the log. That changes once reading an old event means decoding it, so phase 2 keeps an outline for these reads.
 
 ## Phase 2: compress old events in the process
 
-Only the representation changes. Every event stays in the process, complete, and every read method keeps its signature and stays synchronous.
+Only the representation changes. Every event stays in the process, complete. The existing read methods keep their signatures, stay synchronous and decode what they need.
+
+**Storage**
 
 - The newest events stay as objects. When at least 128 are held, the oldest 64 become one block: their JSON, deflated at level 1 into an exact-size buffer, plus the first and last sequence and a 32-bit hash of each event ID.
 - A range read decodes the blocks it overlaps. An event-ID lookup compares hashes and decodes a block only on a match, then checks the full ID.
+- Compression runs only when a Turn settles. A Turn therefore never compresses its own events, and the scans of a cold open or a recovery finish before any block exists.
 - Blocks are cut by sequence, not by Turn, because Turns can interleave. A block never includes or passes the first `message.delta` of an unsettled Turn, since those deltas are still evicted later.
-- Indexes keep per-Turn reads away from old blocks: message, checkpoint and compaction events in sequence order, inputs not yet settled, Turns that settled as `error` or `cancelled`, and cleanups still owed. The events they hold stay as objects, as do those in `latestByKind` and `receiptsByExecutionCall`. An index answers only for the current committed sequence.
-- Lookups of one event use the existing `committedEvent` with fixed event IDs, or `committedReceipt`.
-- `inspectHostedRecovery` picks the Turn that was _first_ accepted last. A second input for an older Turn must not change that choice.
-- Decoded events get the shared `sessionKey` and `subject` objects back. A block that fails to decode raises `ManagedSessionRecordError`.
-- Compression applies only when the journal supports `readCommittedEvents`, the condition that already gates delta eviction.
-- After a cold open, blocks are built in slices so that a long history does not block the event loop.
+- Decoded events get the shared `sessionKey` and `subject` objects back.
+- Compression applies only when the journal supports `readCommittedEvents`, the condition that already gates delta eviction. Local JSONL Sessions keep objects.
+- The tracker that prepares recovery images held its own references to every event. It now keeps them in a compressed log of its own, otherwise nothing would be freed while recovery images are enabled.
+
+**Reads that must not decode**
+
+- `eventOutline(throughSequence)` returns the log reduced to six kinds of event (accepted inputs, settled Turns, messages, compactions, checkpoints and cleanups) and to the payload fields a Turn reads from them. Old events have a small copy with only those fields.
+- The outline has its own type. Reading a kind or a field that it does not keep fails to compile, so a reader cannot silently miss data.
+- `findLastEvent(matches)` searches from the newest event. Looking up the current Turn's intent, input or selection ends before it reaches a block.
+- `committedReceipt` maps an execution call to a sequence instead of an event.
+- Everything that runs on each Turn or tool call uses these three. Rare paths still read complete events and may decode: recovery, hook and wake continuation, plan mode, loops and automations.
+
+The outline replaces the answers per question that an earlier version of this design planned, such as a set of unsettled inputs. The readers keep their existing logic, so there is no second copy of it that could disagree with the log.
 
 Measured on real events, 64 per block:
 
@@ -144,20 +167,22 @@ Measured on real events, 64 per block:
 | Compress |                15 µs per Turn |
 | Decode   | 15 µs per Turn of old history |
 
-Expected result per old Turn: about 1.2 KB of objects and 1.1 KB outside the heap, instead of 4.6 KB of objects. At 110,000 Turns per process that is about 365 MiB less heap and 250 MiB less memory in total. By the measured slope it saves about 0.5–0.8 ms of CPU per Turn.
+Decoding on every Turn would not be affordable: a plain Turn's six scans over 100 old Turns would cost about 9 ms.
 
-The indexes are required. Without them, a plain Turn's six scans over 100 old Turns would cost about 9 ms of decoding.
+### Result
 
-**When to do it:** when a process is limited by heap size or RAM rather than CPU. In the cloud run, heap used grew by about 1.1 GiB over the hour without levelling off, so a load of permanently active Sessions will reach the heap limit eventually. Ordinary Sessions are suspended after 10 idle minutes, and how many stay active for hours in production is not known.
+The packaged Harness ran plain Turns twice at the same time, from one build, with compression on and switched off. Heap was measured after full collections every four Turns, from Turn 20 to Turn 64 of 12 Sessions:
 
-### Prototype result
+| Per Turn                    | Compression relative to objects |
+| --------------------------- | ------------------------------: |
+| Heap                        |                         −2.8 KB |
+| Compressed bytes outside it |                         +1.2 KB |
+| Process CPU                 |      no difference (41.9, 41.8) |
+| Blocks decoded              |                               0 |
 
-The prototype compressed every event as soon as it was committed, so every read of old events went through decoding.
+Turns with three rounds of file tools also decoded no block. At 110,000 Turns per process this is about 300 MB less heap, in line with the 273 MB of the cloud prototype.
 
-- **Core:** 1,108 of 1,110 tests passed in 40 files. One failure counts accesses to the internal array. The other is a `readEvents` limit of `1.5`, which the prototype did not reproduce and an implementation must.
-- **Hosted:** 4,532 of 4,533 tests passed in 163 files. The remaining one, in `hosted-harness-model.perf-adversarial.test.ts`, also fails on `main`.
-
-No caller was found that compares events by identity.
+When recovery images are enabled, their tracker holds a second compressed copy, so the bytes outside the heap double.
 
 ## Alternatives
 
@@ -171,12 +196,13 @@ No caller was found that compares events by identity.
 
 ## Risks of phase 2
 
-| Risk                                             | Mitigation                                                                                       |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| An index disagrees with the scan it replaces     | Tests compare both on the same journals, including interleaved Turns, wake inputs and cold opens |
-| A frequent path still decodes old blocks         | Count decoded blocks; tests require zero for plain, file-tool and Shell Turns                    |
-| Recovery decodes the same history many times     | Compress only after the open completes                                                           |
-| An unsettled Turn with deltas blocks compression | Accepted: events stay as objects, as today                                                       |
+| Risk                                                                                   | Mitigation                                                                                                                |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| An outline read differs from the full read                                             | The type allows only kept fields; the outline is a filter of the same log, in the same order                              |
+| A frequent path still decodes old blocks                                               | A test fails when a second plain Turn reads from the start of the log; decodes were counted for plain and file-tool Turns |
+| The first settlement after opening a long Session compresses its whole history at once | Accepted: 15 µs per old Turn, so 15 ms for 1,000 Turns                                                                    |
+| Publishing a recovery image decodes the whole log                                      | Accepted: 15 µs per old Turn, once per publication or per 1,024 transactions                                              |
+| An unsettled Turn with deltas blocks compression                                       | Accepted: events stay as objects, as today                                                                                |
 
 ## Validation
 
@@ -187,13 +213,13 @@ Phase 1:
 
 Phase 2:
 
-- Each index equals its scan on randomized journals, live and after a cold open.
-- Core and Hosted suites pass with blocks of one event and no uncompressed tail.
-- Heap snapshots show at most 1.5 KB of event objects and 1.3 KB of blocks retained per plain Turn.
-- Plain, file-tool and Shell Turns decode no block at 100 Turns of history.
-- A 60-minute cloud run reports heap growth per Turn and CPU per thread next to a baseline.
+- On randomized logs, every read of a compressed log equals the same read of an uncompressed one. A compressed Session equals the same journal opened cold.
+- Core and Hosted suites pass with every event compressed after every commit, apart from tests that pin object identity, the block size or when compression happens.
+- A recovery image built from compressed events equals a full replay.
+- Plain and file-tool Turns decode no block. Shell, hook, MCP and monitor Turns were not counted: their frequent reads were converted from reading the code, and a missed one would cost CPU, not correctness.
+- Still to do: a 60-minute cloud run of the final code, reporting heap after full collections and CPU per thread next to a baseline. Compare up to minute 50 only, because of the unexplained rise near minute 55.
 
 ## Open questions
 
-1. Which threads use the CPU outside the main thread in the cloud?
-2. How long do production Sessions stay active without a 10-minute pause? This decides whether phase 2 is worth doing.
+1. What causes the rise in CPU near minute 55 of the cloud runs?
+2. Why does one full collection cost about five times more worker CPU in the cloud than locally at a similar heap size?

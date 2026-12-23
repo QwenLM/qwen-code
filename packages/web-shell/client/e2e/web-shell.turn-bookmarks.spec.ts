@@ -6,7 +6,7 @@ import {
 } from './utils/mockDaemon';
 
 const TURNS = 45;
-const LIVE_START = 35;
+const LIVE_START = 36;
 
 function recordEvent(turnIndex: number, isAssistant: boolean, text: string) {
   const recordId = isAssistant ? `reply-${turnIndex}` : `turn-${turnIndex}`;
@@ -29,7 +29,7 @@ function recordEvent(turnIndex: number, isAssistant: boolean, text: string) {
   };
 }
 
-test('bookmarks toggle from messages, tint collapsed chapters, filter chapter previews, and jump to bookmarked turns @smoke', async ({
+test('bookmarks toggle from turn previews and messages, mark chapters, and jump to bookmarked turns @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -219,6 +219,54 @@ test('bookmarks toggle from messages, tint collapsed chapters, filter chapter pr
     'true',
   );
 
+  const unloadedOrdinal = LIVE_START - 1;
+  const unloadedTurnId = `turn-${unloadedOrdinal}`;
+  const historicalMarker = rail.locator(
+    `[data-turn-ordinal="${unloadedOrdinal}"]`,
+  );
+  await historicalMarker.hover();
+  const turnPreview = page.getByRole('dialog', {
+    name: `Question for turn ${unloadedOrdinal}`,
+  });
+  const previewBookmark = turnPreview.getByRole('button', { name: 'Bookmark' });
+  await expect(previewBookmark).toHaveAttribute('aria-pressed', 'false');
+  const bookmarkBounds = (await previewBookmark.boundingBox())!;
+  await page.mouse.move(
+    bookmarkBounds.x + bookmarkBounds.width / 2,
+    bookmarkBounds.y + bookmarkBounds.height / 2,
+    { steps: 8 },
+  );
+  await previewBookmark.click();
+  await expect(previewBookmark).toHaveAttribute('aria-pressed', 'true');
+  await expect(historicalMarker).toHaveAttribute(
+    'data-turn-bookmarked',
+    'true',
+  );
+  await expect.poll(() => bookmarkedTurnIds.has(unloadedTurnId)).toBe(true);
+  await previewBookmark.click();
+  await expect(previewBookmark).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(() => bookmarkedTurnIds.has(unloadedTurnId)).toBe(false);
+  expect(anchoredRequests).toEqual([]);
+  await expect(historicalMarker).not.toHaveAttribute('data-turn-bookmarked');
+
+  await page.mouse.move(0, 0);
+  await expect(turnPreview).toBeHidden();
+  await historicalMarker.focus();
+  await historicalMarker.press('Enter');
+  await expect(previewBookmark).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(turnPreview).toBeHidden();
+  await expect(historicalMarker).toBeFocused();
+
+  await historicalMarker.press('Enter');
+  await expect(previewBookmark).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(rail).toBeHidden();
+  await expect(turnPreview).toBeHidden();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(rail).toBeVisible();
+  await expect(turnPreview).toBeHidden();
+
   // Toggle bookmark from a live user message in the conversation stream.
   const lastToggle = page.locator('[data-message-bookmark-toggle]').last();
   await lastToggle.click({ force: true });
@@ -343,4 +391,12 @@ test('bookmarks toggle from messages, tint collapsed chapters, filter chapter pr
     'data-turn-bookmarked',
     'true',
   );
+
+  await rail.locator('[data-turn-ordinal="7"]').click();
+  await expect.poll(() => anchoredRequests.at(-1)).toBe('turn-7');
+  await expect(
+    page.locator(
+      '[data-history-viewport="historical"] [data-web-shell-message-list]',
+    ),
+  ).toContainText('Question for turn 7');
 });

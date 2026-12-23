@@ -303,7 +303,16 @@ export class EditedTextFileAttachment extends BaseAttachment {
   declare filename: string;
   /** Diff snippet or modified content fragment. */
   declare snippet: string;
-  declare truncationReason?: 'file' | 'budget' | 'read_limit';
+  declare truncationReason?:
+    | 'file'
+    | 'budget'
+    | 'read_limit'
+    | 'project_instructions';
+  declare projectInstruction?: true;
+  declare rule?: true;
+  declare ruleGlobs?: string[];
+  declare ruleGlobBaseDir?: string;
+  declare autoInjectedPluginRule?: true;
   /** Full content retained in the transcript for resume change detection. */
   declare content?: string;
   /** File modification time captured after detecting the edit. */
@@ -324,6 +333,11 @@ export class EditedTextFileAttachment extends BaseAttachment {
     // Also covers auto-memory MEMORY.md updates. Those files are seeded into
     // readFileState at startup, so mid-session index writes flow through the
     // ordinary changed-file attachment path instead of a memory-specific type.
+    const limits = {
+      file: 'single-file injection limit',
+      budget: 'total changed-file injection budget',
+      project_instructions: 'automatic instruction budget',
+    };
     return [
       userMessage(
         `Note: The file \`${this.filename}\` was modified since it was last read.\n` +
@@ -331,7 +345,7 @@ export class EditedTextFileAttachment extends BaseAttachment {
             ? 'Changed content was not included because it exceeded the Read size or token limit. Use Read with offset and limit to inspect the file.'
             : `Modified content:\n${this.snippet}` +
               (this.truncationReason
-                ? `\nNote: Changes were ${this.snippet ? 'truncated' : 'omitted'} because the ${this.truncationReason === 'budget' ? 'total changed-file injection budget' : 'single-file injection limit'} was reached. This is not the complete file. Use Read with offset and limit to inspect more.`
+                ? `\nNote: Changes were ${this.snippet ? 'truncated' : 'omitted'} because the ${limits[this.truncationReason]} was reached. This is not the complete file. Use Read with offset and limit to inspect more.`
                 : '')),
       ),
     ];
