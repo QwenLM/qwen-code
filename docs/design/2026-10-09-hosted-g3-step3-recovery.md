@@ -273,9 +273,11 @@ provider cost, and exact external billing limits are not a recovery guarantee.
 Recovery retains the absolute deadline already committed in
 `input.accepted.deadline`; preparing a replacement request does not start a new
 `deadlineMs` interval. If admission committed but no prepared-request snapshot
-did, the first model slice retains refusal. Covering that earlier window would
-require a separately durable initial-turn preparation plan and is not implied
-by request snapshots.
+did, this step retains refusal, because request snapshots do not cover that
+earlier window.
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)
+closes it later, without a separately durable preparation plan: it starts the
+Turn again when the journal proves that nothing beyond its input took effect.
 
 ### 5.2 Reissue only the saved unfinished request
 
@@ -628,7 +630,7 @@ cross-host stop/ownership proof and production event pruning remain separate.
 
 A local cancel aborts immediately. If its durable append fails, the route returns 503: the current process stops, but the cancellation is not durable and must be retried before relying on replacement recovery. Cleanup tracks the requested Turn separately from other Turns' debt and clears a held lease only after its original owner is confirmed released. Wake input IDs retain the same path-safe Runtime mapping as ordinary acquisition. Transient cleanup failures continue to fence new work until a successful attachment retry clears the cleanup block.
 
-Prepared-request capture bounds defensive cloning at 64 KiB; oversized borrowed views are synchronously serialized and rejected by the Hosted publisher rather than retained. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
+Prepared-request capture hands the Hosted publisher a borrowed view of the live conversation. The publisher serializes it synchronously before the request is dispatched, rejects an oversized result, and never retains the view. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
 
 ## Review correction: request intent and cleanup liveness (2026-10-12)
 

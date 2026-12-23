@@ -9,3 +9,4 @@ export const DAEMON_CLEANUP_MESSAGES_ZH = {};
 export const DAEMON_CLEANUP_MESSAGES_ZH_TW = {};
 export const DAEMON_CLEANUP_MESSAGES_RU = {};
 export const DAEMON_CLEANUP_MESSAGES_AR = {};
+export const DAEMON_CLEANUP_MESSAGES_JA = {};

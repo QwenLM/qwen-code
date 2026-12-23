@@ -146,6 +146,7 @@ type NonChatModelPurpose = Exclude<DaemonModelConfigurationPurpose, 'chat'>;
 const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
   fast: 'settings.models.badge.fast',
   vision: 'settings.models.badge.vision',
+  video: 'auth.purpose.video',
   image: 'settings.models.badge.image',
   voice: 'settings.models.badge.voice',
   realtime: 'settings.models.badge.realtime',
@@ -154,6 +155,7 @@ const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
 const PURPOSE_FULL_LABEL_KEYS: Record<NonChatModelPurpose, string> = {
   fast: 'settings.models.purpose.fast',
   vision: 'settings.models.purpose.vision',
+  video: 'auth.purpose.video',
   image: 'auth.purpose.image',
   voice: 'auth.purpose.voice',
   realtime: 'settings.models.purpose.realtime',
@@ -723,6 +725,7 @@ export function ModelManagementSection({
   const { t, language } = useI18n();
   const filterId = useId();
   const [filter, setFilter] = useState('');
+  const tableRef = useRef<HTMLDivElement>(null);
   const [refreshPending, setRefreshPending] = useState(false);
   const refreshTokenRef = useRef(0);
   const [pendingDelete, setPendingDelete] = useState<{
@@ -815,6 +818,10 @@ export function ModelManagementSection({
   const current = entries.find((entry) => entry.current);
   const query =
     normalizedExternalQuery || (showFilter ? filter.trim().toLowerCase() : '');
+  useEffect(() => {
+    if (tableRef.current) tableRef.current.scrollTop = 0;
+  }, [query, modifiedOnly]);
+
   const visible = query
     ? baseEntries.filter((entry) => matchesModelEntryQuery(entry, query))
     : baseEntries;
@@ -1077,6 +1084,7 @@ export function ModelManagementSection({
         {visible.length > 0 && (
           <div
             role="table"
+            ref={tableRef}
             aria-label={title}
             className={styles.table}
             data-defaults={showDefaults}
