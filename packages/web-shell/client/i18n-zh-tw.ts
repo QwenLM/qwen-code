@@ -6354,6 +6354,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'live.feed.error': '畫面連線失敗，請重新共享。',
   'live.more': '更多',
   'live.captions': '字幕',
+  'live.captions.you': '你',
   'live.feed.keepOpen': '實時共享畫面時，請保持頁面和通話開啟。',
   'live.title': '實時語音',
   'live.open': '開啟實時語音',
@@ -6397,7 +6398,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '麥克風存取遭封鎖。請在瀏覽器的網站權限中允許使用麥克風，並在系統設定中允許瀏覽器使用麥克風，然後重試。',
   'live.browser.mic.missing': '找不到可用的麥克風。請連接或選擇麥克風後重試。',
   'live.browser.mic.busy':
-    '麥克風可能被占用。請關閉正在使用麥克風的其他應用程式或分頁後重試。',
+    '麥克風可能被佔用。請關閉正在使用麥克風的其他應用程式或分頁後重試。',
   'live.browser.mic.insecure':
     '麥克風需要安全連線。請透過 HTTPS 開啟 Web Shell；在本機也可使用 localhost 或 127.0.0.1。',
   'live.browser.mic.unsupported':

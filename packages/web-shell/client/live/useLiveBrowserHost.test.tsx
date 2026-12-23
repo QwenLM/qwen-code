@@ -894,6 +894,8 @@ describe('useLiveBrowserHost', () => {
     await render('ja');
     await act(async () => host!.connect());
     expect(host!.errorMessage).toContain('マイク');
+    await render('zh-TW');
+    expect(host!.errorMessage).toContain('麥克風');
     await render('ru');
     expect(host!.errorMessage).toContain('микрофон');
     await render('ar');

@@ -64,6 +64,7 @@ describe('Live Voice captions', () => {
   it.each([
     ['en', 'Captions', 'You'],
     ['zh-CN', '字幕', '你'],
+    ['zh-TW', '字幕', '你'],
     ['ja', '字幕', 'あなた'],
     ['ru', 'Субтитры', 'Вы'],
     ['ar', 'الترجمة النصية', 'أنت'],
