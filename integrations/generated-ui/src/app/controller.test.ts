@@ -745,6 +745,9 @@ describe('current parameter snapshots', () => {
     it.each([
       { kind: 'copy', text: '' },
       { kind: 'copy', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: ' \n' },
+      { kind: 'send', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: 'a', to: 'b' },
       { kind: 'download', filename: 'a', mimeType: 'text/html', text: 'a' },
       { kind: 'download', filename: '', mimeType: 'text/csv', text: 'a' },
       { kind: 'open', text: 'a' },

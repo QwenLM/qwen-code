@@ -64,6 +64,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       submissions: number;
       batched: boolean;
       additionalUserTurn?: boolean;
+      omits?: string;
       answer?: string;
       answerUsesValues?: boolean;
     }>([
@@ -72,6 +73,11 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       { submissions: 2, batched: true },
       { submissions: 1, batched: false, additionalUserTurn: true },
       { submissions: 1, batched: true, additionalUserTurn: true },
+      ...Object.keys(FORM_VALUES).map((omits) => ({
+        submissions: 1,
+        batched: false,
+        omits,
+      })),
       {
         submissions: 1,
         batched: false,
@@ -103,11 +109,12 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
         answerUsesValues: false,
       })),
     ])(
-      'counts $submissions submissions (batched=$batched, additional=$additionalUserTurn) and checks answer=$answer',
+      'counts $submissions submissions (batched=$batched, additional=$additionalUserTurn, omits=$omits) and checks answer=$answer',
       async ({
         submissions,
         batched,
         additionalUserTurn = false,
+        omits,
         answer = 'Participants: 12\nTry the escape room.' + formDetails,
         answerUsesValues = true,
       }) => {
@@ -115,22 +122,20 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
         try {
           vi.spyOn(page, 'waitForTimeout').mockResolvedValue();
           await page.setContent(
-            '<button id="continue-analysis">Continue</button>' +
-              '<p id="continuation-status" data-state="idle">Idle</p>',
+            '<p id="message-status" data-state="idle">Idle</p>',
           );
           const form = await newView(
             page,
             '<select id="activity"><option value="escape-room">Escape room</option></select>' +
-              '<input id="date"><input id="participants"><input id="budget"><textarea id="notes"></textarea>',
+              '<input id="date"><input id="participants"><input id="budget"><textarea id="notes"></textarea>' +
+              '<button id="submit">Send</button>',
           );
-          const submittedText = JSON.stringify({
-            inputs: Object.fromEntries(
-              Object.entries(FORM_VALUES).map(([id, value]) => [
-                id,
-                { value, checked: false },
-              ]),
-            ),
-          });
+          const submittedText =
+            '[Written by the interactive view "Form" and sent.]\n' +
+            Object.entries(FORM_VALUES)
+              .filter(([id]) => id !== omits)
+              .map(([id, value]) => `${id}: ${value}`)
+              .join('\n');
           const initial: ChatMessage = {
             role: 'user',
             content: 'show an activity form',
@@ -146,7 +151,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
           });
           const requests = [request([initial])];
           let didSubmit = false;
-          await page.exposeFunction('submitForm', () => {
+          await page.exposeFunction('submitForm', async () => {
             didSubmit = true;
             const messages = [initial];
             for (let index = 0; index < submissions; index++) {
@@ -162,18 +167,22 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
             }
             // A retry or tool continuation repeats the existing user turn.
             requests.push(request(messages));
+            await page.evaluate(() => {
+              const status = document.getElementById('message-status')!;
+              status.dataset.state = 'accepted';
+              status.textContent = 'Accepted';
+            });
           });
-          await page.evaluate(() => {
+          await form.evaluate(() => {
             document
-              .getElementById('continue-analysis')!
-              .addEventListener('click', async () => {
-                await (
-                  window as unknown as { submitForm(): Promise<void> }
-                ).submitForm();
-                const status = document.getElementById('continuation-status')!;
-                status.dataset.state = 'accepted';
-                status.textContent = 'Accepted';
-              });
+              .getElementById('submit')!
+              .addEventListener(
+                'click',
+                () =>
+                  void (
+                    window as unknown as { submitForm(): Promise<void> }
+                  ).submitForm(),
+              );
           });
           const env = {
             page,
@@ -193,7 +202,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
           expect(
             results.find((check) => check.id === 'form.submits-every-field')
               ?.status,
-          ).toBe('pass');
+          ).toBe(omits ? 'fail' : 'pass');
           expect(
             results.find((check) => check.id === 'form.answer-uses-values')
               ?.status,

@@ -2,7 +2,8 @@
 
 [English](generated-ui-quiet-frame.md) | [简体中文](generated-ui-quiet-frame.zh-CN.md)
 
-Status: implemented by the PR that adds this document.
+Status: implemented. [Messages from the view](generated-ui-send.md) later
+replaced the **Continue analysis** action described here.
 
 ## Problem
 
@@ -29,7 +30,7 @@ the view could apply anything: the user had only opened another tab.
 - No edit leaves the card in a state the user cannot get out of.
 
 Out of scope: letting the view submit by itself, which would replace
-**Continue analysis**. That is a separate change.
+**Continue analysis**. That is a [separate change](generated-ui-send.md).
 
 ## Design
 

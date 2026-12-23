@@ -127,8 +127,13 @@ beforeEach(async () => {
   await import('./main.js');
 });
 
-const continuation = () =>
-  document.getElementById('continue-analysis') as HTMLButtonElement;
+const fixView = () => document.getElementById('fix-view') as HTMLButtonElement;
+const messageState = () =>
+  document.getElementById('message-status')!.dataset['state'];
+const send = (text = 'My RGB values are R=1, G=2, B=3.') =>
+  presentation.onEffect!({ kind: 'send', text });
+const failed = (error = 'Script error: ReferenceError: total.') =>
+  present({ phase: 'error', viewAvailable: false, error });
 const capture = (value = '8'): Extract<CaptureResult, { ok: true }> => ({
   ok: true,
   snapshot: {
@@ -211,6 +216,43 @@ describe('keep chatting with the current values', () => {
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
   });
 
+  it('does not attach values the view just sent, until they change', async () => {
+    await withContextHost();
+    ready();
+    send();
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(bridge.updateModelContext).not.toHaveBeenCalled();
+    presentation.capture.mockReturnValue(capture('9'));
+    present({ edited: true });
+    await vi.waitFor(
+      () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(1),
+      { timeout: 3000 },
+    );
+  });
+
+  it.each([
+    ['not yet attached', 0],
+    ['already attached', 1],
+  ])('attaches values %s when the message was not sent', async (_, before) => {
+    await withContextHost();
+    bridge.sendMessage.mockResolvedValue({
+      isError: true,
+      _meta: { 'qwen-code/message-review': 'failed' },
+    });
+    ready();
+    if (before)
+      await vi.waitFor(
+        () => expect(bridge.updateModelContext).toHaveBeenCalledOnce(),
+        { timeout: 3000 },
+      );
+    send();
+    await vi.waitFor(
+      () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(before + 1),
+      { timeout: 3000 },
+    );
+  });
+
   it('does not offer context to hosts without model context support', async () => {
     ready();
     await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -225,7 +267,8 @@ describe('card frame', () => {
     expect(frame().title).toBe('生成的交互内容');
     expect(text('status')).toBe('正在等待完整视图…');
     ready();
-    expect(text('continue-analysis')).toBe('用当前参数继续分析');
+    failed();
+    expect(text('fix-view')).toBe('请助手修复此视图');
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
@@ -243,7 +286,7 @@ describe('card frame', () => {
     expect(hidden('status')).toBe(false);
     expect(hidden('summary')).toBe(true);
     for (const phase of ['running', 'ready'] as const) {
-      present({ phase });
+      present({ phase, edited: true });
       expect(frame().hidden).toBe(false);
       expect(
         ['status', 'summary', 'notice', 'stopped'].filter((id) => !hidden(id)),
@@ -256,16 +299,6 @@ describe('card frame', () => {
         (button) => !button.closest('[hidden]'),
       ),
     ).toHaveLength(0);
-  });
-
-  it('offers the continue action once a value changed', () => {
-    present({});
-    expect(document.querySelector('footer')!.hidden).toBe(true);
-    present({ edited: true });
-    expect(document.querySelector('footer')!.hidden).toBe(false);
-    expect(continuation().hidden).toBe(false);
-    present({ phase: 'stopped', edited: true });
-    expect(document.querySelector('footer')!.hidden).toBe(true);
   });
 
   it('brings the summary back when the view failed', () => {
@@ -312,278 +345,96 @@ describe('card frame', () => {
   });
 });
 
-describe('review outcomes reported by the host', () => {
-  it.each([
-    ['cancelled', 'Not sent.'],
-    ['expired', 'The review timed out. Nothing was sent.'],
-    ['failed', 'Not sent.'],
-  ])(
-    'returns to the original action after a %s review',
-    async (outcome, message) => {
-      bridge.sendMessage.mockResolvedValue({
-        isError: true,
-        _meta: { 'qwen-code/message-review': outcome },
-      });
-      ready();
-      continuation().click();
-      await vi.waitFor(() => expect(text('continuation-status')).toBe(message));
-      expect(text('continue-analysis')).toBe(
-        'Continue analysis with current parameters',
-      );
-      expect(continuation().disabled).toBe(false);
-    },
-  );
-
-  it('keeps an earlier attempt’s warning when a retry is not sent', async () => {
-    bridge.sendMessage.mockResolvedValueOnce({ isError: true });
+describe('messages from the view', () => {
+  it('sends the text as written, marked as the view’s own', async () => {
+    const pending = deferred();
+    bridge.sendMessage.mockReturnValue(pending.promise);
     ready();
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(text('continue-analysis')).toBe(
-        'Review again after checking the session',
-      ),
-    );
-    bridge.sendMessage.mockResolvedValueOnce({
-      isError: true,
-      _meta: { 'qwen-code/message-review': 'cancelled' },
+    send();
+    send();
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    const [message, options] = bridge.sendMessage.mock.calls[0];
+    expect(message).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: 'My RGB values are R=1, G=2, B=3.',
+          _meta: { 'qwen-code/generated-ui-message': true },
+        },
+      ],
     });
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toContain(
-        'An earlier request may still be in flight',
-      ),
-    );
-    expect(text('continue-analysis')).toBe(
-      'Review again after checking the session',
+    expect(options.timeout).toBe(210_000);
+    // The message shows in the conversation, so the card says nothing.
+    expect(messageState()).toBe('pending');
+    expect(document.querySelector('footer')!.hidden).toBe(true);
+    pending.resolve({});
+    await vi.waitFor(() => expect(messageState()).toBe('accepted'));
+    expect(document.querySelector('footer')!.hidden).toBe(true);
+    send('Again');
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledTimes(2));
+  });
+
+  it('sends no characters the user could not see', async () => {
+    ready();
+    send('R=1\u202e\u200b,\n\u{e0041}G=2 \u{1f468}\u200d\u{1f4bb}');
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    expect(bridge.sendMessage.mock.calls[0][0].content[0].text).toBe(
+      'R=1,\nG=2 \u{1f468}\u200d\u{1f4bb}',
     );
   });
 
-  it('shows why the host did not send the values', async () => {
+  it('sends nothing when no visible text is left', async () => {
+    ready();
+    send('\u200b \u202e');
+    expect(text('message-status')).toBe('Not sent.');
+    await Promise.resolve();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    send();
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ['cancelled', undefined, 'Not sent.'],
+    ['expired', undefined, 'The review timed out. Nothing was sent.'],
+    ['failed', 'The session is busy.', 'Not sent. The session is busy.'],
+  ])('says when it was not sent: %s', async (outcome, reason, message) => {
     bridge.sendMessage.mockResolvedValue({
       isError: true,
       _meta: {
-        'qwen-code/message-review': 'failed',
-        'qwen-code/message-error':
-          'The session is busy. Wait for it to finish, then send the message again.',
+        'qwen-code/message-review': outcome,
+        'qwen-code/message-error': reason,
       },
     });
     ready();
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toBe(
-        'Not sent. The session is busy. Wait for it to finish, then send the message again.',
-      ),
-    );
-    expect(continuation().disabled).toBe(false);
-  });
-
-  it('keeps the unconfirmed warning for outcomes after dispatch', async () => {
-    bridge.sendMessage.mockResolvedValue({
-      isError: true,
-      _meta: { 'qwen-code/message-review': 'unknown' },
-    });
-    ready();
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toContain('could not be confirmed'),
-    );
-    expect(text('continue-analysis')).toBe(
-      'Review again after checking the session',
-    );
-  });
-});
-
-describe('ask the session to fix a failed view', () => {
-  const error =
-    "Script error: ReferenceError: 'total' is not defined (line 3, column 7).";
-
-  it('offers the error for review and sends it only on explicit activation', async () => {
-    const pending = deferred();
-    bridge.sendMessage.mockReturnValue(pending.promise);
-    ready();
-    present({ phase: 'error', viewAvailable: false, error });
-    expect(continuation().disabled).toBe(false);
-    expect(continuation().textContent).toBe(
-      'Ask the assistant to fix this view',
-    );
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    continuation().click();
-    continuation().click();
-    expect(presentation.capture).not.toHaveBeenCalled();
-    expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
-    const [message] = bridge.sendMessage.mock.calls[0];
-    expect(message.content[0].text).toContain('"Verified capacity"');
-    expect(message.content[0].text).toContain(error);
-    expect(message.content[0].text).toContain('generated_ui_show');
-    expect(continuation().disabled).toBe(true);
-    pending.resolve({});
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toContain('session accepted'),
-    );
-    expect(continuation().disabled).toBe(true);
-  });
-
-  it('lets the user review again after an unconfirmed request', async () => {
-    bridge.sendMessage.mockResolvedValue({ isError: true });
-    ready();
-    present({ phase: 'error', viewAvailable: false, error });
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(continuation().textContent).toBe(
-        'Review again after checking the session',
-      ),
-    );
-    expect(continuation().disabled).toBe(false);
-  });
-
-  it.each([
-    'The interactive host is unavailable. Use the summary.',
-    'This browser cannot run the view. Use the summary.',
-  ])('does not offer host failures: %s', (hostError) => {
-    ready();
-    present({ phase: 'error', viewAvailable: false, error: hostError });
-    expect(continuation().disabled).toBe(true);
-    continuation().click();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it('does not offer a fix without message review', async () => {
-    await bridge.onteardown!();
-    vi.resetModules();
-    bridge.getHostVersion.mockReturnValue({ name: 'other' });
-    await import('./main.js');
-    ready();
-    present({ phase: 'error', viewAvailable: false, error });
-    expect(continuation().disabled).toBe(true);
-  });
-});
-
-describe('continue analysis from the trusted App', () => {
-  it('captures only on explicit activation, freezes text and locks repeated activation', async () => {
-    const pending = deferred();
-    bridge.sendMessage.mockReturnValue(pending.promise);
-    ready();
-    expect(presentation.capture).not.toHaveBeenCalled();
-    continuation().click();
-    continuation().click();
-    continuation().dispatchEvent(new MouseEvent('click'));
-    expect(presentation.capture).toHaveBeenCalledTimes(1);
-    expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
-    const [message, options] = bridge.sendMessage.mock.calls[0];
-    expect(message.role).toBe('user');
-    expect(message.content).toHaveLength(1);
-    expect(message.content[0].type).toBe('text');
-    expect(message.content[0].text).toContain('"value": "8"');
-    expect(message.content[0].text).toContain('"title": "Verified capacity"');
-    expect(message.content[0].text).not.toContain(input.summary);
-    expect(options.timeout).toBe(210_000);
-    expect(options.signal.aborted).toBe(false);
-    const frozen = message.content[0].text;
-    presentation.capture.mockReturnValue(capture('12'));
-    present({ edited: true, rejectedEvents: 3 });
-    expect(continuation().disabled).toBe(true);
-    expect(message.content[0].text).toBe(frozen);
-    pending.resolve({});
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toContain('session accepted'),
-    );
-    expect(text('continuation-status')).toContain('may still be running');
-    expect(continuation().disabled).toBe(false);
-    continuation().click();
-    expect(bridge.sendMessage).toHaveBeenCalledTimes(2);
-    expect(bridge.sendMessage.mock.calls[1][0].content[0].text).toContain(
-      '"value": "12"',
-    );
-  });
-
-  it.each(['waiting', 'starting', 'running', 'stopped', 'error'] as const)(
-    'does not capture or send in %s',
-    (phase) => {
-      present({ phase });
-      continuation().click();
-      expect(continuation().disabled).toBe(true);
-      expect(presentation.capture).not.toHaveBeenCalled();
-      expect(bridge.sendMessage).not.toHaveBeenCalled();
-    },
-  );
-
-  it('rechecks a stale button', () => {
-    ready();
-    presentation.capture.mockReturnValue({ ok: false, reason: 'not-ready' });
-    continuation().click();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    expect(text('continuation-status')).toContain('still updating');
-  });
-
-  it('sends once the round its own click started settles', async () => {
-    ready();
-    // Pressing the button blurs the field, whose change event starts a round.
-    present({ phase: 'running', edited: true });
-    expect(continuation().disabled).toBe(false);
-    presentation.capture.mockReturnValueOnce({ ok: false, reason: 'busy' });
-    continuation().click();
-    present({ phase: 'running', edited: true });
-    await Promise.resolve();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    present({ edited: true });
-    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
-    expect(text('continuation-status')).not.toContain('still updating');
-  });
-
-  it('sends nothing when the view fails while a click waits', async () => {
-    ready();
-    presentation.capture.mockReturnValueOnce({ ok: false, reason: 'busy' });
-    continuation().click();
-    present({ phase: 'error', error: 'The event timed out.' });
-    await Promise.resolve();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it('rejects an oversized complete message before RPC', () => {
-    ready();
-    const large = {
-      ...capture(),
-      snapshot: {
-        ...capture().snapshot,
-        inputs: Object.fromEntries(
-          Array.from({ length: 8 }, (_, i) => [
-            `value${i}`,
-            { value: 'a'.repeat(1950), checked: false },
-          ]),
-        ),
-      },
-    };
-    presentation.capture.mockReturnValue(large);
-    continuation().click();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    expect(text('continuation-status')).toContain('exceeds 16 KiB');
-    expect(continuation().disabled).toBe(false);
+    send();
+    await vi.waitFor(() => expect(text('message-status')).toBe(message));
+    expect(hidden('message-status')).toBe(false);
+    expect(messageState()).toBe('idle');
   });
 
   it.each(['result', 'rejection'] as const)(
-    'requires an explicit fresh review after an unconfirmed %s',
+    'warns after an unconfirmed %s and never retries by itself',
     async (kind) => {
-      ready();
       if (kind === 'result')
-        bridge.sendMessage.mockResolvedValue({ isError: true });
-      else bridge.sendMessage.mockRejectedValue(new Error('connection lost'));
-      continuation().click();
+        bridge.sendMessage.mockResolvedValueOnce({ isError: true });
+      else
+        bridge.sendMessage.mockRejectedValueOnce(new Error('connection lost'));
+      ready();
+      send();
       await vi.waitFor(() =>
-        expect(text('continuation-status')).toContain(
-          'Acceptance could not be confirmed',
-        ),
+        expect(text('message-status')).toContain('Could not confirm'),
       );
-      expect(text('continuation-status')).toContain('could duplicate');
-      expect(text('continuation-status')).toContain('may still be in flight');
-      expect(text('continue-analysis')).toContain('checking the session');
-      present({ edited: true });
-      expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
-      presentation.capture.mockReturnValue(capture('new'));
-      continuation().click();
-      expect(bridge.sendMessage).toHaveBeenCalledTimes(2);
-      expect(bridge.sendMessage.mock.calls[1][0].content[0].text).toContain(
-        '"value": "new"',
+      expect(bridge.sendMessage).toHaveBeenCalledOnce();
+      bridge.sendMessage.mockResolvedValueOnce({
+        isError: true,
+        _meta: { 'qwen-code/message-review': 'cancelled' },
+      });
+      send();
+      await vi.waitFor(() =>
+        expect(text('message-status')).toContain('An earlier message may'),
       );
+      expect(messageState()).toBe('unconfirmed');
     },
   );
 
@@ -593,53 +444,25 @@ describe('continue analysis from the trusted App', () => {
       const pending = deferred();
       bridge.sendMessage.mockReturnValue(pending.promise);
       ready();
-      continuation().click();
+      send();
+      await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
       const signal = bridge.sendMessage.mock.calls[0][1].signal;
-      if (reason === 'error') present({ phase: 'error' });
+      if (reason === 'error') failed();
       else if (reason === 'toolcancelled')
         bridge.events.get('toolcancelled')!();
       else if (reason === 'pagehide')
         globalThis.dispatchEvent(new Event('pagehide'));
       else await bridge.onteardown!();
       expect(signal.aborted).toBe(true);
-      expect(text('continuation-status')).toContain('does not withdraw');
-      const terminalText = text('continuation-status');
+      expect(text('message-status')).toContain('Could not confirm');
       pending.resolve({});
       await pending.promise;
-      expect(text('continuation-status')).toBe(terminalText);
-      expect(continuation().disabled).toBe(true);
-      expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
+      expect(messageState()).toBe('unconfirmed');
     },
   );
 
-  it('handles a terminal status published synchronously during capture', () => {
-    ready();
-    presentation.capture.mockImplementation(() => {
-      present({ phase: 'error' });
-      return { ok: false, reason: 'error' };
-    });
-    continuation().click();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-    expect(continuation().disabled).toBe(true);
-    expect(
-      document.getElementById('continuation-status')!.dataset['state'],
-    ).toBe('terminal');
-    expect(text('continuation-status')).not.toContain('already sent');
-  });
-
-  it('preserves accepted semantics when the card subsequently stops', async () => {
-    ready();
-    continuation().click();
-    await vi.waitFor(() =>
-      expect(text('continuation-status')).toContain('session accepted'),
-    );
-    bridge.events.get('toolcancelled')!();
-    expect(text('continuation-status')).toContain('session accepted');
-    expect(continuation().disabled).toBe(true);
-  });
-
   it.each(['connecting', 'other-host', 'no-text'])(
-    'keeps local interaction available but does not send with %s',
+    'says the action is not supported with %s',
     async (mode) => {
       await bridge.onteardown!();
       vi.resetModules();
@@ -651,28 +474,81 @@ describe('continue analysis from the trusted App', () => {
         bridge.getHostCapabilities.mockReturnValue({ message: {} });
       await import('./main.js');
       ready();
-      expect(frame().hidden).toBe(false);
-      expect(document.querySelector('footer')!.hidden).toBe(true);
-      continuation().click();
+      send();
+      await Promise.resolve();
       expect(bridge.sendMessage).not.toHaveBeenCalled();
-      expect(continuation().disabled).toBe(true);
+      expect(text('notice')).toBe('This host does not support this action.');
     },
   );
+});
 
-  it('does not announce unchanged continuation status on every view update', () => {
-    bridge.sendMessage.mockReturnValue(deferred().promise);
+describe('ask the session to fix a failed view', () => {
+  const error =
+    "Script error: ReferenceError: 'total' is not defined (line 3, column 7).";
+
+  it('offers the error for review and sends it only on explicit activation', async () => {
+    const pending = deferred();
+    bridge.sendMessage.mockReturnValue(pending.promise);
     ready();
-    continuation().click();
-    const observer = new MutationObserver(() => {});
-    observer.observe(document.getElementById('continuation-status')!, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-    present({ edited: true });
-    present({ phase: 'running', edited: true });
-    expect(observer.takeRecords()).toHaveLength(0);
-    observer.disconnect();
+    failed(error);
+    expect(fixView().hidden).toBe(false);
+    expect(fixView().textContent).toBe('Ask the assistant to fix this view');
+    fixView().click();
+    fixView().click();
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    const [content] = bridge.sendMessage.mock.calls[0][0].content;
+    expect(content.text).toContain('"Verified capacity"');
+    expect(content.text).toContain(error);
+    expect(content.text).toContain('generated_ui_show');
+    // Unmarked, so the host reviews it with the user first.
+    expect(content._meta).toBeUndefined();
+    expect(fixView().disabled).toBe(true);
+    expect(text('message-status')).toContain('Review the message');
+    pending.resolve({});
+    await vi.waitFor(() =>
+      expect(text('message-status')).toContain('Follow the reply'),
+    );
+    expect(fixView().disabled).toBe(true);
+  });
+
+  it('stays available when the view had sent a message before it failed', async () => {
+    ready();
+    send();
+    await vi.waitFor(() => expect(messageState()).toBe('accepted'));
+    failed(error);
+    expect(fixView().disabled).toBe(false);
+  });
+
+  it('lets the user ask again after an unconfirmed request', async () => {
+    bridge.sendMessage.mockResolvedValue({ isError: true });
+    ready();
+    failed(error);
+    fixView().click();
+    await vi.waitFor(() =>
+      expect(fixView().textContent).toBe(
+        'Ask again after checking the conversation',
+      ),
+    );
+    expect(fixView().disabled).toBe(false);
+  });
+
+  it.each([
+    'The interactive host is unavailable. Use the summary.',
+    'This browser cannot run the view. Use the summary.',
+  ])('does not offer host failures: %s', (hostError) => {
+    ready();
+    failed(hostError);
+    expect(fixView().hidden).toBe(true);
+  });
+
+  it('does not offer a fix without message review', async () => {
+    await bridge.onteardown!();
+    vi.resetModules();
+    bridge.getHostVersion.mockReturnValue({ name: 'other' });
+    await import('./main.js');
+    ready();
+    failed(error);
+    expect(fixView().hidden).toBe(true);
   });
 });
 afterEach(async () => {
@@ -990,13 +866,13 @@ describe('copy and download from a click', () => {
     });
   });
 
-  it('says so when the host cannot copy or download', () => {
+  it('says so when the host does not support the action', () => {
     bridge.getHostCapabilities.mockReturnValue({ downloadFile: {} });
     ready();
     presentation.onEffect!(copy);
     expect(bridge.request).not.toHaveBeenCalled();
     expect(notice().textContent).toBe(
-      'This host cannot copy or download from the view.',
+      'This host does not support this action.',
     );
     presentation.onEffect!(download);
     expect(notice().hidden).toBe(true);
@@ -1006,7 +882,7 @@ describe('copy and download from a click', () => {
     ready();
     present({ effectDropped: true });
     expect(notice().textContent).toBe(
-      'Nothing was copied or downloaded because the values changed. Click again.',
+      'Nothing was copied, downloaded or sent because the values changed. Click again.',
     );
   });
 });

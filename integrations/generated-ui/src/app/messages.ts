@@ -21,30 +21,18 @@ const EN = {
   'notice.queue':
     'Some interactions were not processed because the queue was full. Wait for the update, then repeat the intended action.',
   'notice.effectDropped':
-    'Nothing was copied or downloaded because the values changed. Click again.',
-  'notice.effectUnavailable':
-    'This host cannot copy or download from the view.',
-  'continue.label': 'Continue analysis with current parameters',
-  'continue.again': 'Review again after checking the session',
-  'continue.fix': 'Ask the assistant to fix this view',
-  'continuation.notReady':
-    'The view is still updating. Try again in a moment. Nothing was sent.',
-  'continuation.tooLarge':
-    'The complete parameter message exceeds 16 KiB. Shorten the values before sending. Nothing was sent for this attempt.',
-  'continuation.waiting':
-    'Sending the current values to the session… Later edits do not change this message.',
-  'continuation.waitingFix':
-    'Waiting for session confirmation… Review the message in the host.',
-  'continuation.accepted':
-    'The session accepted the request. Analysis may still be running; follow it in the original session.',
-  'continuation.notSent': 'Not sent.',
-  'continuation.notSentEarlier':
-    'Not sent. An earlier request may still be in flight; check the original session before reviewing again.',
-  'continuation.expired': 'The review timed out. Nothing was sent.',
-  'continuation.unconfirmed':
-    'Acceptance could not be confirmed. The request may still be in flight. Check the original session before reviewing again; another submission could duplicate a request. Nothing is retried automatically.',
-  'continuation.stopped':
-    'Stopped waiting for confirmation. Check the original session; a request already sent may still be accepted. Stopping this card does not withdraw a session request.',
+    'Nothing was copied, downloaded or sent because the values changed. Click again.',
+  'notice.effectUnavailable': 'This host does not support this action.',
+  'fix.label': 'Ask the assistant to fix this view',
+  'fix.again': 'Ask again after checking the conversation',
+  'message.waitingFix': 'Review the message before it is sent.',
+  'message.accepted': 'Sent. Follow the reply in the conversation.',
+  'message.notSent': 'Not sent.',
+  'message.notSentEarlier':
+    'Not sent. An earlier message may still be on its way; check the conversation before sending again.',
+  'message.expired': 'The review timed out. Nothing was sent.',
+  'message.unconfirmed':
+    'Could not confirm whether the message was sent. Check the conversation before sending again, so it is not sent twice.',
 } as const;
 
 export type MessageKey = keyof typeof EN;
@@ -61,27 +49,18 @@ const ZH_CN: Record<MessageKey, string> = {
   'notice.superseded': '已跳过一次较早的更新，保留了你较新的输入。',
   'notice.outdated': '当前显示的结果可能仍基于之前的参数。',
   'notice.queue': '队列已满，部分操作未被处理。请等待更新完成后重新操作。',
-  'notice.effectDropped': '值已经变化，所以没有复制或下载。请再点一次。',
-  'notice.effectUnavailable': '此宿主无法从视图中复制或下载。',
-  'continue.label': '用当前参数继续分析',
-  'continue.again': '确认会话状态后重新审阅',
-  'continue.fix': '请助手修复此视图',
-  'continuation.notReady': '视图仍在更新，请稍后再试。没有发送任何内容。',
-  'continuation.tooLarge':
-    '完整参数消息超过 16 KiB。请减少参数内容后再发送。本次没有发送任何内容。',
-  'continuation.waiting':
-    '正在把当前参数发送到会话… 之后的修改不会改变这条消息。',
-  'continuation.waitingFix': '正在等待会话确认… 请在宿主中审阅消息。',
-  'continuation.accepted':
-    '会话已接受请求，分析可能仍在进行，请在原会话中查看。',
-  'continuation.notSent': '未发送。',
-  'continuation.notSentEarlier':
-    '未发送。之前的请求可能仍在处理中，请先查看原会话再重新审阅。',
-  'continuation.expired': '审阅已超时，没有发送任何内容。',
-  'continuation.unconfirmed':
-    '无法确认是否已被接受，请求可能仍在处理中。请先查看原会话再重新审阅，重复提交可能产生重复请求。不会自动重试。',
-  'continuation.stopped':
-    '已停止等待确认。请查看原会话：已经发出的请求仍可能被接受，停止此卡片不会撤回会话请求。',
+  'notice.effectDropped': '值已经变化，所以没有复制、下载或发送。请再点一次。',
+  'notice.effectUnavailable': '此宿主不支持这个操作。',
+  'fix.label': '请助手修复此视图',
+  'fix.again': '查看对话后再次请求',
+  'message.waitingFix': '发送前请先审阅消息。',
+  'message.accepted': '已发送，请在对话中查看回复。',
+  'message.notSent': '未发送。',
+  'message.notSentEarlier':
+    '未发送。之前的一条消息可能仍在发送中，请先查看对话再发送。',
+  'message.expired': '审阅已超时，没有发送任何内容。',
+  'message.unconfirmed':
+    '无法确认消息是否已发送。请先查看对话再重新发送，以免重复。',
 };
 
 // Failures the frame itself reports. Errors from the generated document

@@ -104,7 +104,8 @@ function checkResultBudget(value: unknown): void {
   }
 }
 
-function sweep(value: string): string {
+/** Removes characters a reader cannot see, which could hide or reorder text. */
+export function sweep(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
     ['\n', '\t', '\u200c', '\u200d'].includes(character) ? character : '',
   );
