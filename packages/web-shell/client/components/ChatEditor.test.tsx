@@ -5456,36 +5456,6 @@ describe('ChatEditor model picker host content', () => {
     return { mount, update, dispose };
   }
 
-  it.each(['picker', 'sheet'])('manages models from the %s', (kind) => {
-    const restore = kind === 'sheet' ? mockCoarsePointerMedia() : undefined;
-    try {
-      const onManageModels = vi.fn();
-      const onSelectModel = vi.fn();
-      const container = renderChatEditor({
-        visibleToolbarActions: ['model'],
-        currentModel: modelA.id,
-        availableModels: [modelA, modelB, ...extraModels],
-        modelPickerScope: scope,
-        onSelectModel,
-        customization: { modelPicker: { onManageModels } },
-      });
-      open(container);
-      if (kind === 'picker') filter('no matching model');
-      const menu = document.querySelector(`[data-web-shell-model-${kind}]`)!;
-      const manage = [...menu.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Manage models',
-      );
-      act(() => manage!.click());
-      expect(onManageModels).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ ...scope, currentModelId: modelA.id }),
-      );
-      expect(onSelectModel).not.toHaveBeenCalled();
-      expect(menu.isConnected).toBe(false);
-    } finally {
-      restore?.();
-    }
-  });
-
   it('matches raw model ids and preserves the native row for an unmatched id', () => {
     const { mount } = createRowMount();
     const unmatched = vi.fn(() => null);

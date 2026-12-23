@@ -1,22 +1,46 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { act } from 'react';
-import { clickSubmit, flush, renderApp, testState } from './test/app-fixture';
+import { act, type ReactElement } from 'react';
+import {
+  clickSubmit,
+  flush,
+  mockWorkspace,
+  renderApp,
+  testState,
+} from './test/app-fixture';
 
 describe('App settings navigation and Daemon cross-links', () => {
-  it('opens the Model settings category from the standalone picker', async () => {
+  it('opens Model settings for the workspace that owns the picker', async () => {
+    const workspaceCwd = '/work/secondary';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'secondary', cwd: workspaceCwd, primary: false, trusted: true },
+      ],
+    };
     const { container } = renderApp({}, undefined, true, true);
     try {
       await flush();
       const manage = testState.latestModelPicker?.onManageModels;
       expect(manage).toBeDefined();
       await act(async () =>
-        manage!({ composerId: 'main', language: 'en', theme: 'light' }),
+        manage!({
+          composerId: 'main',
+          language: 'en',
+          theme: 'light',
+          workspaceCwd,
+        }),
       );
       await flush();
       expect(
         container.querySelector('[data-testid="settings-message"]'),
       ).toBeTruthy();
+      const workspaceSelect =
+        testState.latestSettingsWorkspaceControl as ReactElement<{
+          value: string;
+        }>;
+      expect(workspaceSelect.props.value).toBe(workspaceCwd);
       expect(testState.latestSettingsInitialCategory).toBe('Model');
       expect(window.location.pathname).toBe('/settings');
       expect(window.location.search).toBe('?category=Model');

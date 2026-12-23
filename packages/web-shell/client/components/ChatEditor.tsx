@@ -1162,7 +1162,7 @@ function ToolbarPopover({
       <Drawer
         open={open}
         onOpenChange={(nextOpen) => {
-          if (nextOpen) selectionRef.current = false;
+          if (nextOpen) selectionRef.current = handoffRef.current = false;
           onOpenChange(nextOpen);
         }}
         shouldScaleBackground={false}
