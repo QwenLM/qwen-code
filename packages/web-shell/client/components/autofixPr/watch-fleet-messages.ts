@@ -268,6 +268,16 @@ export const WATCH_FLEET_MESSAGES_JA: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'リベース',
   'watchFleet.batchMerge.autoMergeFallback':
     'ブランチ保護でブロックされた場合は自動マージを有効にする',
+  'watchFleet.batchMerge.collisionSafeFirst': '衝突のない PR を優先してマージ',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `衝突 · ${v?.['prs'] ?? 2} 件の PR${v?.['files'] ? ` · 共有: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `同じ衝突グループの PR #${v?.['pr'] ?? ''} がこのバッチでマージされたため、競合した可能性があります`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `衝突グループのフォローアップ (${v?.['count'] ?? 0} 件の影響 PR)`,
+  'watchFleet.batchMerge.cascadeRefresh': '競合を確認するためにリストを更新',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `影響を受けた PR を監視 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'マージを確認',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `マージを確認 (${v?.['count'] ?? 0})`,
