@@ -12,6 +12,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -405,6 +406,74 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         expect(turned.terminal).toBe('completed');
         await first.close();
         writeFileSync(transcript, initial);
+        await expect(
+          openRestrictedThread(
+            f.options,
+            {
+              ...f.request,
+              binding: { sessionId, createdByAgent: true },
+            },
+            f.store,
+            { restore: key },
+          ),
+        ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+      } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+    'rejects restore when transcript and ledger are rolled back together behind a durable turn receipt',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        const transcript = f.service.getSessionTranscriptPath(sessionId);
+        const ledgerPath = f.service.getPromptLedgerPath(sessionId);
+        const initial = readFileSync(transcript, 'utf8');
+        const turned = await first.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'dispatch_playbook',
+          },
+          'first',
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
+        const receiptsDir = join(f.stateDir, 'restricted-turns');
+        const receipts = readdirSync(receiptsDir).map(
+          (name) =>
+            JSON.parse(readFileSync(join(receiptsDir, name), 'utf8')) as Record<
+              string,
+              unknown
+            >,
+        );
+        expect(receipts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              sessionId,
+              terminal: 'completed',
+              turnId: expect.any(String),
+            }),
+          ]),
+        );
+        writeFileSync(transcript, initial);
+        writeFileSync(ledgerPath, '');
         await expect(
           openRestrictedThread(
             f.options,
