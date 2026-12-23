@@ -656,6 +656,63 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     sidebar.unmount();
   });
 
+  it('focuses the briefing toggle after scheduler Retry once the watermark has loaded', async () => {
+    const c1 = makeCase('sched-1', { title: 'Scheduler Base Case' });
+    const c2 = makeCase('sched-2', {
+      title: 'Scheduler New Case',
+      updatedAt: 5_000,
+    });
+    writeBriefingWatermark('["alpha"]', [c1], 1_500);
+    mockClient.listInboxCases.mockRejectedValue(new Error('offline'));
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.reason).toBe('failed'));
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const agentButton = await screen.findByRole('button', {
+      name: 'Inbox Agent',
+    });
+    await act(async () => {
+      fireEvent.click(agentButton);
+    });
+    const decisionsView = await screen.findByTestId(
+      'event-inbox-view-decisions',
+    );
+    await act(async () => {
+      fireEvent.click(decisionsView);
+    });
+    const retry = await screen.findByTestId('event-inbox-scheduler-retry');
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(
+      await screen.findByRole('button', { name: /Scheduler New Case/ }),
+    ).toBeTruthy();
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    expect(briefingRegion.textContent).toContain('1 new decision');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('event-inbox-new-decisions-toggle'),
+      ),
+    );
+    sidebar.unmount();
+  });
+
   it('keeps the normal raw event fallback when the inbox assistant is unsupported', async () => {
     mockClient.getInboxAgent.mockRejectedValue(new Error('no agent route'));
     mockClient.listInboxCases.mockRejectedValue(new Error('service down'));

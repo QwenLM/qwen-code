@@ -1709,6 +1709,14 @@ export class DaemonSessionClient {
     );
   }
 
+  retryVideoDownload(taskId: string): Promise<{ retried: boolean }> {
+    return this.client.retryVideoDownload(
+      this.sessionId,
+      taskId,
+      this.clientId,
+    );
+  }
+
   clearGoal(): Promise<{ cleared: boolean; condition?: string }> {
     return this.client.sessionGoalClear(this.sessionId, this.clientId);
   }

@@ -32,6 +32,7 @@ import {
   buildInboxAskPrompt,
   hasInboxAskSelection,
   hasInboxAskViewContext,
+  type InboxAnalysisRequestGate,
   type InboxAskManualHandoff,
   type InboxAskScope,
   type InboxAskTarget,
@@ -51,7 +52,8 @@ export interface InboxAskDrawerProps {
   target?: InboxAskTarget;
   narrow: boolean;
   analysisSequence?: number;
-  onAnalysisCommitted?: () => number;
+  advanceAnalysisSequence?: () => number;
+  analysisRequestGate?: InboxAnalysisRequestGate;
   onOpenManual?: (handoff: InboxAskManualHandoff) => void;
 }
 
@@ -174,7 +176,8 @@ export function InboxAskDrawer({
   target,
   narrow,
   analysisSequence,
-  onAnalysisCommitted,
+  advanceAnalysisSequence,
+  analysisRequestGate,
   onOpenManual,
 }: InboxAskDrawerProps) {
   const { language, t } = useI18n();
@@ -213,6 +216,7 @@ export function InboxAskDrawer({
   const wasOpenRef = useRef(open);
   const inputRef = useRef<HTMLInputElement>(null);
   const previousSelectedModelRef = useRef<string | null>(null);
+  const hadSourcePreviewRef = useRef(false);
   const resultSequenceRef = useRef<number | undefined>(undefined);
   const latestSequenceRef = useRef(analysisSequence ?? 0);
   latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
@@ -342,6 +346,7 @@ export function InboxAskDrawer({
       );
 
       const controller = new AbortController();
+      const requestToken = analysisRequestGate?.begin(controller);
       pendingRef.current = controller;
       setBusy(true);
       setFailed(false);
@@ -356,11 +361,13 @@ export function InboxAskDrawer({
           requestGenRef.current !== gen ||
           contextKeyRef.current !== submittedContextKey ||
           !mountedRef.current ||
-          !openRef.current
+          !openRef.current ||
+          (requestToken !== undefined &&
+            !analysisRequestGate?.isCurrent(requestToken))
         ) {
           return;
         }
-        const committedSequence = onAnalysisCommitted?.();
+        const committedSequence = advanceAnalysisSequence?.();
         resultSequenceRef.current =
           committedSequence ??
           (analysisSequence !== undefined
@@ -384,11 +391,16 @@ export function InboxAskDrawer({
           !controller.signal.aborted &&
           requestGenRef.current === gen &&
           mountedRef.current &&
-          openRef.current
+          openRef.current &&
+          (requestToken === undefined ||
+            analysisRequestGate?.isCurrent(requestToken))
         ) {
           setFailed(true);
         }
       } finally {
+        if (requestToken !== undefined) {
+          analysisRequestGate?.end(requestToken);
+        }
         if (pendingRef.current === controller) {
           pendingRef.current = null;
           if (mountedRef.current) setBusy(false);
@@ -397,10 +409,11 @@ export function InboxAskDrawer({
     },
     [
       analysisSequence,
+      analysisRequestGate,
       client,
       effectiveScope,
       initial,
-      onAnalysisCommitted,
+      advanceAnalysisSequence,
       selectedModel,
       target,
     ],
@@ -421,6 +434,19 @@ export function InboxAskDrawer({
   );
   const inspectingSource =
     source && canInspectInboxSource(source, workspaces) ? source : undefined;
+  useEffect(() => {
+    if (source && !inspectingSource) setSource(undefined);
+  }, [inspectingSource, source]);
+  useEffect(() => {
+    if (inspectingSource) {
+      hadSourcePreviewRef.current = true;
+      return;
+    }
+    if (hadSourcePreviewRef.current && open) {
+      inputRef.current?.focus();
+    }
+    hadSourcePreviewRef.current = false;
+  }, [inspectingSource, open]);
 
   const drawerClassName = narrow
     ? `p-0 data-[vaul-drawer-direction=right]:inset-0 data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:max-w-none data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=left]:inset-0 data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:max-w-none data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 ${styles.drawer} ${styles.drawerNarrow}`
