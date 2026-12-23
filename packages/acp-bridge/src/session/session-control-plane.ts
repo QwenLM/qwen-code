@@ -15434,6 +15434,12 @@ export function createSessionControlPlane(
       return requestSessionTranscriptPage(req);
     },
 
+    async getCommittedSessionArtifacts(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return entry.artifacts.listRestored();
+    },
+
     async flushSessionTranscript(sessionId) {
       await requestSessionTranscriptPageViaChannel({
         sessionId,
