@@ -16,10 +16,14 @@ import {
 import { onModelRequestObservation } from '../../model-request/request-scope.js';
 import type { ModelRequestObserver } from '../../model-request/types.js';
 
-const fetches = vi.hoisted(() => ({ send: vi.fn() }));
+const fetches = vi.hoisted(() => ({
+  send: vi.fn(),
+  withoutCertVerification: vi.fn(),
+}));
 vi.mock('../../utils/fetch.js', () => ({
   proxiedFetch: fetches.send,
   fetchWithResolvedIp: fetches.send,
+  fetchWithoutCertVerification: fetches.withoutCertVerification,
   withFetchTimeouts: (init: RequestInit, timeouts: object) => ({
     ...init,
     timeouts,
@@ -43,8 +47,72 @@ function request(
 beforeEach(() => {
   vi.useFakeTimers();
   fetches.send.mockReset();
+  fetches.withoutCertVerification.mockReset();
 });
 afterEach(() => vi.useRealTimers());
+
+describe('HttpTransport skipTlsVerify', () => {
+  it.each(['https://192.0.2.1/ping', 'https://[2001:db8::1]:8443/ping'])(
+    '%s 显式标记后走独立 TLS 校验路径',
+    async (url) => {
+      fetches.withoutCertVerification.mockResolvedValue(new Response('ok'));
+      await new HttpTransport().invoke(
+        request({ url, skipTlsVerify: true }),
+        CustomResponse.initial(),
+      );
+      expect(fetches.withoutCertVerification).toHaveBeenCalledWith(
+        url,
+        expect.any(Object),
+      );
+      expect(fetches.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('指定代理时走代理并保留默认校验', async () => {
+    fetches.send.mockResolvedValue(new Response('ok'));
+    await new HttpTransport().invoke(
+      request({
+        url: 'https://192.0.2.1/ping',
+        skipTlsVerify: true,
+        proxy: 'http://proxy.test:8080',
+      }),
+      CustomResponse.initial(),
+    );
+    expect(fetches.send).toHaveBeenCalledWith(
+      'https://192.0.2.1/ping',
+      expect.any(Object),
+      { proxyUrl: 'http://proxy.test:8080' },
+    );
+    expect(fetches.withoutCertVerification).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://192.0.2.1/ping', 'https://api.qoder.sh/ping'])(
+    '%s 未标记时保持默认路径',
+    async (url) => {
+      fetches.send.mockResolvedValue(new Response('ok'));
+      await new HttpTransport().invoke(
+        request({ url }),
+        CustomResponse.initial(),
+      );
+      expect(fetches.send).toHaveBeenCalled();
+      expect(fetches.withoutCertVerification).not.toHaveBeenCalled();
+    },
+  );
+
+  it('HTTPDNS IP 仍保留 URL 域名校验', async () => {
+    fetches.send.mockResolvedValue(new Response('ok'));
+    await new HttpTransport().invoke(
+      request({ url: 'https://api.qoder.sh/ping', ip: '192.0.2.1' }),
+      CustomResponse.initial(),
+    );
+    expect(fetches.send).toHaveBeenCalledWith(
+      'https://api.qoder.sh/ping',
+      expect.any(Object),
+      { ip: '192.0.2.1', originalHostname: 'api.qoder.sh' },
+    );
+    expect(fetches.withoutCertVerification).not.toHaveBeenCalled();
+  });
+});
 
 describe('HttpTransport caller cancellation', () => {
   it('调用方取消原因原样保留', async () => {
@@ -100,182 +168,43 @@ describe('HttpTransport stream deadlines', () => {
   });
 });
 
-describe('HttpTransport passive physical observations', () => {
-  const identity = {
-    sessionId: 'physical-session',
-    requestSetId: 'physical-task',
-    requestId: 'initial-request',
-  };
-  const actualIdentity = { ...identity, requestId: 'retry-request' };
-
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-  });
-  afterEach(() => vi.restoreAllMocks());
-
-  it('keeps the initial scope and records every same-ID Client replay with actual duration', async () => {
-    const observe = vi.fn<ModelRequestObserver>();
-    const stop = onModelRequestObservation(identity, observe);
-    const unregister = registerModelRequestPhysicalObservation(actualIdentity, {
-      identity,
-      model: 'test-model',
-      attempt: 2,
-    });
-    const input = request({
-      requestId: actualIdentity.requestId,
-      headers: { Authorization: 'private-token' },
-      body: 'private prompt body',
-    });
-    bindModelRequestPhysicalObservation(input, actualIdentity);
-    // A bound send retains its fixed scope after Provider registration ends.
-    unregister();
-    fetches.send.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      return new Response('ok', { status: 200 });
-    });
-    try {
-      const transport = new HttpTransport();
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const output = CustomResponse.initial();
-        const pending = transport.invoke(input, output);
-        await vi.advanceTimersByTimeAsync(15);
-        await pending;
-        expect(output.status).toBe(200);
-      }
-      expect(fetches.send).toHaveBeenCalledTimes(2);
-      expect(observe.mock.calls.map(([record]) => record.data['stage'])).toEqual([
-        'physical_send',
-        'physical_response_headers',
-        'physical_send',
-        'physical_response_headers',
-      ]);
-      expect(
-        observe.mock.calls.map(([record]) => record.data['attempt_index']),
-      ).toEqual([1, 1, 2, 2]);
-      for (const [record] of observe.mock.calls) {
-        expect(record).toMatchObject({
-          kind: 'physical',
-          request_id: 'retry-request',
-          initial_request_id: 'initial-request',
-          model: 'test-model',
-          attempt: 2,
-        });
-        if (record.data['stage'] === 'physical_response_headers') {
-          expect(record.data).toMatchObject({
-            duration_ms: 15,
-            status_code: 200,
-          });
-        }
-      }
-      expect(JSON.stringify(observe.mock.calls)).not.toContain('private-token');
-      expect(JSON.stringify(observe.mock.calls)).not.toContain(
-        'private prompt',
-      );
-      expect(fetches.send.mock.calls[0][1]).toMatchObject({
-        headers: { Authorization: 'private-token' },
-        body: 'private prompt body',
-      });
-    } finally {
-      stop();
-      unregister();
-    }
-  });
-
-  it('records send-error duration while preserving the original fetch rejection', async () => {
-    const observe = vi.fn<ModelRequestObserver>();
-    const stop = onModelRequestObservation(identity, observe);
-    const unregister = registerModelRequestPhysicalObservation(actualIdentity, {
-      identity,
-      model: 'test-model',
-    });
-    const input = request();
-    bindModelRequestPhysicalObservation(input, actualIdentity);
-    const original = Object.assign(new Error('socket failed'), {
-      code: 'ECONNRESET',
-    });
-    fetches.send.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 12));
-      throw original;
-    });
-    try {
-      const pending = new HttpTransport().invoke(
-        input,
-        CustomResponse.initial(),
-      );
-      const rejected = pending.catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(12);
-      expect(await rejected).toBe(original);
-      expect(observe).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          request_id: 'retry-request',
-          initial_request_id: 'initial-request',
-          data: expect.objectContaining({
-            stage: 'physical_send_error',
-            duration_ms: 12,
-            error_code: 'ECONNRESET',
-          }),
-        }),
-      );
-    } finally {
-      stop();
-      unregister();
-    }
-  });
-
-  it.each(['sync-observer', 'async-observer', 'clock'] as const)(
-    'preserves the response when the %s fails',
-    async (failure) => {
-      const observe: ModelRequestObserver =
-        failure === 'async-observer'
-          ? async () => {
-              throw new Error('async observer failed');
-            }
-          : () => {
-              if (failure === 'sync-observer')
-                throw new Error('observer failed');
-            };
+describe('HttpTransport 不记录物理发送遥测', () => {
+  it.each(['success', 'error'] as const)(
+    '%s 时不发布物理事件，发送结果保持不变',
+    async (outcome) => {
+      const identity = {
+        sessionId: 'physical-session',
+        requestSetId: 'physical-task',
+        requestId: 'request',
+      };
+      const observe = vi.fn<ModelRequestObserver>();
       const stop = onModelRequestObservation(identity, observe);
-      const unregister = registerModelRequestPhysicalObservation(
-        actualIdentity,
-        {
-          identity,
-          model: 'test-model',
-        },
-      );
-      const input = request();
-      bindModelRequestPhysicalObservation(input, actualIdentity);
-      if (failure === 'clock') {
-        vi.spyOn(performance, 'now').mockImplementation(() => {
-          throw new Error('clock failed');
-        });
-      }
-      const response = new Response('original response');
-      fetches.send.mockResolvedValue(response);
+      const unregister = registerModelRequestPhysicalObservation(identity, {
+        identity,
+        model: 'test-model',
+      });
+      const input = request({ requestId: identity.requestId });
+      bindModelRequestPhysicalObservation(input, identity);
+      const response = new Response('ok');
+      const failure = new Error('socket failed');
+      if (outcome === 'success') fetches.send.mockResolvedValue(response);
+      else fetches.send.mockRejectedValue(failure);
+
       try {
         const output = CustomResponse.initial();
-        await new HttpTransport().invoke(input, output);
-        expect(output.raw).toBe(response);
+        const pending = new HttpTransport().invoke(input, output);
+        if (outcome === 'success') {
+          await pending;
+          expect(output.raw).toBe(response);
+        } else {
+          await expect(pending).rejects.toBe(failure);
+        }
         expect(fetches.send).toHaveBeenCalledOnce();
-        expect(vi.getTimerCount()).toBe(0);
+        expect(observe).not.toHaveBeenCalled();
       } finally {
         stop();
         unregister();
       }
     },
   );
-
-  it('does not read a diagnostic clock without a listener', async () => {
-    const clock = vi.spyOn(performance, 'now');
-    const response = new Response('ok');
-    fetches.send.mockResolvedValue(response);
-    const input = request();
-    const unregister = registerModelRequestPhysicalObservation(actualIdentity, {
-      identity,
-      model: 'test-model',
-    });
-    bindModelRequestPhysicalObservation(input, actualIdentity);
-    await new HttpTransport().invoke(input, CustomResponse.initial());
-    unregister();
-    expect(clock).not.toHaveBeenCalled();
-  });
 });

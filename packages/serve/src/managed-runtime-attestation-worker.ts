@@ -37,6 +37,7 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import { DEFAULT_MANAGED_WORKER_CONTAINER_PORT } from './managed-runtime-worker-options.js';
+import { resolveManagedExtensionPassthroughEnv } from './managed-extension-environment.js';
 import {
   isWorkspaceToolCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
@@ -344,12 +345,17 @@ async function readBootDocument(input: Readable): Promise<Buffer> {
   }
 }
 
+export interface ManagedRuntimeWorkerRuntimeOptions {
+  readonly passthroughEnv?: readonly string[];
+}
+
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedCsiFileBoot,
   capturePublisher?: ManagedShellCapturePublisher,
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  runtimeOptions?: ManagedRuntimeWorkerRuntimeOptions,
 ): Promise<ManagedCsiFileWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedRuntimeWorkerBoot | ManagedContextBoot | ManagedCsiBoot,
@@ -357,6 +363,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  runtimeOptions?: ManagedRuntimeWorkerRuntimeOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -368,6 +375,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  runtimeOptions?: ManagedRuntimeWorkerRuntimeOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle>;
 export async function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -379,7 +387,12 @@ export async function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  runtimeOptions?: ManagedRuntimeWorkerRuntimeOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle> {
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    runtimeOptions?.passthroughEnv,
+    undefined,
+  );
   const containerMode = containerPort !== undefined;
   if (
     bootDocument.version === 4 ||
@@ -564,6 +577,7 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
+        passthroughEnv ? { passthroughEnv } : undefined,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -912,7 +926,10 @@ export async function readManagedRuntimeContainerBoot(
 export async function runManagedRuntimeAttestationWorker(
   containerBootPath?: string,
   containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
-  options?: { readonly standby?: boolean },
+  options?: {
+    readonly standby?: boolean;
+    readonly passthroughEnv?: readonly string[];
+  },
 ): Promise<void> {
   // A Managed session's host starts its worker over an IPC channel, with the
   // loader vars that only boot this process; the commands it runs must not
@@ -924,6 +941,10 @@ export async function runManagedRuntimeAttestationWorker(
       'Managed Runtime worker',
     );
   }
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    options?.passthroughEnv,
+    process.env['QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV'],
+  );
   const standby = options?.standby === true;
   if (standby && containerBootPath !== undefined) {
     throw new Error(INVALID_BOOT_MESSAGE);
@@ -1006,6 +1027,8 @@ export async function runManagedRuntimeAttestationWorker(
         })
       : undefined,
     containerBootPath === undefined ? undefined : containerPort,
+    undefined,
+    passthroughEnv ? { passthroughEnv } : undefined,
   ).catch((error: unknown) => {
     if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
     throw error;

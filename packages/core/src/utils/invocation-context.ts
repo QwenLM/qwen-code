@@ -38,7 +38,29 @@ const invocationContextKeys = new Set([
   'workflowModeWriteAllowed',
 ]);
 
+export type PromptClientType =
+  | 'cli'
+  | 'desktop'
+  | 'web'
+  | 'vscode'
+  | 'sdk'
+  | 'unknown';
+
+export function parsePromptClientType(value: unknown): PromptClientType {
+  switch (value) {
+    case 'cli':
+    case 'desktop':
+    case 'web':
+    case 'vscode':
+    case 'sdk':
+      return value;
+    default:
+      return 'unknown';
+  }
+}
+
 const invocationContextStorage = new AsyncLocalStorage<{
+  clientType?: PromptClientType;
   invocation?: InvocationContextV1;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   backgroundWorkflowBlocked?: true;
@@ -105,10 +127,12 @@ export function runWithInvocationContext<T>(
   callback: () => T,
   channelWorkflowOrigin?: ChannelWorkflowOrigin,
   backgroundWorkflowBlocked = false,
+  clientType?: PromptClientType,
 ): T {
   return invocationContextStorage.run(
     {
       invocation: context,
+      clientType: context ? (clientType ?? 'unknown') : undefined,
       channelWorkflowOrigin,
       ...(backgroundWorkflowBlocked
         ? { backgroundWorkflowBlocked: true as const }
@@ -116,6 +140,10 @@ export function runWithInvocationContext<T>(
     },
     callback,
   );
+}
+
+export function getPromptClientType(): PromptClientType | undefined {
+  return invocationContextStorage.getStore()?.clientType;
 }
 
 export function getInvocationContext(): InvocationContextV1 | undefined {
