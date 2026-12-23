@@ -112,6 +112,7 @@ interface Operation {
 
 const MAX_INFLIGHT = 32;
 const MAX_OPERATIONS = 1024;
+const MAX_EVICTED_OPERATIONS = 4096;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
@@ -1452,6 +1453,11 @@ export class ManagedMcpRuntime {
         fingerprint: entry.fingerprint,
         ...(replayView ? { replayView: structuredClone(replayView) } : {}),
       });
+      while (this.evictedOperations.size > MAX_EVICTED_OPERATIONS) {
+        const oldestKey = this.evictedOperations.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.evictedOperations.delete(oldestKey);
+      }
       this.operations.delete(opKey);
     }
   }

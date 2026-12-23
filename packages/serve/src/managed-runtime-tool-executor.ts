@@ -1830,6 +1830,12 @@ export class ManagedToolExecutor {
           'Managed Runtime worker is no longer active.',
         );
       }
+      if (this.entries.has(reference.callId)) {
+        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+          capture.executionCallId,
+        );
+        return this.executeV3(request);
+      }
       if (pendingLoad?.cancelled) {
         (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
           capture.executionCallId,
