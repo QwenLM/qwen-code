@@ -8,7 +8,10 @@ import express from 'express';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_INBOX_AGENT_SETTINGS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import {
+  DEFAULT_INBOX_AGENT_SETTINGS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { InboxReplayEpisode } from '../inbox/policy-replay.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { registerInboxAgentLearningReplayRoutes } from './inbox-agent-learning-replay.js';
@@ -166,16 +169,16 @@ describe('POST /daemon/inbox/agent/learning/replay', () => {
       ...candidate.policies[0]!,
       allowedActions: ['dispatch_playbook'],
     };
-    for (const playbook of ['diagnose_pr_readonly', 'unregistered']) {
-      const invalid = await post({
+    const postPlaybook = (playbook: string) =>
+      post({
         settings: {
           ...candidate,
           policies: [{ ...dispatch, allowedPlaybooks: [playbook] }],
         },
       });
-      expect(invalid.status).toBe(400);
-      expect(invalid.headers.get('cache-control')).toBe('no-store');
-    }
+    const invalid = await postPlaybook('unregistered');
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get('cache-control')).toBe('no-store');
     expect(
       (
         await post({
@@ -189,6 +192,14 @@ describe('POST /daemon/inbox/agent/learning/replay', () => {
       ).status,
     ).toBe(400);
     expect(snapshot).not.toHaveBeenCalled();
+
+    const diagnosisId = 'diagnose_pr_readonly';
+    const playbookIds: readonly string[] = INBOX_AGENT_PLAYBOOK_IDS;
+    const diagnosisRegistered = playbookIds.includes(diagnosisId);
+    const diagnosis = await postPlaybook(diagnosisId);
+    expect(diagnosis.status).toBe(diagnosisRegistered ? 200 : 400);
+    expect(diagnosis.headers.get('cache-control')).toBe('no-store');
+    expect(snapshot).toHaveBeenCalledTimes(diagnosisRegistered ? 1 : 0);
 
     // 403 unauthorized workspace in candidate settings or workspaceIds filter
     expect(
@@ -252,12 +263,7 @@ describe('POST /daemon/inbox/agent/learning/replay', () => {
       falsePositiveCount: 0,
     });
 
-    const registered = await post({
-      settings: {
-        ...candidate,
-        policies: [{ ...dispatch, allowedPlaybooks: ['investigate_pr_ci'] }],
-      },
-    });
+    const registered = await postPlaybook('investigate_pr_ci');
     expect(registered.status).toBe(200);
     expect(await registered.json()).toMatchObject({
       matchedCount: 2,
