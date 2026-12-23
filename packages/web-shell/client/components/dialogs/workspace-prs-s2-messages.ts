@@ -72,6 +72,72 @@ export const WORKSPACE_PRS_S2_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspacePrsS2.bindResolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via the GitHub CLI (gh). Check \`gh auth status\` or paste the full PR URL.`,
 };
+export const WORKSPACE_PRS_S2_MESSAGES_JA: Record<string, MessageEntry> = {
+  'workspacePrsS2.searchPlaceholder':
+    '#番号、タイトル、ブランチ、作成者を検索…',
+  'workspacePrsS2.searchAriaLabel': 'プルリクエストを絞り込む',
+  'workspacePrsS2.clearSearch': '検索をクリア',
+  'workspacePrsS2.searchLocalOnlyHint':
+    '先頭に "-" を付けると、読み込み済みのリストをローカルで絞り込みます',
+  'workspacePrsS2.stateGroupLabel': 'プルリクエストの状態',
+  'workspacePrsS2.state.open': 'オープン',
+  'workspacePrsS2.state.merged': 'マージ済み',
+  'workspacePrsS2.state.closed': 'クローズ済み',
+  'workspacePrsS2.filterGroupLabel': 'クイックフィルター',
+  'workspacePrsS2.filter.all': 'すべて',
+  'workspacePrsS2.filter.mine': '自分のPR',
+  'workspacePrsS2.filter.attention': '対応が必要',
+  'workspacePrsS2.filter.ready_to_merge': 'マージ可能',
+  'workspacePrsS2.filter.draft': '下書き',
+  'workspacePrsS2.filter.watching': '監視中',
+  'workspacePrsS2.sortLabel': '並べ替え順',
+  'workspacePrsS2.sort.attentionFirst': '注意を優先',
+  'workspacePrsS2.sort.updated': '最近更新',
+  'workspacePrsS2.truncatedNotice': (v) =>
+    `最新の ${v?.count ?? 0} 件の PR — 一覧は省略されている場合があります`,
+  'workspacePrsS2.truncatedAtCap': (v) =>
+    `最新の ${v?.count ?? 0} 件の PR(上限)。検索または「My PRs」で絞り込んでください。`,
+  'workspacePrsS2.loadMore': (v) => `さらに読み込む (最大 ${v?.limit ?? 60})`,
+  'workspacePrsS2.loadingMore': 'さらに読み込み中…',
+  'workspacePrsS2.subtitleFiltered': (v) =>
+    `${v?.visible ?? 0} / ${v?.total ?? 0}`,
+  'workspacePrsS2.subtitleStateCount': (v) =>
+    `${v?.count ?? 0} 件 · ${v?.state ?? ''}`,
+  'workspacePrsS2.emptyFiltered':
+    '現在のフィルターに一致するプルリクエストはありません',
+  'workspacePrsS2.emptyState': (v) =>
+    `${v?.state ?? ''}のプルリクエストはありません`,
+  'workspacePrsS2.resetFilters': 'フィルターをリセット',
+  'workspacePrsS2.badge.merged': 'マージ済み',
+  'workspacePrsS2.badge.closed': 'クローズ済み',
+  'workspacePrsS2.stackedTargetTooltip': (v) => `スタック先 ${v?.base ?? ''}`,
+  'workspacePrsS2.linkedSessionBadge': (v) => `セッション: ${v?.label ?? ''}`,
+  'workspacePrsS2.linkedSessionExtra': (v) => `+${v?.count ?? 0}`,
+  'workspacePrsS2.linkedSessionTitle': (v) =>
+    `リンク先のセッションへ移動: ${v?.label ?? ''}`,
+  'workspacePrsS2.moreActions': (v) => `その他の操作 PR #${v?.number ?? ''}`,
+  'workspacePrsS2.action.jumpToSession': (v) =>
+    `セッションへ移動: ${v?.label ?? ''}`,
+  'workspacePrsS2.action.newWorktreeSession':
+    'この PR 用の新しいワークツリーセッション',
+  'workspacePrsS2.action.bindToCurrentSession': '現在のセッションにバインド',
+  'workspacePrsS2.action.boundToCurrentSession': '現在のセッションに紐付け済み',
+  'workspacePrsS2.action.binding': 'バインド中…',
+  'workspacePrsS2.action.copyUrl': 'PR URL をコピー',
+  'workspacePrsS2.action.copyBranch': 'ブランチ名をコピー',
+  'workspacePrsS2.action.openOnGitHub': 'GitHub で開く',
+  'workspacePrsS2.feedback.copiedUrl': 'PR URL をコピーしました',
+  'workspacePrsS2.feedback.copiedBranch': 'ブランチ名をコピーしました',
+  'workspacePrsS2.feedback.copyFailed': 'クリップボードにコピーできません',
+  'workspacePrsS2.feedback.boundSuccess': (v) =>
+    `紐付け済み #${v?.number ?? ''} 現在のセッションに`,
+  'workspacePrsS2.feedback.bindFailed':
+    '現在のセッションへの PR のバインドに失敗しました',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `タイムアウトしました: PR #${v?.number ?? ''} GitHub CLI (gh) 経由。接続を確認するか、\`gh auth status\` を実行するか、完全な PR URL を貼り付けてください。`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `PR を解決できませんでした: PR #${v?.number ?? ''} GitHub CLI (gh) 経由。\`gh auth status\` を確認するか、完全な PR URL を貼り付けてください。`,
+};
 
 export const WORKSPACE_PRS_S2_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspacePrsS2.searchPlaceholder': '搜索 #编号、标题、分支或作者…',

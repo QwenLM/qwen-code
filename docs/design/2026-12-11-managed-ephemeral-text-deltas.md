@@ -88,8 +88,9 @@ pusher — are retained in order:
 - The first reasoning chunk and the first visible text chunk of each message
   each invoke `onFirstDelta` (`wake()` from `#19963`), keeping both reasoning and
   answer time-to-first-token immediate while continuing chunks coalesce within
-  the `200ms` window without mixing `'thought'` and `'text'` segments and wait
-  for the `250ms` periodic ingest tick. When the control plane does not
+  the [coalescing window](2026-12-06-managed-harness-text-delta-coalescing.md)
+  without mixing `'thought'` and `'text'` segments. Each coalesced chunk also
+  wakes a push. When the control plane does not
   negotiate `ephemeralTextDeltas` (or after the buffer is abandoned), reasoning
   chunks are skipped rather than written to the closed durable `message.delta`
   journal schema.
