@@ -5,6 +5,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   buildManagedLocalWorkerGatewayJavaEnv,
@@ -114,6 +116,58 @@ describe('managed-local worker-gateway config validation edge cases', () => {
       throw new Error('Expected spawn config');
     }
     expect(config.dbPath).toBe(path.join(cwd, 'worker-gateway.db'));
+  });
+
+  it('rejects spawn dbPath targets that are directories or whose parent is a file, and resolves relative paths against child cwd', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'wg-dbpath-'));
+    try {
+      const directoryTarget = path.join(root, 'db-as-directory');
+      await mkdir(directoryTarget);
+      const fileParent = path.join(root, 'not-a-directory');
+      await writeFile(fileParent, 'x');
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: directoryTarget,
+        }),
+      ).toThrow(/dbPath target is not a regular file/);
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: path.join(fileParent, 'worker-gateway.db'),
+        }),
+      ).toThrow(/dbPath parent is not a directory/);
+      const relativeConfig = resolveManagedLocalWorkerGatewayConfig(
+        {
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: path.join('nested', 'worker-gateway.db'),
+        },
+        {},
+        root,
+      );
+      expect(relativeConfig.mode).toBe('spawn');
+      if (relativeConfig.mode !== 'spawn') {
+        throw new Error('Expected spawn config');
+      }
+      expect(relativeConfig.dbPath).toBe(
+        path.join(root, 'nested', 'worker-gateway.db'),
+      );
+      const memoryConfig = resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: process.execPath,
+        dbPath: ':memory:',
+      });
+      expect(memoryConfig.mode).toBe('spawn');
+      if (memoryConfig.mode !== 'spawn') {
+        throw new Error('Expected spawn config');
+      }
+      expect(memoryConfig.dbPath).toBe(':memory:');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('bounds external readiness probing by the total ready timeout budget', async () => {

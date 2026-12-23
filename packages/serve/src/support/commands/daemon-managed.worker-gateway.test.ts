@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +16,7 @@ import {
   buildManagedLocalWorkerGatewayChildEnv,
   fetchManagedLocalOpsDetail,
   formatManagedLocalOpsDetail,
+  validateManagedLocalRestartDatabase,
 } from './daemon-managed.js';
 
 const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
@@ -180,6 +181,11 @@ describe('daemon-managed worker-gateway wiring', () => {
   describe('buildManagedLocalRestartPlan & runDaemonRestart', () => {
     it('fails invalid gateway configs before stopping or starting the daemon', async () => {
       const record = makeManagedRecord();
+      const dbRoot = await makeTempDir('restart-gw-db-');
+      const dbDirectory = path.join(dbRoot, 'db-as-directory');
+      await mkdir(dbDirectory);
+      const dbFileParent = path.join(dbRoot, 'not-a-directory');
+      await writeFile(dbFileParent, 'x');
       const invalidEnvs: NodeJS.ProcessEnv[] = [
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
@@ -223,6 +229,19 @@ describe('daemon-managed worker-gateway wiring', () => {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '4170',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '4171',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '4172',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: dbDirectory,
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: path.join(
+            dbFileParent,
+            'worker-gateway.db',
+          ),
         },
       ];
       const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -340,7 +359,7 @@ describe('daemon-managed worker-gateway wiring', () => {
       expect('error' in relativePlan).toBe(false);
     });
 
-    it('rejects worker-gateway ports colliding with persisted managed-local service ports before stop', async () => {
+    it('rejects worker-gateway ports colliding with persisted Java port and allows reusing persisted internalPort when channels are not replayed', async () => {
       const dataDirectory = await makeTempDir('restart-state-ports-');
       await writeFile(
         path.join(dataDirectory, 'state.json'),
@@ -372,51 +391,55 @@ describe('daemon-managed worker-gateway wiring', () => {
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
       };
-      const cases: Array<[NodeJS.ProcessEnv, RegExp]> = [
-        [
-          {
-            ...baseEnv,
-            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
-            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18890',
-            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18891',
-          },
-          /publicPort \(18880\) conflicts with Java control plane port 18880/,
-        ],
-        [
+      const conflictingPlan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          ...baseEnv,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18890',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18891',
+        },
+      );
+      expect('error' in conflictingPlan).toBe(false);
+      const run = vi.fn(() => ({ status: 0 }));
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await expect(
+          runDaemonRestart(record, conflictingPlan, {
+            run,
+            entries: () => [],
+            hostedBy: () => false,
+            validateWorkspaces: async () => undefined,
+            rejectsToken: async () => false,
+          }),
+        ).resolves.toBe(1);
+        expect(run).not.toHaveBeenCalled();
+        expect(stderrSpy).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /publicPort \(18880\) conflicts with Java control plane port 18880/,
+          ),
+        );
+
+        const reuseInternalPortPlan = buildManagedLocalRestartPlan(
+          record,
+          {},
+          process.execPath,
+          ['cli.js'],
           {
             ...baseEnv,
             QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18890',
             QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18882',
             QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18891',
           },
-          /providerPort \(18882\) conflicts with managed channel internal port 18882/,
-        ],
-      ];
-      const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-      try {
-        for (const [env, expectedError] of cases) {
-          const plan = buildManagedLocalRestartPlan(
-            record,
-            {},
-            process.execPath,
-            ['cli.js'],
-            env,
-          );
-          expect('error' in plan).toBe(false);
-          const run = vi.fn(() => ({ status: 0 }));
+        );
+        expect('error' in reuseInternalPortPlan).toBe(false);
+        if (!('error' in reuseInternalPortPlan)) {
           await expect(
-            runDaemonRestart(record, plan, {
-              run,
-              entries: () => [],
-              hostedBy: () => false,
-              validateWorkspaces: async () => undefined,
-              rejectsToken: async () => false,
-            }),
-          ).resolves.toBe(1);
-          expect(run).not.toHaveBeenCalled();
-          expect(stderrSpy).toHaveBeenCalledWith(
-            expect.stringMatching(expectedError),
-          );
+            validateManagedLocalRestartDatabase(record, reuseInternalPortPlan),
+          ).resolves.toBeUndefined();
         }
       } finally {
         stderrSpy.mockRestore();

@@ -67,6 +67,8 @@ vi.mock('./managed-local-runtime.js', () => ({
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
   readManagedLocalStateFile: vi.fn(async () => undefined),
+  resolveManagedLocalStateDirectory: (directory?: string) =>
+    directory ?? '/tmp/managed-local-default',
   resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
 }));
 vi.mock('./managed-local-web.js', () => ({

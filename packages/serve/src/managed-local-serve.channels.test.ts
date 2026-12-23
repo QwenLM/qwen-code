@@ -20,6 +20,7 @@ import type { ManagedLocalState } from './managed-local-state.js';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
+  readStateFile: vi.fn(),
   signedManagedHeaders: vi.fn(() => ({ 'X-Managed-Signature': 'sig' })),
   startWeb: vi.fn(),
   startGateway: vi.fn(),
@@ -44,7 +45,9 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
-  readManagedLocalStateFile: vi.fn(async () => undefined),
+  readManagedLocalStateFile: mocks.readStateFile,
+  resolveManagedLocalStateDirectory: (directory?: string) =>
+    directory ?? '/tmp/managed-local-default',
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
@@ -107,6 +110,7 @@ const tempDirs: string[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.readStateFile.mockResolvedValue(undefined);
   mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
 });
 
@@ -181,6 +185,35 @@ describe('managed-local serve with --channel', () => {
       }),
     ).rejects.toThrow(/not enabled on the managed path/u);
 
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('rejects worker-gateway spawn port colliding with persisted internalPort before opening state when channels are requested', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-gw-chan-col-'));
+    tempDirs.push(dir);
+    mocks.resolveManagedLocalChannels.mockResolvedValueOnce([
+      { name: 'lark', type: 'feishu', cwd: dir, explicitCwd: false },
+    ]);
+    mocks.readStateFile.mockResolvedValueOnce(fakeState());
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY', 'true');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY', process.execPath);
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT', '41003');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT', '41004');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT', '41005');
+
+    await expect(
+      runManagedLocalServe({
+        port: 41234,
+        managedOnly: true,
+        dataDirectory: dir,
+        channelSelection: { mode: 'names', names: ['lark'] },
+      }),
+    ).rejects.toThrow(
+      /publicPort \(41003\) conflicts with Managed local channel internal port 41003/,
+    );
+
+    expect(mocks.readStateFile).toHaveBeenCalledWith(dir);
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
   });

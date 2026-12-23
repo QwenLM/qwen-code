@@ -392,12 +392,66 @@ function validateEntryFile(entryPath: string, cwd: string): void {
   }
 }
 
+function validateWorkerGatewayDbPath(rawPath: string, cwd: string): string {
+  if (rawPath === ':memory:' || rawPath.startsWith('file:')) {
+    return rawPath;
+  }
+  const resolved = path.resolve(cwd, rawPath);
+  let target;
+  try {
+    target = statSync(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') {
+      throw new Error(
+        `Worker gateway dbPath parent is not a directory: "${rawPath}" (resolved to "${resolved}").`,
+      );
+    }
+    if (code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  if (target) {
+    if (!target.isFile()) {
+      throw new Error(
+        `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
+      );
+    }
+    return resolved;
+  }
+  let ancestor = path.dirname(resolved);
+  for (;;) {
+    let info;
+    try {
+      info = statSync(ancestor);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) {
+          break;
+        }
+        ancestor = parent;
+        continue;
+      }
+      throw error;
+    }
+    if (!info.isDirectory()) {
+      throw new Error(
+        `Worker gateway dbPath parent is not a directory: "${rawPath}" (ancestor "${ancestor}").`,
+      );
+    }
+    break;
+  }
+  return resolved;
+}
+
 /**
  * Pure, side-effect-free option resolver for the optional Managed Local
  * `worker-gateway` integration. Returns `{ mode: 'disabled', enabled: false }`
  * unless explicitly opted in via `input` or the provided `env` map. Performs a
- * read-only entry-file existence check for spawn mode against `cwd`, matching
- * the child process working directory.
+ * read-only entry-file and SQLite dbPath validation for spawn mode against
+ * `cwd`, matching the child process working directory.
  */
 export function resolveManagedLocalWorkerGatewayConfig(
   input: ManagedLocalWorkerGatewayInput = {},
@@ -570,12 +624,13 @@ export function resolveManagedLocalWorkerGatewayConfig(
     validateEntryFile(entryPath, cwd);
   }
 
-  const dbPath =
+  const rawDbPath =
     readTrimmed(input.dbPath) ??
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.dbPath]) ??
     (input.dataDirectory
       ? path.join(input.dataDirectory, 'worker-gateway', 'worker-gateway.db')
-      : path.resolve(cwd, 'worker-gateway.db'));
+      : 'worker-gateway.db');
+  const dbPath = validateWorkerGatewayDbPath(rawDbPath, cwd);
 
   const providerToken = validateProviderToken(
     readTrimmed(input.providerToken) ??

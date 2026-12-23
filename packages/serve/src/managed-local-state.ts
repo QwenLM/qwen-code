@@ -276,6 +276,12 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
+export function resolveManagedLocalStateDirectory(directory?: string): string {
+  return resolveManagedLocalDataDirectory(
+    directory ?? path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  );
+}
+
 export function resolveManagedLocalDataDirectory(directory: string): string {
   if (
     directory === '~' ||

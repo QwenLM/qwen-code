@@ -72,6 +72,7 @@ import {
 import {
   openManagedLocalState,
   readManagedLocalStateFile,
+  resolveManagedLocalStateDirectory,
   resetManagedLocalStorageBeforeStartup,
   type ManagedLocalState,
 } from './managed-local-state.js';
@@ -481,13 +482,16 @@ export async function runManagedLocalServe(
   // any destructive reset or state initialization. The final config is
   // resolved again after opening state so its dbPath uses the canonical data
   // directory.
+  const dataDirectoryForPreflight = resolveManagedLocalStateDirectory(
+    validated.dataDirectory,
+  );
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
-    { dataDirectory: validated.dataDirectory },
+    { dataDirectory: dataDirectoryForPreflight },
     process.env,
   );
   if (workerGatewayPreflight.mode === 'spawn') {
     const persistedState = await readManagedLocalStateFile(
-      validated.dataDirectory,
+      dataDirectoryForPreflight,
     );
     const reservedPorts = new Map<number, string>([
       [options.port, 'Managed local public port'],

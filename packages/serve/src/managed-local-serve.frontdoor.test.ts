@@ -479,6 +479,58 @@ describe('runManagedLocalServe front-door parity', () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
+  it('rejects invalid worker-gateway dbPath before resetting local storage or opening state', async () => {
+    const runtime = {
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    };
+    const dataDirectory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-dbpath-preflight-'),
+    );
+    try {
+      const dbDirectory = path.join(dataDirectory, 'db-as-directory');
+      await mkdir(dbDirectory);
+      const fileParent = path.join(dataDirectory, 'not-a-directory');
+      await writeFile(fileParent, 'x');
+      const scenarios = [
+        {
+          dbPath: dbDirectory,
+          expected: /dbPath target is not a regular file/,
+        },
+        {
+          dbPath: path.join(fileParent, 'worker-gateway.db'),
+          expected: /dbPath parent is not a directory/,
+        },
+      ];
+      for (const scenario of scenarios) {
+        vi.clearAllMocks();
+        vi.unstubAllEnvs();
+        mocks.resolveRuntime.mockResolvedValue(runtime);
+        stubWorkerGatewayEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: scenario.dbPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18996',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18997',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18998',
+        });
+        await expect(
+          runManagedLocalServe({
+            port: 0,
+            dataDirectory,
+            resetLocalStorage: true,
+          }),
+        ).rejects.toThrow(scenario.expected);
+        expect(mocks.resetStorage).not.toHaveBeenCalled();
+        expect(mocks.openState).not.toHaveBeenCalled();
+        expect(mocks.spawn).not.toHaveBeenCalled();
+      }
+    } finally {
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('rejects worker-gateway port collisions with public and persisted private ports before reset or opening state', async () => {
     const runtime = {
       java: '/package/jre/bin/java',
@@ -493,18 +545,42 @@ describe('runManagedLocalServe front-door parity', () => {
         {
           port: 18999,
           publicPort: '18999',
+          providerPort: '18998',
+          proxyPort: '18997',
+          persistState: false,
           expected:
             /publicPort \(18999\) conflicts with Managed local public port 18999/,
         },
         {
           port: 0,
           publicPort: '5011',
+          providerPort: '18998',
+          proxyPort: '18997',
+          persistState: true,
           expected:
             /publicPort \(5011\) conflicts with Managed local Java control plane port 5011/,
         },
+        {
+          port: 18999,
+          publicPort: '18996',
+          providerPort: '18999',
+          proxyPort: '18997',
+          persistState: false,
+          expected:
+            /providerPort \(18999\) conflicts with Managed local public port 18999/,
+        },
+        {
+          port: 0,
+          publicPort: '18996',
+          providerPort: '18998',
+          proxyPort: '5011',
+          persistState: true,
+          expected:
+            /proxyPort \(5011\) conflicts with Managed local Java control plane port 5011/,
+        },
       ];
-      for (const [index, scenario] of scenarios.entries()) {
-        if (index === 1) {
+      for (const scenario of scenarios) {
+        if (scenario.persistState) {
           await writeFile(
             path.join(dataDirectory, 'state.json'),
             JSON.stringify({
@@ -530,8 +606,9 @@ describe('runManagedLocalServe front-door parity', () => {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: scenario.publicPort,
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18998',
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18997',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT:
+            scenario.providerPort,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: scenario.proxyPort,
         });
         await expect(
           runManagedLocalServe({

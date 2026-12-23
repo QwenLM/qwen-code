@@ -1068,7 +1068,7 @@ export async function validateManagedLocalRestartDatabase(
     );
     if (persistedState) {
       const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
-        {},
+        { dataDirectory: storageState.canonicalDataDirectory },
         plan.env,
         childCwd,
       );
@@ -1076,11 +1076,6 @@ export async function validateManagedLocalRestartDatabase(
         const reservedPorts = new Map<number, string>([
           [record.port, 'daemon port'],
           [persistedState.javaPort, 'Java control plane port'],
-          ...(persistedState.internalPort !== undefined
-            ? ([
-                [persistedState.internalPort, 'managed channel internal port'],
-              ] as Array<[number, string]>)
-            : []),
         ]);
         for (const [label, port] of [
           ['publicPort', workerGatewayConfig.publicPort],
