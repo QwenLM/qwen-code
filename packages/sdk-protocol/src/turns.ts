@@ -53,7 +53,8 @@ export function parseDaemonBackgroundTurn(
       record['kind'] !== 'monitor' &&
       record['kind'] !== 'shell' &&
       record['kind'] !== 'workflow' &&
-      record['kind'] !== 'peer') ||
+      record['kind'] !== 'peer' &&
+      record['kind'] !== 'teammate') ||
     typeof record['startedAt'] !== 'number' ||
     !Number.isFinite(record['startedAt']) ||
     record['startedAt'] < 0 ||

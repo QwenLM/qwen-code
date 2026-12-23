@@ -124,26 +124,25 @@ class TaskListInvocation extends BaseToolInvocation<
       blockedBy: blockedByFilter,
     });
 
-    if (tasks.length === 0) {
-      const llmContent = getTeamName()
-        ? 'No tasks found.\n\n' +
-          'NOTE: There are no tasks in the task list. Do NOT poll ' +
-          'task_list repeatedly — work on your assigned prompt or end ' +
-          'your turn and wait for instructions from the leader.'
-        : 'No tasks found.';
-      return {
-        ...codeModeFields(() => ({ tasks: [] })),
-        llmContent,
-        returnDisplay: 'No tasks found.',
-      };
-    }
-
     const lines = tasks.map(
       (t) =>
         `#${t.id} [${t.status}]` +
         (t.owner ? ` @${t.owner}` : '') +
         ` — ${t.subject}`,
     );
+
+    const emptyDisplay = 'No tasks found.';
+    if (lines.length === 0) {
+      lines.push(emptyDisplay);
+      if (getTeamName()) {
+        lines.push(
+          '',
+          'NOTE: There are no tasks in the task list. Do NOT poll ' +
+            'task_list repeatedly — work on your assigned prompt or end ' +
+            'your turn and wait for instructions from the leader.',
+        );
+      }
+    }
 
     // Include unread leader messages if called by the
     // leader (no teammate identity = leader context).
@@ -179,6 +178,13 @@ class TaskListInvocation extends BaseToolInvocation<
     }
 
     const llmContent = lines.join('\n');
+    if (tasks.length === 0) {
+      return {
+        ...codeModeFields(() => ({ tasks: [] })),
+        llmContent,
+        returnDisplay: emptyDisplay,
+      };
+    }
 
     const display: TaskListResultDisplay = {
       type: 'task_list',

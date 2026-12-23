@@ -169,7 +169,6 @@ import {
   type WorkflowTask,
   type BranchPoint,
   type CodeModeToolResult,
-  type AdmissibleNotification,
   AuthType,
   getGptReasoningCapabilities,
   parseModelReasoningCapabilities,
@@ -364,7 +363,6 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   MID_TURN_DRAIN_BATCH,
   parseChannelWorkflowOrigin,
-  type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
@@ -564,6 +562,12 @@ import {
   type ReasoningSelection,
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
+import { SessionTeamInbox } from './session-team-inbox.js';
+import {
+  toAdmissibleNotification,
+  type BackgroundNotificationQueueItem,
+  type QueuedBackgroundNotification,
+} from './session-notification-queue.js';
 import { applyPostToolUseResult } from './post-tool-use-result.js';
 import {
   buildExtensionMentionContext,
@@ -1474,6 +1478,8 @@ function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
     .map((message) => ({ kind: 'text', message }));
 }
 
+export type { BackgroundNotificationQueueItem } from './session-notification-queue.js';
+
 class MidTurnDrainTimeoutError extends Error {
   constructor() {
     super(
@@ -1496,53 +1502,6 @@ class BackgroundTurnAdmissionTimeoutError extends Error {
       `background turn admission got no response within ${MID_TURN_QUEUE_DRAIN_TIMEOUT_MS}ms`,
     );
   }
-}
-
-export interface BackgroundNotificationQueueItem {
-  sourceTurnId?: string;
-  displayText: string;
-  modelText: string;
-  /** Full send receipt, also stored separately as an external record. */
-  sentMessageContext?: string;
-  taskId: string;
-  status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
-  toolUseId?: string;
-  todoWorkChainId?: string;
-  label?: string;
-  /** Structured fields for i18n rendering on the frontend. */
-  structured?: {
-    description?: string;
-    commandLabel?: string;
-    eventCount?: number;
-    droppedLines?: number;
-    fromSession?: { sessionId: string; workspaceCwd: string };
-  };
-}
-
-interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
-  channelWorkflowOrigin?: ChannelWorkflowOrigin;
-  continuesTodoStopGuardWorkChain: boolean;
-  recordedBy?: ChatRecordingService;
-  turn?: BackgroundNotificationTurn;
-  admissionRetries?: number;
-  peer?: { sessionId: string; delivery: PeerQueuedDelivery };
-}
-
-/**
- * Projects a queued notification onto the slice the shared admission rule
- * reads. `interim` marks a running task's notice (ACP queues only MCP Events
- * ones), which the rule evicts before a terminal result.
- */
-function toAdmissibleNotification(
-  item: QueuedBackgroundNotification,
-): AdmissibleNotification {
-  return {
-    kind: item.kind,
-    taskId: item.taskId,
-    interim: item.kind === 'monitor' && item.status === 'running',
-    persisted: item.recordedBy !== undefined,
-  };
 }
 
 /** The slice of `CronJob` a fire delivers to this session. Structural, not the
@@ -2208,6 +2167,20 @@ export class Session implements SessionContext {
   // Background notification drain state. ACP does not have the TUI's idle
   // hook, so the session serializes registry callbacks through this queue.
   private notificationQueue: QueuedBackgroundNotification[] = [];
+  readonly #teamInbox = new SessionTeamInbox({
+    getSessionId: () => this.config.getSessionId(),
+    isDisposed: () => this.disposed,
+    canAcceptMessages: (queueWhilePaused) =>
+      !this.closing && (!this.notificationsPaused || queueWhilePaused),
+    hasPendingPrompt: () => Boolean(this.pendingPrompt),
+    getQueue: () => this.notificationQueue,
+    replaceQueue: (queue) => {
+      this.notificationQueue = queue;
+    },
+    getActiveWorkListener: () => this.onActiveWorkChanged,
+    activeWorkChanged: () => this.#activeWorkChanged(),
+    drainQueue: () => this.#drainNotificationQueue(),
+  });
   /**
    * Notifications lost to queue overflow since the last drain. Reported as one
    * summary on the next notification turn rather than per loss, so an overflow
@@ -2603,6 +2576,8 @@ export class Session implements SessionContext {
 
     this.#bindGoalRuntime();
     this.#registerBackgroundNotificationCallbacks();
+    this.config.onTeamManagerChange?.(this.#teamInbox.bind);
+    this.#teamInbox.bind(this.config.getTeamManager?.() ?? null);
     this.#registerSubSessionSpawner();
     this.#registerCurrentSessionScheduledTaskCreator();
     this.config
@@ -2707,6 +2682,7 @@ export class Session implements SessionContext {
     this.#externalRecordIds.clear();
     const expired = this.takeQueuedPeerDeliveries(this.config.getSessionId());
     if (expired.length > 0) this.onPeerDeliveriesExpired?.(expired);
+    this.#teamInbox.bind(this.config.getTeamManager?.() ?? null);
     this.#bindGoalRuntime();
   }
 
@@ -4945,6 +4921,8 @@ export class Session implements SessionContext {
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
     }
+    const teamHoldId = this.#teamInbox.workHoldId;
+    if (teamHoldId) holds.push({ category: 'agent', id: teamHoldId });
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
       if (item.kind === 'agent' || item.kind === 'workflow') {
@@ -5000,7 +4978,10 @@ export class Session implements SessionContext {
       this.cronAbortController ||
       this.cronCompletion ||
       this.notificationQueue.some(
-        (item) => item.kind === 'monitor' || item.kind === 'peer',
+        (item) =>
+          item.kind === 'monitor' ||
+          item.kind === 'peer' ||
+          item.kind === 'teammate',
       ) ||
       (this.notificationCompletion &&
         this.currentAgentNotificationTaskId === null &&
@@ -5225,6 +5206,8 @@ export class Session implements SessionContext {
     disposeSessionRecap(this);
     this.disposed = true;
     this.closing = true;
+    this.config.onTeamManagerChange?.(null, this.#teamInbox.bind);
+    this.#teamInbox.bind(null);
     this.followupAbort?.abort();
     this.messageEmitter.dispose();
     this.modsClosed ??= this.mods?.close();
@@ -9055,7 +9038,10 @@ export class Session implements SessionContext {
    */
   async #runAutomaticTurnOnSharedLoop(turn: {
     message: Content;
-    type: SendMessageType.Cron | SendMessageType.Notification;
+    type:
+      | SendMessageType.Cron
+      | SendMessageType.Notification
+      | SendMessageType.Teammate;
     /** The send options of the turn's first round. */
     options: Partial<SendMessageOptions>;
     interactionSpan?: SendMessageOptions['interactionSpan'];
@@ -11798,7 +11784,7 @@ export class Session implements SessionContext {
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
     const backgroundQueue = this.notificationQueue.filter(
-      (queued) => queued.kind !== 'peer',
+      (queued) => queued.kind !== 'peer' && queued.kind !== 'teammate',
     );
     while (backgroundQueue.length >= MAX_BACKGROUND_NOTIFICATION_QUEUE) {
       // While the todo-stop guard defers unrelated automatic turns, a queued
@@ -11883,13 +11869,7 @@ export class Session implements SessionContext {
     displayText: string,
     delivery: PeerQueuedDelivery,
   ): boolean {
-    if (this.disposed || this.closing || this.notificationsPaused) return false;
-    if (
-      this.notificationQueue.filter((item) => item.kind === 'peer').length >=
-      MAX_BACKGROUND_NOTIFICATION_QUEUE
-    ) {
-      return false;
-    }
+    if (!this.#teamInbox.canAcceptMessage('peer')) return false;
     // Persist and display the message when its turn takes it. An early
     // completion record would replay as pending after the queue is gone.
     this.notificationQueue.push({
@@ -12289,7 +12269,11 @@ export class Session implements SessionContext {
   }
 
   #deferBackgroundAdmission(item: QueuedBackgroundNotification): void {
-    if (this.disposed) return;
+    this.#teamInbox.admissionPending = false;
+    if (this.disposed || (item.team && !this.#teamInbox.owns(item.team))) {
+      item.onExpired?.();
+      return;
+    }
     this.notificationQueue.unshift(item);
     this.notificationAdmissionDeferred = true;
     if (this.notificationsPaused) return;
@@ -12415,6 +12399,7 @@ export class Session implements SessionContext {
         this.currentWorkflowNotificationTaskId =
           item.kind === 'workflow' ? item.taskId : null;
         this.currentShellNotificationActive = item.kind === 'shell';
+        this.#teamInbox.admissionPending = item.kind === 'teammate';
         this.currentNotificationWorkChainId = item.todoWorkChainId;
         this.#activeWorkChanged();
         try {
@@ -12484,6 +12469,7 @@ export class Session implements SessionContext {
           this.currentAgentNotificationTaskId = null;
           this.currentWorkflowNotificationTaskId = null;
           this.currentShellNotificationActive = false;
+          this.#teamInbox.admissionPending = false;
           this.currentNotificationWorkChainId = undefined;
           this.#activeWorkChanged();
         }
@@ -12600,7 +12586,10 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
-            if (!this.disposed) this.notificationQueue.unshift(item);
+            this.#teamInbox.admissionPending = false;
+            if (item.team && !this.#teamInbox.owns(item.team))
+              item.onExpired?.();
+            else if (!this.disposed) this.notificationQueue.unshift(item);
             return;
           }
           if (channelTask?.signal.aborted) {
@@ -12647,13 +12636,21 @@ export class Session implements SessionContext {
             }
           }
           admitted = true;
+          this.#teamInbox.admissionPending = false;
           if (!channelTask) {
             this.followupAbort?.abort();
             this.backgroundTurn = turn;
           }
+          if (item.team && !this.#teamInbox.owns(item.team)) {
+            item.onExpired?.();
+            await finishBackgroundNotificationTurn('cancelled', true);
+            return;
+          }
           if (ac.signal.aborted) {
             delete item.turn;
-            if (!this.disposed) this.notificationQueue.unshift(item);
+            if (item.team && !this.#teamInbox.owns(item.team))
+              item.onExpired?.();
+            else if (!this.disposed) this.notificationQueue.unshift(item);
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
@@ -12750,12 +12747,15 @@ export class Session implements SessionContext {
               ...notificationParts,
             ],
           };
-          // The turn's rounds go through `LlmClient` as a Notification send.
-          // The session keeps the notification's record and reminders, and
-          // shows each response as one background message once it ended.
+          // The turn's rounds go through `LlmClient` as a Notification or
+          // Teammate send. The session keeps the notification's record and
+          // reminders, and shows each response as one background message once
+          // it ended.
           const result = await this.#runAutomaticTurnOnSharedLoop({
             message,
-            type: SendMessageType.Notification,
+            type: item.team
+              ? SendMessageType.Teammate
+              : SendMessageType.Notification,
             options: {
               userTurn: { promptId },
               todoWorkChainId: item.todoWorkChainId,
