@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
+import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -19,6 +20,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PreDestroy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +28,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -36,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Supplier;
 
 /**
@@ -91,8 +95,11 @@ public class ChildResultRelay {
     private final ObjectMapper mapper;
     private final ChildLifecycleAdmissions childCloses;
     private final ChildWorkspaceService childWorkspaces;
+    private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
     private final String owner = "child-relay-" + UUID.randomUUID();
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner(owner, "child-relay-renewal");
     private volatile ManagedAgentSettings settings;
 
     @Autowired(required = false)
@@ -106,9 +113,11 @@ public class ChildResultRelay {
             ObjectProvider<RuntimeBrokerOperations> broker,
             HarnessConnector harness, @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
-            ChildWorkspaceService childWorkspaces) {
+            ChildWorkspaceService childWorkspaces,
+            @Qualifier("childRelayExecutor") ThreadPoolTaskExecutor pool) {
         this(relayStore, sessions, broker, harness, mapper, childCloses,
-                childWorkspaces, System::currentTimeMillis);
+                childWorkspaces, pool.getThreadPoolExecutor(),
+                System::currentTimeMillis);
     }
 
     ChildResultRelay(ChildResultRelayStore relayStore,
@@ -117,7 +126,7 @@ public class ChildResultRelay {
             HarnessConnector harness, ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
             ChildWorkspaceService childWorkspaces,
-            Supplier<Long> clock) {
+            ThreadPoolExecutor executor, Supplier<Long> clock) {
         this.relayStore = relayStore;
         this.sessions = sessions;
         this.broker = broker.getIfAvailable();
@@ -125,12 +134,20 @@ public class ChildResultRelay {
         this.mapper = mapper;
         this.childCloses = childCloses;
         this.childWorkspaces = childWorkspaces;
+        this.executor = executor;
         this.clock = clock;
     }
 
-    // Its own one-thread scheduler: the default taskScheduler also ticks
-    // every sibling recovery, and this scan's page of sequential harness
-    // calls would otherwise stall all of theirs behind one slow Session.
+    @PreDestroy
+    void stopRenewals() {
+        runner.close();
+    }
+
+    // Its own one-thread scheduler, apart from the default one that ticks
+    // every sibling recovery. The scan only hands its page to the pool, one
+    // task per parent, and never waits for it: one slow Session then holds
+    // its own parent's rows alone. See
+    // docs/design/2026-12-23-managed-relay-parallel-processing.md.
     @Scheduled(scheduler = "childRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.child-relay.scan-delay:2s}")
     public void scan() {
@@ -143,16 +160,32 @@ public class ChildResultRelay {
                 && !current.admitsExternalPackageChildAgents()) {
             return;
         }
+        // Parents of the last page still wait for a thread: a new page would
+        // only pile up behind them.
+        if (!executor.getQueue().isEmpty()) {
+            return;
+        }
+        Map<String, List<PendingChild>> parents = new LinkedHashMap<>();
         for (PendingChild pending : relayStore
                 .findPendingChildren(owner, SCAN_LIMIT)) {
-            try {
-                work(pending);
-            } catch (RuntimeException error) {
-                LOG.warn("child result relay failed tenant={} parent={}"
-                        + " run={} failure={}", pending.tenantId(),
-                        pending.parentSessionId(), pending.childRunId(),
-                        error.getMessage(), error);
-            }
+            parents.computeIfAbsent(pending.tenantId() + '\n'
+                    + pending.parentSessionId(), key -> new ArrayList<>())
+                    .add(pending);
+        }
+        // Once per parent: this worker may claim its own live rows again, so
+        // the claim alone does not keep a running row from starting twice.
+        parents.forEach((parent, page) -> runner.dispatchOnce(executor,
+                parent, () -> page.forEach(this::relay)));
+    }
+
+    private void relay(PendingChild pending) {
+        try {
+            work(pending);
+        } catch (RuntimeException error) {
+            LOG.warn("child result relay failed tenant={} parent={}"
+                    + " run={} failure={}", pending.tenantId(),
+                    pending.parentSessionId(), pending.childRunId(),
+                    error.getMessage(), error);
         }
     }
 
@@ -1479,6 +1512,12 @@ public class ChildResultRelay {
     }
 
     private void defer(RelayRow row, RuntimeException error, long now) {
+        if (error instanceof HarnessHttpFailure http
+                && "hosted_session_open_busy".equals(http.getErrorCode())) {
+            // The Harness is out of cold-open slots: a wait, not an attempt.
+            relayStore.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
+            return;
+        }
         if (row.attempts() + 1 >= MAX_ATTEMPTS
                 && !"close_debt".equals(row.state())) {
             // The close and the parent settlement outlive the bounded

@@ -5,14 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildContinuationText } from './continuation.js';
-import type { AppliedParametersV1 } from './controller.js';
+import type { ParametersV1 } from './controller.js';
 
-const snapshot: AppliedParametersV1 = Object.freeze({
+const snapshot: ParametersV1 = Object.freeze({
   schemaVersion: 1,
   documentId: 'g1-example',
   activationId: 'activation-one',
-  appliedSequence: 4,
-  baseInputRevision: 2,
   inputRevision: 3,
   inputs: Object.freeze({
     workers: Object.freeze({ value: '08', checked: false }),

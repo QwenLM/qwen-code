@@ -15,7 +15,7 @@ export interface BackgroundNotificationTurn {
    * its `taskId` is the message id and nothing in the task registry
    * answers to it.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;
