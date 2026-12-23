@@ -11,6 +11,7 @@ export type InboxAskScope = 'all' | 'view' | 'selected';
 export interface InboxAskManualHandoff {
   result: DaemonInboxAnalysis;
   model: string;
+  analysisSequence?: number;
 }
 
 export interface InboxAskSelectedTarget {

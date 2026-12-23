@@ -48,6 +48,10 @@ vi.mock('./event-inbox-messages', async (importOriginal) => {
       ...original.EVENT_INBOX_MESSAGES_AR,
       ...wakeMessages(4),
     },
+    EVENT_INBOX_MESSAGES_JA: {
+      ...original.EVENT_INBOX_MESSAGES_JA,
+      ...wakeMessages(5),
+    },
   };
 });
 
@@ -438,12 +442,12 @@ describe('InboxCaseWakePicker', () => {
     }
   });
 
-  it('provides complete five-locale wakeMessages with distinct translations and valid zh-TW glyphs', () => {
+  it('provides complete six-locale wakeMessages with distinct translations and valid zh-TW glyphs', () => {
     const en = wakeMessages(0);
     const keys = Object.keys(en).sort();
     expect(keys.length).toBeGreaterThanOrEqual(15);
 
-    for (const index of [0, 1, 2, 3, 4]) {
+    for (const index of [0, 1, 2, 3, 4, 5]) {
       const catalog = wakeMessages(index);
       expect(Object.keys(catalog).sort()).toEqual(keys);
       for (const [key, value] of Object.entries(catalog)) {

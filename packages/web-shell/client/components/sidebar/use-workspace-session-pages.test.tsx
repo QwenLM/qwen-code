@@ -220,6 +220,55 @@ describe('useWorkspaceSessionPages', () => {
     expect(hook.current.nextCursor).toBeUndefined();
   });
 
+  it('defaults the page route to qualified when capabilities advertise it', async () => {
+    const qualified = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s3')],
+        nextCursor: undefined,
+      });
+    const workspaceByCwd = vi.fn(() => ({
+      listWorkspaceSessionsPage: qualified,
+    }));
+    const legacy = vi.fn();
+    const client = {
+      workspaceByCwd,
+      listWorkspaceSessionsPage: legacy,
+    } as unknown as DaemonClient;
+
+    const hook = mountHook({
+      client,
+      capabilities: {
+        features: ['workspace_qualified_rest_core'],
+        workspaces: [{ cwd: '/repo', trusted: true }],
+      },
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1'), makeSession('s2')],
+      firstPageNextCursor: 'c2',
+      pageOptions: { pageSize: 1000, archiveState: 'active' },
+      enabled: true,
+      scopeKey: '/repo|capability',
+    });
+
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(legacy).not.toHaveBeenCalled();
+    expect(workspaceByCwd).toHaveBeenCalledWith('/repo');
+    expect(qualified).toHaveBeenCalledWith({
+      pageSize: 1000,
+      archiveState: 'active',
+      cursor: 'c2',
+    });
+    expect(hook.current.sessions.map((s) => s.sessionId)).toEqual([
+      's1',
+      's2',
+      's3',
+    ]);
+  });
+
   it('auto-advances across pages containing only sub-sessions of known parents and guards cursor cycles', async () => {
     const listPage = vi
       .fn<

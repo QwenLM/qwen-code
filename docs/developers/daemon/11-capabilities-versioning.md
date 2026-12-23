@@ -9,7 +9,7 @@
 - **Some tags are conditional.** Tags listed in `CONDITIONAL_SERVE_FEATURES` are advertised only when the corresponding deployment toggle is enabled. Tag presence means the behavior exists.
 - **Capability tag = behavior contract.** Adding new behavior under an existing tag can silently break clients that preflighted the old tag. New behavior needs a new tag.
 
-The complete registry lives in `packages/cli/src/serve/capabilities.ts`.
+The complete registry lives in `packages/serve/src/capabilities.ts`.
 
 ## Responsibilities
 
@@ -208,7 +208,7 @@ sequenceDiagram
 
 ## Dependencies
 
-- Read by `packages/cli/src/serve/server.ts` when building `/capabilities` responses.
+- Read by `packages/serve/src/server.ts` when building `/capabilities` responses.
 - Toggle input comes from `runQwenServe` / `createServeApp`, including
   authentication, MCP, origin, prompt, settings, shell, rate-limit, reload, and
   live workspace-runtime-count state.
@@ -239,9 +239,9 @@ sequenceDiagram
 
 ## References
 
-- `packages/cli/src/serve/capabilities.ts`
-- `packages/cli/src/serve/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
-- `packages/cli/src/serve/server.ts` (envelope assembly)
+- `packages/serve/src/capabilities.ts`
+- `packages/serve/src/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
+- `packages/serve/src/server.ts` (envelope assembly)
 - `packages/acp-bridge/src/eventBus.ts` (`EVENT_SCHEMA_VERSION`)
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)
 - Auth and deployment guardrails: [`12-auth-security.md`](./12-auth-security.md)

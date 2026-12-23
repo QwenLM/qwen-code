@@ -332,17 +332,29 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         ) {
           continue;
         }
-        if (
-          !skill ||
-          !this.config.isSkillEnabled(skill) ||
-          loaded?.content !==
-            buildSkillLlmContent(
-              path.dirname(skill.filePath),
-              skill.body,
-              skill,
-              this.config,
-            )
-        ) {
+        if (!skill || !this.config.isSkillEnabled(skill)) {
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        let currentContent: string;
+        try {
+          currentContent = buildSkillLlmContent(
+            path.dirname(skill.filePath),
+            skill.body,
+            skill,
+            this.config,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Skipping loaded skill "${name}" after refresh failure:`,
+            error,
+          );
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        if (loaded?.content !== currentContent) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
         }
@@ -736,16 +748,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // bind `deploy` and `Deploy` to one entry.
     const skillByName = new Map<
       string,
-      { name: string; output: string; config: SkillConfig }
+      { name: string; config: SkillConfig; output?: string }
     >();
     for (const skill of cachedSkills ?? []) {
-      const output = buildSkillLlmContent(
-        path.dirname(skill.filePath),
-        skill.body,
-        skill,
-        this.config,
-      );
-      skillByName.set(skill.name, { name: skill.name, output, config: skill });
+      skillByName.set(skill.name, { name: skill.name, config: skill });
     }
     // Pre-rename transcripts request the authored spelling; fall back to it
     // only where no skill owns that name outright, or a resumed session
@@ -769,17 +775,38 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       }
       const skill = skillByName.get(requestedName);
       if (!skill) return;
-      if (output !== skill.output && !output.startsWith(`${skill.output}\n`)) {
+      let expectedOutput = skill.output;
+      if (expectedOutput === undefined) {
+        try {
+          expectedOutput = buildSkillLlmContent(
+            path.dirname(skill.config.filePath),
+            skill.config.body,
+            skill.config,
+            this.config,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Skipping skill "${skill.name}" while restoring resumed history:`,
+            error,
+          );
+          return;
+        }
+        skill.output = expectedOutput;
+      }
+      if (
+        output !== expectedOutput &&
+        !output.startsWith(`${expectedOutput}\n`)
+      ) {
         // Refusals, truncated or persisted bodies and bodies of an edited
         // SKILL.md all land here. None can be checked against the file on
         // disk, so none may grant what its current frontmatter declares.
         if (rearm) unmatched.set(skill.name, skill.config);
         return;
       }
-      this.loadedSkillContents.set(skill.output, skill.name);
+      this.loadedSkillContents.set(expectedOutput, skill.name);
       this.loadedSkillNames.add(skill.name);
       this.loadedSkillContentByName.set(skill.name, {
-        content: skill.output,
+        content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
       if (rearm) restored.set(skill.name, skill.config);
