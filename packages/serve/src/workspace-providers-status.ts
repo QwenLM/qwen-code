@@ -63,6 +63,7 @@ import {
 } from './support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
+import { buildNewSessionPolicyPreview } from './new-session-policy-preview.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_PROVIDERS_STATUS');
 
@@ -514,6 +515,7 @@ function buildWorkspaceProvidersStatus(
       );
     }
 
+    const providerValues = [...providers.values()];
     const current = buildCurrent(
       currentAuth,
       currentAcpModelId,
@@ -521,6 +523,17 @@ function buildWorkspaceProvidersStatus(
       fastModelId,
       visionModelId,
     );
+    const newSessionPolicy = collectPreferenceModel
+      ? undefined
+      : buildNewSessionPolicyPreview({
+          loaded,
+          environment: env,
+          models,
+          providers: providerValues,
+          currentAcpModelId,
+          discoveredSubscriptionModelIds:
+            modelsConfig.getSubscriptionModelIds(),
+        });
 
     return {
       v: STATUS_SCHEMA_VERSION,
@@ -528,8 +541,9 @@ function buildWorkspaceProvidersStatus(
       initialized: true,
       acpChannelLive,
       ...(current ? { current } : {}),
+      ...(newSessionPolicy ? { newSessionPolicy } : {}),
       approvalMode,
-      providers: [...providers.values()],
+      providers: providerValues,
       ...(resolvedCliConfig.warnings.length > 0
         ? {
             errors: resolvedCliConfig.warnings.map((warning) => ({

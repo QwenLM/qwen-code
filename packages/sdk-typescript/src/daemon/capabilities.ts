@@ -47,6 +47,8 @@ export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
   'workspace_github_pr_file_diff' as const;
+export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
+  'workspace_github_pr_viewed_files' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -220,6 +222,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
   session_delete_idle_guard: { since: 'v1' },
+  session_delete_include_children: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -400,6 +403,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // one changed file's bounded unified diff patch on demand so the Changes tab
   // never fetches all patches upfront for large PRs.
   workspace_github_pr_file_diff: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files` includes GitHub's
+  // per-file `viewedState` (`VIEWED` / `UNVIEWED` / `DISMISSED`), `prNodeId`,
+  // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a
+  // PR file as viewed via GitHub GraphQL within the trusted workspace boundary.
+  workspace_github_pr_viewed_files: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -640,6 +648,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the tag so clients hide the Open-locally affordance instead of
   // surfacing a guaranteed launch failure.
   workspace_local_open: { since: 'v1' },
+  workspace_local_file_open: { since: 'v1' },
   // The daemon host can open a terminal window in a workspace directory
   // (`open -a Terminal` on macOS, wt.exe/cmd.exe on Windows, a common
   // terminal emulator on a Linux host with a display). Headless hosts omit
@@ -688,6 +697,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
   workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_bundle_export_files_v1: { since: 'v1' },
   workspace_session_import_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
