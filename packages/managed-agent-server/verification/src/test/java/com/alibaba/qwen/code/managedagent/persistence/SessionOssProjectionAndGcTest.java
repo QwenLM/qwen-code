@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 class SessionOssProjectionAndGcTest {
     private static final String TENANT = "oss-proj-gc-tenant";
@@ -366,7 +367,6 @@ class SessionOssProjectionAndGcTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var managedStore = context.getBean(ManagedAgentStore.class);
-                    var collector = context.getBean(ManagedProjectionResourceCollector.class);
                     var managedJdbc = context.getBean("managedJdbcTemplate", JdbcTemplate.class);
                     var managedTx = new TransactionTemplate(context.getBean(
                             "managedAgentTransactionManager", PlatformTransactionManager.class));
@@ -377,7 +377,7 @@ class SessionOssProjectionAndGcTest {
                     managedTx.executeWithoutResult(status -> managedStore.appendPublicEventIfAbsent(
                             TENANT, sid, "turn-1", "item.output_text.delta",
                             Map.of("itemId", "large", "text", "z".repeat(70_000)), false, "ctx-ev-1"));
-                    managedTx.execute(status -> managedStore.materializeNextBatch(TENANT, sid, 100));
+                    awaitDefaultProjection(managedJdbc, sid);
 
                     String firstRef = managedJdbc.queryForObject(
                             "SELECT body_resource_ref FROM ma_message WHERE tenant_id = ? AND session_id = ?"
@@ -402,19 +402,30 @@ class SessionOssProjectionAndGcTest {
                     managedTx.executeWithoutResult(status -> managedStore.appendPublicEventIfAbsent(
                             TENANT, sid, "turn-1", "item.output_text.delta",
                             Map.of("itemId", "large", "text", "!"), false, "ctx-ev-2"));
-                    managedStore.materializeNextBatch(TENANT, sid, 100);
+                    awaitDefaultProjection(managedJdbc, sid);
                     var updatedPage = managedTx.execute(
                             status -> managedStore.findMessagePage(TENANT, sid, null, 10, false, 0));
                     assertThat(updatedPage.items()).singleElement().satisfies(item ->
                             assertThat(item.content().getFirst().text()).isEqualTo("z".repeat(70_000) + "!"));
 
-                    collector.tick();
-                    assertThat(managedJdbc.queryForObject(
-                            "SELECT state FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                                    + " AND resource_id = ?",
-                            String.class, TENANT, sid, firstId)).isEqualTo("COLLECTED");
-                    assertThat(ctxObjects.keys()).doesNotContain(firstKey);
+                    // Wait for the scheduled collector rather than racing its intent and delete.
+                    await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                        assertThat(managedJdbc.queryForObject(
+                                "SELECT state FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                                        + " AND resource_id = ?",
+                                String.class, TENANT, sid, firstId)).isEqualTo("COLLECTED");
+                        assertThat(ctxObjects.keys()).doesNotContain(firstKey);
+                    });
                 });
+    }
+
+    private static void awaitDefaultProjection(JdbcTemplate jdbc, String sessionId) {
+        // This context already schedules its own materializer. Driving another one here can
+        // expose a speculative OSS upload before the losing projection cleans it up.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                        + " AND stream_kind = 'SESSION' AND stream_id = '' AND covered_sequence = last_sequence",
+                Integer.class, TENANT, sessionId)).isOne());
     }
 
     @Test

@@ -279,7 +279,10 @@ public class JdbcHarnessPlacementStore
                 + " AND (m.status = 'ACTIVE' OR o.operation_id IS NOT NULL)"
                 + " AND m.deleted_at IS NULL AND m.retired_at IS NULL"
                 + " AND (m.session_kind = 'PUBLIC' OR m.workspace_id IS NOT NULL)"
-                + " ORDER BY m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
+                // Every tenant's oldest demand comes before any tenant's second, so a backlog cannot fill the batch.
+                + " ORDER BY ROW_NUMBER() OVER (PARTITION BY m.tenant_id"
+                + " ORDER BY m.harness_claim_requested_at, m.session_id),"
+                + " m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Candidate(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getInt(8) == 1,
                         row.getString(9) != null ? new LifecycleClaim(row.getString(9), row.getString(10),
