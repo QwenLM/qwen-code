@@ -19,6 +19,10 @@ vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
 const keys = Object.keys(commandMetadata) as Array<
   keyof typeof commandMetadata
 >;
+const modulePath = (key: string) =>
+  key === 'channel'
+    ? '@qwen-code/serve/support/commands/channel.js'
+    : `./${key}.js`;
 const loaded: string[] = [];
 const handler = vi.fn();
 const nestedHandler = vi.fn();
@@ -52,7 +56,7 @@ beforeEach(() => {
   language.current = 'en';
   loaded.length = 0;
   for (const key of keys) {
-    vi.doMock(`./${key}.js`, () => {
+    vi.doMock(modulePath(key), () => {
       loaded.push(key);
       const command: CommandModule = {
         ...commandMetadata[key],
@@ -65,7 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const key of keys) vi.doUnmock(`./${key}.js`);
+  for (const key of keys) vi.doUnmock(modulePath(key));
 });
 
 describe('lazy top-level commands', () => {

@@ -153,6 +153,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
+  DaemonVideoTaskSnapshot,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionWorkflowTaskStatus,
@@ -242,6 +243,7 @@ import {
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { BackgroundStatusHost } from './components/BackgroundStatusHost';
 import { SessionDetailsHost } from './components/SessionDetailsHost';
+import { VideoTasksContext } from './components/messages/VideoTaskRow';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
 import { createToolRevealStore, ToolRevealProvider } from './toolRevealContext';
 import { findMonitorTaskForTool } from './utils/monitorTasks';
@@ -1003,6 +1005,7 @@ import {
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
+import { ChatNavigationProvider } from './chatNavigationContext';
 import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
@@ -1366,7 +1369,7 @@ export interface WebShellProps extends ThemePresetOptions {
   settings?: WebShellSettingsOptions;
   /** Model add/delete interactions across WebShell. Not a backend permission policy. */
   modelManagement?: WebShellModelManagementOptions;
-  /** Host-owned header and per-model display content in composer pickers. */
+  /** Host-owned header, model rows, details and management action in composer pickers. */
   modelPicker?: WebShellModelPickerOptions;
   /** Extra catalog models shown disabled in the composer picker. */
   unavailableModels?: readonly WebShellUnavailableModel[];
@@ -1484,6 +1487,8 @@ export interface WebShellProps extends ThemePresetOptions {
   rightPanel?: WebShellRightPanelOptions;
   /** Show the tool-call entry on user messages. Defaults to false. */
   showToolCalls?: boolean;
+  /** Show the Manage hooks button in the Hook statistics footer. Defaults to true. */
+  showHookStatisticsManageButton?: boolean;
   /** Environment information panel options. */
   environmentPanel?: WebShellEnvironmentPanelOptions;
   /** Session ids to control the split view; an empty array closes it. */
@@ -3743,6 +3748,7 @@ export function App({
   header,
   rightPanel,
   showToolCalls = false,
+  showHookStatisticsManageButton,
   environmentPanel,
   splitSessionIds: externalSplitSessionIds,
   onSplitSessionIdsChange,
@@ -4136,7 +4142,7 @@ export function App({
     connection.sessionId,
     sessionActions,
   ]);
-  const customization = useMemo(
+  const hostCustomization = useMemo(
     () => ({
       onRefreshModels,
       modelPicker,
@@ -4164,6 +4170,7 @@ export function App({
       renderComposerTagTooltip,
       onComposerTagClick,
       renderAssistantTurnFooter,
+      showHookStatisticsManageButton,
       assistantFeedback: effectiveAssistantFeedback,
       getAssistantSourcesIcon,
       sourceReferences,
@@ -4210,6 +4217,7 @@ export function App({
       renderComposerTagTooltip,
       onComposerTagClick,
       renderAssistantTurnFooter,
+      showHookStatisticsManageButton,
       effectiveAssistantFeedback,
       getAssistantSourcesIcon,
       sourceReferences,
@@ -4229,10 +4237,6 @@ export function App({
       fileUploadDirectory,
       fileDropAction,
     ],
-  );
-  const mainChatCustomization = useMemo(
-    () => ({ ...customization, hostOwnsEditDiffPreview }),
-    [customization, hostOwnsEditDiffPreview],
   );
   const CustomFooter = renderFooter;
   const CustomComposerHeader = renderComposerHeader;
@@ -9098,7 +9102,8 @@ export function App({
         // the transcript already on screen, and no task registry entry can
         // hydrate a pending tab for it. A rendering of its own is a
         // follow-up; until then there is nothing to open.
-        if (turn.kind === 'peer') return;
+        // Video files already have individual artifact tabs.
+        if (turn.kind === 'peer' || turn.kind === 'video') return;
         const tab: ArtifactPanelTab =
           turn.kind === 'workflow'
             ? {
@@ -9861,6 +9866,15 @@ export function App({
       ? trustedLiveWorkspaces.map((entry) => entry.cwd)
       : activePromptWorkspaceCwd,
   );
+  const [videoTasks, setVideoTasks] = useState<DaemonVideoTaskSnapshot[]>([]);
+  const videoTaskContext = useMemo(
+    () => ({
+      tasks: videoTasks.filter((t) => t.sessionId === connection.sessionId),
+      retryDownload: sessionActions.retryVideoDownload,
+      refresh: () => setBackgroundTasksRefreshTrigger((x) => x + 1),
+    }),
+    [videoTasks, connection.sessionId, sessionActions.retryVideoDownload],
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9873,6 +9887,7 @@ export function App({
     setTaskSnapshotAt,
     connection.freshEmptySession === true,
     (liveBgTasks ?? currentSessionSummary?.hasRunningBackgroundTasks) === true,
+    setVideoTasks,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -11960,6 +11975,7 @@ export function App({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -11970,6 +11986,30 @@ export function App({
     closeMobileDrawer,
     setDaemonStatusTabRequest,
   });
+  const customization = useMemo<typeof hostCustomization>(() => {
+    if (!standalone || managedMode || !projectFeaturesAvailable)
+      return hostCustomization;
+    return {
+      ...hostCustomization,
+      modelPicker: {
+        onManageModels: ({ workspaceCwd }) => {
+          setSettingsWorkspaceCwd(workspaceCwd);
+          handleOpenModelSettings();
+        },
+        ...hostCustomization.modelPicker,
+      },
+    };
+  }, [
+    hostCustomization,
+    standalone,
+    managedMode,
+    projectFeaturesAvailable,
+    handleOpenModelSettings,
+  ]);
+  const mainChatCustomization = useMemo(
+    () => ({ ...customization, hostOwnsEditDiffPreview }),
+    [customization, hostOwnsEditDiffPreview],
+  );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
       splitClassificationGenerationRef.current += 1;
@@ -30807,14 +30847,18 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                {messageListContent}
+                                <ChatNavigationProvider>
+                                  {messageListContent}
+                                </ChatNavigationProvider>
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (
                               <WorkflowDetailsProvider tasks={sessionTasks}>
-                                <ToolRevealProvider store={toolRevealStore}>
-                                  {messageListWithTurnCalls}
-                                </ToolRevealProvider>
+                                <VideoTasksContext.Provider value={videoTaskContext}>
+                                  <ToolRevealProvider store={toolRevealStore}>
+                                    {messageListWithTurnCalls}
+                                  </ToolRevealProvider>
+                                </VideoTasksContext.Provider>
                               </WorkflowDetailsProvider>
                             );
                             const messageListWithSubagentDetails = (

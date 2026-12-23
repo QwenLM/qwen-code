@@ -224,8 +224,10 @@ budget baseline，还要恢复最新已提交 usage/model-metrics ledger，避�
 
 恢复沿用已经提交的绝对 `input.accepted.deadline`，准备替代请求不能开启新的
 `deadlineMs` 时段。如果 admission 已提交但 prepared-request 快照尚未提交，
-首个模型切片保持拒绝。覆盖这一更早窗口需要另一个持久初始 Turn preparation
-plan，请求快照本身不提供该能力。
+本步骤保持拒绝，因为请求快照不覆盖这一更早窗口。后续的
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.zh-CN.md)
+补上了它，且不需要另一个持久的 preparation plan：只要 journal 能证明除输入之外没有
+任何内容生效，就重新启动该 Turn。
 
 ### 5.2 只重发保存的未完成请求
 

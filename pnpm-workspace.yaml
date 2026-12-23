@@ -90,7 +90,11 @@ overrides:
   react-dom: '^19.2.4'
   '@types/react': '^19.2.0'
   '@types/react-dom': '^19.2.0'
-  axios: '^1.20.0'
+  axios: '~1.21.0'
+  es-toolkit: '~1.53.1'
+  # html-to-text's parser range cannot reach the domutils 4 release line.
+  'html-to-text>htmlparser2': '^11.0.0'
+  'htmlparser2@11>domutils': '^4.1.0'
   '@grpc/grpc-js': '^1.14.5'
   # @node-rs/jieba-wasm32-wasi brings in @napi-rs/wasm-runtime, which accepts
   # ^0.10.3. Unpinned it resolves to 0.10.4, published 2026-09-13, which the
@@ -162,3 +166,7 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@qwen-code/channel-base'
+
+patchedDependencies:
+  # Use .diff so patch-package does not also try to apply this pnpm patch.
+  mailparser@3.9.28: 'patches/mailparser@3.9.28.diff'
