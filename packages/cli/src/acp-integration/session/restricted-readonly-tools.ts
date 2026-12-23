@@ -1060,6 +1060,11 @@ export async function runReadOnlyWorkspacePrompt(
     assertCompletionFinishReason(response);
 
     const { calls, textParts } = extractStepCalls(response);
+    if (response.providerCompletion?.toolCallOutput && calls.length === 0) {
+      throw policyError(
+        'Restricted read-only turn returned an unsupported tool call',
+      );
+    }
     if (calls.length === 0) {
       const answer = textParts
         .map((part) => ('text' in part && part.text ? part.text : ''))

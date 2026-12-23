@@ -30,7 +30,7 @@ V2-E2 在 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-D](inbox-agent-phase1-v
   - 单文件读取字节上限：`64 KiB`（`maxFileBytes`）；`read_file` 超限时 fail closed 抛错，`grep_search` 跳过超大文件。
   - 单轮工具结果累计字节上限：`256 KiB`（`maxTotalToolResultBytes`）。
   - 目录列表最多返回 `200` 项（`maxDirEntries`，单目录扫描上限 `1,000`，以多于上限至多一项的溢出探测增量读取）；遍历上限 `5,000` 项 / 深度 `16`；`glob` 最多 `200` 条命中；`grep_search` 最多 `100` 条命中（单行截断 `500` 字符），在观察到超过上限的匹配或底层遍历本身在检查完所有候选前被截断时报告 `truncated: true`；正则与 glob 模式长度上限 `256`。
-  - 任一上限超出、请求未授权工具或次候选工具调用、候选结束原因不是 `STOP`（如 `MAX_TOKENS`、`SAFETY`、显式 `FINISH_REASON_UNSPECIFIED` 或缺失结束原因）、或最终无非空文本答复时立即抛出 `RequestError(-32000)` fail closed，不提交残缺历史、不产出 `completedTurn` 证明。
+  - 任一上限超出、请求未授权工具或次候选工具调用、返回带 `providerCompletion.toolCallOutput` 但没有已转换工具部件的响应（legacy `function_call` 或次候选原始 choice）、候选结束原因不是 `STOP` 或 `providerCompletion.explicitFinishReason === false`（如 `MAX_TOKENS`、`SAFETY`、显式 `FINISH_REASON_UNSPECIFIED` 或缺失/`null` 结束原因）、或最终无非空文本答复时立即抛出 `RequestError(-32000)` fail closed，不提交残缺历史、不产出 `completedTurn` 证明。
 
 ## 干净转录与 V2-C 冷恢复兼容
 

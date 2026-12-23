@@ -742,6 +742,42 @@ describe('restricted read-only workspace tools', () => {
     },
   );
 
+  it('fails closed when the provider reports legacy or secondary tool calls without converted parts', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-legacy-tool',
+      ceiling: 'read-only-workspace',
+    };
+    generateContent.mockResolvedValueOnce(
+      modelResponse(
+        [{ text: 'ignored tool call' }],
+        undefined,
+        FinishReason.STOP,
+        { explicitFinishReason: true, toolCallOutput: true },
+      ),
+    );
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Investigate',
+        'turn-legacy-tool',
+        new AbortController().signal,
+        async () => {},
+        capture,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      message: expect.stringContaining('tool call'),
+    });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+  });
+
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
     'fails closed immediately when model requests forbidden tool %s without committing history',
     async (forbiddenTool) => {
