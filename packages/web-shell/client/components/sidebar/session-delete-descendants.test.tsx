@@ -129,6 +129,17 @@ describe('collectKnownDeleteDescendants', () => {
       truncated: true,
     });
     expect(impact.truncated).toBe(true);
+
+    const emptyImpact = collectKnownDeleteDescendants({
+      roots: [parent],
+      knownSessions: [parent],
+      primaryWorkspaceCwd: '/tmp/repo',
+      isCurrentSession: () => false,
+      canDeleteDescendant: () => true,
+      truncated: true,
+    });
+    expect(emptyImpact.descendants).toEqual([]);
+    expect(emptyImpact.truncated).toBe(true);
   });
 
   it('does not report attachedCandidateId when it was not actually removed', () => {

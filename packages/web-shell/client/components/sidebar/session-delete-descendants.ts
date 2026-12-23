@@ -70,8 +70,13 @@ export function collectKnownDeleteDescendants(options: {
     canDeleteDescendant,
     truncated = false,
   } = options;
-  if (roots.length === 0 || knownSessions.length === 0) {
+  if (roots.length === 0) {
     return EMPTY_DELETE_CHILDREN_IMPACT;
+  }
+  if (knownSessions.length === 0) {
+    return truncated
+      ? { ...EMPTY_DELETE_CHILDREN_IMPACT, truncated: true }
+      : EMPTY_DELETE_CHILDREN_IMPACT;
   }
 
   const uniqueKnown = new Map<string, DaemonSessionSummary>();
@@ -112,7 +117,11 @@ export function collectKnownDeleteDescendants(options: {
     }
   }
 
-  if (descendants.length === 0) return EMPTY_DELETE_CHILDREN_IMPACT;
+  if (descendants.length === 0) {
+    return truncated
+      ? { ...EMPTY_DELETE_CHILDREN_IMPACT, truncated: true }
+      : EMPTY_DELETE_CHILDREN_IMPACT;
+  }
 
   const deletable: DaemonSessionSummary[] = [];
   const protectedDescendants: DaemonSessionSummary[] = [];

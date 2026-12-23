@@ -3138,6 +3138,8 @@ export const ZH: Messages = {
           `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话`,
         'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
           `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个未选中的子会话`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '同时删除子会话（发现未完成）',
         'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
           `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话仍在运行或等待输入；删除此会话后它们会继续运行，但结果将无法回传。`,
         'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>

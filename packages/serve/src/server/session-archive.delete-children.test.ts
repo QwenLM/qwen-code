@@ -367,4 +367,46 @@ describe('deleteDaemonSessions includeChildren', () => {
       releaseChildLock();
     }
   });
+
+  it('does not follow a symlinked archived chats directory outside the project when scanning descendants', async () => {
+    const parentId = '550e8400-e29b-41d4-a716-446655440060';
+    const foreignChildId = '550e8400-e29b-41d4-a716-446655440061';
+    const foreignWorkspace = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-del-foreign-'),
+    );
+    try {
+      writeSessionFile(workspaceDir, parentId);
+      const foreignChildPath = writeSessionFile(
+        foreignWorkspace,
+        foreignChildId,
+        {
+          parentSessionId: parentId,
+        },
+      );
+      const primaryArchiveDir = path.dirname(
+        sessionPath(workspaceDir, parentId, 'archived'),
+      );
+      fs.rmSync(primaryArchiveDir, { recursive: true, force: true });
+      const foreignChatsDir = path.dirname(foreignChildPath);
+      fs.symlinkSync(foreignChatsDir, primaryArchiveDir, 'dir');
+
+      const result = await deleteDaemonSessions({
+        sessionIds: [parentId],
+        service: new SessionService(workspaceDir),
+        bridge: {
+          closeSession: vi.fn().mockResolvedValue(undefined),
+          deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        includeChildren: true,
+      });
+
+      expect(result.removed).toEqual([parentId]);
+      expect(result.errors).toEqual([]);
+      expect(fs.existsSync(foreignChildPath)).toBe(true);
+      expect(fs.existsSync(sessionPath(workspaceDir, parentId))).toBe(false);
+    } finally {
+      fs.rmSync(foreignWorkspace, { recursive: true, force: true });
+    }
+  });
 });

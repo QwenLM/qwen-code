@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
+import * as path from 'node:path';
 import {
   withWorktreeSnapshotAnchorOp,
   worktreeSnapshotAnchorKey,
@@ -1493,14 +1494,45 @@ async function collectDescendantSessionIds(params: {
   const states: Array<'active' | 'archived'> = includeArchived
     ? ['active', 'archived']
     : ['active'];
+  const resolveRealPath = async (
+    targetPath: string,
+  ): Promise<string | undefined> => {
+    try {
+      return await realpath(targetPath);
+    } catch {
+      return undefined;
+    }
+  };
+  const isWithinProjectDir = (
+    projectDirReal: string,
+    chatsDirReal: string,
+  ): boolean => {
+    const rel = path.relative(projectDirReal, chatsDirReal);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  const projectDir = path.dirname(service.getChatsDirForArchiveState('active'));
+  const projectDirReal = await resolveRealPath(projectDir);
   const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
   for (const state of states) {
-    const names = await readdir(
-      service.getChatsDirForArchiveState(state),
-    ).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
+    const chatsDir = service.getChatsDirForArchiveState(state);
+    const chatsDirReal = await resolveRealPath(chatsDir);
+    if (
+      projectDirReal &&
+      (!chatsDirReal || !isWithinProjectDir(projectDirReal, chatsDirReal))
+    ) {
+      if (chatsDirReal) {
+        logSessionArchiveWarning(
+          `delete descendant scan skipped ${state} chats directory outside project root`,
+        );
+      }
+      continue;
+    }
+    const names = await readdir(chatsDir).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      },
+    );
     for (const name of names) {
       if (!name.endsWith('.jsonl')) continue;
       const id = name.slice(0, -'.jsonl'.length);

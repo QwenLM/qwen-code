@@ -3056,6 +3056,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話`,
   'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
     `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個未選取的子會話`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown': '同時刪除子會話（探索未完成）',
   'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
     `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
   'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>

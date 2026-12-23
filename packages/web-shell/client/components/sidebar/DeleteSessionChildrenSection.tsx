@@ -29,6 +29,7 @@ export function DeleteSessionChildrenSection({
   const { t } = useI18n();
   const hasDeletableChildren = impact.deletable.length > 0;
   const hasProtectedChildren = impact.protected.length > 0;
+  const showChildrenOption = hasDeletableChildren || impact.truncated;
   const showWorktreeHint =
     rootHasWorktree || (includeChildren && impact.hasLiveWorktreeInDeletable);
   const showCurrentChildHint =
@@ -37,7 +38,7 @@ export function DeleteSessionChildrenSection({
     !rootIncludesCurrent;
 
   if (
-    !hasDeletableChildren &&
+    !showChildrenOption &&
     !hasProtectedChildren &&
     !showWorktreeHint &&
     !showCurrentChildHint
@@ -47,7 +48,7 @@ export function DeleteSessionChildrenSection({
 
   return (
     <div className={styles.deleteChildrenSection}>
-      {hasDeletableChildren ? (
+      {showChildrenOption ? (
         <label className={styles.deleteChildrenOption}>
           <input
             type="checkbox"
@@ -57,15 +58,17 @@ export function DeleteSessionChildrenSection({
             data-testid="delete-include-children-checkbox"
           />
           <span>
-            {mode === 'bulk'
-              ? t('sidebar.bulkDeleteConfirmIncludeChildren', {
-                  count: impact.deletable.length,
-                  atLeast: impact.truncated ? 1 : 0,
-                })
-              : t('sidebar.deleteConfirmIncludeChildren', {
-                  count: impact.deletable.length,
-                  atLeast: impact.truncated ? 1 : 0,
-                })}
+            {hasDeletableChildren
+              ? mode === 'bulk'
+                ? t('sidebar.bulkDeleteConfirmIncludeChildren', {
+                    count: impact.deletable.length,
+                    atLeast: impact.truncated ? 1 : 0,
+                  })
+                : t('sidebar.deleteConfirmIncludeChildren', {
+                    count: impact.deletable.length,
+                    atLeast: impact.truncated ? 1 : 0,
+                  })
+              : t('sidebar.deleteConfirmIncludeChildrenUnknown')}
           </span>
         </label>
       ) : null}

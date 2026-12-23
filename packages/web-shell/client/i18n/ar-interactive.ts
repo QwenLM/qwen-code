@@ -2643,6 +2643,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `حذف ${arPlural(v?.['count'], '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستين فرعيتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} أيضًا`,
   'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
     `حذف ${arPlural(v?.['count'], '0 جلسات فرعية غير محددة', 'جلسة فرعية واحدة غير محددة', 'جلستين فرعيتين غير محددتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`)} أيضًا`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'حذف الجلسات الفرعية أيضًا (اكتشاف غير مكتمل)',
   'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
     `لا تزال ${arPlural(v?.['count'], '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستان فرعيتان', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} نشطة. حذف هذه الجلسة يتركها مستمرة، لكن لن يمكن إعادة نتائجها.`,
   'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>

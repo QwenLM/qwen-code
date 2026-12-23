@@ -57,6 +57,8 @@ export const RU_PART4: Record<
     `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессию', 'подсессии', 'подсессий')}`,
   'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
     `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'невыбранную подсессию', 'невыбранные подсессии', 'невыбранных подсессий')}`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'Также удалить подсессии (поиск не завершён)',
   'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
     `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессия всё ещё активна', 'подсессии всё ещё активны', 'подсессий всё ещё активны')}. После удаления этой сессии работа продолжится, но вернуть результаты не удастся.`,
   'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>

@@ -3275,6 +3275,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           const noun = n === 1 && !v?.atLeast ? 'sub-session' : 'sub-sessions';
           return `Also delete ${count} unselected ${noun}`;
         },
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          'Also delete sub-sessions (discovery incomplete)',
         'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
           const n = Number(v?.count ?? 0);
           const count = `${n}${v?.atLeast ? '+' : ''}`;

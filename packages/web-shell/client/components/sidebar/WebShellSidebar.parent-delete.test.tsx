@@ -400,6 +400,29 @@ describe('WebShellSidebar parent-child session deletion', () => {
     );
   });
 
+  it('renders an explicit unknown-count cascade option when discovery is truncated with zero known descendants', async () => {
+    active.sessions = [
+      makeSession('parent-unknown', { displayName: 'Parent Unknown' }),
+    ];
+    listWorkspaceSessionsPageMock.mockImplementation(async () => ({
+      sessions: [],
+      nextCursor: 'page-2',
+    }));
+
+    renderSidebar();
+    await flushSidebar();
+
+    openSessionDeleteDialog('Parent Unknown');
+    await flushSidebar();
+
+    const checkbox = getIncludeChildrenCheckbox();
+    expect(checkbox).not.toBeNull();
+    expect(checkbox!.checked).toBe(false);
+    expect(getConfirmDialog().textContent).toContain(
+      'Also delete sub-sessions (discovery incomplete)',
+    );
+  });
+
   it('falls back to explicit child batch deletion on older daemons without session_delete_include_children', async () => {
     const legacyCaps = {
       qwenCodeVersion: '1.2.0',
@@ -569,6 +592,71 @@ describe('WebShellSidebar parent-child session deletion', () => {
     });
     expect(onSessionsDeleted).toHaveBeenCalledWith(
       ['parent-ms', 'child-ms-1', 'child-ms-2'],
+      { attachedSessionId: undefined },
+    );
+  });
+
+  it('legacy daemon bulk cascade falls back to batching selected parent and unselected children', async () => {
+    const legacyCaps = {
+      qwenCodeVersion: '1.2.0',
+      features: ['session_organization', 'session_delete_idle_guard'],
+    };
+    connection.capabilities = legacyCaps;
+    workspace.capabilities = legacyCaps;
+    active.sessions = [
+      makeSession('parent-ms-legacy', {
+        displayName: 'Parent MS Legacy',
+        activeWorkState: 'idle',
+      }),
+      makeSession('child-ms-legacy', {
+        displayName: 'Child MS Legacy',
+        parentSessionId: 'parent-ms-legacy',
+        activeWorkState: 'idle',
+      }),
+    ];
+
+    renderSidebar();
+    await flushSidebar();
+
+    const selectBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((btn) => btn.getAttribute('aria-label') === 'Select sessions');
+    if (!selectBtn) throw new Error('Select sessions button not found');
+    click(selectBtn);
+    await flushSidebar();
+
+    const parentCheckbox = container.querySelector<HTMLButtonElement>(
+      '[role="checkbox"][aria-label="Select Parent MS Legacy"]',
+    );
+    if (!parentCheckbox) throw new Error('Parent checkbox not found');
+    click(parentCheckbox);
+    await flushSidebar();
+
+    const bulkDeleteBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((btn) => btn.textContent?.trim() === 'Delete');
+    if (!bulkDeleteBtn) throw new Error('Bulk Delete button not found');
+    click(bulkDeleteBtn);
+    await flushSidebar();
+
+    const checkbox = getIncludeChildrenCheckbox();
+    expect(checkbox).not.toBeNull();
+    expect(checkbox!.checked).toBe(false);
+    expect(getConfirmDialog().textContent).toContain(
+      'Also delete 1 unselected sub-session',
+    );
+
+    click(checkbox!);
+    await flushSidebar();
+    clickConfirmDelete();
+    await flushSidebar();
+
+    expect(deleteSessionsDataMock).toHaveBeenCalledWith(
+      ['parent-ms-legacy', 'child-ms-legacy'],
+      { requireIdle: true },
+    );
+    expect(onSessionsDeleted).toHaveBeenCalledWith(
+      ['parent-ms-legacy', 'child-ms-legacy'],
       { attachedSessionId: undefined },
     );
   });
