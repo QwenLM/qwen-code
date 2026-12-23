@@ -245,6 +245,51 @@ describe('ManagedAcpConversation (fresh-session probe, mode labels, i18n, and Cl
     },
   );
 
+  it.each(['drop', 'paste'])(
+    'keeps the image but skips unsupported files on %s',
+    async (type) => {
+      const posted = await openFreshSession(false);
+      const editor = container.querySelector<HTMLElement>('.cm-content')!;
+      const files = [
+        new File(['PK\0'], 'sales.xlsx'),
+        new File(['png'], 'photo.png', { type: 'image/png' }),
+      ];
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(
+        event,
+        type === 'drop' ? 'dataTransfer' : 'clipboardData',
+        {
+          value: { types: ['Files'], files, items: [], getData: () => '' },
+        },
+      );
+      await act(async () => {
+        editor.dispatchEvent(event);
+      });
+      const send = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      expect(event.defaultPrevented).toBe(true);
+      expect(container.textContent).not.toMatch(/sales\.xlsx|Excel/);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        getTranslator('en')('managed.acp.attachments.fileUnsupported'),
+      );
+      expect(posted.some((frame) => frame['method'] === 'session/prompt')).toBe(
+        false,
+      );
+      await act(async () => send.click());
+      await vi.waitFor(() =>
+        expect(
+          posted.find((frame) => frame['method'] === 'session/prompt')?.[
+            'params'
+          ],
+        ).toMatchObject({
+          prompt: [{ type: 'image', mimeType: 'image/png', data: 'cG5n' }],
+        }),
+      );
+    },
+  );
+
   it('probes capabilities on a fresh session before the first message so attachments work on submit', async () => {
     const posted = await openFreshSession(true);
     // Drop a text file onto the composer before any session exists and submit as the first message.

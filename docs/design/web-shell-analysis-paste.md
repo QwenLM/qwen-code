@@ -20,4 +20,4 @@ Exercise desktop and touch paste, plain and folded fallback, cancellation, dupli
 
 ## Host boundaries
 
-External ACP hosts pass embedded text support separately. Image-only hosts keep the photo picker without offering a table attachment or folding large text into a file. App-level Ctrl+Y cannot retry a previous failure while the paste dialog is open; closing it restores normal retry behavior. A staged table disables direct send from history: recall the text to review the combination before sending. Attaching a table to recalled text makes that text the current draft.
+External ACP hosts pass embedded text support separately. Image-only hosts keep the photo picker without offering a table attachment or folding large text into a file. If a drop or file paste includes unsupported files, warn and skip those files while retaining any supported images. App-level Ctrl+Y cannot retry a previous failure while the paste dialog is open; closing it restores normal retry behavior. A staged table disables direct send from history: recall the text to review the combination before sending. Attaching a table to recalled text makes that text the current draft.

@@ -231,6 +231,18 @@ function markComposerDraftEdited(key: string | undefined): void {
   if (key) composerDraftEdits.set(key, (composerDraftEdits.get(key) ?? 0) + 1);
 }
 
+function nameNewFiles(
+  existing: readonly PromptFile[],
+  incoming: readonly PromptFile[],
+) {
+  const taken = new Set(existing.map((file) => file.name));
+  return incoming.map((file) => {
+    const name = dedupeAttachmentName(sanitizeAttachmentName(file.name), taken);
+    taken.add(name);
+    return { ...file, name };
+  });
+}
+
 /**
  * Compute the next selected index for an open, composer-owned slash-command
  * menu. History-recalled slash commands suppress the menu before this runs, so
@@ -1890,6 +1902,8 @@ export function useComposerCore(
   fileDragEnabledRef.current = fileDragEnabled;
   const attachmentsEnabledRef = useRef(attachmentsEnabled);
   attachmentsEnabledRef.current = attachmentsEnabled;
+  const textAttachmentsEnabledRef = useRef(textAttachmentsEnabled);
+  textAttachmentsEnabledRef.current = textAttachmentsEnabled;
   const workspaceUploadBusyRef = useRef(workspaceUploadBusy);
   workspaceUploadBusyRef.current = workspaceUploadBusy;
   const commandsRef = useRef(commands);
@@ -2606,26 +2620,22 @@ export function useComposerCore(
               );
             setPastedImages(next);
           }
-          if (fileResult.accepted.length > 0) {
-            const taken = new Set(
-              pastedFilesRef.current.map((file) => file.name),
+          const files = textAttachmentsEnabledRef.current
+            ? fileResult.accepted
+            : [];
+          if (files.length !== fileResult.accepted.length) {
+            emitImageIngestionNotice(
+              'warning',
+              tRef.current('managed.acp.attachments.fileUnsupported'),
             );
-            const named = fileResult.accepted.map((file) => {
-              const name = dedupeAttachmentName(
-                sanitizeAttachmentName(file.name),
-                taken,
-              );
-              taken.add(name);
-              return { ...file, name };
-            });
+          }
+          if (files.length > 0) {
+            const named = nameNewFiles(pastedFilesRef.current, files);
             const next = [...pastedFilesRef.current, ...named];
             pastedFilesRef.current = next;
             setPastedFiles(next);
           }
-          if (
-            imageResult.accepted.length > 0 ||
-            fileResult.accepted.length > 0
-          ) {
+          if (imageResult.accepted.length > 0 || files.length > 0) {
             syncDraftAttachments(draftIdentityRef.current.storageKey);
           }
           const rejected = [
@@ -7264,15 +7274,7 @@ export function useComposerCore(
   );
   const restoreFiles = useCallback(
     (files: readonly PromptFile[]) => {
-      const taken = new Set(pastedFilesRef.current.map((file) => file.name));
-      const named = files.map((file) => {
-        const name = dedupeAttachmentName(
-          sanitizeAttachmentName(file.name),
-          taken,
-        );
-        taken.add(name);
-        return { ...file, name };
-      });
+      const named = nameNewFiles(pastedFilesRef.current, files);
       if (historyBrowseActiveRef.current && named.some(isPastedTable)) {
         historyBrowseActiveRef.current = false;
         publishDraftContentRef.current();

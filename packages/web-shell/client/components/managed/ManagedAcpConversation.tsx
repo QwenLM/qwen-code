@@ -1391,6 +1391,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       composerProps={{
         attachmentsEnabled,
         textAttachmentsEnabled,
+        onImageIngestionNotice: (_, message) => setFailure(message),
         shellModeEnabled: false,
       }}
       composerFooter={composerFooter}
