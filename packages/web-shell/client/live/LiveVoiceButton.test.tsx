@@ -538,6 +538,38 @@ describe('LiveVoiceButton as a browser Host', () => {
     await act(async () => finishStop());
   });
 
+  it('does not start a new call after an explicitly taken-over active call ends', async () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    const container = mount();
+    click(container.querySelector('button')!);
+    await flushRefresh();
+    click(buttonNamed('live.browser.takeOver'));
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'listening',
+      callId: 'other-call',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      callId: undefined,
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+  });
+
   it('keeps the restart intent through an immediate disconnect and a pending stop', async () => {
     let finishStop!: () => void;
     mocks.result.stop.mockImplementationOnce(

@@ -334,6 +334,7 @@ export const LiveVoiceButton = forwardRef<
       wasDialogOpen.current = false;
       autoStartPending.current = false;
       autoConnectRequested.current = false;
+      manualConnectPending.current = false;
       return;
     }
     if (!wasDialogOpen.current) {
@@ -378,20 +379,19 @@ export const LiveVoiceButton = forwardRef<
     restartCallMatches,
   ]);
   useEffect(() => {
+    if (!dialogOpen || !autoStartPending.current || !statusActive) return;
     if (
-      !dialogOpen ||
-      !autoStartPending.current ||
-      !statusActive ||
-      status?.state === 'stopping' ||
-      manualConnectPending.current
+      manualConnectPending.current &&
+      (browserHost.phase !== 'connected' || status?.state === 'stopping')
     ) {
       return;
     }
     if (restartPending.current && restartCallMatches(status)) return;
     autoStartPending.current = false;
+    manualConnectPending.current = false;
     restartPending.current = false;
     restartCallId.current = undefined;
-  }, [dialogOpen, status, statusActive, restartCallMatches]);
+  }, [dialogOpen, status, statusActive, browserHost.phase, restartCallMatches]);
   useEffect(() => {
     if (
       !dialogOpen ||
