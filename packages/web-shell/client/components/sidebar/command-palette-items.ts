@@ -202,6 +202,16 @@ function describeLocalSetting(
         title: t('browserNotifications.label'),
         description: t('browserNotifications.description'),
       };
+    case 'chatNoiseMode':
+      return {
+        title: t('settings.label.ui.chatNoiseMode'),
+        description: t('settings.description.ui.chatNoiseMode'),
+      };
+    case 'markdownSelectionActions':
+      return {
+        title: t('settings.markdownSelectionActions.title'),
+        description: t('settings.markdownSelectionActions.description'),
+      };
   }
 }
 

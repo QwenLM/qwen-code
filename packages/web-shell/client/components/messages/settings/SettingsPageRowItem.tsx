@@ -618,7 +618,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <ChatNoiseModeSettingsRow />
       </div>
@@ -638,7 +642,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <MarkdownSelectionActionsSettingsRow />
       </div>

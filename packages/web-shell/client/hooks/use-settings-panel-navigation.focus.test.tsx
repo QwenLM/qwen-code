@@ -86,7 +86,11 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     );
 
     act(() => {
-      result.current.handleSettingsNavigationChange({ scope: 'workspace' });
+      result.current.handleSettingsNavigationChange({ scope: 'user' });
+    });
+    expect(result.current.settingsInitialScope).toBe('user');
+
+    act(() => {
       result.current.handleOpenSettingTarget({
         category: 'Model',
         targetId: 'setting:serve.newSessionModel',

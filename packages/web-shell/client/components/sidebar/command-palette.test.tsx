@@ -390,6 +390,17 @@ describe('unified Cmd+K command palette', () => {
 
     const tablist = portal.querySelector('[role="tablist"]')!;
     expect(tablist).not.toBeNull();
+    const countBadge = (filter: string) => {
+      const tab = portal.querySelector(`[data-palette-filter="${filter}"]`);
+      const badges = tab
+        ? Array.from(tab.querySelectorAll('span')).slice(1)
+        : [];
+      return badges[0]?.textContent ?? null;
+    };
+    expect(countBadge('all')).toBe('3');
+    expect(countBadge('sessions')).toBe('2');
+    expect(countBadge('settings')).toBe('1');
+    expect(countBadge('commands')).toBeNull();
     expect(
       portal.querySelector(
         '[role="region"][aria-label="Searching conversations"]',
@@ -412,6 +423,17 @@ describe('unified Cmd+K command palette', () => {
       portal.querySelector('[data-palette-item-id="setting:ui.theme"]'),
     ).not.toBeNull();
     expect(portal.textContent).not.toContain('Refactor auth flow');
+
+    const sessionsTab = portal.querySelector<HTMLButtonElement>(
+      '[data-palette-filter="sessions"]',
+    )!;
+    await act(async () => sessionsTab.click());
+    expect(sessionsTab.getAttribute('aria-selected')).toBe('true');
+    expect(portal.textContent).toContain('Refactor auth flow');
+    expect(portal.textContent).toContain('Fix CSS alignment');
+    expect(
+      portal.querySelector('[data-palette-item-id="setting:ui.theme"]'),
+    ).toBeNull();
 
     const commandsTab = portal.querySelector<HTMLButtonElement>(
       '[data-palette-filter="commands"]',
@@ -618,6 +640,64 @@ describe('unified Cmd+K command palette', () => {
       );
     });
     expect(onClose).toHaveBeenCalledOnce();
+
+    // 5. An open modal surface inside the portal root blocks the shortcut even
+    // from the composer exemption.
+    onOpen.mockClear();
+    onClose.mockClear();
+    const modal = document.createElement('div');
+    modal.setAttribute('data-slot', 'dialog-content');
+    modal.setAttribute('data-state', 'open');
+    portal.appendChild(modal);
+    await act(async () =>
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <ShortcutHarness open={false} />
+        </WebShellPortalRootContext.Provider>,
+      ),
+    );
+    const composerWithModal = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="composer-input"]',
+    )!;
+    composerWithModal.focus();
+    await act(async () => {
+      composerWithModal.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'k',
+          code: 'KeyK',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+    modal.remove();
+
+    // 6. The disabled option suppresses opening from the composer as well.
+    await act(async () =>
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <ShortcutHarness open={false} disabled />
+        </WebShellPortalRootContext.Provider>,
+      ),
+    );
+    const composerDisabled = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="composer-input"]',
+    )!;
+    composerDisabled.focus();
+    await act(async () => {
+      composerDisabled.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'k',
+          code: 'KeyK',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('focuses and highlights the targeted setting row in SettingsMessage when focusRequest arrives', async () => {
@@ -763,7 +843,7 @@ describe('unified Cmd+K command palette', () => {
     }
   });
 
-  it('switches scope from Workspace to User when focusRequest targets a user-only setting', async () => {
+  it('switches scope from Workspace to User when focusRequest targets a user-only setting and initialScope changes', async () => {
     const rafSpy = vi
       .spyOn(window, 'requestAnimationFrame')
       .mockImplementation((cb) => {
@@ -838,6 +918,93 @@ describe('unified Cmd+K command palette', () => {
       );
       expect(targetRow).not.toBeNull();
       expect(targetRow?.getAttribute('data-settings-focused')).toBe('true');
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('returns to Model and focuses a freshly requested target even after the user switched categories while initialCategory stayed unchanged', async () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const renderSettings = async (focusRequest?: {
+      targetId: string;
+      nonce: number;
+    }) => {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <SettingsMessage
+                embedded
+                initialCategory="Model"
+                focusRequest={focusRequest}
+                settingsState={{
+                  status: {
+                    settings: SAMPLE_SETTINGS,
+                    warnings: [],
+                  } as never,
+                  settings: SAMPLE_SETTINGS,
+                  loading: false,
+                  error: undefined,
+                  reload: vi.fn(async () => undefined),
+                  setValue: vi.fn(async () => ({
+                    key: 'model.reasoningEffort',
+                    scope: 'workspace' as const,
+                    effective: 'high',
+                    requiresRestart: false,
+                  })),
+                }}
+                chatWidthMode="1000"
+                onChatWidthModeChange={vi.fn()}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+    };
+
+    try {
+      await renderSettings();
+      const categoryButton = (label: string) =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('nav button'),
+        ).find((button) => button.textContent?.startsWith(label));
+      const modelButton = categoryButton('Model');
+      expect(modelButton?.getAttribute('aria-current')).toBe('page');
+
+      const uiButton = categoryButton('UI');
+      expect(uiButton).not.toBeUndefined();
+      await act(async () => uiButton!.click());
+      expect(uiButton?.getAttribute('aria-current')).toBe('page');
+      expect(
+        container.querySelector(
+          '[data-settings-focus-id="setting:model.reasoningEffort"]',
+        ),
+      ).toBeNull();
+
+      // initialCategory deliberately stays "Model": the focus effect must
+      // pull the active category back to the requested target's category.
+      await renderSettings({
+        targetId: 'setting:model.reasoningEffort',
+        nonce: 1,
+      });
+
+      const modelRow = container.querySelector<HTMLElement>(
+        '[data-settings-focus-id="setting:model.reasoningEffort"]',
+      );
+      expect(modelRow).not.toBeNull();
+      expect(modelRow?.getAttribute('data-settings-focused')).toBe('true');
+      expect(modelRow?.contains(document.activeElement)).toBe(true);
       expect(scrollIntoView).toHaveBeenCalled();
     } finally {
       rafSpy.mockRestore();

@@ -39,6 +39,18 @@ const SETTINGS: DaemonSettingDescriptor[] = [
     writableScopes: ['workspace', 'user'],
   }),
   makeSetting({
+    key: 'serve.newSessionEffort',
+    category: 'Model',
+    label: 'New session effort',
+    writableScopes: [],
+  }),
+  makeSetting({
+    key: 'serve.subSessionEffort',
+    category: 'Model',
+    label: 'Sub-session effort',
+    writableScopes: ['workspace', 'user'],
+  }),
+  makeSetting({
     key: 'general.outputLanguage',
     category: 'General',
     label: 'Output language',
@@ -72,19 +84,25 @@ function buildItems(workspaceSettingsWritable: boolean) {
 }
 
 describe('buildSettingPaletteItems scope coverage', () => {
-  it('includes workspace-only settings and assigns scopes for scope-restricted visibility', () => {
+  it('includes scope-visible settings with the right target scopes', () => {
     const byId = new Map(buildItems(true).map((item) => [item.id, item]));
 
     expect(byId.get('setting:serve.newSessionModel')?.target).toEqual({
       category: 'Model',
       targetId: 'setting:serve.newSessionModel',
-      scope: 'workspace',
+      scope: undefined,
     });
     expect(byId.get('setting:serve.subSessionModel')?.target).toEqual({
       category: 'Model',
       targetId: 'setting:serve.subSessionModel',
-      scope: 'workspace',
+      scope: undefined,
     });
+    expect(
+      byId.get('setting:serve.subSessionEffort')?.target.scope,
+    ).toBeUndefined();
+    // A named scope-restricted key that is not writable in either scope is
+    // hidden on both tabs and must stay out of the palette.
+    expect(byId.has('setting:serve.newSessionEffort')).toBe(false);
     expect(byId.get('setting:general.outputLanguage')?.target.scope).toBe(
       'user',
     );
@@ -96,11 +114,19 @@ describe('buildSettingPaletteItems scope coverage', () => {
     ).toBeUndefined();
   });
 
-  it('omits workspace-only settings and forces user scope when workspace is read-only', () => {
+  it('keeps user-scoped settings available and omits settings hidden in both scopes when workspace is read-only', () => {
     const byId = new Map(buildItems(false).map((item) => [item.id, item]));
 
-    expect(byId.has('setting:serve.newSessionModel')).toBe(false);
-    expect(byId.has('setting:serve.subSessionModel')).toBe(false);
+    expect(byId.has('setting:serve.newSessionEffort')).toBe(false);
+    expect(byId.get('setting:serve.newSessionModel')?.target.scope).toBe(
+      'user',
+    );
+    expect(byId.get('setting:serve.subSessionModel')?.target.scope).toBe(
+      'user',
+    );
+    expect(byId.get('setting:serve.subSessionEffort')?.target.scope).toBe(
+      'user',
+    );
     expect(byId.get('setting:general.outputLanguage')?.target.scope).toBe(
       'user',
     );

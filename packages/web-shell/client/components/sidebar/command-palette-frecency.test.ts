@@ -188,24 +188,30 @@ describe('command-palette-frecency', () => {
 
     corruptStorage.setItem(
       COMMAND_PALETTE_STORAGE_KEY,
-      JSON.stringify({
-        version: 1,
-        frecency: {
-          __proto__: { count: 99, lastUsed: 1000 },
-          constructor: { count: 99, lastUsed: 1000 },
-          prototype: { count: 99, lastUsed: 1000 },
-          'setting:valid': { count: 3, lastUsed: 1000 },
-          'setting:bad': { count: -1, lastUsed: 1000 },
+      `{
+        "version": 1,
+        "frecency": {
+          "__proto__": { "count": 99, "lastUsed": 1000 },
+          "constructor": { "count": 99, "lastUsed": 1000 },
+          "prototype": { "count": 99, "lastUsed": 1000 },
+          "setting:valid": { "count": 3, "lastUsed": 1000 },
+          "setting:bad": { "count": -1, "lastUsed": 1000 }
         },
-        pinnedIds: [
-          '__proto__',
-          'constructor',
-          'setting:valid',
-          'setting:valid',
-          123,
-        ],
-      }),
+        "pinnedIds": [
+          "__proto__",
+          "constructor",
+          "setting:valid",
+          "setting:valid",
+          123
+        ]
+      }`,
     );
+    const rawPayload = JSON.parse(
+      corruptStorage.getItem(COMMAND_PALETTE_STORAGE_KEY)!,
+    );
+    expect(
+      Object.prototype.hasOwnProperty.call(rawPayload.frecency, '__proto__'),
+    ).toBe(true);
     const sanitized = readPaletteStore(corruptStorage);
     expect(Object.keys(sanitized.frecency)).toEqual(['setting:valid']);
     expect(sanitized.pinnedIds).toEqual(['setting:valid']);
