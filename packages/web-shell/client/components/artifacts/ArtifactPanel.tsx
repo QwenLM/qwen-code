@@ -718,6 +718,7 @@ function WorkspaceFilesPane({
     [],
   );
   const PierreFilePreview = useMemo(() => lazy(loadPierreFilePreview), []);
+  const { capabilities } = useWorkspace();
   const target = useArtifactWorkspaceTarget(tab.workspaceCwd, fileScope);
   const actions =
     target?.workspaceId === tab.workspaceId ? target?.actions : undefined;
@@ -775,6 +776,7 @@ function WorkspaceFilesPane({
           workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
           actions={actions}
           edit={target?.edit}
+          maxUploadBytes={capabilities?.limits?.maxWorkspaceFileUploadBytes}
           onOpenPreview={(path) =>
             onOpenFilePreview(
               path,

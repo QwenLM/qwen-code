@@ -6,6 +6,7 @@ import {
   Code2Icon,
   EyeIcon,
   FolderIcon,
+  PencilIcon,
   RotateCwIcon,
   StickyNotePlusIcon,
   FolderPlusIcon,
@@ -13,6 +14,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useEffect,
   useId,
   useMemo,
@@ -69,7 +72,12 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from '../ui/resizable';
+import type { WorkspaceFileEdit } from './workspace-file-edit';
 import styles from './WorkspaceFileBrowser.module.css';
+
+const WorkspaceFileEditor = lazy(async () => ({
+  default: (await import('./WorkspaceFileEditor')).WorkspaceFileEditor,
+}));
 
 interface DirectoryEntry {
   name: string;
@@ -109,6 +117,7 @@ export interface WorkspaceFileBrowserActions
 interface WorkspaceFileBrowserProps {
   workspaceCwd: string;
   actions: WorkspaceFileBrowserActions;
+  edit?: WorkspaceFileEdit;
   maxUploadBytes?: number;
   onOpenPreview?: (path: string) => void;
   onReferenceFile?: (path: string) => void;
@@ -140,6 +149,7 @@ export function WorkspaceFileBrowser(props: WorkspaceFileBrowserProps) {
 function WorkspaceFileTree({
   workspaceCwd,
   actions,
+  edit,
   maxUploadBytes = 50 * 1024 * 1024,
   renderPreview,
   onOpenPreview,
@@ -197,6 +207,9 @@ function WorkspaceFileTree({
     ((directory: DirectoryState) => void) | undefined
   >(undefined);
   const [selectedPath, setSelectedPath] = useState<string>();
+  const [regularFile, setRegularFile] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const [previewRevision, setPreviewRevision] = useState(0);
   const hasPreview = selectedPath !== undefined;
   const [source, setSource] = useState(false);
   const [treeVisible, setTreeVisible] = useState(true);
@@ -309,6 +322,7 @@ function WorkspaceFileTree({
         const entry = path ? entries.get(path) : undefined;
         if (path && (entry?.kind === 'file' || entry?.kind === 'symlink')) {
           setSelectedPath(path);
+          setRegularFile(entry.kind === 'file');
           setSource(false);
         }
       },
@@ -1056,6 +1070,16 @@ function WorkspaceFileTree({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {editing && edit && (
+        <Suspense fallback={<span role="status">{t('common.loading')}</span>}>
+          <WorkspaceFileEditor
+            path={editing}
+            edit={edit}
+            onSaved={() => setPreviewRevision((value) => value + 1)}
+            onClose={() => setEditing(undefined)}
+          />
+        </Suspense>
+      )}
       <header className={styles.toolbar}>
         <span
           className={styles.path}
@@ -1064,6 +1088,17 @@ function WorkspaceFileTree({
           {workspaceName}
           {selectedPath && <> / {formatFileName(selectedPath)}</>}
         </span>
+        {edit && regularFile && selectedPath && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('files.edit')}
+            title={t('files.edit')}
+            onClick={() => setEditing(selectedPath)}
+          >
+            <PencilIcon />
+          </Button>
+        )}
         {canPreview && (
           <Button
             variant="ghost"
@@ -1193,7 +1228,8 @@ function WorkspaceFileTree({
             data-testid="workspace-file-content"
             hidden={!hasPreview}
           >
-            {selectedPath && renderPreview(selectedPath, source, version)}
+            {selectedPath &&
+              renderPreview(selectedPath, source, version + previewRevision)}
           </div>
         </ResizablePanel>
         <ResizableHandle

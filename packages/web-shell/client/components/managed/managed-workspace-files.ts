@@ -24,8 +24,14 @@ export function createManagedWorkspaceFiles(
   let editable = false;
   let latestQuery = 0;
   const actions = {
-    async listDirectory(path: string, page?: { cursor?: string }) {
-      signal.throwIfAborted();
+    async listDirectory(
+      path: string,
+      page?: { cursor?: string; signal?: AbortSignal },
+    ) {
+      const combined = page?.signal
+        ? composeSignals([signal, page.signal])
+        : signal;
+      combined.throwIfAborted();
       const directory = path || '.';
       const request = ++latestQuery;
       try {
@@ -37,9 +43,9 @@ export function createManagedWorkspaceFiles(
             ...(revision && { expectedScopeRevision: revision }),
             ...(page?.cursor && { cursor: page.cursor }),
           },
-          options,
+          { clientId, signal: combined },
         );
-        signal.throwIfAborted();
+        combined.throwIfAborted();
         if (
           !result.scopeRevision ||
           (revision && revision !== result.scopeRevision) ||
@@ -68,7 +74,7 @@ export function createManagedWorkspaceFiles(
           nextCursor: result.nextCursor,
         };
       } catch {
-        signal.throwIfAborted();
+        combined.throwIfAborted();
         throw new Error(message('load'));
       }
     },

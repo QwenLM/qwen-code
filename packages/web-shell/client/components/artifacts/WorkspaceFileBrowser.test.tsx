@@ -217,7 +217,7 @@ it('previews with only a listing and a display label, without host-only commands
   expect(container.querySelector<HTMLElement>('header span')!.title).toBe(
     'notes.md',
   );
-  for (const name of ['Source', 'New file', 'New folder'])
+  for (const name of ['Source', 'New file', 'New folder', 'Edit file'])
     expect(button(name)).toBeUndefined();
   dispatch('dragover', [new File(['x'], 'disabled.bin')]);
   expect(container.textContent).not.toContain('Drop files');
@@ -251,10 +251,15 @@ it('keeps source, refresh, preview, reference, download and management actions f
     onOpenPreview,
     onReferenceFile,
     renderPreview,
+    edit: { read: vi.fn(), save: vi.fn() },
   });
+  expect(button('Edit file')).toBeUndefined();
+  act(() => tree().getItem('link')!.select());
+  expect(button('Edit file')).toBeUndefined();
   expect(button('New file')).toBeDefined();
   expect(button('New folder')).toBeDefined();
   act(() => tree().getItem('notes.md')!.select());
+  expect(button('Edit file')).toBeDefined();
   await click('Source');
   await click('Refresh');
   expect(renderPreview).toHaveBeenLastCalledWith('notes.md', true, 1);

@@ -128,6 +128,20 @@ describe('Managed workspace file adapter', () => {
     }
   });
 
+  it('does not bind a cancelled directory response or enable editing from it', async () => {
+    const { api, actions, setEditable } = setup();
+    const request = new AbortController();
+    const pending = actions.listDirectory('.', { signal: request.signal });
+    request.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(api.query.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(setEditable).not.toHaveBeenCalled();
+    await actions.listDirectory('.');
+    expect(api.query.mock.calls[1][0]).not.toHaveProperty(
+      'expectedScopeRevision',
+    );
+  });
+
   it('does not let stale directory results re-enable editing', async () => {
     const { api, actions, setEditable } = setup();
     await actions.listDirectory('.');
