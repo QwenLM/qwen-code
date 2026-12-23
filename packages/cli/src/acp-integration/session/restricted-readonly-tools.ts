@@ -71,6 +71,7 @@ const ALLOWED_ENV_BASENAMES = new Set([
 const SKIP_WALK_DIRS = new Set([
   '.git',
   'node_modules',
+  'vendor',
   'dist',
   'build',
   '.next',

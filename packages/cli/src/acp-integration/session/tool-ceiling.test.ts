@@ -476,6 +476,26 @@ describe('native ACP per-prompt tool ceiling', () => {
     },
   );
 
+  it('rejects an invalid private ceiling on a restricted request before dispatch', async () => {
+    const capture = {
+      promptId: randomUUID(),
+      ceiling: 'allow-all' as never,
+    };
+    await expect(
+      session.prompt(
+        restricted,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        capture,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    expect(generateContent).not.toHaveBeenCalled();
+  });
+
   it('validates optional ceiling on private runRestrictedTurn and executes read-only-workspace via capture', async () => {
     const ws = mkdtempSync(join(tmpdir(), 'tc-ro-'));
     onTestFinished(() => rmSync(ws, { recursive: true, force: true }));
