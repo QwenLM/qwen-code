@@ -1008,6 +1008,9 @@ class ManagedAgentApiContractTest {
                  "input":[{"type":"input_text","text":"hello"}]}
                 """)).get("id").asText();
         legacyState(tenant, sessionId);
+        exchange(drift, "retryInitialWorkspaceRuntime", 409,
+                post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
+                null);
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
