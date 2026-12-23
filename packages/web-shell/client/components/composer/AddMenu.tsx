@@ -19,6 +19,7 @@ import {
   HistoryIcon,
   ImageIcon,
   Link2Icon,
+  MessageCircleIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
   PlugIcon,
@@ -172,6 +173,10 @@ const PROMPT_LINK_MENU_COPY: Record<
   ar: {
     label: 'روابط الطلبات',
     description: 'مشاركة رابط قابل للتتبع أو متابعة الاستخدام',
+  },
+  ja: {
+    label: 'プロンプトリンク',
+    description: '追跡可能な共有リンクを作成または使用状況を確認',
   },
 };
 
@@ -330,6 +335,10 @@ function SearchableProviderSubmenu({
           enterKeyHint={mobile ? 'search' : undefined}
           data-testid={`${testIdPrefix}-search`}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            // Radix typeahead would move focus to the first matching result.
+            if (!mobile && event.key.length === 1) event.stopPropagation();
+          }}
           className={
             mobile
               ? 'h-11 rounded-md border bg-background px-3 text-base outline-none'
@@ -510,7 +519,7 @@ export function AddMenu({
     addFileAvailable ||
     uploadAvailable ||
     availability.referenceFile ||
-    (mobileActions !== undefined && availability.sessions) ||
+    availability.sessions ||
     availability.extensions ||
     availability.mcp ||
     availability.skills;
@@ -1394,6 +1403,49 @@ export function AddMenu({
                     />
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
+                {availability.sessions && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger
+                      className={ACTION_ROW_CLASS}
+                      aria-label={pageLabels.sessions}
+                      aria-describedby={`${actionDescriptionId}-sessions`}
+                      data-testid="composer-add-menu-sessions"
+                      onPointerMove={() => setReferenceSearchAutoFocus(false)}
+                      onPointerLeave={(event) => {
+                        // A direct move into a left-opening submenu can miss
+                        // Radix's pointer grace area and close the results.
+                        const next = event.relatedTarget;
+                        if (
+                          next instanceof Element &&
+                          next.closest('[role="menu"]')?.id ===
+                            event.currentTarget.getAttribute('aria-controls')
+                        ) {
+                          event.preventDefault();
+                        }
+                      }}
+                      onClick={() => setReferenceSearchAutoFocus(true)}
+                    >
+                      <ActionContent
+                        icon={<MessageCircleIcon />}
+                        label={pageLabels.sessions}
+                        description={pageDescriptions.sessions}
+                        descriptionId={`${actionDescriptionId}-sessions`}
+                      />
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent
+                      collisionPadding={8}
+                      className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-0"
+                    >
+                      <SearchableProviderSubmenu
+                        provider={sessionsProvider}
+                        onInsertReference={insertReference}
+                        placeholder={t('sidebar.searchPlaceholder')}
+                        testIdPrefix="composer-add-menu-sessions"
+                        autoFocusSearch={referenceSearchAutoFocus}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
                     className={ACTION_ROW_CLASS}

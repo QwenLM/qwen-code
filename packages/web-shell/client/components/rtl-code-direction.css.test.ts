@@ -20,6 +20,8 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
   ['./tasks/tasks-detail.module.css', '.eventLine'],
   ['./messages/ToolApproval.module.css', '.codeBlock'],
   ['./dialogs/GitDiffDialog.module.css', '.diffLine'],
+  ['./pr-panel/PrPanelFileDiff.module.css', '.diffScroll'],
+  ['./pr-panel/PrPanelFileDiff.module.css', '.diffLine'],
   ['./dialogs/DaemonStatusDialog.module.css', '.slowRoutesRoute'],
   ['./dialogs/DaemonStatusDialog.module.css', '.diskMountPath'],
   ['./dialogs/worktree-cleanup/WorktreeCleanup.module.css', '.previewItemPath'],

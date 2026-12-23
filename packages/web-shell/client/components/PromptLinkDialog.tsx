@@ -150,6 +150,27 @@ const COPY: Record<WebShellLanguage, PromptLinkCopy> = {
     errorExhausted: 'تم استخدام رابط الطلب هذا بالفعل.',
     errorUnavailable: 'تعذر تحميل رابط الطلب هذا.',
   },
+  ja: {
+    title: 'リンクされたプロンプトを確認',
+    draftWarning:
+      'リンクからの信頼できないテキストです。下書きに追加する前に内容を確認してください。自動的に送信されることはありません。',
+    replaceWarning:
+      'リンクからの信頼できないテキストです。確定すると現在の下書きが置き換えられますが、送信はされません。',
+    hiddenWarning: '悪意のある可能性があります。隠し文字を削除しました:',
+    apply: '下書きとして使用',
+    cancel: 'キャンセル',
+    close: '閉じる',
+    invalid: 'プロンプトまたはコマンドが不正か、8,000 文字を超えています。',
+    loading: '共有プロンプトリンクを読み込み中…',
+    sharedBy: '共有者',
+    actorLocal: 'ローカルセッション',
+    actorBearer: 'トークンセッション',
+    errorNotFound: 'この共有プロンプトリンクは見つかりませんでした。',
+    errorRevoked: 'この共有プロンプトリンクは作成者により取り消されました。',
+    errorExpired: 'この共有プロンプトリンクは期限切れです。',
+    errorExhausted: 'この共有プロンプトリンクは既に使用されています。',
+    errorUnavailable: 'この共有プロンプトリンクを読み込めませんでした。',
+  },
 };
 
 type TrackedErrorReason =
