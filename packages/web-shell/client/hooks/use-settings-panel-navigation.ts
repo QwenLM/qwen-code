@@ -42,6 +42,41 @@ export function resolveSettingsCrossLinkGates({
   };
 }
 
+export function reloadModelCatalogs(args: {
+  includeSettings: boolean;
+  includeSecondary: boolean;
+  reloadModelConfigurations: () => Promise<unknown>;
+  reloadProviders: () => Promise<unknown>;
+  reloadWorkspaceSettings: () => Promise<unknown>;
+  reloadSecondaryModelConfigurations: () => Promise<unknown>;
+  reloadSecondaryProviders: () => Promise<unknown>;
+  reloadSecondarySettings?: () => Promise<unknown>;
+  bumpCatalogVersion: () => void;
+}) {
+  const tasks: Array<Promise<unknown>> = [
+    args.reloadModelConfigurations(),
+    args.reloadProviders(),
+    ...(args.includeSettings ? [args.reloadWorkspaceSettings()] : []),
+    ...(args.includeSecondary
+      ? [
+          args.reloadSecondaryModelConfigurations(),
+          args.reloadSecondaryProviders(),
+          ...(args.reloadSecondarySettings
+            ? [args.reloadSecondarySettings()]
+            : []),
+        ]
+      : []),
+  ];
+  args.bumpCatalogVersion();
+  return Promise.allSettled(
+    tasks.map((task) =>
+      task.catch((err: unknown) => {
+        console.warn('[web-shell] failed to reload model catalogs', err);
+      }),
+    ),
+  );
+}
+
 export interface SettingsNavigationSyncController {
   route: WebShellRoute;
   revision: number;
@@ -78,7 +113,7 @@ export function dispatchSettingsSubDialog(
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
     setModelDialogMode: (
-      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+      mode: 'advisor' | 'compaction' | 'video' | 'image' | 'fast' | 'vision',
     ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
@@ -96,7 +131,7 @@ export function dispatchSettingsSubDialog(
   if (key !== 'voiceModel') {
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
-  if (key === 'advisorModel' || key === 'imageModel') {
+  if (key === 'advisorModel' || key === 'imageModel' || key === 'videoModel') {
     if (key === 'advisorModel') {
       // Advisor is user-only, so it always reads the session catalogs and must
       // refresh them even when a Settings workspace is selected.
@@ -104,7 +139,13 @@ export function dispatchSettingsSubDialog(
       void deps.reloadProviders();
     }
     deps.setModelSettingScope(scope);
-    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+    deps.setModelDialogMode(
+      key === 'advisorModel'
+        ? 'advisor'
+        : key === 'videoModel'
+          ? 'video'
+          : 'image',
+    );
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');

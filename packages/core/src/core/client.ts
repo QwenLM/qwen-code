@@ -4,16 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  subscriptionQuotaFromError,
+  type SubscriptionQuotaDisplay,
+} from '../utils/subscription-quota.js';
 import { getTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
-import type { LlmPreparedRequestCallback } from './llm-chat.js';
+import type {
+  LlmPreparedRequestCallback,
+  LlmChatSendOptions,
+} from './llm-chat.js';
 import {
   resolveWorkflowIntent,
   type HumanPromptInput,
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
-import { logWorkflowKeyword } from '../telemetry/loggers.js';
-import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
+import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
+import {
+  LoopDetectedEvent,
+  LoopType,
+  WorkflowKeywordEvent,
+} from '../telemetry/types.js';
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -322,6 +333,9 @@ function hostContinuationOptions(
   return {
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
+    ...(options?.onChannelSample && {
+      onChannelSample: options.onChannelSample,
+    }),
     ...(options?.interactionSpan && {
       interactionSpan: options.interactionSpan,
     }),
@@ -563,6 +577,7 @@ export interface SendMessageOptions {
    * `interruption.cause` names a non-error stop with host-specific wording.
    */
   getInterruptedGoalPauseReason?: (interruption?: {
+    subscriptionQuota?: SubscriptionQuotaDisplay;
     failure?: string;
     cause?: 'stop-hook-cap';
   }) => string;
@@ -581,6 +596,7 @@ export interface SendMessageOptions {
    * only thinking and unexecuted tool calls can replay cleanly.
    */
   retractToolCallsOnRetry?: boolean;
+  onChannelSample?: LlmChatSendOptions['onChannelSample'];
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -4290,6 +4306,7 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
       if (
         goalPermitReleased ||
@@ -4326,6 +4343,7 @@ export class LlmClient {
                 pauseReason ??
                 options?.getInterruptedGoalPauseReason?.({
                   failure,
+                  ...(subscriptionQuota ? { subscriptionQuota } : {}),
                   ...(cause ? { cause } : {}),
                 }) ??
                 (cause === 'stop-hook-cap'
@@ -4357,8 +4375,14 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
-      await releaseGoalPermitOnInterruptedExit(pauseReason, failure, cause);
+      await releaseGoalPermitOnInterruptedExit(
+        pauseReason,
+        failure,
+        cause,
+        subscriptionQuota,
+      );
       closeGoalStateEvents();
       return takePendingGoalEvents();
     };
@@ -4770,6 +4794,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -4859,6 +4885,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -5379,6 +5407,7 @@ export class LlmClient {
         options?.retractToolCallsOnRetry,
         messageType === SendMessageType.Notification ||
           messageType === SendMessageType.Teammate,
+        options?.onChannelSample,
       );
 
       // Assemble the outgoing request. IDE context is merged into the
@@ -5387,6 +5416,16 @@ export class LlmClient {
       // so the final shape is: [systemReminders..., ideContext + user prompt].
       // Replay Parts carry snapshot metadata needed by history deduplication.
       let requestToSend = Array.isArray(request) ? [...request] : [request];
+      // Capture the caller's input before adding reminders, memory and hooks.
+      // Text supplied by a person must still interrupt a denied lookup streak.
+      const initialToolResults =
+        messageType === SendMessageType.ToolResult &&
+        !attachedSteerInput &&
+        requestToSend.every(
+          (part) => typeof part === 'object' && part.functionResponse,
+        )
+          ? requestToSend.length
+          : 0;
       if (appendedHookContext) {
         // The UserPromptSubmit receipt has to survive on the live request, so
         // that history carries the same provenance resume restores from the
@@ -5880,10 +5919,13 @@ export class LlmClient {
       pushInitiated = true;
       agentOutput.beginResponse();
       model = options?.modelOverride ?? this.config.getModel();
-      const resultStream = attachedSteerInput?.onAdmitted
-        ? turn.run(model, requestToSend, signal, undefined, {
-            onStreamReady: attachedSteerInput.onAdmitted,
-          })
+      const streamOptions = attachedSteerInput?.onAdmitted
+        ? { onStreamReady: attachedSteerInput.onAdmitted }
+        : initialToolResults && requestToSend.length > initialToolResults
+          ? { toolResultsOnly: true }
+          : undefined;
+      const resultStream = streamOptions
+        ? turn.run(model, requestToSend, signal, undefined, streamOptions)
         : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
@@ -5952,7 +5994,23 @@ export class LlmClient {
               capCountedCallIds.add(callId);
             }
           }
-          if (!duplicateCapRequest && this.toolCallCap.check(event)) {
+          if (
+            event.type === LlmEventType.LoopDetected ||
+            (!duplicateCapRequest && this.toolCallCap.check(event))
+          ) {
+            const stop =
+              event.type === LlmEventType.LoopDetected
+                ? (event.value ?? { loopType: LoopType.STALLED_TOOL_CALLS })
+                : {
+                    loopType: LoopType.TURN_TOOL_CALL_CAP,
+                    ...this.toolCallCap.getStop(),
+                  };
+            if (event.type === LlmEventType.LoopDetected) {
+              logLoopDetected(
+                this.config,
+                new LoopDetectedEvent(stop.loopType, prompt_id),
+              );
+            }
             // Drop every tool call collected before the cap so the run halts
             // here. Stream consumers build their own list from the yielded
             // ToolCallRequest events and stop on LoopDetected.
@@ -5965,10 +6023,7 @@ export class LlmClient {
             }
             yield {
               type: LlmEventType.LoopDetected,
-              value: {
-                loopType: LoopType.TURN_TOOL_CALL_CAP,
-                ...this.toolCallCap.getStop(),
-              },
+              value: stop,
             };
             if (arenaAgentClient) {
               await arenaAgentClient.reportError('Loop detected');
@@ -5976,7 +6031,7 @@ export class LlmClient {
             this.lastApiCompletionTimestamp = Date.now();
             endCurrentInteraction('error', 'loop detected', 'loop_detected');
             this.cancelPendingMemoryPrefetch('no_safe_delivery_point');
-            this.fireLoopDetectedStopFailure(LoopType.TURN_TOOL_CALL_CAP);
+            this.fireLoopDetectedStopFailure(stop.loopType);
             settleMemoryDelivery();
             return turn;
           }
@@ -6040,6 +6095,10 @@ export class LlmClient {
               undefined,
               event.type === LlmEventType.Error
                 ? event.value.error?.message
+                : undefined,
+              undefined,
+              event.type === LlmEventType.Error
+                ? event.value.error?.subscriptionQuota
                 : undefined,
             )) {
               yield goalEvent;
@@ -6491,7 +6550,11 @@ export class LlmClient {
         if (queuedGoalTurnKey) {
           goalRuntime.beginTurn(queuedGoalTurnKey);
         }
-        await goalRuntime.finishTurn(goalPermit);
+        if (goalOrigin === 'user') {
+          await goalRuntime.finishTurn(goalPermit, { completedUserTurn: true });
+        } else {
+          await goalRuntime.finishTurn(goalPermit);
+        }
         goalPermitReleased = true;
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
@@ -6638,6 +6701,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }

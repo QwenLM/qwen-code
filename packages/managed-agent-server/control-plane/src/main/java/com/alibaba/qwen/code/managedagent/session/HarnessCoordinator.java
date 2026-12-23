@@ -401,7 +401,7 @@ public class HarnessCoordinator {
         Runnable cancelOnLostLease = tracer.wrap(() -> cancelAdmittedTurn(
                 tenantId, sessionId, turnId, true));
         var renewal = runner.startFixedRate(
-                renewInterval.toMillis(),
+                leaseDuration, renewInterval.toMillis(),
                 () -> store.renewTurn(tenantId, sessionId, turnId, owner,
                         leaseDuration),
                 () -> executor.execute(cancelOnLostLease),
@@ -427,7 +427,9 @@ public class HarnessCoordinator {
                 requireLease(leaseLost);
                 TurnRecord current = store.findTurn(tenantId, sessionId, turnId).orElseThrow();
                 // Re-enter binding, snapshot and watermark handling; never replay a leaf submit blindly.
-                keepLease = runClaimed(current, leaseLost, submissionAttempted, recoveryPath);
+                // The claim gated the worktree the first pass saw; this pass checks it again.
+                keepLease = ("CANCELLING".equals(current.status()) || worktreeReady(tenantId, sessionId))
+                        && runClaimed(current, leaseLost, submissionAttempted, recoveryPath);
             }
         } catch (HarnessCapabilityFailure error) {
             failure = error;
@@ -738,10 +740,6 @@ public class HarnessCoordinator {
             AtomicBoolean recoveryPath) {
         SessionRecord session = store.requireSession(claimed.tenantId(),
                 claimed.sessionId());
-        if (!"CANCELLING".equals(claimed.status())
-                && !worktreeReady(claimed.tenantId(), claimed.sessionId())) {
-            return false;
-        }
         if (!"CANCELLING".equals(claimed.status())
                 && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(claimed.errorCode())) {
             return observeBlockedHarness(claimed, session, leaseLost);

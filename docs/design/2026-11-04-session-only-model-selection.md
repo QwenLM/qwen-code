@@ -39,7 +39,7 @@ older ACP dispatchers can drop it and persist the default. The positional
 form retains the Session Overview switch guard. Mixing the options object
 with a trailing options argument throws a `TypeError` before any request.
 
-REST exposes `persistDefault` as a first-class boolean. A shared CLI parser maps
+REST exposes `persistDefault` as a first-class boolean. A shared daemon parser maps
 it to the existing ACP metadata key and is used by the REST model route and both
 ACP model setter entry points. Valid legacy metadata remains supported. Invalid
 types and conflicting public/legacy values fail before the bridge is invoked;

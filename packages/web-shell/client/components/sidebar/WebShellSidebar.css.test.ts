@@ -357,8 +357,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchButton.get('height')).toBe('36px');
     expect(touchButton.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
-      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;[^}]*gap:\s*2px;/,
     );
+    expect(touchMedia).toMatch(
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s+\.workspaceHeaderAction\s*\{[^}]*width:\s*36px;[^}]*min-width:\s*36px;[^}]*height:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);[^}]*flex:\s*0 0 36px;/,
+    );
+    const drawerWorkspaceAction = declsOf(
+      '.sidebar.mobileOpen .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction',
+    );
+    expect(drawerWorkspaceAction.get('width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('min-width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('min-height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
       /\.sessionGroupHeaderActions\s*\{[^}]*opacity:\s*1;/,
     );
@@ -936,5 +951,39 @@ describe('detailed row branch badge truncation', () => {
         `${scope} .detailedRow:has(.sessionTreeToggle) .sessionStatusSlot`,
       ).get('top'),
     ).toBe('calc(var(--sidebar-touch-target) / 2)');
+  });
+});
+
+describe('background status tag stylesheet contract', () => {
+  it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
+    expect(
+      declsOf('.sessionRow.detailedRow:has(.sessionBackgroundTag)').get(
+        'grid-template-columns',
+      ),
+    ).toBe('minmax(0, 1fr) auto auto auto');
+    expect(
+      declsOf('.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot').get(
+        'grid-column',
+      ),
+    ).toBe('4');
+  });
+
+  it('scales the tag box and typography with --web-shell-font-scale', () => {
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('font-size')).toBe('var(--web-shell-text-3xs, 10px)');
+    expect(tag.get('height')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
+  });
+
+  it('derives the warning pill text and tint from one bare token', () => {
+    // Two different fallbacks for the same token let the text and its tint
+    // diverge once a host omits --warning-color. The sibling card pill uses the
+    // bare token, so this rule follows it rather than a second convention.
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('color')).toBe('var(--warning-color)');
+    expect(tag.get('background')).toBe(
+      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    );
   });
 });

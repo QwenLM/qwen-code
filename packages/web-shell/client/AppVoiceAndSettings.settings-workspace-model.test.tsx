@@ -87,10 +87,15 @@ describe('App Settings workspace model management', () => {
     const secondaryModelConfigs = vi
       .fn()
       .mockResolvedValue({ models: secondaryConfigs });
+    const secondaryDeleteModel = vi.fn().mockResolvedValue({ deleted: true });
     const baseByCwd =
       mockWorkspace.client.workspaceByCwd.getMockImplementation();
     mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
       ...(baseByCwd ? baseByCwd(cwd) : {}),
+      deleteModel:
+        cwd === '/work/secondary'
+          ? secondaryDeleteModel
+          : mockWorkspaceActions.deleteModel,
       modelConfigurations:
         cwd === '/work/secondary'
           ? secondaryModelConfigs
@@ -132,14 +137,17 @@ describe('App Settings workspace model management', () => {
       secondaryConfigs,
     );
     expect(testState.latestModelManagement?.currentModelId).toBeUndefined();
-    expect(testState.latestModelManagement?.allowAdd).toBe(false);
-    expect(testState.latestModelManagement?.allowDelete).toBe(false);
+    // Catalog mutations stay enabled and reach this workspace through the
+    // workspace-qualified routes; only the session's chat model is suppressed.
+    expect(testState.latestModelManagement?.allowAdd).toBe(true);
+    expect(testState.latestModelManagement?.allowDelete).toBe(true);
     expect(testState.latestModelManagement?.allowSelect).toBe(false);
+    expect(testState.latestModelManagement?.selectionDisabled).toBe(true);
     expect(testState.latestModelManagement?.otherWorkspaceNotice).toBe(true);
     expect(testState.latestModelManagement?.suppressCurrent).toBe(true);
-    expect(
-      testState.latestModelManagement?.onUpdateContextWindow,
-    ).toBeUndefined();
+    expect(typeof testState.latestModelManagement?.onUpdateContextWindow).toBe(
+      'function',
+    );
     const secondaryProps = testState.latestModelManagement!;
     expect(secondaryProps.onSelectModel).not.toBe(primaryProps.onSelectModel);
     expect(secondaryProps.onDeleteModel).not.toBe(primaryProps.onDeleteModel);
@@ -147,18 +155,25 @@ describe('App Settings workspace model management', () => {
 
     mockSessionActions.setModel.mockClear();
     mockWorkspaceActions.deleteModel.mockClear();
+    secondaryDeleteModel.mockClear();
     act(() => {
       secondaryProps.onSelectModel?.('secondary-only(openai)');
-      secondaryProps.onDeleteModel?.({
-        authType: 'openai',
-        modelId: 'secondary-only',
-      });
-      secondaryProps.onAddModel?.();
     });
     await flush();
     expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await secondaryProps.onDeleteModel?.({
+        authType: 'openai',
+        modelId: 'secondary-only',
+      });
+    });
+    await flush();
     expect(mockWorkspaceActions.deleteModel).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-testid="dialog-shell"]')).toBeNull();
+    expect(secondaryDeleteModel).toHaveBeenCalledExactlyOnceWith({
+      authType: 'openai',
+      modelId: 'secondary-only',
+    });
 
     const nextWorkspaceSelect =
       testState.latestSettingsWorkspaceControl as ReactElement<{

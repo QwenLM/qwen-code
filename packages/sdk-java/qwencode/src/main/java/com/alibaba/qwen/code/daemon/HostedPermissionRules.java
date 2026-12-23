@@ -13,6 +13,10 @@ import java.util.regex.Pattern;
 /** The portable, Session-scoped permission-rules/1 contract. */
 public final class HostedPermissionRules {
     private static final Set<String> KEYS = Set.of("allow", "ask", "deny");
+    private static final int MAX_ALLOW_RULES = 64;
+    private static final int MAX_RESTRICT_RULES = 32;
+    private static final int MAX_TOTAL_RULES = 64;
+    private static final int MAX_JSON_BYTES = 8192;
     private static final Set<String> SHELL = Set.of("Bash", "Shell", "ShellTool", "run_shell_command", "monitor", "Monitor", "MonitorTool");
     private static final Set<String> WEB = Set.of("WebFetch", "WebFetchTool", "web_fetch");
     private static final Pattern TOOL = Pattern.compile("[A-Za-z_][A-Za-z0-9_.:-]*");
@@ -34,7 +38,8 @@ public final class HostedPermissionRules {
         int total = 0;
         for (String kind : List.of("allow", "ask", "deny")) {
             Object raw = rules.get(kind);
-            if (!(raw instanceof List) || ((List<?>) raw).size() > 32) {
+            int maxRules = "allow".equals(kind) ? MAX_ALLOW_RULES : MAX_RESTRICT_RULES;
+            if (!(raw instanceof List) || ((List<?>) raw).size() > maxRules) {
                 throw invalid();
             }
             List<String> values = new ArrayList<>();
@@ -48,7 +53,7 @@ public final class HostedPermissionRules {
             total += values.size();
             result.put(kind, Collections.unmodifiableList(values));
         }
-        if (total > 64 || JsonSupport.encode(result).getBytes(StandardCharsets.UTF_8).length > 8192) {
+        if (total > MAX_TOTAL_RULES || JsonSupport.encode(result).getBytes(StandardCharsets.UTF_8).length > MAX_JSON_BYTES) {
             throw invalid();
         }
         return Collections.unmodifiableMap(result);

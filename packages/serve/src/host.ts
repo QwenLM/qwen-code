@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+
 export interface ServeInstallationInfo {
   packageManager: string;
   isGlobal: boolean;
@@ -32,6 +34,26 @@ export interface ServeStagedUpdate {
   cleanup(): void | Promise<void>;
 }
 
+export interface ServeManagedNpmVersionLease {
+  release(): Promise<void>;
+}
+
+export interface ServeManagedNpmPruneOptions {
+  keepVersions?: number;
+  dryRun?: boolean;
+  now?: () => number;
+  onWarning?: (message: string) => void;
+}
+
+export interface ServeManagedNpmPruneResult {
+  removed: number;
+  orphanedStagingRemoved: number;
+  reclaimedBytes: number;
+  errors: number;
+  incomplete?: boolean;
+  incompleteReason?: string;
+}
+
 export interface ServeSelfUpdateHost {
   checkForUpdatesDetailed(): Promise<ServeUpdateCheckResult>;
   describeUpdateCheckFailure(error: unknown): string | Promise<string>;
@@ -51,11 +73,27 @@ export interface ServeSelfUpdateHost {
     latestVersion: string,
     launcher: string,
   ): Promise<ServeStagedUpdate>;
+  /**
+   * Holds the running managed npm version against pruning by another process.
+   * Resolves to null when this process does not run a managed version.
+   */
+  ensureManagedNpmVersionLease(): Promise<ServeManagedNpmVersionLease | null>;
+  pruneManagedNpmVersions(
+    options: ServeManagedNpmPruneOptions,
+  ): Promise<ServeManagedNpmPruneResult>;
 }
 
 export interface ServeHost {
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
+  /**
+   * Loads the host's extension support and resolves to the function that
+   * builds an extension manager for a workspace. The two steps stay apart so
+   * a caller can tell a load failure from a failure to read extensions.
+   */
+  loadExtensionManagerFactory?(): Promise<
+    (workspaceDir: string) => Promise<ExtensionManager>
+  >;
   readonly selfUpdate?: ServeSelfUpdateHost;
 }
 

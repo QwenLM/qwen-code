@@ -43,6 +43,7 @@ vi.mock('@qwen-code/channel-dingtalk', () => ({
 
 import {
   getPlugin,
+  isBuiltinChannelType,
   registerPlugin,
   supportedChannelCatalog,
 } from './channel-registry.js';
@@ -75,6 +76,8 @@ describe('built-in channel registry', () => {
       fields: [],
     });
     expect(catalog.map((entry) => entry.type)).toContain('gitlab');
+    expect(await isBuiltinChannelType('gitlab')).toBe(true);
+    expect(await isBuiltinChannelType('extension-only')).toBe(false);
     expect(
       catalog.filter((entry) => entry.manageable).map((entry) => entry.type),
     ).toEqual([

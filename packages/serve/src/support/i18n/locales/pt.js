@@ -7,6 +7,13 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  Usage: 'Uso',
+  Account: 'Conta',
+  'Subscription plan': 'Plano de assinatura',
+  'Remaining credits': 'Créditos restantes',
+  'Credits exhausted': 'Créditos esgotados',
+  'Estimated weekly reset': 'Renovação semanal prevista',
+  'Weekly reset': 'Renovação semanal',
   user: 'usuário',
   assistant: 'assistente',
   thinking: 'raciocínio',
@@ -239,6 +246,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'A restauração de arquivos não está disponível para este turno (sem alterações capturadas, ou o turno é anterior à sessão atual).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1925,8 +1934,10 @@ export default {
     '(Use ↑ ↓ para navegar, Enter para selecionar, Ctrl+C para sair)\n',
   'Switch to plan mode or exit plan mode':
     'Alternar para o modo de planejamento ou sair do modo de planejamento',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Define a intensidade de raciocínio dos modelos compatíveis ({{tiers}}); mapeada e limitada por provedor.',
+  'Set the reasoning effort for the current model.':
+    'Defina a intensidade do raciocínio do modelo atual.',
+  'The current model does not expose reasoning effort tiers.':
+    'O modelo atual não permite selecionar o nível de raciocínio.',
   'Exited plan mode. Previous approval mode restored.':
     'Modo de planejamento encerrado. Modo de aprovação anterior restaurado.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

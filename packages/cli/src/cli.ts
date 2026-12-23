@@ -25,8 +25,12 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { configureAotServePool } from './startup/aot-serve-pool.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
-import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
+import {
+  isServeFastPathArgv,
+  normalizeServeFastPathArgv,
+} from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
@@ -611,7 +615,7 @@ export async function runCliEntry(
         ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
   ) {
     const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
+      '@qwen-code/serve/managed-runtime-bootstrap.js'
     );
     await runManagedRuntimeBootstrap(
       rawArgv[1] === '--help',
@@ -624,7 +628,7 @@ export async function runCliEntry(
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
     const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
+      '@qwen-code/serve/managed-runtime-ssh-worker.js'
     );
     await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
     return;
@@ -632,7 +636,7 @@ export async function runCliEntry(
   // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
   if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
     const { runWorkspaceRecoveryWorker } = await import(
-      './serve/workspace-recovery-worker.js'
+      '@qwen-code/serve/workspace-recovery-worker.js'
     );
     await runWorkspaceRecoveryWorker();
     return;
@@ -713,7 +717,9 @@ export async function runCliEntry(
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const { tryRunServeFastPath } = await import(
+      '@qwen-code/serve/fast-path.js'
+    );
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -725,7 +731,7 @@ export async function runCliEntry(
     return;
   } else if (route === 'managed-runtime-worker') {
     const { parseManagedRuntimeWorkerOptions } = await import(
-      './serve/managed-runtime-worker-options.js'
+      '@qwen-code/serve/managed-runtime-worker-options.js'
     );
     const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
     if (!options) {
@@ -734,12 +740,18 @@ export async function runCliEntry(
       return;
     }
     const { runManagedRuntimeAttestationWorker } = await import(
-      './serve/managed-runtime-attestation-worker.js'
+      '@qwen-code/serve/managed-runtime-attestation-worker.js'
     );
-    await runManagedRuntimeAttestationWorker(
-      options.bootPath,
-      options.containerPort,
-    );
+    if (options.standby) {
+      await runManagedRuntimeAttestationWorker(undefined, undefined, {
+        standby: true,
+      });
+    } else {
+      await runManagedRuntimeAttestationWorker(
+        options.bootPath,
+        options.containerPort,
+      );
+    }
     return;
   } else if (route === 'session-send-mcp') {
     // Nothing on this path may write to stdout (the MCP stream) or read
@@ -958,5 +970,13 @@ if (process.argv[1] !== undefined) {
 }
 
 if (isMain) {
+  const args = process.argv.slice(2);
+  if (
+    isServeFastPathArgv(args) &&
+    !hasVersionToken(args) &&
+    !hasFlag(args, '--help', '-h')
+  ) {
+    configureAotServePool();
+  }
   void runCliEntryPoint();
 }

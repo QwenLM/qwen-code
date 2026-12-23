@@ -2264,7 +2264,10 @@ describe('loadEnvironment', () => {
 describe('hasLoadedEnvironmentValues', () => {
   it.each(
     REMOVED_LOOP_KEYS.flatMap((key) =>
-      ['.env', 'settings.env'].map((source) => ({ key, source })),
+      ['.env', '~/.env', '~/.qwen/.env', 'settings.env'].map((source) => ({
+        key,
+        source,
+      })),
     ),
   )('does not relaunch for retired $key in $source', ({ key, source }) => {
     resetEnvironmentTrackingForTesting();
@@ -2273,11 +2276,17 @@ describe('hasLoadedEnvironmentValues', () => {
     if (source === 'settings.env') {
       settings.env = { [key]: '0' };
     } else {
-      fs.writeFileSync(path.join(workspace, '.env'), `${key}=0\n`);
+      const dir = source.startsWith('~')
+        ? path.join(os.homedir(), path.dirname(source.slice(2)))
+        : workspace;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, '.env'), `${key}=0\n`);
     }
 
     loadEnvironment(settings, workspace);
     expect(hasLoadedEnvironmentValues()).toBe(false);
+    expect(process.env[key]).toBeUndefined();
+    reloadEnvironment(settings, workspace);
     expect(process.env[key]).toBeUndefined();
   });
 
