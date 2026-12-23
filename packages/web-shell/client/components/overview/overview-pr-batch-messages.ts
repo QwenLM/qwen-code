@@ -289,18 +289,18 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
 
 export const OVERVIEW_PR_BATCH_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.progress.prFailingVerification': '検証に失敗',
-  'sessionsOverview.prSubFilter.label': 'PR ブロッカー',
+  'sessionsOverview.prSubFilter.label': 'PR のブロック要因',
   'sessionsOverview.prSubFilter.toggle': 'PR フィルター',
   'sessionsOverview.prSubFilter.all': 'すべての PR',
   'sessionsOverview.prSubFilter.conflict': '競合',
-  'sessionsOverview.prSubFilter.failingCi': 'CI 失敗中',
-  'sessionsOverview.prSubFilter.failingVerification': '検証失敗',
+  'sessionsOverview.prSubFilter.failingCi': 'CI 失敗',
+  'sessionsOverview.prSubFilter.failingVerification': '検証に失敗',
   'sessionsOverview.prSubFilter.review': 'レビューコメント',
   'sessionsOverview.prSubFilter.mergeReady': 'マージ可能',
-  'sessionsOverview.prBatch.trigger': 'PR 一括ディスパッチ',
-  'sessionsOverview.prBatch.title': 'PR 一括ディスパッチ',
+  'sessionsOverview.prBatch.trigger': 'PR 指示を一括送信',
+  'sessionsOverview.prBatch.title': 'PR 指示を一括送信',
   'sessionsOverview.prBatch.description':
-    '選択した待機中のセッションに PR メンテナンス用プロンプトを送信します。オプションのモデル切り替えはこのセッションにのみ適用され、デフォルトモデルは変更されません。',
+    '選択したアイドル状態のセッションに、PR メンテナンス用のプロンプトを送信します。モデルの切り替え (任意) はこのセッションにのみ適用され、デフォルトモデルは変更されません。',
   'sessionsOverview.prBatch.templateLabel': 'プロンプトテンプレート',
   'sessionsOverview.prBatch.template.triple_fix': '3段階の完全修正',
   'sessionsOverview.prBatch.template.conflict': '競合を解決',
@@ -309,7 +309,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.template.custom': 'カスタム',
   'sessionsOverview.prBatch.promptLabel': 'プロンプトのプレビュー',
   'sessionsOverview.prBatch.promptPlaceholder':
-    '対象の各セッションに送信する指示を入力してください…',
+    '対象の各セッションに送信する指示を入力…',
   'sessionsOverview.prBatch.modelLabel': '実行モデル (任意)',
   'sessionsOverview.prBatch.modelHint':
     'このセッションにのみ適用されます。デフォルトモデルは変更されません。',
@@ -317,29 +317,28 @@ export const OVERVIEW_PR_BATCH_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `対象セッション (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 件ディスパッチ、${v?.['failed'] ?? 0} 件失敗${
-      Number(v?.['pending'] ?? 0) > 0 ? `、${v?.['pending']} 件未確認` : ''
+    `${v?.['total'] ?? 0} 件中 ${v?.['succeeded'] ?? 0} 件を送信、${v?.['failed'] ?? 0} 件が失敗${
+      Number(v?.['pending'] ?? 0) > 0 ? `、${v?.['pending']} 件が未確認` : ''
     }`,
-  'sessionsOverview.prBatch.confirm': (v) =>
-    `ディスパッチ (${v?.['count'] ?? 0})`,
+  'sessionsOverview.prBatch.confirm': (v) => `送信 (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.abort': '残りを停止',
   'sessionsOverview.prBatch.retryFailed': (v) =>
     `失敗分を再試行 (${v?.['count'] ?? 0})`,
-  'sessionsOverview.prBatch.status.eligible': '準備完了',
-  'sessionsOverview.prBatch.status.running': 'ディスパッチ中…',
-  'sessionsOverview.prBatch.status.succeeded': 'ディスパッチ済み',
+  'sessionsOverview.prBatch.status.eligible': '送信可能',
+  'sessionsOverview.prBatch.status.running': '送信中…',
+  'sessionsOverview.prBatch.status.succeeded': '送信済み',
   'sessionsOverview.prBatch.status.failed': '失敗',
   'sessionsOverview.prBatch.status.pending': '未確認',
   'sessionsOverview.prBatch.status.aborted': '停止済み',
-  'sessionsOverview.prBatch.skip.busy': 'スキップ: 実行中または待機中',
+  'sessionsOverview.prBatch.skip.busy': 'スキップ: 使用中または入力待ち',
   'sessionsOverview.prBatch.skip.managed_only':
-    'スキップ: このビューでは利用不可',
+    'スキップ: ここでは利用できません',
   'sessionsOverview.prBatch.skip.no_workspace': 'スキップ: ワークスペースなし',
   'sessionsOverview.prBatch.fail.modelSwitch':
-    'モデル切り替えに失敗しました。プロンプトは送信されていません',
+    'モデルの切り替えに失敗したため、プロンプトは送信されませんでした',
   'sessionsOverview.prBatch.fail.prompt': 'プロンプトの送信に失敗しました',
   'sessionsOverview.prBatch.pending.modelSwitch':
-    'モデル切り替えは未確認です。モデルはすでに変更された可能性があり、プロンプトは送信されていません',
+    'モデルの切り替えを確認できません。モデルはすでに変更されている可能性があり、プロンプトは送信されていません',
   'sessionsOverview.prBatch.pending.prompt':
-    'プロンプトの配信は未確認です。セッションはすでにこのプロンプトを実行している可能性があります',
+    'プロンプトの送信を確認できません。セッションがすでにこのプロンプトを実行している可能性があります',
 };

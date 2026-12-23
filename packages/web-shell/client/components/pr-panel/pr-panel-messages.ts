@@ -183,22 +183,23 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.changes.loadingDiff': '差分を読み込み中…',
   'prPanel.changes.diffError': 'ファイルの差分を読み込めませんでした。',
   'prPanel.changes.diffHeadMismatch':
-    'このプルリクエストには新しいコミットがあります。更新して最新の差分を表示してください。',
+    'このプルリクエストに新しいコミットがあります。更新して最新の差分を表示してください。',
   'prPanel.changes.diffNotFound':
-    'このプルリクエストではファイルの差分を利用できなくなりました。',
+    'このファイルの差分は、このプルリクエストではもう利用できません。',
   'prPanel.changes.diffRetry': '再試行',
   'prPanel.changes.diffRefresh': '更新',
   'prPanel.changes.binaryOrEmpty':
-    'バイナリファイル、またはテキストの差分はありません。',
+    'バイナリファイル、または表示できるテキスト差分がありません。',
   'prPanel.changes.renamedWithoutChanges':
-    '内容を変更せずにファイル名が変更されました。',
+    'ファイル名のみ変更され、内容に変更はありません。',
   'prPanel.changes.renamedFrom': (v) => `${v?.['path'] ?? ''} から名前を変更`,
   'prPanel.changes.diffTooLarge':
-    '差分が大きすぎるためインラインで表示できません。',
+    '差分が大きすぎるため、ここには表示できません。',
   'prPanel.changes.diffTruncated':
-    '差分は省略されています — GitHub で開いてすべての変更を表示してください。',
+    '差分を省略しました — すべての変更は GitHub で開いて確認してください。',
   'prPanel.changes.viewOnGitHub': 'GitHub で表示',
-  'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} の統合差分`,
+  'prPanel.changes.diffRegionAria': (v) =>
+    `${v?.['path'] ?? ''} のユニファイド差分`,
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
