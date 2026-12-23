@@ -219,3 +219,29 @@ it('falls back to the error field only when output is absent', async () => {
     notes: [],
   });
 });
+
+it('routes scoped child tool targets to the child session and raw item id', async () => {
+  const get = vi.fn().mockResolvedValue(details({ output: 'child output' }));
+  const load = managedToolDetailsLoader(
+    { get },
+    'parent-1',
+    'client-1',
+    '[cut]',
+    { stripTurnPrefix: false },
+  );
+  const signal = new AbortController().signal;
+
+  await expect(
+    load('managed-child:item:child-9:item-4', signal),
+  ).resolves.toMatchObject({ rawOutput: 'child output' });
+  expect(get).toHaveBeenCalledWith('child-9', 'item-4', {
+    clientId: 'client-1',
+    signal,
+  });
+
+  await load('parent-item-2', signal);
+  expect(get).toHaveBeenLastCalledWith('parent-1', 'parent-item-2', {
+    clientId: 'client-1',
+    signal,
+  });
+});
