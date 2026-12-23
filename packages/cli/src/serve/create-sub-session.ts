@@ -1135,7 +1135,9 @@ async function deliverSentCompletion(
 
   assertCallerCurrent?.();
   if (standaloneService) {
-    await standaloneService.resume(parentSessionId);
+    await standaloneService.resume(parentSessionId, {
+      backgroundClient: true,
+    });
     let ownerBridge: AcpSessionBridge | undefined;
     let ownerSessionId = '';
     let lastEventId = 0;
@@ -2812,6 +2814,7 @@ export function createSubSessionLauncher(
               }
             : (policyStartupConfig ?? callerStartupConfig);
         const spawning = bridge.spawnOrAttach({
+          backgroundClient: true,
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
           ...wtInit.buildWorktreeSpawnFields(
@@ -2998,8 +3001,6 @@ export function createSubSessionLauncher(
           const ownerClientId = parentBridge.getSessionOwnerClientId?.(
             info.callerSessionId,
           );
-          const prepSignals: AbortSignal[] = [stopAc.signal];
-          if (dispatchSignal) prepSignals.push(dispatchSignal);
           await opts.subSessionPrepare.prepare({
             parentBridge,
             parentWorkspaceCwd: parentWorkspace,
@@ -3012,10 +3013,9 @@ export function createSubSessionLauncher(
               maxConcurrentPerCaller,
               maxConcurrentTotal,
             ),
-            signal:
-              prepSignals.length === 1
-                ? prepSignals[0]
-                : AbortSignal.any(prepSignals),
+            signal: dispatchSignal
+              ? AbortSignal.any([stopAc.signal, dispatchSignal])
+              : stopAc.signal,
           });
         }
       }

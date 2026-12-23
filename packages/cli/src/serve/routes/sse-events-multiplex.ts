@@ -1023,6 +1023,21 @@ export function registerSseMultiplexRoutes(
       workspaceTrusted,
     };
     stream.subscriptions.set(subscriptionId, activeSub);
+    const prepare = deps.subSessionPrepare;
+    if (
+      prepare &&
+      !virtualSubagentKey &&
+      clientId &&
+      activeRuntime.bridge.isKnownClientId?.(sessionId, clientId)
+    ) {
+      const { workspaceCwd } = activeRuntime;
+      prepare.activeStreamConnect(workspaceCwd, sessionId, clientId);
+      subAbort.signal.addEventListener(
+        'abort',
+        () => prepare.activeStreamDisconnect(workspaceCwd, sessionId, clientId),
+        { once: true },
+      );
+    }
 
     try {
       daemonLog?.info('Multiplexed SSE subscription attached', {

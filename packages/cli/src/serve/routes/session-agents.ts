@@ -191,10 +191,16 @@ export function registerSessionAgentRoutes(
             ? deps.standaloneSessionService?.()
             : undefined;
         if (standalone) {
-          await standalone.resume(sessionId);
+          await standalone.resume(sessionId, {
+            backgroundClient: true,
+          });
           return;
         }
-        await runtime.bridge.resumeSession({ sessionId, workspaceCwd });
+        await runtime.bridge.resumeSession({
+          sessionId,
+          workspaceCwd,
+          backgroundClient: true,
+        });
       },
     });
     owners.set(workspaceCwd, {

@@ -9032,6 +9032,7 @@ async function runQwenServeImpl(
                   return restoreMod.restoreSessionCore({
                     action: 'resume',
                     ...input,
+                    backgroundClient: true,
                     requestedSessionIdAdmission: admission,
                     assertRuntimeGenerationOpen: () =>
                       input.runtime.generationGuard?.assertOpen(),

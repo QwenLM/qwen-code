@@ -2215,6 +2215,7 @@ describe('StandaloneSessionService', () => {
     );
 
     expect(harness.bridge.spawnStandaloneSession).toHaveBeenLastCalledWith({
+      backgroundClient: true,
       workspaceCwd: root.canonicalRoot,
       sessionId: childSessionId,
       parentSessionId: storageParentSessionId,
@@ -3309,6 +3310,7 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.restoreStandaloneSession).toHaveBeenCalledWith(
       'resume',
       {
+        backgroundClient: true,
         sessionId,
         workspaceCwd: root.canonicalRoot,
         parentSessionId,
@@ -4009,6 +4011,7 @@ describe('StandaloneSessionService', () => {
     });
 
     expect(harness.bridge.spawnStandaloneSession).toHaveBeenCalledWith({
+      backgroundClient: true,
       workspaceCwd: root.canonicalRoot,
       sessionId,
       modelServiceId: 'model-a',

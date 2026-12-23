@@ -4792,11 +4792,14 @@ export function createSessionControlPlane(
       entry.clientIds.size - (entry.backgroundClientIds?.size ?? 0) === 1
     ) {
       entry.ownerClientId = clientId;
-      delete entry.lastDepartedOwnerClientId;
     }
   };
 
-  const unregisterClient = (entry: SessionEntry, clientId?: string): void => {
+  const unregisterClient = (
+    entry: SessionEntry,
+    clientId: string | undefined,
+    reason: 'detach' | 'rollback',
+  ): void => {
     if (clientId === undefined) return;
     const count = entry.clientIds.get(clientId);
     if (count === undefined) return;
@@ -4804,7 +4807,8 @@ export function createSessionControlPlane(
       entry.clientIds.delete(clientId);
       entry.backgroundClientIds?.delete(clientId);
       if (entry.ownerClientId === clientId) {
-        entry.lastDepartedOwnerClientId = clientId;
+        // A rejected attach must not replace the previous owner's reconnect ID.
+        if (reason === 'detach') entry.lastDepartedOwnerClientId = clientId;
         delete entry.ownerClientId;
       }
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
@@ -4865,7 +4869,7 @@ export function createSessionControlPlane(
       0,
       entry.attachCount - (released + (attachCountDelta - 1)),
     );
-    unregisterClient(entry, clientId);
+    unregisterClient(entry, clientId, 'rollback');
     await maybeCloseIdleSession(entry, 'attach_rollback');
   };
 
@@ -5980,8 +5984,12 @@ export function createSessionControlPlane(
         },
         () => onFailedSpawnTeardown?.(Promise.resolve(false)),
       );
-      const clientId = registerClient(entry, requestedClientId);
-      entry.ownerClientId = clientId;
+      const clientId = registerClient(
+        entry,
+        requestedClientId,
+        worktreeInit?.backgroundClient,
+      );
+      if (!worktreeInit?.backgroundClient) entry.ownerClientId = clientId;
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -11121,6 +11129,7 @@ export function createSessionControlPlane(
 
     async spawnStandaloneSession(req) {
       const spawnRequest: BridgeSpawnRequest = {
+        ...(req.backgroundClient ? { backgroundClient: true } : {}),
         workspaceCwd: req.workspaceCwd,
         sessionId: req.sessionId,
         sessionScope: 'thread',
@@ -11253,7 +11262,11 @@ export function createSessionControlPlane(
           // race is "bump runs before any await inside this
           // microtask," which is what we get here.
           existing.attachCount++;
-          const clientId = registerClient(existing, req.clientId);
+          const clientId = registerClient(
+            existing,
+            req.clientId,
+            req.backgroundClient,
+          );
           reclaimVacantOwner(existing, clientId, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
@@ -11355,7 +11368,11 @@ export function createSessionControlPlane(
           }
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
-          const clientId = registerClient(attachedEntry, req.clientId);
+          const clientId = registerClient(
+            attachedEntry,
+            req.clientId,
+            req.backgroundClient,
+          );
           reclaimVacantOwner(attachedEntry, clientId, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
@@ -18370,7 +18387,7 @@ export function createSessionControlPlane(
       if (clientId !== undefined && releaseAttachRef(entry, clientId)) {
         if (entry.attachCount > 0) entry.attachCount--;
       }
-      unregisterClient(entry, clientId);
+      unregisterClient(entry, clientId, 'detach');
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
         const closed = entry.events.closeClientSubscribers(clientId);
         if (closed > 0 && entry.events.subscriberCount === 0) {

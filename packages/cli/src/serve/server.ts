@@ -4378,6 +4378,7 @@ export function createServeApp(
       assertOpen();
       const result = await restoreSessionCore({
         action: 'resume',
+        backgroundClient: true,
         runtime,
         workspaceCwd: runtime.workspaceCwd,
         sessionId: request.sessionId,

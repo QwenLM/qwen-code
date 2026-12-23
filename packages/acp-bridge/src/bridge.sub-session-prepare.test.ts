@@ -5,11 +5,65 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { describe, it, expect } from 'vitest';
 import { WS_A, makeBridge, makeChannel } from './internal/testUtils.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
 describe('session owner clientId & control event helpers (#19254)', () => {
+  it('preserves a departed owner across a failed reconnect with an observer present', async () => {
+    const handle = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+          throw new RequestError(-32000, 'approval failed');
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const owner = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const req = { sessionId: owner.sessionId, workspaceCwd: WS_A };
+      await bridge.resumeSession(req);
+      await bridge.detachClient(owner.sessionId, owner.clientId);
+      const retry = { ...req, clientId: owner.clientId };
+      await expect(
+        bridge.resumeSession({ ...retry, approvalMode: ApprovalMode.YOLO }),
+      ).rejects.toThrow('approval failed');
+      const restored = await bridge.resumeSession(retry);
+      expect(restored.clientId).toBeTruthy();
+      expect(bridge.getSessionOwnerClientId?.(owner.sessionId)).toBe(
+        restored.clientId,
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('leaves ownership open when the daemon spawns a child', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const child = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        parentSessionId: 'parent',
+        sessionScope: 'thread',
+        backgroundClient: true,
+      });
+      expect(bridge.getSessionOwnerClientId?.(child.sessionId)).toBeUndefined();
+      const host = await bridge.resumeSession({
+        workspaceCwd: WS_A,
+        sessionId: child.sessionId,
+      });
+      expect(host.clientId).toBeTruthy();
+      expect(bridge.getSessionOwnerClientId?.(child.sessionId)).toBe(
+        host.clientId,
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('tracks initial spawn owner across observer attaches and clears on owner detach', async () => {
     const detached: Array<{ sessionId: string; clientId: string }> = [];
     const handle = makeChannel();

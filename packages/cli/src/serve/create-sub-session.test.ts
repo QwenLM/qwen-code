@@ -102,6 +102,7 @@ describe('sub-session launcher', () => {
     // and the daemon attributes the child to the tool.
     expect(fake.spawns).toEqual([
       {
+        backgroundClient: true,
         workspaceCwd: WS,
         sessionScope: 'thread',
         parentSessionId: 'caller-1',
@@ -861,7 +862,9 @@ describe('sub-session launcher', () => {
         expect.stringContaining('could not be observed: observer failed'),
       ]),
     );
-    expect(resume).toHaveBeenCalledWith(parentSessionId);
+    expect(resume).toHaveBeenCalledWith(parentSessionId, {
+      backgroundClient: true,
+    });
     expect(continueSession).toHaveBeenCalledWith(
       parentSessionId,
       expect.any(Function),
@@ -899,6 +902,7 @@ describe('sub-session launcher', () => {
     });
     // model flows through as modelServiceId on the spawn.
     expect(fake.spawns[0]).toEqual({
+      backgroundClient: true,
       workspaceCwd: WS,
       sessionScope: 'thread',
       modelServiceId: 'model-x',

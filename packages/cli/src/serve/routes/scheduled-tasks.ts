@@ -120,6 +120,7 @@ const MAX_ROUTING_ID_LENGTH = MAX_CRON_TASK_ROUTING_ID_LENGTH;
  */
 export interface ScheduledTasksSessionBridge {
   spawnOrAttach(req: {
+    backgroundClient?: true;
     workspaceCwd: string;
     modelServiceId?: string;
     sessionScope?: 'single' | 'thread';
@@ -666,6 +667,7 @@ async function dispatchTaskToFreshSession(
   const triggeredAt = task.lastFiredAt ?? Date.now();
   const child = await runWithScheduledTaskTarget(target, () =>
     bridge.spawnOrAttach({
+      backgroundClient: true,
       workspaceCwd: target.workspaceCwd,
       ...(task.modelServiceId ? { modelServiceId: task.modelServiceId } : {}),
       sessionScope: 'thread',
@@ -1482,6 +1484,7 @@ function registerScheduledTaskCrudRoutes(
         try {
           const session = await runWithScheduledTaskTarget(target, () =>
             bridge.spawnOrAttach({
+              backgroundClient: true,
               workspaceCwd,
               sessionScope: 'thread',
               sourceType: 'scheduled_task',

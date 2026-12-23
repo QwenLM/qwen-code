@@ -377,6 +377,8 @@ export interface RewindResponse {
 }
 
 export interface BridgeSpawnRequest {
+  /** Internal daemon launches leave ownership to the first interactive client. */
+  backgroundClient?: true;
   startupConfig?: SessionStartupConfig;
   /** Absolute path to the workspace root the child inherits as cwd. */
   workspaceCwd: string;
@@ -463,6 +465,7 @@ export interface BridgeSpawnRequest {
 
 /** Internal daemon-only creation surface for a managed standalone session. */
 export interface BridgeStandaloneSpawnRequest {
+  backgroundClient?: true;
   /** Runtime ownership root inherited only during provisional bootstrap. */
   workspaceCwd: string;
   /** Daemon-reserved canonical session id for the managed child directory. */
