@@ -12,7 +12,14 @@ type MessageEntry =
 
 const labels: Record<
   string,
-  [MessageEntry, MessageEntry, MessageEntry, MessageEntry, MessageEntry]
+  [
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+    MessageEntry,
+  ]
 > = {
   region: [
     'Inbox briefing',
@@ -20,6 +27,7 @@ const labels: Record<
     '收件匣增量簡報',
     'Сводка входящих',
     'ملخص الوارد',
+    '受信トレイの更新概要',
   ],
   newCases: [
     (v) => {
@@ -36,6 +44,7 @@ const labels: Record<
       const count = v?.['count'] ?? 0;
       return `${count} ${arPlural(count, 'قرارات جديدة', 'قرار جديد', 'قراران جديدان', 'قرارات جديدة', 'قرارًا جديدًا', 'قرار جديد')}`;
     },
+    (v) => `新規の判断 ${v?.['count'] ?? 0} 件`,
   ],
   activeCount: [
     (v) => `${v?.['count'] ?? 0} in progress`,
@@ -43,6 +52,7 @@ const labels: Record<
     (v) => `${v?.['count'] ?? 0} 項處理中`,
     (v) => `в работе: ${v?.['count'] ?? 0}`,
     (v) => `قيد المعالجة: ${v?.['count'] ?? 0}`,
+    (v) => `進行中 ${v?.['count'] ?? 0} 件`,
   ],
   manualCount: [
     (v) => `${v?.['count'] ?? 0} needing attention`,
@@ -50,6 +60,7 @@ const labels: Record<
     (v) => `${v?.['count'] ?? 0} 項需人工關注`,
     (v) => `требуют внимания: ${v?.['count'] ?? 0}`,
     (v) => `تحتاج إلى انتباه: ${v?.['count'] ?? 0}`,
+    (v) => `要対応 ${v?.['count'] ?? 0} 件`,
   ],
   more: [
     (v) => `+${v?.['count'] ?? 0} more`,
@@ -57,8 +68,9 @@ const labels: Record<
     (v) => `另有 ${v?.['count'] ?? 0} 項新增`,
     (v) => `ещё ${v?.['count'] ?? 0}`,
     (v) => `${v?.['count'] ?? 0} إضافية`,
+    (v) => `他 ${v?.['count'] ?? 0} 件`,
   ],
-  dismiss: ['Dismiss', '已读', '已讀', 'Скрыть', 'إخفاء'],
+  dismiss: ['Dismiss', '已读', '已讀', 'Скрыть', 'إخفاء', '非表示'],
 };
 
 export function briefingMessages(index: number): Record<string, MessageEntry> {
