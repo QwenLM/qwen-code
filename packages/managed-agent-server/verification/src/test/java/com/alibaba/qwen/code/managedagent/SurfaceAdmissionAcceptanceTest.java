@@ -2202,6 +2202,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,
                     SESSION_MODEL_STATISTICS, SESSION_ACTIVITY_STATS ->
                     "{\"sessionId\":\"" + session + "\"}";
+            case MODEL_HEALTH -> "{}";
             case SESSION_ACTIVITY -> "{\"sessionId\":\"" + session + "\",\"kind\":\"tools\"}";
             case MCP_MANAGEMENT -> {
                 if (entry == SurfaceRegistry.WEBSHELL_MCP_MANAGEMENT) {

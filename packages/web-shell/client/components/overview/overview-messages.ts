@@ -5,12 +5,20 @@
  */
 
 import { arPlural, plural, ruPlural } from '../../utils/plural.js';
+import {
+  OVERVIEW_PR_BATCH_MESSAGES_AR,
+  OVERVIEW_PR_BATCH_MESSAGES_EN,
+  OVERVIEW_PR_BATCH_MESSAGES_RU,
+  OVERVIEW_PR_BATCH_MESSAGES_ZH,
+  OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
+} from './overview-pr-batch-messages.js';
 
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
 export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_EN,
   'sessionsOverview.modelColumn': 'Model',
   'sessionsOverview.selectGroup': 'Select group',
   'sessionsOverview.model.all': 'All models',
@@ -439,6 +447,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_ZH,
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '选择整组',
   'sessionsOverview.model.all': '全部模型',
@@ -838,6 +847,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '選取整組',
   'sessionsOverview.model.all': '全部模型',
@@ -1243,6 +1253,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_RU,
   'sessionsOverview.modelColumn': 'Модель',
   'sessionsOverview.selectGroup': 'Выбрать группу',
   'sessionsOverview.model.all': 'Все модели',
@@ -1679,6 +1690,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_AR,
   'sessionsOverview.modelColumn': 'النموذج',
   'sessionsOverview.selectGroup': 'تحديد المجموعة',
   'sessionsOverview.model.all': 'كل النماذج',

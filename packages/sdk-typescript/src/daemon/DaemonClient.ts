@@ -112,6 +112,7 @@ import {
   applyCapabilitiesCacheUpdate,
   bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
+  normalizeWorkspaceCwd,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
   seedCapabilitiesCache,
@@ -570,7 +571,7 @@ const VOICE_TRANSCRIPTION_DEFAULT_TIMEOUT_MS = 65_000;
 const GITHUB_SETUP_DEFAULT_TIMEOUT_MS = 90_000;
 const CHANNEL_NOTIFY_DEFAULT_TIMEOUT_MS = 35_000;
 // Keep in sync with DEFAULT_ENSURE_TIMEOUT_MS in
-// packages/cli/src/serve/workspace-runtime-coordinator.ts.
+// packages/serve/src/workspace-runtime-coordinator.ts.
 const WORKSPACE_RUNTIME_ENSURE_SERVER_DEADLINE_MS = 60_000;
 const WORKSPACE_RUNTIME_ENSURE_CLIENT_HEADROOM_MS = 2_000;
 const WORKSPACE_RUNTIME_ENSURE_TIMEOUT_MS =
@@ -4042,10 +4043,24 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
+    const useQualifiedRoute =
+      this.transport.type === 'rest' &&
+      this.capabilitiesCache.capabilityFeatures?.features.has(
+        'workspace_qualified_rest_core',
+      ) === true &&
+      // The plural route enforces workspace trust; untrusted (or unlisted)
+      // workspaces keep the singular route's historical read semantics.
+      this.capabilitiesCache.trustedWorkspaceCwds?.has(
+        normalizeWorkspaceCwd(workspaceCwd),
+      ) === true;
     // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
-      'GET /workspace/sessions',
+      useQualifiedRoute
+        ? `/workspaces/${urlEncode(workspaceCwd)}/sessions${suffix}`
+        : `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
+      useQualifiedRoute
+        ? 'GET /workspaces/:workspace/sessions'
+        : 'GET /workspace/sessions',
       {
         ...(options?.liveOnly ||
         options?.groupByParent ||
@@ -6792,8 +6807,14 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.jsonRequest('/workspace/models', 'GET /workspace/models');
+  async modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
+      'GET /workspace/models',
+    );
   }
 
   /** @internal */
@@ -9604,8 +9625,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.get('/models', 'GET /workspaces/:workspace/models');
+  modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get(
+      scene === 'video' ? '/models?scene=video' : '/models',
+      'GET /workspaces/:workspace/models',
+    );
   }
 
   updateModelConfiguration(
