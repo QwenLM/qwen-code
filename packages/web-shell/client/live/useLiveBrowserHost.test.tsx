@@ -10,6 +10,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 const availabilityMock = vi.hoisted(() => ({
   enabled: false,
   available: true,
@@ -238,12 +239,17 @@ function TestHost() {
   return null;
 }
 
-async function render(): Promise<void> {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+async function render(language?: WebShellLanguage): Promise<void> {
+  if (!root) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
   await act(async () => {
-    root?.render(React.createElement(TestHost));
+    const view = React.createElement(TestHost);
+    root?.render(
+      language ? <I18nProvider language={language}>{view}</I18nProvider> : view,
+    );
   });
 }
 
@@ -335,6 +341,7 @@ afterEach(async () => {
     root?.unmount();
   });
   container?.remove();
+  vi.unstubAllGlobals();
   root = null;
   container = null;
 });
@@ -862,6 +869,75 @@ describe('useLiveBrowserHost', () => {
     expect(MockAudioContext.instances.every((c) => c.state === 'closed')).toBe(
       true,
     );
+  });
+
+  it.each([
+    ['NotAllowedError', /网站.*系统.*重试/],
+    ['SecurityError', /网站.*系统.*重试/],
+    ['NotFoundError', /连接.*麦克风/],
+    ['DevicesNotFoundError', /连接.*麦克风/],
+    ['OverconstrainedError', /连接.*麦克风/],
+    ['NotReadableError', /关闭.*应用.*重试/],
+    ['TrackStartError', /关闭.*应用.*重试/],
+    ['AbortError', /音频.*重试.*driver failed/],
+  ] as const)('gives Chinese guidance for %s', async (name, guidance) => {
+    getUserMedia.mockRejectedValue(new DOMException('driver failed', name));
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.closeReason).toBe('microphone');
+    expect(host!.errorMessage).toMatch(guidance);
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it('retranslates guidance without requesting or releasing audio on locale changes', async () => {
+    getUserMedia.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
+    await render('ja');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toContain('マイク');
+    await render('ru');
+    expect(host!.errorMessage).toContain('микрофон');
+    await render('ar');
+    expect(host!.errorMessage).toContain('الميكروفون');
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    const ws = await connected();
+    await render('en');
+    expect(host!.phase).toBe('connected');
+    expect(host!.errorMessage).toBeUndefined();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(ws.closedWith).toBeUndefined();
+  });
+
+  it.each([
+    [false, /HTTPS.*localhost.*127\.0\.0\.1/],
+    [true, /不支持.*浏览器/],
+  ] as const)('explains missing API (secure: %s)', async (secure, hint) => {
+    vi.stubGlobal('isSecureContext', secure);
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined });
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(hint);
+    expect(MockAudioContext.instances).toHaveLength(0);
+  });
+
+  it('preserves the actual and required audio rates in the guidance', async () => {
+    class WrongRateContext extends MockAudioContext {
+      override readonly sampleRate = 48_000;
+    }
+    vi.stubGlobal('AudioContext', WrongRateContext);
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(/采样率.*48000 Hz.*16000 Hz.*浏览器/);
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps the audio initialization diagnostic with a local recovery step', async () => {
+    vi.stubGlobal('AudioContext', function () {
+      throw new Error('audio backend failed');
+    });
+    await render('zh-CN');
+    await act(async () => host!.connect());
+    expect(host!.errorMessage).toMatch(/音频.*重试.*audio backend failed/);
   });
 
   it('answers the daemon heartbeat', async () => {

@@ -15,8 +15,9 @@ import {
 } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
 import type { DaemonLiveMuteUpdate, DaemonLiveStatus } from '@qwen-code/sdk';
+import { getTranslator, useI18n } from '../i18n';
 import {
-  describeMicError,
+  classifyMicError,
   floatToPcm16,
   MICROPHONE_CONSTRAINTS,
   toVoiceWebSocketUrl,
@@ -189,6 +190,18 @@ function closeReasonFor(
   return 'lost';
 }
 
+type HostErrorMessage =
+  | string
+  | { key: string; vars?: Record<string, number>; detail?: string };
+
+function audioInitError(error: unknown): HostErrorMessage {
+  return {
+    key: 'live.browser.mic.audioInit',
+    detail:
+      error instanceof Error ? error.message || error.name : String(error),
+  };
+}
+
 function describeShareError(error: unknown): string {
   if (error instanceof DOMException && error.name === 'NotAllowedError') {
     return 'Screen sharing was not allowed.';
@@ -210,7 +223,8 @@ export function useLiveBrowserHost({
   const [phase, setPhase] = useState<LiveBrowserHostPhase>('idle');
   const availability = useDaemonAvailabilityController();
   const [closeReason, setCloseReason] = useState<LiveBrowserHostCloseReason>();
-  const [errorMessage, setErrorMessage] = useState<string>();
+  const { language } = useI18n();
+  const [errorMessage, setErrorMessage] = useState<HostErrorMessage>();
   const [captureMode, setCaptureMode] = useState<LiveCaptureMode>();
   const [screenShare, setScreenShare] = useState<LiveScreenShareState>(() => ({
     supported: canShareScreen(),
@@ -415,7 +429,7 @@ export function useLiveBrowserHost({
       generation: number,
       next: LiveBrowserHostPhase,
       reason?: LiveBrowserHostCloseReason,
-      message?: string,
+      message?: HostErrorMessage,
     ) => {
       if (generationRef.current !== generation) return;
       generationRef.current += 1;
@@ -476,14 +490,11 @@ export function useLiveBrowserHost({
       }
 
       if (!navigator.mediaDevices?.getUserMedia) {
-        end(
-          generation,
-          'error',
-          'microphone',
-          window.isSecureContext
-            ? 'Microphone capture is not supported in this browser.'
-            : 'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.',
-        );
+        end(generation, 'error', 'microphone', {
+          key: window.isSecureContext
+            ? 'live.browser.mic.unsupported'
+            : 'live.browser.mic.insecure',
+        });
         return;
       }
 
@@ -497,17 +508,17 @@ export function useLiveBrowserHost({
         playback = new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
         resourcesRef.current.playback = playback;
         if (capture.sampleRate !== LIVE_INPUT_SAMPLE_RATE) {
-          throw new Error(
-            `Browser audio rate ${capture.sampleRate} Hz is not the required ${LIVE_INPUT_SAMPLE_RATE} Hz.`,
-          );
+          end(generation, 'error', 'microphone', {
+            key: 'live.browser.mic.sampleRate',
+            vars: {
+              actual: capture.sampleRate,
+              required: LIVE_INPUT_SAMPLE_RATE,
+            },
+          });
+          return;
         }
       } catch (error) {
-        end(
-          generation,
-          'error',
-          'microphone',
-          error instanceof Error ? error.message : String(error),
-        );
+        end(generation, 'error', 'microphone', audioInitError(error));
         return;
       }
 
@@ -530,7 +541,15 @@ export function useLiveBrowserHost({
               abandoned.getTracks().forEach((track) => track.stop()),
             () => undefined,
           );
-          end(generation, 'error', 'microphone', describeMicError(error));
+          const issue = classifyMicError(error);
+          end(
+            generation,
+            'error',
+            'microphone',
+            issue
+              ? { key: `live.browser.mic.${issue}` }
+              : audioInitError(error),
+          );
           return;
         }
         if (!isCurrent()) {
@@ -981,7 +1000,11 @@ export function useLiveBrowserHost({
   return {
     phase,
     closeReason,
-    errorMessage,
+    errorMessage:
+      typeof errorMessage === 'object'
+        ? getTranslator(language)(errorMessage.key, errorMessage.vars) +
+          (errorMessage.detail ? ` ${errorMessage.detail}` : '')
+        : errorMessage,
     captureMode,
     inputLevel: inputLevelRef,
     connect,

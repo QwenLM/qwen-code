@@ -6393,6 +6393,18 @@ export const ZH_TW: Record<string, MessageValue> = {
     '另一個 Web Shell 標籤頁已接管實時語音。',
   'live.browser.closed.refused': '實時語音未開啟，或此工作區不受信任。',
   'live.browser.closed.microphone': '無法開啟麥克風。',
+  'live.browser.mic.blocked':
+    '麥克風存取遭封鎖。請在瀏覽器的網站權限中允許使用麥克風，並在系統設定中允許瀏覽器使用麥克風，然後重試。',
+  'live.browser.mic.missing': '找不到可用的麥克風。請連接或選擇麥克風後重試。',
+  'live.browser.mic.busy':
+    '麥克風可能被占用。請關閉正在使用麥克風的其他應用程式或分頁後重試。',
+  'live.browser.mic.insecure':
+    '麥克風需要安全連線。請透過 HTTPS 開啟 Web Shell；在本機也可使用 localhost 或 127.0.0.1。',
+  'live.browser.mic.unsupported':
+    '目前的瀏覽器不支援麥克風輸入。請更新或更換瀏覽器後重試。',
+  'live.browser.mic.sampleRate': (v) =>
+    `瀏覽器音訊取樣率為 ${v?.actual} Hz，實時語音需要 ${v?.required} Hz。請嘗試更換瀏覽器或音訊裝置。`,
+  'live.browser.mic.audioInit': '音訊初始化失敗。請檢查音訊裝置後重試。',
   'live.browser.closed.lost': '實時語音連線已斷開。',
   'settings.liveShortcut.capture': '請按下快捷鍵',
   'settings.liveShortcut.clear': '清除',
