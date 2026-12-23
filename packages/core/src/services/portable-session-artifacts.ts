@@ -40,8 +40,6 @@ function verifyWorkspaceDigests(
   artifacts: PersistedSessionArtifact[],
 ) {
   const registrations = new Map<string, PersistedSessionArtifact>();
-  // A snapshot can save a digest observed during a status refresh. Only
-  // registration events can establish the original digest for a file.
   for (const record of journal) {
     if (record.subtype !== 'session_artifact_event') continue;
     const event = normalizeEventPayload(record.systemPayload, []);
@@ -49,25 +47,20 @@ function verifyWorkspaceDigests(
       action,
       artifactId,
       artifact,
-      workspaceContentVerified,
+      workspaceContentRegisteredBy,
     } of event?.changes ?? []) {
+      // Older tool events could come from replay, even updates marked
+      // verified. Replay never created client or hook registrations.
       if (
-        action === 'removed' ||
-        artifact?.storage !== 'workspace' ||
-        !artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY]
-      ) {
-        registrations.delete(artifactId);
-        continue;
-      }
-      const previous = registrations.get(artifactId);
-      if (
-        action === 'created' ||
-        workspaceContentVerified ||
-        (previous &&
-          sameWorkspaceRegistration(previous, artifact) &&
-          (artifact.revision ?? 0) > (previous.revision ?? 0))
+        action !== 'removed' &&
+        artifact?.storage === 'workspace' &&
+        artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] &&
+        (workspaceContentRegisteredBy ||
+          (action === 'created' && artifact.source !== 'tool'))
       ) {
         registrations.set(artifactId, artifact);
+      } else {
+        registrations.delete(artifactId);
       }
     }
   }

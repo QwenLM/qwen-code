@@ -303,7 +303,10 @@ interface NormalizedArtifact extends DaemonSessionArtifact {
   identityKey: string;
   // Only registration reads count. A status refresh can fill in the same
   // metadata before a previously missing file is explicitly registered.
-  registeredWorkspaceSha256?: string;
+  registeredWorkspaceContent?: {
+    sha256: string;
+    source: DaemonSessionArtifactSource;
+  };
   receivedSeq: number;
   retentionExplicit: boolean;
   retentionSource: DaemonSessionArtifactSource;
@@ -577,6 +580,7 @@ export class SessionArtifactStore {
       validationStrict?: boolean;
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
+      fromReplay?: boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
     return this.enqueue(async () => {
@@ -600,6 +604,9 @@ export class SessionArtifactStore {
                   item,
                   ++this.receivedSeq,
                   options.trustedPublisher === true,
+                  // Replaying a past tool result can restore its card, but the
+                  // file on disk today may have been edited since that turn.
+                  { hashWorkspaceContent: !options.fromReplay },
                 ),
               );
             } catch (error) {
@@ -2392,7 +2399,9 @@ export class SessionArtifactStore {
       id,
       identityKey,
       receivedSeq,
-      registeredWorkspaceSha256: workspaceStatus?.sha256,
+      registeredWorkspaceContent: workspaceStatus?.sha256
+        ? { sha256: workspaceStatus.sha256, source }
+        : undefined,
       retentionExplicit,
       retentionSource: source,
       trustedPublisher,
@@ -2885,7 +2894,7 @@ function mergeBatchArtifact(
     revision: existing.revision ?? next.revision,
     status: next.status,
     sizeBytes: mergeSizeBytes(existing, next),
-    registeredWorkspaceSha256: next.registeredWorkspaceSha256,
+    registeredWorkspaceContent: next.registeredWorkspaceContent,
     metadata: stripDerivedFromTitleMarker(
       refreshDisplay ? stripExpandedFromDirectoryMarker(metadata) : metadata,
     ),
@@ -2935,7 +2944,7 @@ function mergeArtifact(
   const publishedUpdate = publishedUpgrade || publishedRefresh;
   const next: StoredArtifact = {
     ...existing,
-    registeredWorkspaceSha256: incoming.registeredWorkspaceSha256,
+    registeredWorkspaceContent: incoming.registeredWorkspaceContent,
     id: publishedUpdate ? incoming.id : existing.id,
     identityKey: publishedUpdate ? incoming.identityKey : existing.identityKey,
     kind: publishedUpdate ? incoming.kind : existing.kind,
@@ -3082,8 +3091,9 @@ function mergeArtifact(
   }
 
   const changed =
-    (hasRegisteredWorkspaceContent(next) &&
-      next.registeredWorkspaceSha256 !== existing.registeredWorkspaceSha256) ||
+    (workspaceContentRegisteredBy(next) !== undefined &&
+      next.registeredWorkspaceContent?.sha256 !==
+        existing.registeredWorkspaceContent?.sha256) ||
     !publicArtifactsEqual(toPublicArtifact(existing), toPublicArtifact(next));
   if (changed) {
     next.updatedAt = now;
@@ -3494,12 +3504,19 @@ function mergeMetadata(
   existing: DaemonSessionArtifact,
   incoming: NormalizedArtifact,
 ): Record<string, string | number | boolean | null> | undefined {
-  // A file write from another producer only re-baselines the content.
+  // A client registering a replayed tool output supplies fresh file
+  // information. Keep unrelated metadata owned by the original producer.
   const fingerprintsOnly = incoming.source !== existing.source;
+  const clientRegistration =
+    existing.storage === 'workspace' &&
+    incoming.source === 'client' &&
+    incoming.registeredWorkspaceContent !== undefined;
   if (
     !incoming.metadata ||
     incoming.source === 'hook' ||
-    (fingerprintsOnly && !isWorkspaceAutoRecordInput(incoming))
+    (fingerprintsOnly &&
+      !isWorkspaceAutoRecordInput(incoming) &&
+      !clientRegistration)
   ) {
     return existing.metadata;
   }
@@ -3805,13 +3822,14 @@ function workspaceExpectedFromArtifact(
   };
 }
 
-function hasRegisteredWorkspaceContent(artifact: StoredArtifact) {
-  return (
-    artifact.storage === 'workspace' &&
-    artifact.registeredWorkspaceSha256 !== undefined &&
-    artifact.registeredWorkspaceSha256 ===
+function workspaceContentRegisteredBy(artifact: StoredArtifact) {
+  const content = artifact.registeredWorkspaceContent;
+  return artifact.storage === 'workspace' &&
+    content &&
+    content.sha256 ===
       artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY]
-  );
+    ? content.source
+    : undefined;
 }
 
 function toPersistedChange(
@@ -3819,14 +3837,14 @@ function toPersistedChange(
   recordedAt: string,
   stored: StoredArtifact | undefined,
 ): SessionArtifactEventRecordPayload['changes'][number] {
+  const registeredBy =
+    change.action !== 'removed' && stored
+      ? workspaceContentRegisteredBy(stored)
+      : undefined;
   return {
     action: change.action,
     artifactId: change.artifactId,
-    ...(change.action === 'updated' &&
-    stored &&
-    hasRegisteredWorkspaceContent(stored)
-      ? { workspaceContentVerified: true }
-      : {}),
+    ...(registeredBy ? { workspaceContentRegisteredBy: registeredBy } : {}),
     ...(change.artifact
       ? { artifact: toPersistedArtifact(change.artifact, recordedAt) }
       : {}),

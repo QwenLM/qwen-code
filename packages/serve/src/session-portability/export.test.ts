@@ -22,12 +22,17 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { promisify } from 'node:util';
 import express from 'express';
+import {
+  BridgeClient,
+  type BridgeClientSessionEntry,
+} from '@qwen-code/acp-bridge/bridgeClient';
 import { SessionArtifactStore } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import { saveArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   stableSessionArtifactId,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
+  type SessionArtifactEventRecordPayload,
   type SessionArtifactSnapshotRecordPayload,
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import request from 'supertest';
@@ -88,7 +93,14 @@ async function setup(registeredContent?: Buffer | string) {
           sessionId,
           sequence: 1,
           recordedAt: snapshot.systemPayload.recordedAt,
-          changes: [{ action: 'created', artifactId: artifact.id, artifact }],
+          changes: [
+            {
+              action: 'created',
+              artifactId: artifact.id,
+              workspaceContentRegisteredBy: 'tool',
+              artifact,
+            },
+          ],
         },
       }),
       JSON.stringify({
@@ -424,34 +436,215 @@ describe('workspace session history export', () => {
     expect(records[0]).toMatchObject({ message: { parts: [{ text: title }] } });
   });
 
+  async function withArtifactStore() {
+    const { selected, transcript, query, download } = await setup();
+    const { workspaceCwd } = selected;
+    await writeFile(transcript, history(sessionId, workspaceCwd, title));
+    const events: SessionArtifactEventRecordPayload[] = [];
+    const store = new SessionArtifactStore({
+      sessionId,
+      workspaceCwd,
+      persistence: {
+        recordEvent: async (systemPayload) => {
+          events.push(systemPayload);
+          const record = {
+            type: 'system',
+            subtype: 'session_artifact_event',
+            uuid: randomUUID(),
+            parentUuid: 'assistant',
+            sessionId,
+            cwd: workspaceCwd,
+            timestamp: systemPayload.recordedAt,
+            version: 'test',
+            systemPayload,
+          };
+          await appendFile(transcript, JSON.stringify(record) + '\n');
+        },
+        recordSnapshot: async () => {},
+      },
+    });
+    const requestFiles = () =>
+      download()
+        .query({ ...query, includeArtifacts: true })
+        .responseType('arraybuffer')
+        .expect(200);
+    return {
+      store,
+      events,
+      file: path.join(workspaceCwd, report),
+      requestFiles,
+      transcript,
+    };
+  }
+
+  it.each(['immediate', 'deferred', 'queued'] as const)(
+    'keeps %s replay display-only until a real registration',
+    async (mode) => {
+      const { store, file, requestFiles, events } = await withArtifactStore();
+      await writeFile(file, 'new-files');
+      const entry = {
+        sessionId,
+        events: { publish: vi.fn(), seedReplayEvents: vi.fn() },
+        artifacts: store,
+        artifactWorkspaceReady: mode !== 'queued',
+        deferredArtifactBatches: [],
+        deferredArtifactInputCount: 0,
+      } as unknown as BridgeClientSessionEntry;
+      const client = new BridgeClient(
+        () => entry,
+        () => undefined,
+        { request: vi.fn() } as never,
+        0,
+        Infinity,
+      );
+      const update = {
+        sessionUpdate: 'tool_call_update',
+        status: 'completed',
+        toolCallId: 'write-report',
+        _meta: {
+          toolName: 'write_file',
+          artifacts: [
+            { title: report, workspacePath: report, retention: 'restorable' },
+          ],
+        },
+      } as const;
+      if (mode === 'deferred') {
+        await client.ingestSessionUpdateArtifactsReady(entry, [update]);
+      } else {
+        await client.seedSessionUpdates(entry, [update]);
+        if (mode === 'queued') {
+          entry.artifactWorkspaceReady = true;
+          await client.drainDeferredSessionArtifacts(entry);
+        }
+      }
+
+      expect(events[0]?.changes[0]).not.toHaveProperty(
+        'workspaceContentRegisteredBy',
+      );
+      expect((await store.list()).artifacts).toMatchObject([
+        { workspacePath: report },
+      ]);
+      const { manifest, records } = await unpack((await requestFiles()).body);
+      expect(manifest).toMatchObject({
+        artifactMode: 'partial',
+        artifacts: [{ status: 'unsupported' }],
+      });
+      expect(records[0]).toMatchObject({
+        message: { parts: [{ text: title }] },
+      });
+
+      await store.upsertMany([
+        {
+          source: 'client',
+          clientId: 'owner',
+          title: report,
+          workspacePath: report,
+          retention: 'restorable',
+        },
+      ]);
+      expect(events.at(-1)?.changes[0]).toMatchObject({
+        workspaceContentRegisteredBy: 'client',
+      });
+      const { files } = await unpack((await requestFiles()).body, [
+        'artifacts/workspace/' + report,
+      ]);
+      expect(files[0]!.toString()).toBe('new-files');
+      await writeFile(file, 'next-edit');
+      expect(
+        (await unpack((await requestFiles()).body)).manifest,
+      ).toMatchObject({
+        artifacts: [{ status: 'changed' }],
+      });
+    },
+  );
+
+  it.each(['new', 'client-owned'])(
+    'includes a live tool write to a %s file',
+    async (state) => {
+      const { store, file, requestFiles, events } = await withArtifactStore();
+      const input = {
+        title: report,
+        workspacePath: report,
+        retention: 'restorable' as const,
+      };
+      if (state === 'client-owned') {
+        await writeFile(file, 'old-files');
+        await store.upsertMany([
+          { ...input, source: 'client', clientId: 'owner' },
+        ]);
+      }
+      await writeFile(file, 'new-files');
+      await store.upsertMany([
+        { ...input, source: 'tool', toolName: 'write_file' },
+      ]);
+      expect(events.at(-1)?.changes[0]).toMatchObject({
+        workspaceContentRegisteredBy: 'tool',
+        artifact: { source: state === 'client-owned' ? 'client' : 'tool' },
+      });
+      const { files } = await unpack((await requestFiles()).body, [
+        'artifacts/workspace/' + report,
+      ]);
+      expect(files[0]!.toString()).toBe('new-files');
+    },
+  );
+
+  it.each([
+    ['tool', 'created', false],
+    ['tool', 'updated', false],
+    ['tool', 'updated', true],
+    ['client', 'created', false],
+  ] as const)(
+    'handles an old %s %s event with verification flag %s',
+    async (source, action, oldFlag) => {
+      const { store, file, requestFiles, transcript } =
+        await withArtifactStore();
+      const input = {
+        ...(source === 'tool'
+          ? { source, toolName: 'write_file' }
+          : { source, clientId: 'owner' }),
+        title: report,
+        workspacePath: report,
+        retention: 'restorable' as const,
+      };
+      if (action === 'updated') {
+        await writeFile(file, 'old-files');
+        await store.upsertMany([input]);
+      }
+      await writeFile(file, 'new-files');
+      await store.upsertMany([input]);
+      const lines = (await readFile(transcript, 'utf8')).trimEnd().split('\n');
+      const last = JSON.parse(lines.pop()!) as {
+        systemPayload: SessionArtifactEventRecordPayload;
+      };
+      const change = last.systemPayload.changes[0]!;
+      expect(change).toMatchObject({
+        action,
+        workspaceContentRegisteredBy: source,
+      });
+      delete change.workspaceContentRegisteredBy;
+      if (oldFlag) Object.assign(change, { workspaceContentVerified: true });
+      await writeFile(
+        transcript,
+        [...lines, JSON.stringify(last), ''].join('\n'),
+      );
+
+      const { body } = await requestFiles();
+      if (source === 'client') {
+        const { files } = await unpack(body, ['artifacts/workspace/' + report]);
+        expect(files[0]!.toString()).toBe('new-files');
+      } else {
+        expect((await unpack(body)).manifest).toMatchObject({
+          artifactMode: 'partial',
+          artifacts: [{ status: 'unsupported' }],
+        });
+      }
+    },
+  );
+
   it.each(['missing', 'missing then refreshed', 'ephemeral'] as const)(
     'exports a file registered again after it was %s, but not later edits',
     async (initial) => {
-      const { selected, transcript, query, download } = await setup();
-      const { workspaceCwd } = selected;
-      await writeFile(transcript, history(sessionId, workspaceCwd, title));
-      const store = new SessionArtifactStore({
-        sessionId,
-        workspaceCwd,
-        persistence: {
-          recordEvent: async (systemPayload) => {
-            const record = {
-              type: 'system',
-              subtype: 'session_artifact_event',
-              uuid: randomUUID(),
-              parentUuid: 'assistant',
-              sessionId,
-              cwd: workspaceCwd,
-              timestamp: systemPayload.recordedAt,
-              version: 'test',
-              systemPayload,
-            };
-            await appendFile(transcript, JSON.stringify(record) + '\n');
-          },
-          recordSnapshot: async () => {},
-        },
-      });
-      const file = path.join(workspaceCwd, report);
+      const { store, file, requestFiles } = await withArtifactStore();
       const input = {
         title: report,
         workspacePath: report,
@@ -472,11 +665,6 @@ describe('workspace session history export', () => {
         }
       }
       await store.upsertMany([{ ...input, retention: 'restorable' }]);
-      const requestFiles = () =>
-        download()
-          .query({ ...query, includeArtifacts: true })
-          .responseType('arraybuffer')
-          .expect(200);
       const { files } = await unpack((await requestFiles()).body, [
         'artifacts/workspace/' + report,
       ]);
