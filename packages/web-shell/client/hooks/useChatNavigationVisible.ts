@@ -1,10 +1,15 @@
-import { useLayoutEffect, useState, type RefObject } from 'react';
+import { useContext, useLayoutEffect, useState, type RefObject } from 'react';
+import { ChatNavigationContext } from '../chatNavigationContext';
 
 export function useChatNavigationVisible(
   ref: RefObject<HTMLElement | null>,
   enabled: boolean,
+  rail: 'viewport' | 'timeline',
 ) {
-  const [visible, setVisible] = useState(false);
+  const navigation = useContext(ChatNavigationContext);
+  const local = useState(false);
+  const [visible, setVisible] =
+    enabled && navigation ? navigation[rail] : local;
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || !enabled) {
@@ -58,6 +63,6 @@ export function useChatNavigationVisible(
       resize?.disconnect();
       mutation.disconnect();
     };
-  }, [ref, enabled]);
-  return visible;
+  }, [ref, enabled, setVisible]);
+  return enabled && visible;
 }

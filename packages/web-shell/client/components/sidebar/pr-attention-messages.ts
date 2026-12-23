@@ -212,6 +212,213 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrCompletedCount': (v) =>
     `Merged / closed PRs (${v?.['count'] ?? 0})`,
 };
+export const PR_ATTENTION_MESSAGES_JA: Record<string, MessageEntry> = {
+  'autofixPr.action.start': '監視して修正',
+  'autofixPr.action.startHint': (v) =>
+    `新しいセッションで PR #${v?.['number'] ?? ''} を監視し、CI の失敗を自動修正し、レビューの指摘に対応し、マージ競合を解決します`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `このセッションで PR #${v?.['number'] ?? ''} を監視し、CI の失敗を自動修正し、レビューの指摘に対応し、マージ競合を解決します`,
+  'autofixPr.menu.start': (v) =>
+    `このセッションで PR #${v?.['number'] ?? ''} を監視して修正`,
+  'sessionWatch.short.watching': '監視',
+  'sessionWatch.short.fixing': '修正',
+  'sessionWatch.short.retrying': '再試行',
+  'sessionWatch.short.overdue': '遅延',
+  'sessionWatch.short.pending': '待機',
+  'sessionWatch.short.unknown': '該当なし',
+  'sessionWatch.watching': '監視中',
+  'sessionWatch.fixing': '修正中',
+  'sessionWatch.retrying': '再試行予定',
+  'sessionWatch.needsHuman': (v) => `人間 ${v?.['count'] ?? 0}`,
+  'sessionWatch.overdue': '期限超過',
+  'sessionWatch.pending': '初回チェック',
+  'sessionWatch.unknown': '監視 ?',
+  'sessionWatch.unavailable':
+    '監視の更新に失敗しました。ステータスが古い可能性があります',
+  'sidebar.sessionPrStateDraft': '下書き',
+  'sidebar.sessionPrConflict': 'マージ競合',
+  'sidebar.sessionPrCiFailed': 'CI 失敗中',
+  'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗中 (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} 件追加`,
+  'sidebar.sessionPrCiPending': 'チェック保留中',
+  'sidebar.sessionPrRefresh': '更新',
+  'sidebar.sessionPrRefreshing': '更新中…',
+  'sidebar.sessionPrRefreshFor': (v) => `PR #を更新${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) => `PR #を更新中${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed':
+    '更新に失敗しました。以前のスナップショットを表示しています。',
+  'sidebar.sessionPrUpdateBranch': 'ブランチを更新',
+  'sidebar.sessionPrUpdatingBranch': '更新中…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `ブランチを更新: PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'まずローカルでマージコンフリクトを解決してください',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'ブランチを更新しました。',
+  'sidebar.sessionPrUpdateBranchFailed': 'ブランチの更新に失敗しました。',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `ブランチを更新: PR #${v?.['number'] ?? ''}?`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'GitHub でベースブランチをマージすると新しい CI 実行がトリガーされ、リポジトリのルールによっては既存の承認が取り消される場合があります。',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'ブランチを更新',
+  'sidebar.sessionPrDismissReview': 'レビューを却下…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `変更要求を却下: PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    '却下するブロッキングレビューを選択し、GitHub に記録される理由を入力してください。',
+  'sidebar.sessionPrDismissReviewLoading': 'ブロッキングレビューを読み込み中…',
+  'sidebar.sessionPrDismissReviewLoadFailed':
+    'ブロッキングレビューを読み込めませんでした。',
+  'sidebar.sessionPrDismissReviewRetry': '再試行',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'この PR に有効な「変更要求」レビューは残っていません。',
+  'sidebar.sessionPrDismissReviewTerminal':
+    'このPRはすでにクローズされています。',
+  'sidebar.sessionPrDismissReviewTruncated':
+    '最新の意見付きレビュー 50 件を表示しています。',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `古いコミット ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `現在のコミット ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `代理操作中: @${v?.['login'] ?? ''} 件 (GitHub)`,
+  'sidebar.sessionPrDismissReviewReasonLabel': '却下の理由',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    '要求された変更を却下する理由を説明してください…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': '最新のコミットで対応済み',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'レビューが古くなっています',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking':
+    'マージをブロックしていません',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    v?.['count'] === 1
+      ? '1 件のレビューを却下'
+      : `閉じる ${v?.['count'] ?? 0} 件のレビュー`,
+  'sidebar.sessionPrDismissReviewSubmitting': '却下中…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    v?.['count'] === 1
+      ? '1 件のレビューを却下しました。'
+      : `却下しました ${v?.['count'] ?? 0} 件のレビュー。`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `却下しました ${v?.['dismissed'] ?? 0}; ${v?.['failed'] ?? 0} 失敗。`,
+  'sidebar.sessionPrDismissReviewFailed': '却下に失敗しました。',
+  'sidebar.sessionPrActionCancel': 'キャンセル',
+  'sidebar.sessionPrMerge': 'マージ…',
+  'sidebar.sessionPrMergeMenu': 'マージ / 自動マージ…',
+  'sidebar.sessionPrMergeFor': (v) => `マージする PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `マージする PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'リポジトリで許可されているマージ戦略を選択して、このプルリクエストを反映するか、GitHub の自動マージを管理します。',
+  'sidebar.sessionPrMergeLoading': 'プルリクエストのマージ状態を読み込み中…',
+  'sidebar.sessionPrMergeLoadFailed': 'マージ状態を読み込めませんでした。',
+  'sidebar.sessionPrMergeRetry': '再試行',
+  'sidebar.sessionPrMergeTerminal':
+    'このプルリクエストはすでにマージまたはクローズされています。',
+  'sidebar.sessionPrMergeMethodLabel': 'マージ戦略',
+  'sidebar.sessionPrMergeMethodSquash': 'スカッシュしてマージ',
+  'sidebar.sessionPrMergeMethodMerge': 'マージコミットを作成',
+  'sidebar.sessionPrMergeMethodRebase': 'リベースしてマージ',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'このリポジトリでは有効なマージ方法がありません。',
+  'sidebar.sessionPrMergeDraftHint':
+    'ドラフトプルリクエストは、レビュー準備完了としてマークするまでマージや自動マージを利用できません。',
+  'sidebar.sessionPrMergeConflictHint':
+    'このプルリクエストにはマージ競合があり、マージ前に解決する必要があります。',
+  'sidebar.sessionPrMergeBlockedHint':
+    'マージルールまたはチェックがまだ満たされていません。直接マージすると GitHub に拒否される可能性があります。代わりに自動マージの有効化を検討してください。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必須のマージルールは満たされていますが、必須ではないチェックがまだ実行中または失敗しています。この状態では自動マージを利用できません。今すぐマージするか、それらのチェックが完了するまで待ってください。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必須のマージルールは満たされていますが、必須ではないチェックがまだ実行中または失敗しています。自動マージを有効にすると、このプルリクエストをベースブランチのマージキューに追加できます。',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `ヘッド ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'コミットタイトル（任意）',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    '空欄にすると GitHub のデフォルトを使用します',
+  'sidebar.sessionPrMergeCommitMessageLabel': 'コミットの説明（任意）',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    '拡張コミットメッセージ（任意）…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'プレビューは4,000文字で切り捨てられています。変更せずにそのままにすると、GitHubのデフォルトメッセージ全文が使用されます。',
+  'sidebar.sessionPrMergeNow': '今すぐマージ',
+  'sidebar.sessionPrMerging': 'マージ中…',
+  'sidebar.sessionPrMergeSucceeded': 'プルリクエストをマージしました。',
+  'sidebar.sessionPrMergeFailed': 'プルリクエストのマージに失敗しました。',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method'] ? `自動マージが有効 (${v?.['method']})` : '自動マージが有効',
+  'sidebar.sessionPrAutoMergeEnable': '自動マージを有効化',
+  'sidebar.sessionPrAutoMergeEnabling': '自動マージを有効化しています…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': '自動マージは有効です。',
+  'sidebar.sessionPrAutoMergeEnableFailed':
+    '自動マージの有効化に失敗しました。',
+  'sidebar.sessionPrAutoMergeDisable': '自動マージを無効化',
+  'sidebar.sessionPrAutoMergeDisabling': '無効化中…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': '自動マージは無効です。',
+  'sidebar.sessionPrAutoMergeDisableFailed':
+    '自動マージの無効化に失敗しました。',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'このリポジトリの設定では自動マージが有効になっていません。',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `チェック保留中 (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    v?.['count'] === 1
+      ? '未解決のレビュースレッド 1 件'
+      : `${v?.['count'] ?? 0}未解決のレビュースレッド`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.['count'] ?? 0}+ 件の未解決レビュースレッド`,
+  'sidebar.sessionPrReadyToMerge': 'マージ可能',
+  'sidebar.sessionPrBehindBase': 'ブランチがベースより遅れています',
+  'sidebar.sessionPrMergeBlocked': 'マージルールによりブロック',
+  'sidebar.sessionPrApproved': '承認済み',
+  'sidebar.sessionPrApprovedCount': (v) => `承認済み (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} 件追加`,
+  'sidebar.sessionPrChangesRequested': '変更要求あり',
+  'sidebar.sessionPrReviewRequired': 'レビューが必要',
+  'sidebar.sessionPrNewComment': '新しいコメント',
+  'sidebar.sessionPrNewCommentAt': (v) =>
+    `新しいコメント · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrNewCommentBy': (v) =>
+    `新しいコメント @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `新しいコメント @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestComment': '最新のコメント',
+  'sidebar.sessionPrLatestCommentAt': (v) =>
+    `最新のコメント · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentBy': (v) =>
+    `最新のコメント: @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrLatestCommentByAt': (v) =>
+    `最新のコメント: @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrVerificationRunning': 'サンドボックス検証を実行中',
+  'sidebar.sessionPrVerificationPassed': 'サンドボックス検証に合格',
+  'sidebar.sessionPrVerificationPassedWithFindings':
+    'サンドボックス検証に合格（指摘事項あり）',
+  'sidebar.sessionPrVerificationFailed': 'サンドボックスでの検証に失敗しました',
+  'sidebar.sessionPrVerificationInconclusive':
+    'サンドボックス検証の結果は不確定',
+  'sidebar.sessionPrVerificationIncomplete': 'サンドボックス検証が未完了',
+  'sidebar.sessionPrVerificationStaleHead': (v) =>
+    `前のコミット ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrVerificationReasonMergeReady': 'マージ可能',
+  'sidebar.sessionPrVerificationReasonFindings': '報告された検出事項',
+  'sidebar.sessionPrVerificationReasonBlocked': 'ブロック済み',
+  'sidebar.sessionPrVerificationReasonFlaky': '不安定なテスト',
+  'sidebar.sessionPrVerificationReasonBuildFailed': 'ビルド失敗',
+  'sidebar.sessionPrVerificationReasonCancelled': 'キャンセル済み',
+  'sidebar.sessionPrVerificationReasonTimeout': 'タイムアウトしました',
+  'sidebar.sessionPrVerificationReasonInfraError': 'インフラストラクチャエラー',
+  'sidebar.sessionPrVerificationReasonSkipped': 'スキップ済み',
+  'sidebar.sessionPrVerificationReasonUnavailable': '結果は利用できません',
+  'sidebar.sessionPrVerificationReasonInconclusive': '構造化された判定なし',
+  'sidebar.sessionPrVerificationAssertions': (v) =>
+    `${v?.['passed'] ?? 0} 件成功 · ${v?.['failed'] ?? 0} 失敗 · ${v?.['total'] ?? 0} 合計`,
+  'sidebar.sessionPrCommentsUnavailable': 'コメントを取得できません',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `コメント同期済み ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrRemoteUpdate': 'リモートコミットを更新しました',
+  'sidebar.sessionPrRemoteUpdateSha': (v) =>
+    `リモートヘッド ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrUpdatedAt': (v) => `同期済み ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'その他の PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `マージ/クローズ済み PR (${v?.['count'] ?? 0})`,
+};
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'autofixPr.action.start': '监视并修复',

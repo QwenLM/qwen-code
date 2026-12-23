@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { cloneSkillConfig } from './bundled-skills-manifest.js';
 import type { SkillConfig } from './types.js';
 
 const debugLogger = createDebugLogger('SKILL_DISCOVERY_CACHE');
@@ -37,11 +38,9 @@ async function unchanged(stamps: Map<string, string>): Promise<boolean> {
 }
 
 function copySkills(skills: SkillConfig[]): SkillConfig[] {
-  // structuredClone would also copy the large, immutable body strings.
-  return skills.map(({ body, ...metadata }) => ({
-    ...structuredClone(metadata),
-    body,
-  }));
+  // structuredClone would also copy the large, immutable body strings, and
+  // destructuring `body` would force lazy bundled skills to read from disk.
+  return skills.map((skill) => cloneSkillConfig(skill));
 }
 
 export async function discoverWorkspaceSkills(

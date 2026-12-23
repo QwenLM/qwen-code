@@ -14,6 +14,7 @@ import {
   hasDynamicPlaceholder,
   warnIfDynamicHeadersDisabled,
 } from './outbound-dynamic-headers.js';
+import { wrapFetchWithReadBatching } from './stream-read-batching.js';
 
 const debugLogger = createDebugLogger('OUTBOUND_CORRELATION');
 
@@ -111,5 +112,8 @@ export function buildSessionAwareFetch(
       ? (input, init) =>
           globalThis.fetch(input, withBunCertificateAuthorities(init))
       : globalThis.fetch);
-  return wrapFetchWithSessionId(baseFetch, config, customHeaders);
+  const sessionFetch = wrapFetchWithSessionId(baseFetch, config, customHeaders);
+  return config.batchesStreamReads?.()
+    ? wrapFetchWithReadBatching(sessionFetch)
+    : sessionFetch;
 }

@@ -30,18 +30,15 @@ const element = <T extends HTMLElement = HTMLElement>(id: string) =>
   doc.getElementById(id) as T;
 const title = element('title');
 const summary = element('summary');
-const summaryToggle = element<HTMLButtonElement>('summary-toggle');
 const status = element('status');
 const notice = element('notice');
-const localNotice = element('local-notice');
-const stop = element<HTMLButtonElement>('stop');
 const frame = element<HTMLIFrameElement>('view');
 const stoppedOverlay = element('stopped');
 const stoppedTitle = element('stopped-title');
 const stoppedBody = element('stopped-body');
 const continueAnalysis = element<HTMLButtonElement>('continue-analysis');
 const continuationStatus = element('continuation-status');
-const continuationHelp = element('continuation-help');
+const footer = continueAnalysis.closest('footer')!;
 
 // Review outcomes the host reports for a message it never sent, and the
 // host's reason when sending failed before the session accepted it.
@@ -67,10 +64,11 @@ let documentTitle = '';
 let state: ViewState = {
   phase: 'waiting',
   viewAvailable: false,
+  edited: false,
   rejectedEvents: 0,
 };
 let canReview = false;
-// Hosts that accept model context get the applied values after each change,
+// Hosts that accept model context get the current values after each change,
 // so the user can keep chatting without pressing the continue action.
 let canSyncContext = false;
 let contextTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,11 +76,8 @@ let capturingContext = false;
 let syncedContext = '';
 // Host-provided reason a message was not sent, shown after the status.
 let continuationDetail = '';
-let interacted = false;
-// Saves are sent only after the saved state was read; then the host, not
-// this frame's page-local notice, says what is kept.
+// Saves are sent only after the saved state was read.
 let canSaveState = false;
-let savingState = false;
 let effectUnavailable = false;
 let hostStyle: HostStyle = {};
 let continuationState:
@@ -103,22 +98,26 @@ interface ContinuationAttempt {
   text?: string;
 }
 let pendingAttempt: ContinuationAttempt | undefined;
+let onSettled: (() => void) | undefined;
 
 function setText(target: HTMLElement, text: string): void {
   if (target.textContent !== text) target.textContent = text;
 }
 
 function renderContinuation(): void {
-  const phase = state.phase;
+  const { phase, edited } = state;
   const fixing = phase === 'error' && failure !== undefined;
-  continueAnalysis.disabled = fixing
-    ? !canReview ||
-      continuationState === 'pending' ||
-      continuationState === 'accepted'
-    : !canReview ||
-      phase !== 'ready' ||
-      continuationState === 'pending' ||
-      continuationState === 'terminal';
+  // Offered only when there is something to send: changed values, or a
+  // failure of the generated document.
+  continueAnalysis.hidden =
+    !canReview ||
+    !(fixing || (edited && phase !== 'stopped' && phase !== 'error'));
+  // Not disabled while a round runs: pressing the button commits the focused
+  // field, and the round that starts would swallow this very click.
+  continueAnalysis.disabled =
+    continueAnalysis.hidden ||
+    continuationState === 'pending' ||
+    continuationState === (fixing ? 'accepted' : 'terminal');
   setText(
     continueAnalysis,
     t(
@@ -130,18 +129,6 @@ function renderContinuation(): void {
     ),
   );
   setText(
-    continuationHelp,
-    t(
-      !canReview
-        ? 'help.unavailable'
-        : fixing
-          ? 'help.fix'
-          : canSyncContext
-            ? 'help.continueChat'
-            : 'help.continue',
-    ),
-  );
-  setText(
     continuationStatus,
     continuationMessage
       ? [t(continuationMessage), continuationDetail].filter(Boolean).join(' ')
@@ -149,40 +136,39 @@ function renderContinuation(): void {
   );
   continuationStatus.hidden = !continuationMessage;
   continuationStatus.dataset['state'] = continuationState;
+  footer.hidden = continueAnalysis.hidden && continuationStatus.hidden;
 }
 
 function renderState(): void {
-  const { phase } = state;
-  const terminal = phase === 'stopped' || phase === 'error';
-  setText(
-    status,
-    phase === 'error'
-      ? state.error
-        ? t.error(state.error)
-        : t('status.error')
-      : t(`status.${phase}` as MessageKey),
-  );
-  status.title = status.textContent ?? '';
+  const { phase, viewAvailable } = state;
+  const failed = phase === 'error';
+  status.hidden = viewAvailable && !failed;
+  if (failed)
+    setText(status, state.error ? t.error(state.error) : t('status.error'));
+  else if (phase === 'ready' || phase === 'running') setText(status, '');
+  else setText(status, t(`status.${phase}`));
   status.dataset['state'] = phase;
-  stop.disabled = terminal;
-  stop.hidden = terminal;
+  // The view speaks for itself; the summary stands in when it cannot.
+  summary.hidden = !failed && (phase !== 'stopped' || viewAvailable);
   const wasHidden = frame.hidden;
-  frame.hidden = !state.viewAvailable;
+  frame.hidden = !viewAvailable;
   // The view can only be measured once it is laid out.
   if (wasHidden && !frame.hidden) surface.fit();
   frame.setAttribute(
     'aria-busy',
     String(phase === 'starting' || phase === 'running'),
   );
-  stoppedOverlay.hidden = phase !== 'stopped' || !state.viewAvailable;
+  stoppedOverlay.hidden = phase !== 'stopped' || !viewAvailable;
   const notices: string[] = [];
   // Without a view to overlay, the notice line says how to start again.
-  if (phase === 'stopped' && !state.viewAvailable)
-    notices.push(t('stopped.body'));
-  if (!terminal) {
+  if (phase === 'stopped' && !viewAvailable) notices.push(t('stopped.body'));
+  // A queued round usually catches up, so only a settled view says it lags.
+  if (phase === 'ready') {
     if (state.lastUpdate === 'superseded') notices.push(t('notice.superseded'));
     else if (state.lastUpdate === 'outdated')
       notices.push(t('notice.outdated'));
+  }
+  if (!failed && phase !== 'stopped') {
     if (state.rejectedEvents) notices.push(t('notice.queue'));
     if (state.effectDropped) notices.push(t('notice.effectDropped'));
     else if (effectUnavailable) notices.push(t('notice.effectUnavailable'));
@@ -190,32 +176,17 @@ function renderState(): void {
   const message = notices.join(' ');
   setText(notice, message);
   notice.hidden = !message;
-  localNotice.hidden = !interacted || terminal || savingState;
   renderContinuation();
 }
 
 function renderLabels(): void {
   if (!documentTitle) {
     setText(title, t('title.placeholder'));
-    setText(summary, t('status.waiting'));
   }
   frame.title = t('view.label');
-  setText(stop, t('stop'));
   setText(stoppedTitle, t('stopped.title'));
   setText(stoppedBody, t('stopped.body'));
-  setText(localNotice, t('notice.local'));
-  setText(
-    summaryToggle,
-    t(summary.dataset['collapsed'] === 'true' ? 'showMore' : 'showLess'),
-  );
   renderState();
-}
-
-function fitSummary(): void {
-  // Only a collapsed summary shows whether it overflows; an expanded one keeps
-  // its toggle until collapsing measures it again.
-  if (summary.dataset['collapsed'] !== 'true') return;
-  summaryToggle.hidden = summary.scrollHeight <= summary.clientHeight + 1;
 }
 
 function endContinuation(): void {
@@ -308,7 +279,12 @@ async function continueWithParameters(): Promise<void> {
   const previousState = continuationState;
   continuationState = 'pending';
   renderContinuation();
-  const capture = controller.captureSnapshot();
+  let capture = controller.captureSnapshot();
+  if (!capture.ok && capture.reason === 'busy') {
+    await new Promise<void>((resolve) => (onSettled = resolve));
+    if (pendingAttempt !== attempt) return;
+    capture = controller.captureSnapshot();
+  }
   if (pendingAttempt !== attempt) return;
   if (!capture.ok) {
     pendingAttempt = undefined;
@@ -360,7 +336,7 @@ async function createWorker(): Promise<Worker> {
 
 function syncContext(): void {
   contextTimer = undefined;
-  if (!canSyncContext || !interacted || state.phase !== 'ready') return;
+  if (!canSyncContext || !state.edited || state.phase !== 'ready') return;
   // Capturing publishes the state again; that publish must not reschedule.
   capturingContext = true;
   let capture: CaptureResult;
@@ -381,7 +357,7 @@ function syncContext(): void {
 }
 
 function scheduleContextSync(): void {
-  if (!canSyncContext || !interacted || capturingContext) return;
+  if (!canSyncContext || !state.edited || capturingContext) return;
   if (state.phase !== 'ready') return;
   clearTimeout(contextTimer);
   contextTimer = setTimeout(syncContext, CONTEXT_SYNC_DELAY);
@@ -402,6 +378,7 @@ function onState(next: ViewState): void {
   if (terminal) clearTimeout(contextTimer);
   else scheduleContextSync();
   renderState();
+  if (next.phase !== 'running') onSettled?.();
 }
 
 // ext-apps types only its own methods; the host registers these two.
@@ -439,10 +416,6 @@ const stateHost: ViewStateHost = {
   },
   save(json) {
     if (!canSaveState) return;
-    if (!savingState) {
-      savingState = true;
-      renderState();
-    }
     void hostRequest(
       STATE_SAVE,
       { value: JSON.parse(json) as unknown },
@@ -489,13 +462,7 @@ function performEffect(effect: UiEffect): void {
 
 const surface = new ViewSurface(
   frame,
-  (event) => {
-    if (!interacted) {
-      interacted = true;
-      renderState();
-    }
-    controller.event(event);
-  },
+  (event) => controller.event(event),
   (error) => controller.fail(error),
 );
 const controller = new ViewController(
@@ -505,7 +472,6 @@ const controller = new ViewController(
     documentTitle = document.title;
     setText(title, document.title);
     setText(summary, document.summary);
-    fitSummary();
   },
   onState,
   stateHost,
@@ -535,15 +501,6 @@ app.onteardown = async () => {
   controller.stop();
   return {};
 };
-stop.addEventListener('click', () => controller.stop());
-summaryToggle.addEventListener('click', () => {
-  const collapsed = summary.dataset['collapsed'] !== 'true';
-  summary.dataset['collapsed'] = String(collapsed);
-  summaryToggle.setAttribute('aria-expanded', String(!collapsed));
-  setText(summaryToggle, t(collapsed ? 'showMore' : 'showLess'));
-  fitSummary();
-});
-globalThis.addEventListener('resize', fitSummary);
 continueAnalysis.addEventListener('click', () =>
   state.phase === 'error' && failure !== undefined
     ? void askToFix()

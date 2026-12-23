@@ -56,6 +56,7 @@ import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -1535,6 +1536,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.circuitBroken':
+    'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
     'Open the conversation to confirm this cancellation.',
   'restartRecovery.notContinuable':
@@ -2887,6 +2890,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceChanged': 'Source modified since published',
+  'turnOutputs.sourceMissing': 'Source file missing',
+  'turnOutputs.sourceUnavailable': 'Source file unavailable',
+  'turnOutputs.downloadCurrentSource': 'Download current source',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Download ${v?.name ?? ''} (workspace file modified since published)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Source file not found in the workspace: ${v.path}`
+      : 'Source file not found in the workspace',
   'sidebar.label': 'Workspace sidebar',
   'sidebar.home': 'Home',
   'sidebar.channelSettings': 'Settings',
@@ -4157,6 +4170,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.restartEntries': (v) =>
     `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Source',
+  'mcp.source.bundled': 'Built-in',
   'mcp.source.extension': 'Extension',
   'mcp.source.project': 'Project MCP (.mcp.json)',
   'mcp.source.workspace': 'Workspace Settings',
@@ -4169,6 +4183,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.status.needsApproval': 'Needs approval',
   'mcp.status.rejected': 'Rejected',
   'mcp.status.connected': 'connected',
+  'mcp.status.standby': 'standby',
   'mcp.status.connecting': 'connecting',
   'mcp.status.disconnected': 'disconnected',
   'mcp.status.disconnectedTitle': 'Disconnected',
@@ -4413,6 +4428,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Models are unavailable; the daemon default will be used.',
   'model.none': 'No models available',
   'model.select': 'Select Model',
+  'model.manage': 'Manage models',
   'model.favorites': 'Favorites',
   'model.recent': 'Recently used',
   'model.pin': 'Add to favorites',
@@ -4445,6 +4461,19 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.purpose.chat': 'Conversation',
   'auth.purpose.chatHint':
     'Use this provider for conversation. The current model is retained when it is included in the configuration.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': 'Video generation',
+        'auth.purpose.videoHint':
+          'Choose the video API implemented by this HTTPS endpoint.',
+        'auth.videoProtocol': 'Video protocol',
+        'auth.videoBaseUrl.dashscope-video':
+          'Use the API base URL (e.g. https://example.com/api/v1). The video-synthesis path is added automatically.',
+        'auth.videoBaseUrl.openai-videos':
+          'Use the API base URL (e.g. https://example.com/v1), without /videos.',
+        'model.setVideo': 'Set Video Model',
+      }),
   'auth.purpose.image': 'Image generation',
   'auth.purpose.voice': 'Voice transcription',
   'auth.purpose.realtime': 'Live Voice',
@@ -5093,6 +5122,25 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tasks.video': 'Video',
+        'tasks.lastFrame': 'Last frame',
+        'tasks.submitting': 'Submitting',
+        'tasks.submission_unknown': 'Tracking inactive · Check the provider',
+        'tasks.queued': 'Queued',
+        'tasks.downloading': 'Downloading',
+        'tasks.partial': 'Partial',
+        'tasks.download_failed': 'Download failed',
+        'tasks.publishing': 'Registering files',
+        'tasks.unavailable': 'Unavailable',
+        'tasks.pending': 'Pending',
+        'tasks.saved': 'Saved',
+        'tasks.registered': 'Registered',
+        'tasks.retryDownloadFailed': 'Could not retry the download.',
+        'tasks.retryDownload': 'Retry download',
+      }),
   'tasks.empty': 'No tasks currently running',
   'tasks.refreshStale': 'Task status may be stale; reconnecting...',
   'tasks.cancelFailed': 'Failed to cancel task',
@@ -6195,6 +6243,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...PORTABLE_SESSION_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
@@ -6262,6 +6311,7 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
   ar: 'العربية [ar]',
+  ja: '日本語 [ja]',
 };
 
 const Context = createContext<{
@@ -6308,6 +6358,15 @@ function isArabicTag(normalized: string): boolean {
   );
 }
 
+function isJapaneseTag(normalized: string): boolean {
+  return (
+    normalized === 'ja' ||
+    normalized.startsWith('ja-') ||
+    normalized === 'japanese' ||
+    normalized === '日本語'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -6324,6 +6383,9 @@ export function normalizeLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   return 'en';
 }
@@ -6360,6 +6422,9 @@ export function languageSettingToWebShellLanguage(
   }
   if (isArabicTag(normalized)) {
     return 'ar';
+  }
+  if (isJapaneseTag(normalized)) {
+    return 'ja';
   }
   if (
     normalized === 'en' ||
