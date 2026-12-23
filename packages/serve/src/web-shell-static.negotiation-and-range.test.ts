@@ -269,13 +269,14 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         label,
         status: brRes.status,
         ce: brRes.headers['content-encoding'],
-        body: brotliDecompressSync(brRes.body).toString('utf8'),
       }).toEqual({
         label,
         status: 200,
         ce: 'br',
-        body: expectedBody,
       });
+      expect(brotliDecompressSync(brRes.body).toString('utf8')).toBe(
+        expectedBody,
+      );
 
       const gzRes = await rawHttpRequest(targetApp, 'GET', '/', {
         'Accept-Encoding': 'gzip, identity;q=0',
@@ -286,13 +287,12 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         label,
         status: gzRes.status,
         ce: gzRes.headers['content-encoding'],
-        body: gunzipSync(gzRes.body).toString('utf8'),
       }).toEqual({
         label,
         status: 200,
         ce: 'gzip',
-        body: expectedBody,
       });
+      expect(gunzipSync(gzRes.body).toString('utf8')).toBe(expectedBody);
 
       // Without If-Range, applying Range requires identity and must still 406.
       const rangeBr406 = await rawHttpRequest(targetApp, 'GET', '/', {
@@ -350,14 +350,13 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         status: res.status,
         ce: res.headers['content-encoding'],
         contentRange: res.headers['content-range'],
-        body: brotliDecompressSync(res.body).toString('utf8'),
       }).toEqual({
         label,
         status: 200,
         ce: 'br',
         contentRange: undefined,
-        body: expected,
       });
+      expect(brotliDecompressSync(res.body).toString('utf8')).toBe(expected);
     }
   });
 
@@ -401,8 +400,8 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       '/assets/index-abc12345.js',
       { 'Accept-Encoding': 'identity' },
     );
+    expect(assetInitial.headers['last-modified']).toMatch(/GMT$/u);
     const assetLastModified = String(assetInitial.headers['last-modified']);
-    expect(assetLastModified).toBeTruthy();
 
     const assetRes = await rawHttpRequest(
       app,
@@ -429,8 +428,8 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     const indexInitial = await rawHttpRequest(app, 'GET', '/', {
       'Accept-Encoding': 'identity',
     });
+    expect(indexInitial.headers['last-modified']).toMatch(/GMT$/u);
     const indexLastModified = String(indexInitial.headers['last-modified']);
-    expect(indexLastModified).toBeTruthy();
     const indexRes = await rawHttpRequest(app, 'GET', '/', {
       'Accept-Encoding': 'identity',
       Range: 'bytes=0-5',

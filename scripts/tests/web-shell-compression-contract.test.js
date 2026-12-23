@@ -45,6 +45,7 @@ function suffixMap(source, name) {
     ([, key, value]) => [key, value],
   );
   expect(entries.length).toBeGreaterThan(0);
+  expect(entries.length).toBe((match[1].match(/\w+\s*:/g) ?? []).length);
   return Object.fromEntries(entries);
 }
 
