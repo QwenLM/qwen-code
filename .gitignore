@@ -33,6 +33,7 @@ bower_components
 
 # Qwen Code Configs
 .qwen/*
+!.qwen/pr-automation-reports.json
 !.qwen/commands/
 !.qwen/commands/**
 !.qwen/skills/
@@ -159,3 +160,6 @@ brand-builds/
 # Dependencies install with pnpm from pnpm-lock.yaml; keep an npm install
 # from bringing the retired root lockfile back.
 /package-lock.json
+
+# Local video generation outputs
+/generated-videos/

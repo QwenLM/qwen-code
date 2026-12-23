@@ -35,6 +35,14 @@ const debugLogger = createDebugLogger('MONITOR_REGISTRY');
 const EVENT_LINE_TRUNCATE = 2000;
 export const MAX_CONCURRENT_MONITORS = 16;
 export const MAX_RETAINED_TERMINAL_MONITORS = 128;
+export const MAX_RECENT_MONITOR_EVENTS = 50;
+export const MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500;
+export const MAX_RECENT_MONITOR_EVENTS_BYTES = 8 * 1024;
+
+export interface MonitorRecentEvent {
+  at: number;
+  line: string;
+}
 
 export type MonitorStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -77,6 +85,7 @@ export interface MonitorTask extends TaskBase {
    */
   monitorId: string;
   command: string;
+  cwd?: string;
   status: MonitorStatus;
   pid?: number;
   toolUseId?: string;
@@ -84,9 +93,13 @@ export interface MonitorTask extends TaskBase {
   eventCount: number;
   lastEventTime: number;
   maxEvents: number;
+  /** 0 means no idle timeout. */
   idleTimeoutMs: number;
+  /** What produces the events when it is not a shell command. */
+  source?: { type: 'mcp_events'; server: string; event: string };
   idleTimer?: ReturnType<typeof setTimeout>;
   droppedLines: number;
+  recentEvents?: MonitorRecentEvent[];
   /** Exit code from the underlying process, when known. */
   exitCode?: number;
   /**
@@ -195,6 +208,7 @@ export class MonitorRegistry {
     entry.kind = 'monitor';
     entry.outputOffset = 0;
     entry.notified = false;
+    entry.recentEvents ??= [];
     entry.todoWorkChainId ??= todoWorkChainContext.getStore();
     entry.sourceTurnId ??=
       getInvocationContext()?.promptId ?? promptIdContext.getStore();
@@ -227,7 +241,8 @@ export class MonitorRegistry {
     if (!entry || entry.status !== 'running') return;
 
     entry.eventCount++;
-    entry.lastEventTime = Date.now();
+    const now = Date.now();
+    entry.lastEventTime = now;
     this.resetIdleTimer(entry);
 
     const truncatedLine =
@@ -235,8 +250,51 @@ export class MonitorRegistry {
         ? line.slice(0, EVENT_LINE_TRUNCATE) + '...[truncated]'
         : line;
 
-    this.emitNotification(entry, truncatedLine);
+    const safeRecentLine = stripDisplayControlChars(line);
+    const recentChars = Array.from(safeRecentLine);
+    const boundedRecentLine =
+      recentChars.length > MAX_RECENT_MONITOR_EVENT_LINE_CHARS
+        ? `${recentChars.slice(0, MAX_RECENT_MONITOR_EVENT_LINE_CHARS - 1).join('')}…`
+        : safeRecentLine;
+    entry.recentEvents ??= [];
+    entry.recentEvents.push({ at: now, line: boundedRecentLine });
+    while (entry.recentEvents.length > MAX_RECENT_MONITOR_EVENTS) {
+      entry.recentEvents.shift();
+    }
+    // Enforce aggregate UTF-8 byte budget alongside the event-count cap while
+    // always keeping at least the newest event.
+    let totalBytes = 0;
+    for (const ev of entry.recentEvents) {
+      totalBytes += Buffer.byteLength(ev.line, 'utf8');
+    }
+    while (
+      entry.recentEvents.length > 1 &&
+      totalBytes > MAX_RECENT_MONITOR_EVENTS_BYTES
+    ) {
+      const removed = entry.recentEvents.shift()!;
+      totalBytes -= Buffer.byteLength(removed.line, 'utf8');
+    }
 
+    this.emitNotification(entry, truncatedLine);
+    this.stopAtMaxEvents(entry);
+  }
+
+  /**
+   * Sends an interim notification whose text the caller wrote. It counts
+   * toward maxEvents like an event, and keeps no event line.
+   */
+  emitNotice(monitorId: string, text: string): void {
+    const entry = this.monitors.get(monitorId);
+    if (!entry || entry.status !== 'running') return;
+
+    entry.eventCount++;
+    entry.lastEventTime = Date.now();
+    this.resetIdleTimer(entry);
+    this.emitNotification(entry, undefined, stripDisplayControlChars(text));
+    this.stopAtMaxEvents(entry);
+  }
+
+  private stopAtMaxEvents(entry: MonitorTask): void {
     // Auto-stop if max events reached. Settle BEFORE aborting so that any
     // synchronous abort listener that flushes buffered output back through
     // `registry.emitEvent()` (see Monitor tool's flushPartialLineBuffers)
@@ -245,7 +303,7 @@ export class MonitorRegistry {
     // terminal notification.
     if (entry.eventCount >= entry.maxEvents) {
       debugLogger.info(
-        `Monitor ${monitorId} reached max events (${entry.maxEvents}), stopping`,
+        `Monitor ${entry.monitorId} reached max events (${entry.maxEvents}), stopping`,
       );
       // Persist the reason so the dialog's detail view can surface it
       // after the monitor terminates. The chat-history notification is
@@ -488,6 +546,7 @@ export class MonitorRegistry {
 
   private resetIdleTimer(entry: MonitorTask): void {
     this.clearIdleTimer(entry);
+    if (entry.idleTimeoutMs <= 0) return;
     entry.idleTimer = setTimeout(() => {
       if (entry.status === 'running') {
         debugLogger.info(
@@ -513,10 +572,16 @@ export class MonitorRegistry {
   }
 
   /** Emit a streaming event notification (status=running, includes stdout line). */
-  private emitNotification(entry: MonitorTask, eventLine: string): void {
+  private emitNotification(
+    entry: MonitorTask,
+    eventLine: string | undefined,
+    notice?: string,
+  ): void {
     const desc = truncateNotificationLabel(entry.description);
-    const safeEventLine = stripDisplayControlChars(eventLine);
-    const displayLine = `Monitor "${desc}" event #${entry.eventCount}: ${safeEventLine}`;
+    const safeEventLine = stripDisplayControlChars(eventLine ?? '');
+    const displayLine =
+      notice ??
+      `Monitor "${desc}" event #${entry.eventCount}: ${safeEventLine}`;
 
     const xmlParts: string[] = [
       '<task-notification>',
@@ -529,10 +594,12 @@ export class MonitorRegistry {
       '<kind>monitor</kind>',
       '<status>running</status>',
       `<event-count>${entry.eventCount}</event-count>`,
-      `<summary>Monitor "${escapeXml(desc)}" emitted event #${entry.eventCount}.</summary>`,
-      `<result>${escapeXml(safeEventLine)}</result>`,
-      '</task-notification>',
+      `<summary>${notice ? escapeXml(notice) : `Monitor "${escapeXml(desc)}" emitted event #${entry.eventCount}.`}</summary>`,
     );
+    if (eventLine !== undefined) {
+      xmlParts.push(`<result>${escapeXml(safeEventLine)}</result>`);
+    }
+    xmlParts.push('</task-notification>');
 
     const meta: MonitorNotificationMeta = {
       monitorId: entry.monitorId,

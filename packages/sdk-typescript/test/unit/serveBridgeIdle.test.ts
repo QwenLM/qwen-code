@@ -64,10 +64,32 @@ describe('serve bridge idle cleanup', () => {
     const { stream, state } = setup();
     const stop = startSessionCleanup(state);
     try {
-      await vi.advanceTimersByTimeAsync(35 * MINUTE);
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+      expect(state.eventStreams.get('session')).toBe(stream);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
       expect(stream.abortCtrl.signal.aborted).toBe(true);
       expect(state.eventStreams.size).toBe(0);
       expect(state.defaultSessionId).toBeUndefined();
+    } finally {
+      stop();
+    }
+  });
+
+  it('reaps a stalled bridge prompt after an hour of silence', async () => {
+    vi.useFakeTimers();
+    const { stream, state } = setup({
+      prompt: vi.fn(() => new Promise<PromptResult>(() => {})),
+    });
+    const prompt = agentTools(state).find((entry) => entry.name === 'prompt')!;
+    const stop = startSessionCleanup(state);
+    try {
+      void prompt.handler({ prompt: 'stalled' }, undefined);
+      await vi.advanceTimersByTimeAsync(60 * MINUTE);
+      expect(state.eventStreams.get('session')).toBe(stream);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(state.eventStreams.size).toBe(0);
+      expect(stream.abortCtrl.signal.aborted).toBe(true);
+      expect(stream.activeCollector?.interrupted).toBe(true);
     } finally {
       stop();
     }
@@ -81,13 +103,14 @@ describe('serve bridge idle cleanup', () => {
     });
     const { stream, state } = setup({ prompt: vi.fn(() => response) });
     const prompt = agentTools(state).find((entry) => entry.name === 'prompt')!;
-    const pending = prompt.handler({ prompt: 'long running tool' }, undefined);
-    await vi.advanceTimersByTimeAsync(35 * MINUTE);
-    stream.activeCollector!.resolve();
-    finish({ stopReason: 'end_turn' });
-    await pending;
     const stop = startSessionCleanup(state);
     try {
+      const pending = prompt.handler({ prompt: 'long running tool' }, undefined);
+      await vi.advanceTimersByTimeAsync(35 * MINUTE);
+      expect(state.eventStreams.get('session')).toBe(stream);
+      stream.activeCollector!.resolve();
+      finish({ stopReason: 'end_turn' });
+      await pending;
       await vi.advanceTimersByTimeAsync(5 * MINUTE);
       expect(state.eventStreams.get('session')).toBe(stream);
       await vi.advanceTimersByTimeAsync(30 * MINUTE);

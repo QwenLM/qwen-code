@@ -840,6 +840,27 @@ describe('mapWorkspaceSkills', () => {
 });
 
 describe('updateConnectionFromDaemonEvent', () => {
+  it('accepts absolute summary counts from the main session including rewinds', () => {
+    const event = (count: unknown, parentToolCallId?: string): DaemonEvent => ({
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'session_info_update',
+          _meta: { contextSummaryCount: count, parentToolCallId },
+        },
+      },
+    });
+    const first = applyEvent(
+      { status: 'connected', workspaceCwd: '/workspace' },
+      event(10),
+    );
+    expect(first.contextSummaryCount).toBe(10);
+    expect(applyEvent(first, event(11, 'child'))).toBe(first);
+    for (const invalid of [undefined, -1, 1.5, '11'])
+      expect(applyEvent(first, event(invalid))).toBe(first);
+    expect(applyEvent(first, event(0)).contextSummaryCount).toBe(0);
+  });
   it('updates and clears the authoritative Goal snapshot', () => {
     const goal = {
       goalId: 'goal-1',
@@ -2085,4 +2106,82 @@ describe('Workflow mode configuration', () => {
       ).toBeUndefined();
     },
   );
+});
+
+it('preserves reasoningPreview and description when applySessionConfigContext updates models', () => {
+  const providers = workspaceProvidersWithConfigOptions([
+    {
+      id: 'reasoning_effort',
+      currentValue: 'high',
+      options: [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+      _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+    },
+  ]);
+  providers.providers[0]!.models[0]!.description = 'Flagship coding model';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models).toEqual([
+    expect.objectContaining({
+      id: 'qwen3.8-max',
+      description: 'Flagship coding model',
+      reasoningPreview: {
+        enabled: true,
+        effort: 'high',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      },
+    }),
+  ]);
+});
+
+it('preserves provider route metadata when session context replaces model details', () => {
+  const providers = workspaceProvidersWithConfigOptions(undefined);
+  const providerModel = providers.providers[0]!.models[0]!;
+  providerModel.preferenceKey = 'qwen-oauth/qwen3.8-max#route-a';
+  providerModel.registryRouteKey = 'route-a';
+  providerModel.endpointHost = 'api.example.test';
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    providers,
+    models: mapProviderStatus(providers).models,
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'session-route',
+      workspaceCwd: '/workspace',
+      state: {
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    },
+    current.models,
+  );
+  expect(after.models?.[0]).toMatchObject({
+    id: 'qwen3.8-max',
+    preferenceKey: 'qwen-oauth/qwen3.8-max#route-a',
+    registryRouteKey: 'route-a',
+    endpointHost: 'api.example.test',
+  });
 });

@@ -97,11 +97,12 @@ const input = {
 };
 const text = (id: string) => document.getElementById(id)!.textContent;
 const frame = () => document.getElementById('view') as HTMLIFrameElement;
-const stop = () => document.getElementById('stop') as HTMLButtonElement;
+const hidden = (id: string) => document.getElementById(id)!.hidden;
 function present(state: Partial<ViewState>) {
   presentation.onStatus!({
     phase: 'ready',
     viewAvailable: true,
+    edited: false,
     rejectedEvents: 0,
     ...state,
   });
@@ -134,8 +135,6 @@ const capture = (value = '8'): Extract<CaptureResult, { ok: true }> => ({
     schemaVersion: 1,
     documentId: 'g1-example',
     activationId: 'one',
-    appliedSequence: 2,
-    baseInputRevision: 1,
     inputRevision: 1,
     inputs: { workers: { value, checked: false } },
   },
@@ -144,10 +143,10 @@ const capture = (value = '8'): Extract<CaptureResult, { ok: true }> => ({
 function ready() {
   presentation.onDocument!(parseToolResult(createShowResult(input)));
   presentation.capture.mockImplementation(() => {
-    present({});
+    present({ edited: true });
     return capture();
   });
-  present({});
+  present({ edited: true });
 }
 function deferred() {
   let resolve!: (result: { isError?: boolean }) => void;
@@ -168,15 +167,7 @@ async function reconnect(context: Record<string, unknown>) {
   await Promise.resolve();
 }
 
-const interact = () =>
-  presentation.onEvent!({
-    id: 'workers',
-    type: 'input',
-    value: '8',
-    checked: false,
-  });
-
-describe('keep chatting with the applied values', () => {
+describe('keep chatting with the current values', () => {
   async function withContextHost() {
     await bridge.onteardown!();
     vi.resetModules();
@@ -189,12 +180,9 @@ describe('keep chatting with the applied values', () => {
     await Promise.resolve();
   }
 
-  it('offers the applied values as model context after the user changes them', async () => {
+  it('offers the current values as model context after they change', async () => {
     await withContextHost();
     ready();
-    expect(text('continuation-help')).toContain('keep chatting');
-    interact();
-    present({});
     await vi.waitFor(
       () => expect(bridge.updateModelContext).toHaveBeenCalledTimes(1),
       { timeout: 3000 },
@@ -204,14 +192,20 @@ describe('keep chatting with the applied values', () => {
     expect(request.content[0].text).toContain('attached to their message');
     expect(request.content[0].text).toContain('"value": "8"');
     // The capture it made publishes again; unchanged values are not resent.
-    present({});
+    present({ edited: true });
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(bridge.updateModelContext).toHaveBeenCalledTimes(1);
   });
 
-  it('does not offer context before the user interacts', async () => {
+  it('does not offer context before a value changes', async () => {
     await withContextHost();
-    ready();
+    present({});
+    presentation.onEvent!({
+      id: 'tab',
+      type: 'click',
+      value: '',
+      checked: false,
+    });
     present({});
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
@@ -219,11 +213,8 @@ describe('keep chatting with the applied values', () => {
 
   it('does not offer context to hosts without model context support', async () => {
     ready();
-    interact();
-    present({});
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(bridge.updateModelContext).not.toHaveBeenCalled();
-    expect(text('continuation-help')).not.toContain('keep chatting');
   });
 });
 
@@ -232,20 +223,57 @@ describe('card frame', () => {
     await reconnect({ locale: 'zh-CN' });
     expect(text('title')).toBe('交互视图');
     expect(frame().title).toBe('生成的交互内容');
+    expect(text('status')).toBe('正在等待完整视图…');
     ready();
-    expect(text('stop')).toBe('停止');
     expect(text('continue-analysis')).toBe('用当前参数继续分析');
-    expect(text('status')).toBe('已应用最新更新');
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
   it('switches language when the host context changes', async () => {
-    ready();
-    expect(text('stop')).toBe('Stop');
+    present({ phase: 'starting', viewAvailable: false });
+    expect(text('status')).toBe('Starting the interactive view…');
     bridge.getHostContext.mockReturnValue({ locale: 'zh-CN' });
     bridge.events.get('hostcontextchanged')!();
-    expect(text('stop')).toBe('停止');
-    expect(text('status')).toBe('已应用最新更新');
+    expect(text('status')).toBe('正在启动交互视图…');
+  });
+
+  it('shows only the title and the view at rest', () => {
+    presentation.onDocument!(parseToolResult(createShowResult(input)));
+    present({ phase: 'starting', viewAvailable: false });
+    expect(hidden('status')).toBe(false);
+    expect(hidden('summary')).toBe(true);
+    for (const phase of ['running', 'ready'] as const) {
+      present({ phase });
+      expect(frame().hidden).toBe(false);
+      expect(
+        ['status', 'summary', 'notice', 'stopped'].filter((id) => !hidden(id)),
+      ).toEqual([]);
+      expect(document.querySelector('footer')!.hidden).toBe(true);
+    }
+    expect(text('title')).toBe(input.title);
+    expect(
+      [...document.querySelectorAll('button')].filter(
+        (button) => !button.closest('[hidden]'),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('offers the continue action once a value changed', () => {
+    present({});
+    expect(document.querySelector('footer')!.hidden).toBe(true);
+    present({ edited: true });
+    expect(document.querySelector('footer')!.hidden).toBe(false);
+    expect(continuation().hidden).toBe(false);
+    present({ phase: 'stopped', edited: true });
+    expect(document.querySelector('footer')!.hidden).toBe(true);
+  });
+
+  it('brings the summary back when the view failed', () => {
+    ready();
+    present({ phase: 'error', error: 'The view exceeded its input limit.' });
+    expect(hidden('status')).toBe(false);
+    expect(hidden('summary')).toBe(false);
+    expect(text('summary')).toBe(input.summary);
   });
 
   it('localizes the frame’s own failures but not the document’s', async () => {
@@ -281,25 +309,6 @@ describe('card frame', () => {
     present({ phase: 'stopped', viewAvailable: true });
     expect(document.getElementById('stopped')!.hidden).toBe(false);
     expect(text('stopped-title')).toBe('This view is stopped.');
-  });
-
-  it('toggles the collapsed summary', () => {
-    ready();
-    const toggle = document.getElementById(
-      'summary-toggle',
-    ) as HTMLButtonElement;
-    const summary = document.getElementById('summary')!;
-    expect(summary.dataset['collapsed']).toBe('true');
-    toggle.click();
-    expect(summary.dataset['collapsed']).toBe('false');
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle.textContent).toBe('Show less');
-    // Widened while expanded: the collapsed summary now fits.
-    Object.defineProperty(summary, 'scrollHeight', { value: 39 });
-    Object.defineProperty(summary, 'clientHeight', { value: 39 });
-    toggle.click();
-    expect(summary.dataset['collapsed']).toBe('true');
-    expect(toggle.hidden).toBe(true);
   });
 });
 
@@ -454,7 +463,6 @@ describe('continue analysis from the trusted App', () => {
     const pending = deferred();
     bridge.sendMessage.mockReturnValue(pending.promise);
     ready();
-    present({});
     expect(presentation.capture).not.toHaveBeenCalled();
     continuation().click();
     continuation().click();
@@ -472,8 +480,7 @@ describe('continue analysis from the trusted App', () => {
     expect(options.signal.aborted).toBe(false);
     const frozen = message.content[0].text;
     presentation.capture.mockReturnValue(capture('12'));
-    present({ phase: 'dirty', rejectedEvents: 3 });
-    present({});
+    present({ edited: true, rejectedEvents: 3 });
     expect(continuation().disabled).toBe(true);
     expect(message.content[0].text).toBe(frozen);
     pending.resolve({});
@@ -489,31 +496,48 @@ describe('continue analysis from the trusted App', () => {
     );
   });
 
-  it.each([
-    'waiting',
-    'starting',
-    'running',
-    'dirty',
-    'stopped',
-    'error',
-  ] as const)('does not capture or send in %s', (phase) => {
-    present({ phase });
-    continuation().click();
-    expect(continuation().disabled).toBe(true);
-    expect(presentation.capture).not.toHaveBeenCalled();
-    expect(bridge.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it.each(['dirty', 'busy', 'not-ready'] as const)(
-    'rechecks %s when a ready button is stale',
-    (reason) => {
-      ready();
-      presentation.capture.mockReturnValue({ ok: false, reason });
+  it.each(['waiting', 'starting', 'running', 'stopped', 'error'] as const)(
+    'does not capture or send in %s',
+    (phase) => {
+      present({ phase });
       continuation().click();
+      expect(continuation().disabled).toBe(true);
+      expect(presentation.capture).not.toHaveBeenCalled();
       expect(bridge.sendMessage).not.toHaveBeenCalled();
-      expect(text('continuation-status')).toContain('Parameters are not ready');
     },
   );
+
+  it('rechecks a stale button', () => {
+    ready();
+    presentation.capture.mockReturnValue({ ok: false, reason: 'not-ready' });
+    continuation().click();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    expect(text('continuation-status')).toContain('still updating');
+  });
+
+  it('sends once the round its own click started settles', async () => {
+    ready();
+    // Pressing the button blurs the field, whose change event starts a round.
+    present({ phase: 'running', edited: true });
+    expect(continuation().disabled).toBe(false);
+    presentation.capture.mockReturnValueOnce({ ok: false, reason: 'busy' });
+    continuation().click();
+    present({ phase: 'running', edited: true });
+    await Promise.resolve();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    present({ edited: true });
+    await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledOnce());
+    expect(text('continuation-status')).not.toContain('still updating');
+  });
+
+  it('sends nothing when the view fails while a click waits', async () => {
+    ready();
+    presentation.capture.mockReturnValueOnce({ ok: false, reason: 'busy' });
+    continuation().click();
+    present({ phase: 'error', error: 'The event timed out.' });
+    await Promise.resolve();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+  });
 
   it('rejects an oversized complete message before RPC', () => {
     ready();
@@ -552,7 +576,7 @@ describe('continue analysis from the trusted App', () => {
       expect(text('continuation-status')).toContain('could duplicate');
       expect(text('continuation-status')).toContain('may still be in flight');
       expect(text('continue-analysis')).toContain('checking the session');
-      present({});
+      present({ edited: true });
       expect(bridge.sendMessage).toHaveBeenCalledTimes(1);
       presentation.capture.mockReturnValue(capture('new'));
       continuation().click();
@@ -563,7 +587,7 @@ describe('continue analysis from the trusted App', () => {
     },
   );
 
-  it.each(['stop', 'error', 'toolcancelled', 'pagehide', 'teardown'])(
+  it.each(['error', 'toolcancelled', 'pagehide', 'teardown'])(
     'aborts waiting and ignores late success after %s',
     async (reason) => {
       const pending = deferred();
@@ -571,8 +595,7 @@ describe('continue analysis from the trusted App', () => {
       ready();
       continuation().click();
       const signal = bridge.sendMessage.mock.calls[0][1].signal;
-      if (reason === 'stop') stop().click();
-      else if (reason === 'error') present({ phase: 'error' });
+      if (reason === 'error') present({ phase: 'error' });
       else if (reason === 'toolcancelled')
         bridge.events.get('toolcancelled')!();
       else if (reason === 'pagehide')
@@ -610,7 +633,7 @@ describe('continue analysis from the trusted App', () => {
     await vi.waitFor(() =>
       expect(text('continuation-status')).toContain('session accepted'),
     );
-    stop().click();
+    bridge.events.get('toolcancelled')!();
     expect(text('continuation-status')).toContain('session accepted');
     expect(continuation().disabled).toBe(true);
   });
@@ -629,7 +652,7 @@ describe('continue analysis from the trusted App', () => {
       await import('./main.js');
       ready();
       expect(frame().hidden).toBe(false);
-      expect(stop().disabled).toBe(false);
+      expect(document.querySelector('footer')!.hidden).toBe(true);
       continuation().click();
       expect(bridge.sendMessage).not.toHaveBeenCalled();
       expect(continuation().disabled).toBe(true);
@@ -646,8 +669,8 @@ describe('continue analysis from the trusted App', () => {
       characterData: true,
       subtree: true,
     });
-    present({});
-    present({ phase: 'dirty' });
+    present({ edited: true });
+    present({ phase: 'running', edited: true });
     expect(observer.takeRecords()).toHaveLength(0);
     observer.disconnect();
   });
@@ -669,7 +692,7 @@ describe('generated view result presentation', () => {
     };
     bridge.events.get('toolresult')!(result);
     expect(text('title')).toBe('Interactive view');
-    expect(text('summary')).toBe('Waiting for the completed view…');
+    expect(text('summary')).toBe('');
     expect(text('status')).toContain('does not match its identity');
   });
 
@@ -678,21 +701,19 @@ describe('generated view result presentation', () => {
     delete result._meta;
     bridge.events.get('toolresult')!(result);
     expect(text('title')).toBe('Interactive view');
-    expect(text('summary')).toBe('Waiting for the completed view…');
+    expect(text('summary')).toBe('');
     expect(text('status')).toContain('Invalid or unsupported');
   });
 
-  it.each(['stop', 'toolcancelled', 'pagehide', 'teardown'])(
+  it.each(['toolcancelled', 'pagehide', 'teardown'])(
     'ignores late presentation after %s',
     async (reason) => {
-      if (reason === 'stop') document.getElementById('stop')!.click();
-      else if (reason === 'toolcancelled')
-        bridge.events.get('toolcancelled')!();
+      if (reason === 'toolcancelled') bridge.events.get('toolcancelled')!();
       else if (reason === 'teardown') await bridge.onteardown!();
       else globalThis.dispatchEvent(new Event('pagehide'));
       bridge.events.get('toolresult')!(createShowResult(input));
       expect(text('title')).toBe('Interactive view');
-      expect(text('summary')).toBe('Waiting for the completed view…');
+      expect(text('summary')).toBe('');
       expect(document.getElementById('status')!.dataset['state']).toBe(
         'stopped',
       );
@@ -715,38 +736,28 @@ describe('generated view interaction feedback', () => {
     expect(frame().hidden).toBe(true);
     expect(frame().getAttribute('aria-busy')).toBe('true');
     expect(text('status')).toContain('Starting');
-    expect(stop().disabled).toBe(false);
 
     present({ phase: 'running' });
     expect(frame().hidden).toBe(false);
     expect(frame().getAttribute('aria-busy')).toBe('true');
-    expect(text('status')).toBe('Updating the view…');
 
     present({ phase: 'ready', lastUpdate: 'applied' });
-    expect(frame().getAttribute('aria-busy')).toBe('false');
-    expect(text('status')).toBe('Latest update applied');
-  });
-
-  it('explains unapplied parameters without presenting dirty as applied', () => {
-    present({ phase: 'dirty' });
-    expect(document.getElementById('status')!.dataset['state']).toBe('dirty');
-    expect(text('status')).toContain('Parameters changed');
-    expect(text('status')).not.toContain('applied');
-    // The one-line status keeps its full text available as the title.
-    expect(document.getElementById('status')!.title).toBe(text('status'));
-    expect(frame().hidden).toBe(false);
     expect(frame().getAttribute('aria-busy')).toBe('false');
   });
 
   it.each([
     ['superseded', 'An older update was skipped. Your newer inputs were kept.'],
     ['outdated', 'The displayed update may still use earlier parameters.'],
-  ] as const)('shows the %s update notice', (lastUpdate, message) => {
-    present({ phase: 'dirty', lastUpdate });
-    expect(text('notice')).toBe(message);
-    expect(document.getElementById('notice')!.hidden).toBe(false);
-    expect(text('status')).toContain('Parameters changed');
-  });
+  ] as const)(
+    'shows the %s update notice once the view settles',
+    (lastUpdate, message) => {
+      present({ phase: 'running', lastUpdate });
+      expect(hidden('notice')).toBe(true);
+      present({ lastUpdate });
+      expect(text('notice')).toBe(message);
+      expect(hidden('notice')).toBe(false);
+    },
+  );
 
   it('keeps rejected-interaction feedback when subsequent work becomes ready', () => {
     present({
@@ -754,11 +765,9 @@ describe('generated view interaction feedback', () => {
       lastUpdate: 'superseded',
       rejectedEvents: 3,
     });
-    expect(text('notice')).toContain('An older update was skipped');
     expect(text('notice')).toContain('queue was full');
 
     present({ phase: 'ready', lastUpdate: 'applied', rejectedEvents: 3 });
-    expect(text('status')).toBe('Latest update applied');
     expect(text('notice')).toContain('queue was full');
     expect(text('notice')).toContain('repeat the intended action');
     expect(text('notice')).not.toContain('An older update was skipped');
@@ -766,7 +775,7 @@ describe('generated view interaction feedback', () => {
   });
 
   it.each(['stopped', 'error'] as const)(
-    'disables Stop and clears old interaction notices on %s',
+    'clears old interaction notices on %s',
     (phase) => {
       present({
         phase: 'running',
@@ -780,15 +789,13 @@ describe('generated view interaction feedback', () => {
         rejectedEvents: 2,
         error: 'The event timed out. Use the summary.',
       });
-      expect(stop().disabled).toBe(true);
       expect(text('notice')).toBe('');
       expect(document.getElementById('notice')!.hidden).toBe(true);
       expect(frame().getAttribute('aria-busy')).toBe('false');
-      expect(text('status')).toBe(
-        phase === 'stopped'
-          ? 'Stopped'
-          : 'The event timed out. Use the summary.',
-      );
+      expect(hidden('status')).toBe(phase === 'stopped');
+      expect(hidden('stopped')).toBe(phase !== 'stopped');
+      if (phase === 'error')
+        expect(text('status')).toBe('The event timed out. Use the summary.');
     },
   );
 
@@ -854,21 +861,7 @@ describe('saved view state', () => {
     await expect(presentation.stateHost!.load(shown())).resolves.toBe(
       '{"items":[1]}',
     );
-    present({});
-    presentation.onEvent!({
-      id: 'a',
-      type: 'click',
-      value: '',
-      checked: false,
-    });
-    const localNotice = document.getElementById('local-notice')!;
-    expect(localNotice.hidden).toBe(false);
-    expect(localNotice.textContent).toBe(
-      'Refreshing the page discards unsaved changes.',
-    );
     presentation.stateHost!.save('{"items":[1,2]}');
-    // The host reports what is kept, so the page-local notice is withdrawn.
-    expect(document.getElementById('local-notice')!.hidden).toBe(true);
     expect(methods()).toEqual([
       { method: 'qwen-code/generated-ui-state/load', params: {} },
       {

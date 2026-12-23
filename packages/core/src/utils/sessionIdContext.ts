@@ -25,6 +25,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export const sessionIdContext = new AsyncLocalStorage<string>();
 
 /**
+ * Per-async-context project directory override for an in-flight call.
+ *
+ * Multi-session hosts that evict cached per-session registrations (e.g. LRU
+ * eviction while a Shell invocation is still preparing or executing) can bind
+ * the call's own project directory here so {@link getShellContextEnvVars}
+ * never falls back to the process-global `QWEN_CODE_PROJECT_DIR` slot.
+ */
+export const sessionProjectDirContext = new AsyncLocalStorage<string>();
+
+/**
  * Each session's project dir, keyed by its session id.
  *
  * A subprocess needs this to find the harness's records for *its* session, and

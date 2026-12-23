@@ -2072,6 +2072,14 @@ describe('qwen-autofix workflow', () => {
         '[check-i18n]',
       ]);
 
+      // This check runs before the review gate builds, so the CLI tests of a
+      // serve module wait for the package tests after the build.
+      writeFileSync(npmLog, '');
+      expect(
+        run('packages/serve/src/support/commands/channel/proxy.ts\n').status,
+      ).toBe(0);
+      expect(readFileSync(npmLog, 'utf8').trim()).toBe('[run]\n[check-i18n]');
+
       writeFileSync(npmLog, '');
       expect(run('packages/core/src/tools/tool-names.ts\n').status).toBe(0);
       expect(readFileSync(npmLog, 'utf8').trim().split('\n')).toEqual([
@@ -2820,6 +2828,30 @@ describe('qwen-autofix workflow', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolver adds the CLI for serve source changes only when asked for tests', () => {
+    const run = (files, ...args) =>
+      execFileSync(
+        'bash',
+        [resolve('.github/scripts/resolve-owning-packages.sh'), ...args],
+        { input: files.join('\n'), encoding: 'utf8' },
+      )
+        .trim()
+        .split('\n');
+    for (const changed of [
+      'packages/serve/src/support/commands/channel/disconnect-channels.ts',
+      'packages/serve/src/fast-path.ts',
+    ]) {
+      expect(run([changed], '--tests')).toEqual([
+        'packages/cli',
+        'packages/serve',
+      ]);
+      expect(run([changed])).toEqual(['packages/serve']);
+    }
+    expect(run(['packages/serve/package.json'], '--tests')).toEqual([
+      'packages/serve',
+    ]);
   });
 
   it('resolver fails loudly when the manifest declares no workspaces', () => {
@@ -3854,12 +3886,15 @@ describe('qwen-autofix workflow', () => {
   it('kills qwen subprocess descendants on timeout', () => {
     withRunnerDir((dir) => {
       writeFileSync(join(dir, 'feedback.md'), 'feedback\n');
+      // The descendant and stub live far longer than the outer spawnSync
+      // timeout, so a missed descendant kill still times out (and fails the
+      // test), while the wide timeout absorbs contended-runner startup.
       const stub = writeQwenStub(dir, [
         "import { spawn } from 'node:child_process';",
-        "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], {",
+        "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {",
         "  stdio: ['ignore', 'inherit', 'inherit'],",
         '});',
-        'setTimeout(() => process.exit(0), 3000);',
+        'setTimeout(() => process.exit(0), 15000);',
       ]);
 
       const result = spawnSync(
@@ -3880,7 +3915,7 @@ describe('qwen-autofix workflow', () => {
         {
           encoding: 'utf8',
           env: { ...process.env, QWEN_TIMEOUT_MS: '100' },
-          timeout: 2000,
+          timeout: 8000,
         },
       );
 

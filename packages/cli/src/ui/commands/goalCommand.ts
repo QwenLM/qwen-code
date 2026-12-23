@@ -13,8 +13,8 @@ import type {
 import {
   emptyGoalSnapshot,
   GOAL_PAUSE_REASON_COMMAND,
-  GoalPersistenceUnavailableError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
+import { GoalPersistenceUnavailableError } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
 import {
   CommandKind,
   type CommandContext,

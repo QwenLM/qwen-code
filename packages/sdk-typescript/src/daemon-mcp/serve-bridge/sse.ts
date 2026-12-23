@@ -168,6 +168,8 @@ export function stopEventStream(state: BridgeState, sessionId: string): void {
 
 /** Default session idle TTL: 30 minutes. */
 const SESSION_TTL_MS = 30 * 60 * 1000;
+/** Allow a longer quiet window without retaining stalled prompts forever. */
+const ACTIVE_PROMPT_IDLE_MS = 2 * SESSION_TTL_MS;
 /** Cleanup interval: every 5 minutes. */
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -179,8 +181,10 @@ export function startSessionCleanup(state: BridgeState): () => void {
   const timer = setInterval(() => {
     const now = Date.now();
     for (const [sessionId, stream] of state.eventStreams) {
-      if (stream.activeCollector) continue;
-      if (now - stream.lastActivityMs > SESSION_TTL_MS) {
+      const ttl = stream.activeCollector
+        ? ACTIVE_PROMPT_IDLE_MS
+        : SESSION_TTL_MS;
+      if (now - stream.lastActivityMs > ttl) {
         process.stderr.write(
           `[serve-bridge] Cleaning up idle session SSE: ${sessionId}\n`,
         );

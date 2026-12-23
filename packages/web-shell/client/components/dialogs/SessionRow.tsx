@@ -2,7 +2,7 @@ import { type ReactNode } from 'react';
 import { type DaemonSessionSummary } from '@qwen-code/web-shell/daemon-react-sdk';
 import { dp } from './dialogStyles';
 import { useI18n } from '../../i18n';
-import { SessionPrBadge } from '../SessionPrBadge';
+import { SessionPrBadge, usePrConsoleOpener } from '../SessionPrBadge';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 
 interface SessionRowProps {
@@ -64,8 +64,17 @@ export function SessionRow({
   onActivate,
 }: SessionRowProps) {
   const { t } = useI18n();
+  const openPrConsole = usePrConsoleOpener();
   const timestamp = session.updatedAt || session.createdAt;
   const prs = session.prs ?? [];
+  const onOpenPrConsole = openPrConsole
+    ? (pr: NonNullable<DaemonSessionSummary['prs']>[number]) =>
+        openPrConsole({
+          number: pr.number,
+          url: pr.url,
+          workspaceCwd: session.workspaceCwd,
+        })
+    : undefined;
 
   return (
     <div
@@ -95,7 +104,12 @@ export function SessionRow({
         </span>
         {/* role="option" rows own roving-tabindex keyboard navigation, so
             the badge must not steal a tab stop. */}
-        <SessionPrBadge prs={prs} sessionId={session.sessionId} tabIndex={-1} />
+        <SessionPrBadge
+          prs={prs}
+          sessionId={session.sessionId}
+          tabIndex={-1}
+          onOpenPrConsole={onOpenPrConsole}
+        />
         {trailing}
       </div>
       <div className={dp('picker-item-meta')}>

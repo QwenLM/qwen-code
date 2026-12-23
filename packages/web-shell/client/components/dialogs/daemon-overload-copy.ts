@@ -9,6 +9,7 @@ import type {
   DaemonStatusReport,
 } from '../../daemon-react-sdk';
 import type { WebShellLanguage } from '../../i18n';
+import { ruPlural } from '../../utils/plural';
 
 export interface OverloadReasonCopy {
   title: string;
@@ -305,7 +306,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     triggerRecover: (trigger, recover) =>
       `Порог ${trigger} · Восстановление ${recover}`,
     sustainSuffix: (samples, seconds) =>
-      `${samples} замера подряд (~${seconds} с)`,
+      `${samples} ${ruPlural(samples, 'замер', 'замера', 'замеров')} подряд (~${seconds} с)`,
     reasons: {
       event_loop_lag: {
         title: 'Блокировка цикла событий демона (event_loop_lag)',
@@ -403,6 +404,75 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
         explanation:
           'أوقفت بوابة قبول الحمل مؤقتاً إنشاء الجلسات الجديدة واستعادة الجلسات الخاملة لحماية الجلسات الجارية.',
         tip: 'راجع مخططات تبويب المقاييس وجدول المسارات البطيئة لتحديد مصدر الضغط.',
+      },
+    },
+  },
+  ja: {
+    cardTitle: 'システム過負荷の診断',
+    impactNote:
+      '過負荷のため、新しいセッションとコールドセッションの復元は一時停止されています。すでに実行中のセッションは引き続き動作します。',
+    loadRatioLabel: 'ホスト負荷率',
+    eventLoopLagLabel: 'イベントループの遅延 (p99)',
+    sampledAtLabel: '最終サンプリング',
+    activityLabel: 'セッション / プロンプト / キュー待ち',
+    runtimeRowLabel: '負荷アドミッション',
+    stateOverloaded: '過負荷',
+    stateRecovering: '復旧中',
+    statePaused: '一時停止中',
+    stateHealthy: '正常',
+    stateSampling: 'サンプリング中…',
+    stateDisabled: '無効',
+    copyButton: '診断情報をコピー',
+    copiedButton: 'コピーしました',
+    viewMetricsButton: 'メトリクスのグラフを開く',
+    slowRoutesTitle: '最近の低速リクエスト (約60秒、ピーク値の上位5件)',
+    slowRoutesColRoute: 'ルート',
+    slowRoutesColCount: 'リクエスト数',
+    slowRoutesColSlow: '低速',
+    slowRoutesColMax: '最大',
+    slowRoutesColAvg: '平均 (全体)',
+    slowRoutesEmpty:
+      '直近約 60 秒間に低速な HTTP ルート (>= 250 ms) は記録されていません。負荷の原因はホストの CPU 処理、ACP 子プロセス、または HTTP 以外のバックグラウンドタスクである可能性があります。',
+    slowRoutesUnavailable:
+      'このデーモンからは低速ルートの内訳が報告されませんでした (デーモンのバージョンが古い、またはメトリクスを利用できません)。',
+    thresholdsUnavailable: 'このデーモンはしきい値を報告していません',
+    orWord: 'または',
+    reactiveHintLabel: '前回の拒否の詳細',
+    pollHintLabel: '最新のステータス詳細',
+    triggerRecover: (trigger, recover) =>
+      `トリガー ${trigger} · 復旧 ${recover}`,
+    sustainSuffix: (samples, seconds) =>
+      `継続 ${samples} ティック(~${seconds} s)`,
+    reasons: {
+      event_loop_lag: {
+        title: 'デーモンのイベントループ停止 (event_loop_lag)',
+        explanation:
+          'デーモンのメインスレッド自体が同期処理や大量のバースト処理によってブロックされており、ホストの CPU 使用率が低く見えても、イベントループの p99 レイテンシが受け入れ上限を超えています。',
+        tip: '上の低速リクエストの表と、メトリクスタブの「イベントループ遅延 / HTTP レイテンシ」チャートを確認して、どのルートやワークスペースがデーモンをブロックしているか特定してください。',
+      },
+      cpu_load: {
+        title: 'ホスト CPU の持続的な高負荷 (cpu_load)',
+        explanation:
+          'ホストの 1 分間のコアあたり負荷平均がしきい値を超えており、かつデーモンのイベントループにスケジューリングの遅延が発生しています。',
+        tip: 'ホストの CPU を奪い合っている子プロセス、ビルド、テスト実行がないか確認してください。負荷やイベントループの遅延が解消されると、作成は自動的に再開されます。',
+      },
+      observation_gap: {
+        title: 'デーモンのメインスレッドのフリーズ (observation_gap)',
+        explanation:
+          'デーモンのイベントループが長時間ブロックされ、負荷サンプリングタイマーが 3 回を超える連続サンプリング間隔を逃しました。',
+        tip: '低速リクエストのテーブルとデーモンログを確認し、同期ファイルシステムスキャン、巨大な ACP フレーム、GC の一時停止がないか調べてください。',
+      },
+      recovering: {
+        title: '直近の過負荷による拒否 — クールダウン中',
+        explanation:
+          '直近の要求は過負荷のため拒否されましたが、デーモンのリアルタイム測定値は受け入れ上限を下回っています。短いクールダウン期間の後、新しいタスクの作成は自動的に再開されます。',
+        tip: '最近の低速リクエストの表と、メトリクスタブのライブチャートを確認して、急増の原因を特定してください。',
+      },
+      unknown: {
+        title: '新しいタスクは一時停止中',
+        explanation:
+          'デーモンの負荷アドミッションゲートが、アクティブなセッションを保護するために新規セッションとコールドセッションの復元を一時的に停止しました。',
+        tip: 'Metrics タブのライブチャートと最近の低速リクエストのテーブルを確認して、負荷の原因を特定してください。',
       },
     },
   },
