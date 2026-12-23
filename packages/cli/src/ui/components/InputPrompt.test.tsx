@@ -1965,6 +1965,35 @@ describe('InputPrompt', () => {
       unmount();
     });
 
+    it('reports an oversized clipboard paste without replacing the draft', async () => {
+      const addItem = vi.fn();
+      mockedUseUIState.mockReturnValue({
+        ...mockedUseUIState(),
+        historyManager: { addItem },
+      } as unknown as ReturnType<typeof useUIState>);
+      mockBuffer.setText('existing draft');
+      vi.mocked(clipboardUtils.clipboardHasImage).mockResolvedValue(false);
+      vi.mocked(clipboardUtils.readClipboardText).mockImplementation(
+        async (onTooLarge) => {
+          onTooLarge?.('Clipboard text is too large');
+          return null;
+        },
+      );
+      const { stdin, unmount } = renderWithProviders(
+        <InputPrompt {...props} />,
+      );
+      await wait();
+      stdin.write(isWindows ? '\x1Bv' : '\x16');
+      await waitFor(() => expect(addItem).toHaveBeenCalledOnce());
+      expect(addItem).toHaveBeenCalledWith(
+        { type: 'error', text: 'Clipboard text is too large' },
+        expect.any(Number),
+      );
+      expect(mockBuffer.text).toBe('existing draft');
+      expect(mockBuffer.insert).not.toHaveBeenCalled();
+      unmount();
+    });
+
     it('should paste clipboard text when the clipboard holds no image', async () => {
       vi.mocked(clipboardUtils.clipboardHasImage).mockResolvedValue(false);
       vi.mocked(clipboardUtils.readClipboardText).mockResolvedValue(

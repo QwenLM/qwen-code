@@ -188,6 +188,8 @@ export default {
     'Los servidores MCP de extensiones no se pueden marcar como favoritos.',
   'User level': 'Nivel de usuario',
   'Project level': 'Nivel de proyecto',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El texto del portapapeles supera el límite de {{limit}} MiB. Intenta pegar menos texto.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'El pegado de imágenes del portapapeles no está disponible porque no se pudo cargar el módulo nativo. Reinstala Qwen Code o usa el método de instalación con npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

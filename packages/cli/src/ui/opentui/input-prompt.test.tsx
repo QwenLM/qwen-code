@@ -124,7 +124,8 @@ const mocks = vi.hoisted(() => {
           options: { beforeLaunch: () => void; preferredEditor?: string },
         ) => string
       >(),
-    readClipboardText: vi.fn<() => Promise<string | null>>(),
+    readClipboardText:
+      vi.fn<typeof import('../utils/clipboardUtils.js').readClipboardText>(),
     clipboardHasImage:
       vi.fn<(onUnavailable?: () => void) => Promise<boolean>>(),
     saveClipboardImage: vi.fn<() => Promise<string | null>>(),
@@ -464,7 +465,7 @@ vi.mock('./live-session.js', () => ({
   },
 }));
 vi.mock('../utils/clipboardUtils.js', () => ({
-  readClipboardText: () => mocks.state.readClipboardText(),
+  readClipboardText: mocks.state.readClipboardText,
   clipboardHasImage: (onUnavailable?: () => void) =>
     mocks.state.clipboardHasImage(onUnavailable),
   saveClipboardImage: () => mocks.state.saveClipboardImage(),
@@ -5382,6 +5383,20 @@ describe('clipboard model framing and raw source through the actual composer', (
       );
     },
   );
+
+  it('shows a notice when clipboard text exceeds the size limit', async () => {
+    const onNotice = vi.fn();
+    mocks.state.clipboardHasImage.mockResolvedValueOnce(false);
+    mocks.state.readClipboardText.mockImplementationOnce(async (onTooLarge) => {
+      onTooLarge?.('Clipboard text is too large');
+      return null;
+    });
+    renderPrompt({ onNotice });
+    await pressKey('v', true);
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith(
+      'Clipboard text is too large',
+    );
+  });
 
   it.each([
     { detected: false, body: 'small clipboard text' },
