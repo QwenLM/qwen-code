@@ -2285,10 +2285,16 @@ generation:
 
 ```bash
 npm run test:e2e:managed-harness-restart-failover
+npm run test:e2e:managed-harness-restart-before-first-attempt
 npm run test:e2e:managed-harness-restart-inflight-failover
 npm run test:e2e:managed-harness-restart-continuation-failover
 npm run test:e2e:managed-harness-restart-model-round-failover
 ```
+
+The before-first-attempt arm kills the replacement Harness as well, after it
+accepted the second Turn and before it asked the model anything. The third
+Harness must start that Turn from its accepted input: one Turn, one admission
+and one model request, which holds the prompt once.
 
 The model-round arm creates a Session with no Workspace, publishes a prefix
 from its first model round, and kills the Harness twice. Each replacement must

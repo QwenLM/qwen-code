@@ -154,9 +154,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/hosted-harness-session/turn.ts',
     {
       reason:
-        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
+        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. The before-first-attempt arm sets QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT=<sessionId> the same way, so the turn holds before its first model attempt. Test-only, read once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
+        'key:QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT': 1,
       },
     },
   ],
