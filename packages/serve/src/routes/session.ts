@@ -461,6 +461,7 @@ interface RegisterSessionRoutesDeps {
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
   globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
+  daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
@@ -9994,6 +9995,7 @@ export function registerSessionRoutes(
     ...(deps.globalLayersSnapshot !== undefined
       ? { globalLayersSnapshot: deps.globalLayersSnapshot }
       : {}),
+    ...(deps.daemonEnv !== undefined ? { environment: deps.daemonEnv } : {}),
     daemonLog,
   });
 

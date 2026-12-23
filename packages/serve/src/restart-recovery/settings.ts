@@ -33,11 +33,12 @@ export type LoadRestartRecoverySettings = (
 ) => Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
 
 export function createRestartRecoverySettingsLoader(
+  environment: Readonly<NodeJS.ProcessEnv>,
   globalLayersSnapshot?: GlobalSettingsLayersSnapshot,
 ): LoadRestartRecoverySettings {
   return (workspaceCwd) =>
     readSettingsSnapshot(workspaceCwd, {
-      environment: process.env,
+      environment,
       workspaceTrusted: true,
       ...(globalLayersSnapshot !== undefined ? { globalLayersSnapshot } : {}),
     });
@@ -69,7 +70,7 @@ function clampInteger(
  */
 export function resolveRestartRecoveryAutoContinueConfig(
   workspaceCwd: string,
-  loadSettingsFn: LoadRestartRecoverySettings = createRestartRecoverySettingsLoader(),
+  loadSettingsFn: LoadRestartRecoverySettings,
 ): RestartRecoveryAutoContinueConfig {
   let loaded: Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
   try {

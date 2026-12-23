@@ -4256,6 +4256,7 @@ export function createServeApp(
     ...(deps.globalLayersSnapshot !== undefined
       ? { globalLayersSnapshot: deps.globalLayersSnapshot }
       : {}),
+    daemonEnv: daemonEnvAtBoot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,

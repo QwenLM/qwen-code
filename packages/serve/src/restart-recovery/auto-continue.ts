@@ -134,6 +134,7 @@ export interface RestartRecoveryAutoContinueDeps {
     workspaceCwd: string,
   ) => RestartRecoveryAutoContinueConfig;
   readonly globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
+  readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly now?: () => number;
   readonly minLoadRetryMs?: number;
   readonly maxLoadDeferRetries?: number;
@@ -351,7 +352,10 @@ export function createRestartRecoveryAutoContinueController(
     ((workspaceCwd: string) =>
       resolveRestartRecoveryAutoContinueConfig(
         workspaceCwd,
-        createRestartRecoverySettingsLoader(deps.globalLayersSnapshot),
+        createRestartRecoverySettingsLoader(
+          deps.environment ?? {},
+          deps.globalLayersSnapshot,
+        ),
       ));
   const now = deps.now ?? (() => Date.now());
   const minLoadRetryMs = deps.minLoadRetryMs ?? DEFAULT_LOAD_RETRY_MIN_MS;

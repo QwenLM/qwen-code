@@ -122,7 +122,10 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
       path.join(root, 'missing-system-defaults.json'),
     );
 
-    const enabled = resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    const enabled = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      createRestartRecoverySettingsLoader(process.env),
+    );
     expect(enabled.autoContinue).toBe(true);
     expect(enabled.maxConcurrency).toBe(2);
     expect(fs.readFileSync(userSettingsPath, 'utf8')).toBe(userSettings);
@@ -131,8 +134,10 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
     );
 
     fs.rmSync(userSettingsPath);
-    const workspaceOnly =
-      resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    const workspaceOnly = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      createRestartRecoverySettingsLoader(process.env),
+    );
     expect(workspaceOnly.autoContinue).toBe(false);
     expect(fs.readFileSync(workspaceSettingsPath, 'utf8')).toBe(
       workspaceSettings,
@@ -174,7 +179,7 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
       path.join(root, 'missing-system-defaults.json'),
     );
     const snapshot = readGlobalSettingsLayersSnapshot();
-    const loader = createRestartRecoverySettingsLoader(snapshot);
+    const loader = createRestartRecoverySettingsLoader(process.env, snapshot);
 
     const first = resolveRestartRecoveryAutoContinueConfig(
       workspaceDir,
@@ -258,7 +263,10 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
       path.join(root, 'defaults.json'),
     );
 
-    const config = resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    const config = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      createRestartRecoverySettingsLoader(process.env),
+    );
     expect(config.autoContinue).toBe(false);
     expect(['settings_load_error', 'settings_decode_error']).toContain(
       config.failClosedReason,
@@ -294,7 +302,10 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
       path.join(root, 'missing-system-defaults.json'),
     );
 
-    const config = resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    const config = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      createRestartRecoverySettingsLoader(process.env),
+    );
     expect(config.autoContinue).toBe(false);
     expect(['settings_load_error', 'settings_decode_error']).toContain(
       config.failClosedReason,
