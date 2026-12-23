@@ -189,4 +189,36 @@ describe('mergeSameHeadPrActivity comment-derived attribution slice', () => {
     expect(merged?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
     expect(merged?.latestComment).toBeUndefined();
   });
+
+  it('drops stale thread authors when equal-stamp overlay zeroes or changes unresolvedReviewThreads without authors', () => {
+    const withAuthors = at({
+      observedAt: T1,
+      commentsObservedAt: T1,
+      unresolvedReviewThreads: 2,
+      unresolvedReviewThreadAuthors: [{ author: 'alice', count: 2 }],
+      unresolvedReviewThreadAuthorsTotal: 2,
+    });
+    const zeroOverlay = at({
+      observedAt: T1,
+      commentsObservedAt: T1,
+      unresolvedReviewThreads: 0,
+    });
+    const zeroMerged = mergeSameHeadPrActivity(zeroOverlay, withAuthors);
+    expect(zeroMerged?.unresolvedReviewThreads).toBe(0);
+    expect(zeroMerged?.unresolvedReviewThreadAuthors).toBeUndefined();
+    expect(zeroMerged?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
+
+    const changedCountOverlay = at({
+      observedAt: T1,
+      commentsObservedAt: T1,
+      unresolvedReviewThreads: 5,
+    });
+    const changedMerged = mergeSameHeadPrActivity(
+      changedCountOverlay,
+      withAuthors,
+    );
+    expect(changedMerged?.unresolvedReviewThreads).toBe(5);
+    expect(changedMerged?.unresolvedReviewThreadAuthors).toBeUndefined();
+    expect(changedMerged?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
+  });
 });

@@ -233,6 +233,26 @@ function mergeSameHeadPrActivityRaw(
   ) {
     merged.unresolvedReviewThreadsTruncated = false;
   }
+  if (
+    merged.unresolvedReviewThreads === undefined ||
+    merged.unresolvedReviewThreads <= 0 ||
+    (!(
+      Number.isFinite(baseCommentsMs) &&
+      Number.isFinite(overlayCommentsMs) &&
+      baseCommentsMs > overlayCommentsMs
+    ) &&
+      !(
+        Number.isFinite(overlayCommentsMs) &&
+        (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
+      ) &&
+      overlay.unresolvedReviewThreads !== undefined &&
+      base.unresolvedReviewThreads !== undefined &&
+      overlay.unresolvedReviewThreads !== base.unresolvedReviewThreads &&
+      overlay.unresolvedReviewThreadAuthors === undefined)
+  ) {
+    delete merged.unresolvedReviewThreadAuthors;
+    delete merged.unresolvedReviewThreadAuthorsTotal;
+  }
   const verification = pickFresherVerification(
     primary.verification,
     fallback.verification,

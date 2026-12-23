@@ -2356,6 +2356,25 @@ export async function observeWorkspacePrBindings(
                   ...(detection.state.unresolvedReviewThreadsTruncated
                     ? { unresolvedReviewThreadsTruncated: true }
                     : {}),
+                  ...(detection.state.unresolvedReviewThreadAuthors !==
+                  undefined
+                    ? {
+                        unresolvedReviewThreadAuthors:
+                          detection.state.unresolvedReviewThreadAuthors.map(
+                            (entry) => ({ ...entry }),
+                          ),
+                      }
+                    : {}),
+                  ...(detection.state.approvedBy !== undefined
+                    ? { approvedBy: [...detection.state.approvedBy] }
+                    : {}),
+                  ...(detection.state.changesRequestedBy !== undefined
+                    ? {
+                        changesRequestedBy: [
+                          ...detection.state.changesRequestedBy,
+                        ],
+                      }
+                    : {}),
                   ...(detection.state.reviewDecision !== undefined
                     ? { reviewDecision: detection.state.reviewDecision }
                     : {}),
@@ -2421,7 +2440,8 @@ export async function observeWorkspacePrBindings(
         }
         const normalizedThreads =
           commentActivity.unresolvedReviewThreads !== undefined &&
-          Number.isFinite(commentActivity.unresolvedReviewThreads)
+          Number.isFinite(commentActivity.unresolvedReviewThreads) &&
+          commentActivity.unresolvedReviewThreads >= 0
             ? Math.min(
                 Math.floor(commentActivity.unresolvedReviewThreads),
                 10_000,

@@ -503,4 +503,213 @@ describe('pr-watch-observation approvedBy persistence', () => {
     expect(cleared.state.unresolvedReviewThreadAuthors).toBeUndefined();
     expect(cleared.state.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
   });
+
+  it('ignores negative unresolvedReviewThreads on comment-only refreshes without clearing persisted attribution', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-attr-adversarial-'),
+    );
+    tempDirs.push(watchDir);
+
+    const url = 'https://github.com/QwenLM/qwen-code/pull/19877';
+    const baseBindings = [
+      {
+        sessionId: 'session-1',
+        workspaceCwd: watchDir,
+        prs: [{ number: 19877, url, state: 'open' as const }],
+      },
+    ];
+    const viewPullRequest = vi.fn(async () => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'Test PR',
+        state: 'open' as const,
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+        reviewDecision: 'changes_requested' as const,
+        failingChecks: [],
+      },
+    }));
+
+    // Seed with attribution.
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v1',
+                remarks: 'remarks-v1',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => ({
+        kind: 'ok',
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 13,
+        unresolvedReviewThreadAuthors: [
+          { author: 'qwen-code-review-bot', count: 13 },
+        ],
+        approvedBy: ['approver'],
+        changesRequestedBy: ['qwen-code-review-bot'],
+      }),
+      now: () => Date.parse(T0),
+    });
+
+    // Negative thread count on comment-only refresh must preserve threads,
+    // authors, and commentsObservedAt instead of treating -1 as zero.
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v1',
+                remarks: 'remarks-v2',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => ({
+        kind: 'ok',
+        unresolvedReviewThreads: -1,
+      }),
+      now: () => Date.parse(T1),
+    });
+    const afterNegative = await readPrWatchState(watchDir, IDENTITY);
+    expect(afterNegative.kind).toBe('state');
+    if (afterNegative.kind !== 'state') throw new Error('expected watch state');
+    expect(afterNegative.state.commentsObservedAt).toBe(T0);
+    expect(afterNegative.state.unresolvedReviewThreads).toBe(13);
+    expect(afterNegative.state.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+    expect(afterNegative.state.watchFingerprint?.remarksComplete).toBe(false);
+  });
+
+  it('forwards persisted reviewer attribution to onAutofixObservation when status changes with unchanged remarks', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-attr-autofix-fwd-'),
+    );
+    tempDirs.push(watchDir);
+
+    const url = 'https://github.com/QwenLM/qwen-code/pull/19877';
+    const baseBindings = [
+      {
+        sessionId: 'session-1',
+        workspaceCwd: watchDir,
+        prs: [{ number: 19877, url, state: 'open' as const }],
+      },
+    ];
+    const forwarded: Array<Record<string, unknown>> = [];
+    const viewPullRequest = vi.fn(async () => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'Test PR',
+        state: 'open' as const,
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+        reviewDecision: 'changes_requested' as const,
+        failingChecks: [],
+      },
+    }));
+
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v1',
+                remarks: 'remarks-v1',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => ({
+        kind: 'ok',
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 13,
+        unresolvedReviewThreadAuthors: [
+          { author: 'qwen-code-review-bot', count: 13 },
+        ],
+        approvedBy: ['approver'],
+        changesRequestedBy: ['qwen-code-review-bot'],
+      }),
+      now: () => Date.parse(T0),
+    });
+
+    // Status changes while remarks match: comment query is skipped, so
+    // onAutofixObservation must receive the persisted attribution slice.
+    await observeWorkspacePrBindings(baseBindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewWatchFingerprintsBatch: async () =>
+        new Map([
+          [
+            url,
+            {
+              kind: 'ok',
+              fingerprint: {
+                state: 'open',
+                headSha: 'a'.repeat(40),
+                status: 'status-v2',
+                remarks: 'remarks-v1',
+                inFlight: false,
+              },
+            },
+          ],
+        ]),
+      viewPullRequest,
+      viewCommentActivity: async () => {
+        throw new Error('comment query should be skipped when remarks match');
+      },
+      onAutofixObservation: async (_u, obs) => {
+        forwarded.push(obs as unknown as Record<string, unknown>);
+      },
+      now: () => Date.parse(T1),
+    });
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]?.['approvedBy']).toEqual(['approver']);
+    expect(forwarded[0]?.['changesRequestedBy']).toEqual([
+      'qwen-code-review-bot',
+    ]);
+    expect(forwarded[0]?.['unresolvedReviewThreadAuthors']).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+  });
 });
