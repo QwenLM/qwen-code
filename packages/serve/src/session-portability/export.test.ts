@@ -6,6 +6,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import { exportHistory } from './bundle.js';
 import {
   appendFile,
   mkdir,
@@ -20,6 +22,12 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { promisify } from 'node:util';
 import express from 'express';
+import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
+import { saveArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import {
+  stableSessionArtifactId,
+  WORKSPACE_CONTENT_SHA256_METADATA_KEY,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl';
@@ -92,7 +100,7 @@ function idleSummary(workspaceCwd: string) {
   };
 }
 
-async function unpack(body: Buffer) {
+async function unpack(body: Buffer, entries: string[] = []) {
   const zip = await new Promise<ZipFile>((resolve, reject) => {
     fromBuffer(body, { lazyEntries: true }, (error, file) =>
       error ? reject(error) : resolve(file),
@@ -104,11 +112,12 @@ async function unpack(body: Buffer) {
     const [entry] = (await next) as [Entry];
     expect(entry.fileName).toBe(name);
     expect(entry.compressionMethod).toBe(0);
-    expect(entry.generalPurposeBitFlag & 8).toBe(0);
+    if (name === 'manifest.json')
+      expect(entry.generalPurposeBitFlag & 8).toBe(0);
     return buffer(await promisify(zip.openReadStream.bind(zip))(entry));
   }
   try {
-    expect(zip.entryCount).toBe(2);
+    expect(zip.entryCount).toBe(2 + entries.length);
     const manifest: unknown = JSON.parse(
       (await read('manifest.json')).toString(),
     );
@@ -124,7 +133,9 @@ async function unpack(body: Buffer) {
       .trimEnd()
       .split('\n')
       .map((line) => JSON.parse(line) as unknown);
-    return { manifest, records };
+    const files = [];
+    for (const entry of entries) files.push(await read(entry));
+    return { manifest, records, files };
   } finally {
     zip.close();
   }
@@ -226,17 +237,248 @@ describe('workspace session history export', () => {
     },
   );
 
-  it('rejects an unsupported file request, missing generation or stale workspace before redaction', async () => {
+  it('rejects an invalid file flag, missing generation or stale workspace before redaction', async () => {
     const { deps, download, query } = await setup();
     const redactHistory = vi.fn();
     deps.policy = { redactHistory };
     await download()
-      .query({ ...query, includeArtifacts: true })
+      .query({ ...query, includeArtifacts: 'yes' })
       .expect(422);
     await download().expect(422);
     await download().query({ workspaceGeneration: 'stale' }).expect(409);
     await download('unknown').query(query).expect(403);
     expect(redactHistory).not.toHaveBeenCalled();
+  });
+
+  it('exports verified workspace bytes and a local webpage only from the selected runtime', async () => {
+    const { selected, original, transcript, query, download } = await setup();
+    const bytes = Buffer.alloc(300_000, 1);
+    bytes[bytes.length - 1] = 255;
+    await writeFile(path.join(selected.workspaceCwd, report), bytes);
+    const html = '<p>本月销售</p>';
+    const snapshot = await saveArtifactSnapshot(
+      html,
+      'Web report',
+      'https://example.org/',
+      sessionId,
+      selected.sessionRuntimeBaseDir,
+    );
+    const id = stableSessionArtifactId(
+      sessionId,
+      'managed:' + snapshot.managedId,
+    );
+    const records = original.trim().split('\n');
+    const last = JSON.parse(records.pop()!) as {
+      systemPayload: { artifacts: Array<Record<string, unknown>> };
+    };
+    last.systemPayload.artifacts.push({
+      ...last.systemPayload.artifacts[0],
+      ...snapshot,
+      id,
+      toolName: 'artifact',
+      workspacePath: undefined,
+    });
+    await writeFile(
+      transcript,
+      records.join('\n') + '\n' + JSON.stringify(last) + '\n',
+    );
+    const { body } = await download()
+      .query({ ...query, includeArtifacts: true })
+      .responseType('arraybuffer')
+      .expect(200);
+    const paths = [
+      'artifacts/workspace/' + report,
+      'artifacts/local/' + id + '/index.html',
+    ];
+    const { manifest, files, records: portable } = await unpack(body, paths);
+    expect(manifest).toMatchObject({
+      artifactMode: 'complete',
+      artifacts: [
+        {
+          status: 'included',
+          file: {
+            relativePath: report,
+            entry: paths[0],
+            sizeBytes: bytes.length,
+            digest: createHash('sha256').update(bytes).digest('hex'),
+          },
+        },
+        {
+          status: 'included',
+          file: {
+            relativePath: 'index.html',
+            entry: paths[1],
+            sizeBytes: Buffer.byteLength(html),
+          },
+        },
+      ],
+    });
+    expect(bytes.equals(files[0]!)).toBe(true);
+    expect(files[1]!.toString()).toBe(html);
+    expect(JSON.stringify(portable)).not.toContain('workspacePath');
+    expect(JSON.stringify(manifest)).not.toContain(
+      selected.sessionRuntimeBaseDir,
+    );
+  });
+
+  it('does not read a file without host permission, including after a live removal', async () => {
+    const { deps, selected, query, download } = await setup();
+    const file = path.join(selected.workspaceCwd, report);
+    await writeFile(file, 'local only');
+    const access = vi.spyOn(selected.routeFileSystemFactory, 'forRequest');
+    const redactHistory = async ({ jsonl }: { jsonl: string }) => jsonl;
+    deps.policy = { redactHistory };
+    const requestFiles = () =>
+      download()
+        .query({ ...query, includeArtifacts: true })
+        .responseType('arraybuffer')
+        .expect(200);
+    const denied = await requestFiles();
+    expect((await unpack(denied.body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'denied' }],
+    });
+    const canExportArtifact = vi.fn(async () => true);
+    deps.policy = { redactHistory, canExportArtifact };
+    vi.spyOn(selected.bridge, 'getSessionSummary').mockReturnValue(
+      idleSummary(selected.workspaceCwd),
+    );
+    selected.bridge.getCommittedSessionArtifacts = async () => [];
+    const removed = await requestFiles();
+    expect((await unpack(removed.body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'changed' }],
+    });
+    expect(canExportArtifact).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('omits a changed file or a missing file and retains the history', async () => {
+    const { selected, transcript, original, query, download } = await setup();
+    const requestFiles = () =>
+      download()
+        .query({ ...query, includeArtifacts: true })
+        .responseType('arraybuffer')
+        .expect(200);
+    expect((await unpack((await requestFiles()).body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'missing' }],
+    });
+    await writeFile(path.join(selected.workspaceCwd, report), 'new version');
+    await writeFile(
+      transcript,
+      original.replace('"revision":1', '"revision":1,"sizeBytes":3'),
+    );
+    expect((await unpack((await requestFiles()).body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'changed' }],
+    });
+    const metadata = {
+      [WORKSPACE_CONTENT_SHA256_METADATA_KEY]: '0'.repeat(64),
+    };
+    await writeFile(
+      transcript,
+      original.replace(
+        '"revision":1',
+        '"revision":1,"metadata":' + JSON.stringify(metadata),
+      ),
+    );
+    const { manifest, records } = await unpack((await requestFiles()).body);
+    expect(manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifacts: [{ status: 'changed' }],
+    });
+    expect(records[0]).toMatchObject({ message: { parts: [{ text: title }] } });
+  });
+
+  it('reads only a matching live registration after the host allows the file', async () => {
+    const { deps, selected, original, query, download } = await setup();
+    const canExportArtifact = vi.fn(async () => true);
+    deps.policy = {
+      redactHistory: async ({ jsonl }) => jsonl,
+      canExportArtifact,
+    };
+    const { registeredArtifacts } = preparePortableSession(original, sessionId);
+    vi.spyOn(selected.bridge, 'getSessionSummary').mockReturnValue(
+      idleSummary(selected.workspaceCwd),
+    );
+    selected.bridge.getCommittedSessionArtifacts = async () =>
+      registeredArtifacts.map((a) => ({
+        ...a,
+        retention: 'restorable' as const,
+      }));
+    await writeFile(
+      path.join(selected.workspaceCwd, report),
+      'registered file',
+    );
+    const { body } = await download()
+      .query({ ...query, includeArtifacts: true })
+      .responseType('arraybuffer')
+      .expect(200);
+    expect(
+      (
+        await unpack(body, ['artifacts/workspace/' + report])
+      ).files[0]!.toString(),
+    ).toBe('registered file');
+    expect(canExportArtifact).toHaveBeenCalledWith({
+      workspaceId: selected.workspaceId,
+      sessionId,
+      artifactId: registeredArtifacts[0]!.id,
+      relativePath: report,
+    });
+  });
+
+  it('keeps an incomplete inventory marked partial after redaction', async () => {
+    const { deps, transcript, selected, query, download } = await setup();
+    await appendFile(
+      transcript,
+      JSON.stringify({
+        type: 'system',
+        subtype: 'session_artifact_event',
+        sessionId,
+        uuid: 'broken',
+        parentUuid: 'assistant',
+        cwd: selected.workspaceCwd,
+        timestamp: new Date().toISOString(),
+        version: 'test',
+        systemPayload: { v: 0, sessionId },
+      }) + '\n',
+    );
+    deps.policy = { redactHistory: async ({ jsonl }) => jsonl };
+    const { body } = await download()
+      .query({ ...query, includeArtifacts: true })
+      .responseType('arraybuffer')
+      .expect(200);
+    expect((await unpack(body)).manifest).toMatchObject({
+      artifactMode: 'partial',
+      artifactsIncomplete: true,
+      artifacts: [],
+    });
+  });
+
+  it('closes the staged file when a consumer cancels the ZIP mid-entry', async () => {
+    const { selected } = await setup();
+    const stage = await mkdtemp(path.join(root, 'stage-'));
+    await writeFile(
+      path.join(selected.workspaceCwd, report),
+      Buffer.alloc(1024 * 1024),
+    );
+    const opened = vi.spyOn(fs, 'createReadStream');
+    const stream = await exportHistory(
+      { runtime: selected, assertCurrent: () => {} },
+      sessionId,
+      stage,
+    );
+    const current = opened.mock.results.findLast(
+      (result) =>
+        result.type === 'return' && result.value.path === path.join(stage, '0'),
+    );
+    expect(current?.type).toBe('return');
+    if (current?.type !== 'return') throw new Error('Expected a staged reader');
+    const reader = current.value;
+    await once(reader, 'readable');
+    stream.destroy();
+    await vi.waitFor(() => expect(reader.closed).toBe(true));
   });
 
   it('blocks export during a side request and allows it once idle', async () => {
