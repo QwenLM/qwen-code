@@ -1563,7 +1563,11 @@ export function ArtifactPanel({
               Boolean(activeWorkspaceActions) &&
               Boolean(activeTab.workspaceCwd)
             }
-            turnChangesCount={(activeTab.changes ?? reviewChanges).length}
+            turnChangesCount={
+              hasTurnChangesItem
+                ? (activeTab.changes ?? reviewChanges).length
+                : 0
+            }
             initialScope={activeTab.initialScope}
             scopeRequestId={activeTab.scopeRequestId}
             onOpenFilePreviewPath={
@@ -1576,47 +1580,49 @@ export function ArtifactPanel({
                     )
                 : undefined
             }
-            renderTurnChanges={() => (
-              <ReviewChanges
-                changes={activeTab.changes ?? reviewChanges}
-                selectedPath={activeTab.selectedPath ?? selectedReviewPath}
-                workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
-                onOpenFilePreview={
-                  activeWorkspaceActions
-                    ? (change) =>
-                        onOpenFilePreview(
-                          change,
-                          activeTab.workspaceCwd ?? workspaceCwd,
-                          activeTab.workspaceId,
-                        )
-                    : undefined
-                }
-                onDownloadFile={
-                  activeWorkspaceActions
-                    ? (change, isCancelled) =>
-                        downloadWorkspaceFile(
-                          activeWorkspaceActions,
-                          change.path,
-                          getReviewDownloadMimeType(change.path),
-                          isCancelled,
-                        )
-                    : undefined
-                }
-                onDownloadError={(downloadError) => {
-                  const message = t('common.downloadFailed', {
-                    message: extractErrorDetail(downloadError),
-                  });
-                  if (onError) {
-                    onError(
-                      new Error(message, { cause: downloadError }),
-                      message,
-                    );
-                  } else {
-                    console.error(message, downloadError);
+            renderTurnChanges={() =>
+              hasTurnChangesItem ? (
+                <ReviewChanges
+                  changes={activeTab.changes ?? reviewChanges}
+                  selectedPath={activeTab.selectedPath ?? selectedReviewPath}
+                  workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+                  onOpenFilePreview={
+                    activeWorkspaceActions
+                      ? (change) =>
+                          onOpenFilePreview(
+                            change,
+                            activeTab.workspaceCwd ?? workspaceCwd,
+                            activeTab.workspaceId,
+                          )
+                      : undefined
                   }
-                }}
-              />
-            )}
+                  onDownloadFile={
+                    activeWorkspaceActions
+                      ? (change, isCancelled) =>
+                          downloadWorkspaceFile(
+                            activeWorkspaceActions,
+                            change.path,
+                            getReviewDownloadMimeType(change.path),
+                            isCancelled,
+                          )
+                      : undefined
+                  }
+                  onDownloadError={(downloadError) => {
+                    const message = t('common.downloadFailed', {
+                      message: extractErrorDetail(downloadError),
+                    });
+                    if (onError) {
+                      onError(
+                        new Error(message, { cause: downloadError }),
+                        message,
+                      );
+                    } else {
+                      console.error(message, downloadError);
+                    }
+                  }}
+                />
+              ) : null
+            }
           />
         ) : activeTab.kind === 'file' ? (
           activeTab.attachmentId &&

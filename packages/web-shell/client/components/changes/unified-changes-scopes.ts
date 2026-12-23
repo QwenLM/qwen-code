@@ -251,13 +251,13 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
       continue;
     }
     const existing = result[reviewIndex]!;
+    // A migrated change_overview tab may carry hydrated latest `changes`
+    // without owning a turn; only explicit turn identity marks a turn tab.
     const existingHasTurn = Boolean(
-      existing.sourceTurnId ||
-        existing.sourceToolCallIds?.length ||
-        existing.changes?.length,
+      existing.sourceTurnId || existing.sourceToolCallIds?.length,
     );
     const incomingHasTurn = Boolean(
-      tab.sourceTurnId || tab.sourceToolCallIds?.length || tab.changes?.length,
+      tab.sourceTurnId || tab.sourceToolCallIds?.length,
     );
     const base = !existingHasTurn && incomingHasTurn ? tab : existing;
     const initialScope =

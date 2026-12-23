@@ -318,6 +318,75 @@ describe('UnifiedChangesPanel', () => {
     );
   });
 
+  it('ignores an older per-file diff response after refresh starts a newer request', async () => {
+    let resolveFirst!: (value: DaemonWorkspaceGitDiffFile) => void;
+    let resolveSecond!: (value: DaemonWorkspaceGitDiffFile) => void;
+    const first = new Promise<DaemonWorkspaceGitDiffFile>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const second = new Promise<DaemonWorkspaceGitDiffFile>((resolve) => {
+      resolveSecond = resolve;
+    });
+    mock.workspaceGitDiffFile
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => second);
+
+    renderPanel();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="pending.ts"]',
+    );
+    await act(async () => {
+      toggle!.click();
+    });
+    expect(mock.workspaceGitDiffFile).toHaveBeenCalledTimes(1);
+
+    mock.state = { ...mock.state, refreshGeneration: 1 };
+    renderPanel();
+    await flush();
+    expect(mock.workspaceGitDiffFile).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond({
+        v: 1,
+        workspaceCwd: '/work',
+        path: 'pending.ts',
+        available: true,
+        hunks: [
+          {
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: ['+const fresh = true;'],
+          },
+        ],
+      } satisfies DaemonWorkspaceGitDiffFile);
+    });
+    await flush();
+    expect(container.textContent).toContain('const fresh = true;');
+
+    await act(async () => {
+      resolveFirst({
+        v: 1,
+        workspaceCwd: '/work',
+        path: 'pending.ts',
+        available: true,
+        hunks: [
+          {
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: ['+const stale = true;'],
+          },
+        ],
+      } satisfies DaemonWorkspaceGitDiffFile);
+    });
+    await flush();
+    expect(container.textContent).toContain('const fresh = true;');
+    expect(container.textContent).not.toContain('const stale = true;');
+  });
+
   it('drops cached expanded diff rows when gitCwd switches to a worktree', async () => {
     renderPanel();
     const toggle = container.querySelector<HTMLButtonElement>(

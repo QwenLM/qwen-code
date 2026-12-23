@@ -189,6 +189,48 @@ describe('ArtifactPanel unified Changes boundaries', () => {
     expect(container.textContent).not.toContain('pr-file.ts');
   });
 
+  it('keeps Turn scope and turn edits hidden when the host only lists changeOverview', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            items={['changeOverview']}
+            currentSessionId="s1"
+            tabs={[
+              {
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
+                workspaceCwd: '/primary',
+                workspaceId: 'primary-id',
+                sourceSessionId: 's1',
+                changes: [turnChange],
+                initialScope: 'turn',
+              },
+            ]}
+            activeTabId="review"
+            reviewChanges={[turnChange]}
+            selectedReviewPath={null}
+            changeOverviewAvailable
+            onOpenChangeOverview={vi.fn()}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('pending.ts');
+    expect(container.textContent).not.toContain('src/edited.ts');
+    const tabTexts = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).map((tab) => tab.textContent ?? '');
+    expect(tabTexts.some((text) => text.includes('Turn'))).toBe(false);
+  });
+
   it('disables git overview fetches when showing recorded diffs for a removed workspace', () => {
     act(() => {
       root.render(

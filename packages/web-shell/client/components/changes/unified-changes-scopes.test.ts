@@ -300,6 +300,47 @@ describe('persisted Changes tab migration and deduplication', () => {
     });
   });
 
+  it('keeps a persisted review turn when a migrated overview was hydrated with latest changes', () => {
+    const persistedReview = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'turn' as const,
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-1'],
+      changes: [{ toolCallId: 'tc-1', path: 'src/one.ts' }],
+    };
+    const hydratedOverview = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'uncommitted' as const,
+      changes: [{ toolCallId: 'tc-2', path: 'src/two.ts' }],
+      unfilteredChanges: [{ toolCallId: 'tc-2', path: 'src/two.ts' }],
+    };
+
+    const activeReview = dedupeRestoredChangesTabs(
+      [hydratedOverview, persistedReview],
+      'review',
+    );
+    expect(activeReview.tabs).toHaveLength(1);
+    expect(activeReview.tabs[0]).toMatchObject({
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-1'],
+      initialScope: 'turn',
+      changes: [{ toolCallId: 'tc-1', path: 'src/one.ts' }],
+    });
+
+    const activeOverview = dedupeRestoredChangesTabs(
+      [persistedReview, hydratedOverview],
+      'change_overview',
+    );
+    expect(activeOverview.tabs[0]).toMatchObject({
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-1'],
+      initialScope: 'uncommitted',
+      changes: [{ toolCallId: 'tc-1', path: 'src/one.ts' }],
+    });
+  });
+
   it('builds and restores unified Changes tabs with optional turn changes', () => {
     const built = buildUnifiedChangesTab({
       title: 'Changes',
