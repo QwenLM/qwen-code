@@ -21,6 +21,7 @@ import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
+  type WorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
@@ -54,6 +55,25 @@ const PR_V1 = {
 };
 
 const PR_V2 = { ...PR_V1, title: 'PR v2', updatedAt: 1_800_000_100 };
+
+const makeFilesResult = (
+  headSha: string,
+): FetchGitHubPullRequestFilesResult => ({
+  kind: 'ok',
+  files: {
+    files: [{ path: `${headSha}.ts`, additions: 1, deletions: 0 }],
+    hiddenCount: 0,
+    additions: 1,
+    deletions: 0,
+    headSha: headSha.repeat(40),
+  },
+});
+
+const unavailableViewedFiles = vi.fn().mockResolvedValue({
+  kind: 'error' as const,
+  reason: 'failed' as const,
+  message: 'unavailable',
+});
 
 function makeRuntime(
   workspaceId: string,
@@ -421,5 +441,229 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(second.status).toBe(200);
     expect(second.body.pullRequests).toEqual([PR_V2]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+  });
+
+  const replacePrimaryRuntime = (
+    registry: ReturnType<typeof createWorkspaceRegistry>,
+    workspaceCwd: string,
+    revision: string,
+  ): void => {
+    const entry = registry.getEntryByWorkspaceId('primary')!;
+    expect(registry.beginReplacement(entry, revision)).toBe(true);
+    registry.activateReplacement(
+      entry,
+      makeRuntime('primary', workspaceCwd),
+      revision,
+    );
+  };
+
+  it('does not join an in-flight /github/prs load from a replaced runtime generation', async () => {
+    let resolveOld!: (r: FetchGitHubPullRequestsResult) => void;
+    fetchPrsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V2] });
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', '/work/inflight-list-runtime'),
+    ]);
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const oldPromise = request(app)
+      .get('/workspaces/primary/github/prs')
+      .then((res) => res)
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(fetchPrsMock).toHaveBeenCalledTimes(1));
+
+    replacePrimaryRuntime(
+      registry,
+      '/work/inflight-list-runtime',
+      'rev-inflight-list',
+    );
+    const freshPromise = request(app)
+      .get('/workspaces/primary/github/prs')
+      .then((res) => res);
+    await vi
+      .waitFor(
+        () => expect(fetchPrsMock.mock.calls.length).toBeGreaterThanOrEqual(2),
+        { timeout: 500 },
+      )
+      .catch(() => {});
+    resolveOld({ kind: 'ok', pullRequests: [PR_V1] });
+    const fresh = await freshPromise;
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.pullRequests).toEqual([PR_V2]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+    await oldPromise;
+  });
+
+  it('does not serve cached /files from a replaced runtime generation', async () => {
+    const clock = 10_000;
+    fetchFilesMock
+      .mockResolvedValueOnce(makeFilesResult('1'))
+      .mockResolvedValueOnce(makeFilesResult('2'));
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', '/work/cached-files-runtime'),
+    ]);
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchViewedFiles: unavailableViewedFiles,
+      filesCacheTtlMs: 30_000,
+      filesStaleTtlMs: 300_000,
+      now: () => clock,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.headSha).toBe('1'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(1);
+
+    replacePrimaryRuntime(
+      registry,
+      '/work/cached-files-runtime',
+      'rev-cached-files',
+    );
+    const second = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(second.status).toBe(200);
+    expect(second.body.headSha).toBe('2'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not join an in-flight /files load from a replaced runtime generation', async () => {
+    let resolveOld!: (r: FetchGitHubPullRequestFilesResult) => void;
+    fetchFilesMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(makeFilesResult('2'));
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', '/work/inflight-files-runtime'),
+    ]);
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchViewedFiles: unavailableViewedFiles,
+    });
+
+    const oldPromise = request(app)
+      .get('/workspaces/primary/github/prs/42/files')
+      .then((res) => res)
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(fetchFilesMock).toHaveBeenCalledTimes(1));
+
+    replacePrimaryRuntime(
+      registry,
+      '/work/inflight-files-runtime',
+      'rev-inflight-files',
+    );
+    const freshPromise = request(app)
+      .get('/workspaces/primary/github/prs/42/files')
+      .then((res) => res);
+    await vi
+      .waitFor(
+        () =>
+          expect(fetchFilesMock.mock.calls.length).toBeGreaterThanOrEqual(2),
+        { timeout: 500 },
+      )
+      .catch(() => {});
+    resolveOld(makeFilesResult('1'));
+    const fresh = await freshPromise;
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.headSha).toBe('2'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+    await oldPromise;
+  });
+
+  it('does not cache a files background refresh after its generation closes before commit', async () => {
+    let clock = 10_000;
+    let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
+    let guardOpen = true;
+    const guard: WorkspaceGenerationGuard = {
+      id: 'toggle-guard',
+      get closed() {
+        return !guardOpen;
+      },
+      assertOpen() {
+        if (!guardOpen) throw new Error('generation closed');
+      },
+      close() {
+        guardOpen = false;
+      },
+    };
+    fetchFilesMock
+      .mockResolvedValueOnce(makeFilesResult('1'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBg = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(makeFilesResult('2'));
+
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/files-commit-guard', {
+          generationGuard: guard,
+        }),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchViewedFiles: unavailableViewedFiles,
+      filesCacheTtlMs: 30_000,
+      filesStaleTtlMs: 300_000,
+      now: () => clock,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.headSha).toBe('1'.repeat(40));
+
+    clock = 45_000;
+    const stale = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(stale.status).toBe(200);
+    expect(stale.body.headSha).toBe('1'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+
+    guardOpen = false;
+    clock = 46_000;
+    resolveBg(makeFilesResult('2'));
+    await new Promise((r) => setTimeout(r, 10));
+    guardOpen = true;
+
+    clock = 47_000;
+    const afterClosedGeneration = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(afterClosedGeneration.status).toBe(200);
+    expect(afterClosedGeneration.body.headSha).toBe('1'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(3);
   });
 });
