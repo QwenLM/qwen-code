@@ -4829,7 +4829,6 @@ export function App({
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
   const showModelHealth =
-    !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
       .effective === true;
   const showModelChannels =
@@ -16713,6 +16712,7 @@ export function App({
   });
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
+      !managedMode &&
       showModelHealth &&
       connection.status === 'connected' &&
       Boolean(workspace?.actions?.loadDaemonModelHealth),
