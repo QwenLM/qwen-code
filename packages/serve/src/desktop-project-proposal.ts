@@ -20,6 +20,13 @@ import {
   WorkspaceDisplayNameValidationError,
 } from './workspace-registration-store.js';
 
+export class DesktopProjectProposalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DesktopProjectProposalError';
+  }
+}
+
 export function previewDesktopProject(input: unknown): {
   readonly request: Readonly<DesktopProjectRequest>;
   prepare(): void;
@@ -116,7 +123,9 @@ export function previewDesktopProject(input: unknown): {
       current.ino !== expected.ino ||
       realpathSync.native(folder) !== folder
     ) {
-      throw new Error('The folder changed after the preview. Try again.');
+      throw new DesktopProjectProposalError(
+        'The folder changed after the preview. Try again.',
+      );
     }
   };
   const request: DesktopProjectRequest =
@@ -133,7 +142,11 @@ export function previewDesktopProject(input: unknown): {
     },
     assertUnchanged() {
       assertIdentity(canonical, identity);
-      if (!projectIdentity) throw new Error('The project folder is not ready.');
+      if (!projectIdentity) {
+        throw new DesktopProjectProposalError(
+          'The project folder is not ready.',
+        );
+      }
       assertIdentity(cwd, projectIdentity);
     },
     cleanupCreatedDirectory() {

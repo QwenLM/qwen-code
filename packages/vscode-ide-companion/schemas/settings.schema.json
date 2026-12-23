@@ -340,6 +340,292 @@
               "maximum": 50
             }
           }
+        },
+        "inboxAgent": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "off",
+                "observe",
+                "assist",
+                "automatic"
+              ]
+            },
+            "workspaceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "modelServiceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "executionModelServiceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "session": {
+              "type": "object",
+              "properties": {
+                "strategy": {
+                  "type": "string",
+                  "enum": [
+                    "prefer_existing",
+                    "existing_only",
+                    "new_per_case"
+                  ]
+                },
+                "allowCreate": {
+                  "type": "boolean"
+                },
+                "useWorktree": {
+                  "type": "boolean"
+                },
+                "archive": {
+                  "type": "string",
+                  "enum": [
+                    "never",
+                    "on_completion"
+                  ]
+                },
+                "archiveDelayMinutes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "strategy",
+                "allowCreate",
+                "useWorktree",
+                "archive",
+                "archiveDelayMinutes"
+              ],
+              "additionalProperties": false
+            },
+            "limits": {
+              "type": "object",
+              "properties": {
+                "maxConcurrentTasks": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxTasksPerWorkspace": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxConcurrentDecisions": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxModelCallsPerHour": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxNewSessionsPerDay": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxAttemptsPerCase": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "maxConcurrentTasks",
+                "maxTasksPerWorkspace",
+                "maxConcurrentDecisions",
+                "maxModelCallsPerHour",
+                "maxNewSessionsPerDay",
+                "maxAttemptsPerCase"
+              ],
+              "additionalProperties": false
+            },
+            "knowledge": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "workspaceId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "workspaceId",
+                      "text"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "workspaceId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "workspaceId",
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "policies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "workspaceIds": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "eventKinds": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "permission_requested",
+                        "question_asked",
+                        "turn_errored",
+                        "sub_session_failed",
+                        "turn_completed",
+                        "sub_session_completed",
+                        "pr_attention",
+                        "pr_ready_to_merge",
+                        "pr_merged_cleanup",
+                        "daemon_issue"
+                      ]
+                    }
+                  },
+                  "prSignals": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "conflict",
+                        "failingCi",
+                        "changesRequested",
+                        "unresolvedThreads",
+                        "behind",
+                        "mergeReady",
+                        "merged"
+                      ]
+                    }
+                  },
+                  "instructions": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "observe",
+                      "assist",
+                      "automatic"
+                    ]
+                  },
+                  "allowedActions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "defer",
+                        "escalate_human",
+                        "dismiss_event",
+                        "complete_case",
+                        "dispatch_playbook",
+                        "resume_session",
+                        "archive_session",
+                        "create_session"
+                      ]
+                    }
+                  },
+                  "allowedPlaybooks": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "resolve_pr_conflict",
+                        "investigate_pr_ci",
+                        "address_pr_review",
+                        "post_merge_worktree_cleanup",
+                        "retry_transient_error",
+                        "summarize_sub_session"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "enabled",
+                  "workspaceIds",
+                  "eventKinds",
+                  "instructions",
+                  "mode",
+                  "allowedActions",
+                  "allowedPlaybooks"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "mode",
+            "workspaceIds",
+            "instructions",
+            "session",
+            "limits",
+            "knowledge",
+            "policies"
+          ],
+          "additionalProperties": false,
+          "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
         }
       }
     },
