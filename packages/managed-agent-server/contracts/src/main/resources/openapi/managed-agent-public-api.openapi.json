@@ -2384,7 +2384,7 @@
         "tags": ["Public Resources"],
         "operationId": "setWorkspaceInstructions",
         "x-qwen-implementation-status": "implemented",
-        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Replaces the Workspace instructions with optimistic concurrency on expectedRevision (null for a record never set), either with the given text or, with importFromWorkspace, with the QWEN.md and AGENTS.md files read from the Workspace root now. Only Sessions admitted afterwards use the new text; the repository files are not changed.",
+        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Replaces the Workspace instructions with optimistic concurrency on expectedRevision (null for a record never set), either with the given text (applying to every working directory and clearing stored files) or, with importFromWorkspace, by recursively reading QWEN.md and AGENTS.md files from the Workspace now. Only Sessions admitted afterwards use the new instructions; the repository files are not changed.",
         "requestBody": {
           "required": true,
           "content": {
@@ -22837,7 +22837,7 @@
           },
           "importFromWorkspace": {
             "const": true,
-            "description": "Read QWEN.md and AGENTS.md from the Workspace root now and store them with source IMPORTED. Storage this server cannot read is refused with 409 workspace_files_unsupported."
+            "description": "Recursively read QWEN.md and AGENTS.md files from the Workspace now and store them with source IMPORTED. Storage this server cannot read is refused with 409 workspace_files_unsupported."
           }
         },
         "oneOf": [
@@ -22882,6 +22882,30 @@
           },
           "text": {
             "type": ["string", "null"]
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Normalized imported instruction files (QWEN.md / AGENTS.md) stored for hierarchical per-directory pinning; present for IMPORTED records with stored files or truncation.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "text"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "filesTruncated": {
+            "type": "boolean",
+            "description": "Whether the recursive import stopped at a scan, count, time, or total-size bound."
           }
         }
       },
