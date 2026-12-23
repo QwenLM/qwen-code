@@ -188,7 +188,7 @@ function portableMessage(
         functionCall: {
           name,
           id: id && remap(id),
-          args: args && refs.toolArguments(args, cwd, name),
+          args: args && refs.toolArguments(args, cwd, name, id),
         },
       };
     }
@@ -232,16 +232,19 @@ function portableToolResult(
       tool,
     );
   }
-  if (cards.length) {
+  const omitted = cards.flatMap(({ title, metadata }) => {
+    const artifactId = metadata?.['artifactId'];
+    const reason = metadata?.['portableStatus'];
+    return typeof artifactId === 'string' && typeof reason === 'string'
+      ? [{ title, artifactId, reason }]
+      : [];
+  });
+  if (omitted.length) {
     display = {
       ...(typeof display === 'object' && display !== null
         ? display
         : { returnDisplay: display }),
-      _portableArtifacts: cards.map(({ title, metadata }) => ({
-        title,
-        artifactId: metadata.artifactId,
-        reason: metadata.portableStatus,
-      })),
+      _portableArtifacts: omitted,
     };
   }
   return {
@@ -444,6 +447,17 @@ function portableRecord(
     type === 'user' && typeof payload?.displayText === 'string'
       ? { displayText: payload.displayText, hookContext: payload.hookContext }
       : undefined;
+  // The daemon uses this ID to place output cards on replay. Older local
+  // prompts may have only their native ID. Never infer a turn from its order.
+  if (
+    type === 'user' &&
+    !subtype &&
+    !daemonPromptId &&
+    promptId &&
+    refs.hasRestoredTurn(promptId)
+  ) {
+    base.daemonPromptId = base.promptId;
+  }
   const omittedArtifacts =
     type === 'user' && !subtype ? refs.omittedForPrompt(record) : [];
   let systemPayload: ChatRecord['systemPayload'] = omittedArtifacts.length
@@ -524,6 +538,7 @@ export function preparePortableSession(
     journal.artifacts,
     sourceSessionId,
     options?.skippedReasons,
+    options?.restoredArtifacts,
   );
   const cwd = options?.cwd ?? '.';
   const taskIds = new Map<string, string>();
@@ -598,7 +613,7 @@ export function preparePortableSession(
     });
   }
   const title = sessionTitle(messages, sourceSessionId);
-  // Export a pathless inventory for the manifest. Never register it in the destination.
+  // Only the destination can provide registered files. Export a pathless inventory.
   const artifacts = options
     ? []
     : journal.artifacts.map((a) =>
@@ -614,7 +629,35 @@ export function preparePortableSession(
           'toolCallId',
         ),
       );
-  if (journal.last && artifacts.length) {
+  const remap = (id: string) =>
+    remapForkPromptId(id, sourceSessionId, sessionId);
+  const snapshot = options
+    ? journal.artifacts.flatMap(({ id }) => {
+        const file = options.restoredArtifacts?.get(id);
+        if (!file) return [];
+        return [
+          {
+            ...file,
+            turnId: file.turnId && remap(file.turnId),
+            toolCallId: file.toolCallId && remap(file.toolCallId),
+            turnAttributions: file.turnAttributions?.map((entry) => ({
+              ...entry,
+              turnId: remap(entry.turnId),
+              toolCallId: entry.toolCallId && remap(entry.toolCallId),
+            })),
+          },
+        ];
+      })
+    : artifacts.map((a, index) => ({
+        ...a,
+        source: journal.artifacts[index]!.source,
+        status: 'missing' as const,
+        createdAt: journal.artifacts[index]!.createdAt,
+        updatedAt: journal.artifacts[index]!.updatedAt,
+        retention: 'restorable' as const,
+        clientRetained: false,
+      }));
+  if (journal.last && snapshot.length) {
     const tail = messages.at(-1)!;
     messages.push({
       uuid: journal.last.uuid,
@@ -630,15 +673,7 @@ export function preparePortableSession(
         sessionId,
         sequence: 1,
         recordedAt: journal.last.timestamp,
-        artifacts: artifacts.map((a, index) => ({
-          ...a,
-          source: journal.artifacts[index]!.source,
-          status: 'missing',
-          createdAt: journal.artifacts[index]!.createdAt,
-          updatedAt: journal.artifacts[index]!.updatedAt,
-          retention: 'restorable',
-          clientRetained: false,
-        })),
+        artifacts: snapshot,
       },
     });
   }

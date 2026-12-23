@@ -333,6 +333,58 @@ describe('preparePortableSession', () => {
       outputHistoryItems: [{ sessionArtifacts: [marker] }],
     });
   });
+  it('binds the verified copy to its original turn, tool call, slash card and resume history', async () => {
+    const destination = await temp();
+    const exported = preparePortableSession(example, source);
+    const copyPath = 'imports/' + target + '/' + workspacePath;
+    const copy = {
+      ...file,
+      workspacePath: copyPath,
+      id: stableSessionArtifactId(target, 'workspace:' + copyPath),
+    };
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+      restoredArtifacts: new Map([[file.id, copy]]),
+    });
+    const { runtime, replay } = await readBack(destination, imported.jsonl);
+    expect(runtime.artifactSnapshot?.artifacts).toMatchObject([
+      {
+        id: copy.id,
+        workspacePath: copyPath,
+        turnId: target + '########1',
+        turnAttributions: [
+          { turnId: target + '########1', toolCallId: 'writer' },
+          { turnId: 'opaque' },
+        ],
+      },
+    ]);
+    expect(replay?.records.find((r) => r.uuid === user.uuid)).toMatchObject({
+      daemonPromptId: target + '########1',
+    });
+    expect(runtime.apiHistory[0]?.parts?.[0]?.text).toBe(
+      user.message.parts[0]!.text,
+    );
+    expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toMatchObject(
+      { file_path: copyPath, content: 'hello' },
+    );
+    expect(
+      replay?.records.find((r) => r.uuid === tool.uuid)?.toolCallResult
+        ?.artifacts,
+    ).toMatchObject([{ workspacePath: copyPath, title: file.title }]);
+    expect(
+      replay?.records.find((r) => r.uuid === 'slash')?.systemPayload,
+    ).toMatchObject({
+      outputHistoryItems: [{ sessionArtifacts: [{ workspacePath: copyPath }] }],
+    });
+    expect(imported.jsonl).not.toMatch(
+      /omittedArtifacts|_portableArtifacts|portableStatus|\/origin/,
+    );
+    const again = preparePortableSession(imported.jsonl, target);
+    expect(again.artifacts.map((a) => a.id)).toEqual([copy.id]);
+    expect(again.jsonl).not.toContain(copyPath);
+  });
+
   it('keeps a legacy tool card inert without an artifact journal', async () => {
     const destination = await temp();
     const imported = preparePortableSession(

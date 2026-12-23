@@ -799,6 +799,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_bundle_export_v1',
   'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
+  'workspace_session_import_files_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -956,6 +957,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_bundle_export_v1' &&
       f !== 'workspace_session_bundle_export_files_v1' &&
       f !== 'workspace_session_import_v1' &&
+      f !== 'workspace_session_import_files_v1' &&
       f !== 'workspace_archived_session_export' &&
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
@@ -1068,6 +1070,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_bundle_export_v1',
   'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
+  'workspace_session_import_files_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',

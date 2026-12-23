@@ -28,6 +28,11 @@ import {
 } from '../__tests__/portable-session-fixture.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  saveArtifactSnapshot,
+  readArtifactSnapshot,
+} from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   getSessionWriterLockPath,
   SessionWriterUnavailableError,
@@ -81,7 +86,7 @@ async function setup() {
       });
   const upload = (
     data: Buffer,
-    includeArtifacts: boolean,
+    includeArtifacts: unknown,
     operationId: string = randomUUID(),
     regenerate = false,
     filename = id + '.zip',
@@ -104,6 +109,7 @@ async function setup() {
   return {
     admission: to.requestedSessionIdAdmission,
     archive: to.archiveCoordinator,
+    source,
     target,
     primary,
     dest,
@@ -453,7 +459,7 @@ describe('workspace session import', () => {
     const { body } = await download().expect(200);
     const key = randomUUID();
     await upload(body, false, key, false, 'test.zip', 'stale').expect(409);
-    await upload(body, true, key).expect(422);
+    await upload(body, 'true', key).expect(422);
     expect((await status(key).expect(404)).body.code).toBe(
       'operation_not_found',
     );
@@ -485,5 +491,253 @@ describe('workspace session import', () => {
       id + '.jsonl',
     ).expect(200);
     expect(await service.getSessionLocation(id)).toBe('active');
+  });
+});
+
+const bytes = Buffer.from([137, 80, 78, 71, 0, 254, 222]);
+
+async function withFile() {
+  const fixture = await setup();
+  const filename = path.join(fixture.source.workspaceCwd, file);
+  await mkdir(path.dirname(filename));
+  await writeFile(filename, bytes);
+  const { body } = await fixture.download(true).expect(200);
+  return { ...fixture, filename, bundle: body as Buffer };
+}
+
+describe('importing files with a session', () => {
+  it('restores the registered bytes and original turns in the selected workspace only', async () => {
+    const { bundle, upload, target, primary, service, dest, filename } =
+      await withFile();
+    const key = randomUUID();
+    const { body } = await upload(bundle, true, key).expect(200);
+    expect(body).toMatchObject({
+      sessionId: id,
+      artifacts: [{ status: 'restored', relativePath: file }],
+    });
+    expect(await readFile(dest)).toEqual(bytes);
+    await expect(
+      readFile(path.join(primary.workspaceCwd, file)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    const restored = await service.readRestoreProjection(id, {
+      replay: { kind: 'all', hideInheritedHistory: false },
+    });
+    expect(restored?.runtime.artifactSnapshot?.artifacts).toMatchObject([
+      {
+        workspacePath: file,
+        id: stableSessionArtifactId(id, 'workspace:' + file),
+        turnId: id + '########1',
+        status: 'available',
+      },
+    ]);
+    expect(
+      restored?.replay?.records[0]?.systemPayload ?? {},
+    ).not.toHaveProperty('omittedArtifacts');
+    await writeFile(dest, 'user edit');
+    expect((await upload(bundle, true, key).expect(200)).body).toEqual(body);
+    expect(await readFile(dest, 'utf8')).toBe('user edit');
+    expect(await readFile(filename)).toEqual(bytes);
+    await upload(bundle, false, key).expect(409);
+    expect(body.workspaceId).toBe(target.workspaceId);
+  });
+  it('lets the user skip included files without checking or registering a namesake', async () => {
+    const { bundle, upload, dest, target, service } = await withFile();
+    await mkdir(path.dirname(dest));
+    await writeFile(dest, 'mine');
+    const files = vi.spyOn(target.routeFileSystemFactory, 'forRequest');
+    const { body } = await upload(bundle, false).expect(200);
+    expect(body.artifacts).toMatchObject([{ status: 'skipped' }]);
+    expect(files).not.toHaveBeenCalled();
+    expect(await readFile(dest, 'utf8')).toBe('mine');
+    const restored = await service.readRestoreProjection(id, {
+      replay: { kind: 'all', hideInheritedHistory: false },
+    });
+    expect(restored?.runtime.artifactSnapshot?.artifacts ?? []).toEqual([]);
+    expect(restored?.replay?.records[0]?.systemPayload).toMatchObject({
+      omittedArtifacts: [{ title: file, reason: 'skipped' }],
+    });
+  });
+  it('rejects collisions before publishing and gives each new ID an editable copy', async () => {
+    const { bundle, upload, service, dest, target } = await withFile();
+    await mkdir(path.dirname(dest));
+    await writeFile(dest, 'mine');
+    expect((await upload(bundle, true).expect(409)).body.code).toBe(
+      'file_already_exists',
+    );
+    expect(await service.getSessionLocation(id)).toBeUndefined();
+    async function copy() {
+      const { body } = await upload(bundle, true, randomUUID(), true).expect(
+        200,
+      );
+      const relative = 'imports/' + body.sessionId + '/' + file;
+      expect(body.artifacts).toMatchObject([
+        { status: 'restored', relativePath: relative },
+      ]);
+      const projection = await service.readRestoreProjection(body.sessionId, {
+        replay: { kind: 'none' },
+      });
+      expect(projection?.runtime.artifactSnapshot?.artifacts).toMatchObject([
+        {
+          id: stableSessionArtifactId(body.sessionId, 'workspace:' + relative),
+          workspacePath: relative,
+          turnId: body.sessionId + '########1',
+        },
+      ]);
+      return path.join(target.workspaceCwd, relative);
+    }
+    const first = await copy();
+    const second = await copy();
+    await writeFile(first, 'changed');
+    expect(await readFile(second)).toEqual(bytes);
+    expect(await readFile(dest, 'utf8')).toBe('mine');
+  });
+  it.each([false, true])(
+    'reconciles an interrupted copy and protects user changes (edited=%s)',
+    async (edited) => {
+      const { bundle, upload, target, status, service } = await withFile();
+      const key = randomUUID();
+      const send = () => upload(bundle, true, key, true);
+      const { body } = await send().expect(200);
+      const imported = path.join(
+        target.workspaceCwd,
+        body.artifacts[0].relativePath,
+      );
+      const journal = operationPath(target, key);
+      const pending = JSON.parse(await readFile(journal, 'utf8'));
+      await rm(service.getSessionTranscriptPath(body.sessionId));
+      pending.state.status = 'pending';
+      await writeFile(journal, JSON.stringify(pending));
+      if (edited) await writeFile(imported, 'user content');
+      const recovered = (await status(key).expect(200)).body;
+      expect(recovered).toMatchObject({
+        status: 'failed',
+        error: { code: edited ? 'target_changed' : 'import_interrupted' },
+      });
+      if (edited) {
+        expect((await send().expect(200)).body).toEqual(recovered);
+        expect(await readFile(imported, 'utf8')).toBe('user content');
+      } else {
+        await expect(readFile(imported)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        expect((await send().expect(200)).body).toEqual(body);
+        expect(await readFile(imported)).toEqual(bytes);
+      }
+    },
+  );
+  it('records new directories before writing the first file and can reuse the reserved ID after an interruption', async () => {
+    const { bundle, upload, target, service, status } = await withFile();
+    const key = randomUUID();
+    const journal = operationPath(target, key);
+    const factory = target.routeFileSystemFactory;
+    const fs = factory.forRequest({ route: 'test' });
+    const write = fs.writeBytesAtomic.bind(fs);
+    let beforeFile = '';
+    vi.spyOn(fs, 'writeBytesAtomic').mockImplementationOnce(
+      async (path, data) => {
+        beforeFile = await readFile(journal, 'utf8');
+        return write(path, data);
+      },
+    );
+    vi.spyOn(factory, 'forRequest').mockReturnValueOnce(fs);
+    const send = () => upload(bundle, true, key, true);
+    const { body } = await send().expect(200);
+    const prefix = 'imports/' + body.sessionId;
+    expect(JSON.parse(beforeFile)).toMatchObject({
+      state: { sessionId: body.sessionId, status: 'pending' },
+      created: [
+        { relativePath: 'imports' },
+        { relativePath: prefix },
+        { relativePath: prefix + '/图表' },
+      ],
+    });
+    await rm(service.getSessionTranscriptPath(body.sessionId));
+    await rm(path.join(target.workspaceCwd, prefix, file));
+    await writeFile(journal, beforeFile);
+    expect((await status(key).expect(200)).body.error.code).toBe(
+      'import_interrupted',
+    );
+    expect((await send().expect(200)).body.sessionId).toBe(body.sessionId);
+    expect(
+      await readFile(path.join(target.workspaceCwd, prefix, file)),
+    ).toEqual(bytes);
+  });
+  it('does not remove a new, unrelated file in an interrupted import directory', async () => {
+    const { bundle, upload, service, target, status, dest } = await withFile();
+    const key = randomUUID();
+    await upload(bundle, true, key).expect(200);
+    const other = path.join(path.dirname(dest), 'separate.txt');
+    await writeFile(other, 'user content');
+    const journal = operationPath(target, key);
+    const pending = JSON.parse(await readFile(journal, 'utf8'));
+    await rm(service.getSessionTranscriptPath(id));
+    pending.state.status = 'pending';
+    await writeFile(journal, JSON.stringify(pending));
+    expect((await status(key).expect(200)).body.error.code).toBe(
+      'import_interrupted',
+    );
+    await expect(readFile(dest)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(other, 'utf8')).toBe('user content');
+  });
+  it('keeps unavailable items and native JSONL history-only even with files enabled', async () => {
+    const { download, upload, raw, target } = await setup();
+    const { body } = await download(true).expect(200);
+    const files = vi.spyOn(target.routeFileSystemFactory, 'forRequest');
+    const partial = await upload(body, true).expect(200);
+    expect(partial.body.artifacts).toMatchObject([{ status: 'missing' }]);
+    const native = await upload(
+      Buffer.from(raw),
+      true,
+      randomUUID(),
+      true,
+      id + '.jsonl',
+    ).expect(200);
+    expect(native.body.artifacts).toMatchObject([{ status: 'excluded' }]);
+    expect(files).not.toHaveBeenCalled();
+  });
+  it('removes new files if validating the imported session fails', async () => {
+    const { bundle, upload, service, dest } = await withFile();
+    vi.spyOn(
+      SessionService.prototype,
+      'readRestoreProjection',
+    ).mockRejectedValueOnce(new Error('Cannot restore'));
+    await upload(bundle, true).expect(422);
+    await expect(readFile(dest)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await service.getSessionLocation(id)).toBeUndefined();
+  });
+  it('saves a fresh local webpage snapshot that works offline', async () => {
+    const { source, target, transcript, raw, upload, download, service } =
+      await setup();
+    const html = '<html><body><p>报告</p></body></html>';
+    const snapshot = await saveArtifactSnapshot(
+      html,
+      'Report',
+      'https://example.org',
+      id,
+      source.sessionRuntimeBaseDir,
+    );
+    const lines = raw.trim().split('\n');
+    const last = JSON.parse(lines.pop()!);
+    const artifact = last.systemPayload.artifacts[0];
+    delete artifact.workspacePath;
+    Object.assign(artifact, snapshot, {
+      id: stableSessionArtifactId(id, 'managed:' + snapshot.managedId),
+      toolName: 'artifact',
+    });
+    await writeFile(
+      transcript,
+      [...lines, JSON.stringify(last), ''].join('\n'),
+    );
+    const { body } = await download(true).expect(200);
+    await rm(source.sessionRuntimeBaseDir, { recursive: true, force: true });
+    const result = await upload(body, true).expect(200);
+    expect(result.body.artifacts).toMatchObject([{ status: 'restored' }]);
+    const [saved] = (await service.readRestoreProjection(id, {
+      replay: { kind: 'none' },
+    }))!.runtime.artifactSnapshot!.artifacts;
+    expect(saved!.managedId).not.toBe(snapshot.managedId);
+    expect(
+      await readArtifactSnapshot(saved!, target.sessionRuntimeBaseDir),
+    ).toBe(html);
   });
 });
