@@ -96,7 +96,9 @@ interface Connection {
 interface Operation {
   readonly fingerprint: string;
   readonly runtimeSessionId: string;
-  readonly control: ManagedMcpControl;
+  readonly operationId: string;
+  readonly sessionId: string;
+  control?: ManagedMcpControl;
   view: ManagedMcpOperationView;
   connection?: Connection;
   awaitingReply?: boolean;
@@ -376,8 +378,7 @@ export class ManagedMcpRuntime {
       this.extensionPendingStarts.has(sessionId) ||
       [...this.operations.values()].some(
         (entry) =>
-          entry.control.sessionKey.sessionId === sessionId &&
-          entry.view.state !== 'settled',
+          entry.sessionId === sessionId && entry.view.state !== 'settled',
       )
     );
   }
@@ -525,7 +526,7 @@ export class ManagedMcpRuntime {
       pendingInvocations: [...this.operations.values()].filter(
         (operation) =>
           operation.view.state === 'running' ||
-          operation.connection?.pending.has(operation.control.operationId),
+          operation.connection?.pending.has(operation.operationId),
       ).length,
       hasActivity:
         this.grantInstalled ||
@@ -663,6 +664,8 @@ export class ManagedMcpRuntime {
     const operation: Operation = {
       fingerprint: content,
       runtimeSessionId,
+      operationId: control.operationId,
+      sessionId: control.sessionKey.sessionId,
       control,
       view: { operationId: control.operationId, state: 'running' },
       done,
@@ -845,6 +848,7 @@ export class ManagedMcpRuntime {
     directory: string | undefined,
   ): Promise<void> {
     const control = operation.control;
+    if (!control) return;
     if (control.kind === 'mcp-configure') {
       const definition = (
         this.sessionDefinitions.get(control.sessionKey.sessionId) ??
@@ -1327,7 +1331,8 @@ export class ManagedMcpRuntime {
     message: { result?: unknown; error?: unknown },
   ): void {
     operation.awaitingReply = false;
-    const control = operation.control as ManagedMcpInvoke;
+    const control = operation.control as ManagedMcpInvoke | undefined;
+    if (!control) return;
     if (message.error !== undefined) {
       this.settled(operation, { error: { code: 'managed_mcp_remote_error' } });
     } else {
@@ -1358,11 +1363,9 @@ export class ManagedMcpRuntime {
     if (this.operations.size < MAX_OPERATIONS) return;
     for (const [opKey, entry] of this.operations) {
       if (this.operations.size < MAX_OPERATIONS) break;
-      if (
-        entry.view.state === 'settled' ||
-        (entry.view.state !== 'running' &&
-          !entry.connection?.pending.has(entry.control.operationId))
-      ) {
+      // Only evict settled receipts; running and outcome_unknown entries may
+      // still represent unsettled extension holds or in-flight connection work.
+      if (entry.view.state === 'settled') {
         this.operations.delete(opKey);
       }
     }
@@ -1377,7 +1380,7 @@ export class ManagedMcpRuntime {
       operation.timer = undefined;
     }
     const connection = operation.connection;
-    connection?.pending.delete(operation.control.operationId);
+    connection?.pending.delete(operation.operationId);
     if (connection) connection.lastUsedAt = Date.now();
     if (connection?.pending.size === 0) {
       for (const resolve of connection.drained) resolve();
@@ -1386,8 +1389,9 @@ export class ManagedMcpRuntime {
         void this.closeConnection(connection).catch(() => undefined);
     }
     operation.connection = undefined;
+    operation.control = undefined;
     operation.view = {
-      operationId: operation.control.operationId,
+      operationId: operation.operationId,
       state: 'settled',
       ...result,
     };
@@ -1401,7 +1405,7 @@ export class ManagedMcpRuntime {
       operation.timer = undefined;
     }
     operation.view = {
-      operationId: operation.control.operationId,
+      operationId: operation.operationId,
       state: 'outcome_unknown',
       error: { code },
     };

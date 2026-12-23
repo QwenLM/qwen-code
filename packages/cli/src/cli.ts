@@ -623,13 +623,15 @@ export async function runCliEntry(
     );
     return;
   }
-  async function enableEntryCompileCache(): Promise<void> {
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
     const { default: nodeModule } = await import('node:module');
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
     const { publishEntryCompileCache } = await import(
       './config/compile-cache.js'
     );
     publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
+      result,
       nodeModule.constants?.compileCacheStatus?.ENABLED,
     );
   }
@@ -638,7 +640,7 @@ export async function runCliEntry(
     rawArgv.length === 2 &&
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
-    await enableEntryCompileCache();
+    await enableEntryCompileCache(false);
     const { runManagedRuntimeBootstrapWorker } = await import(
       '@qwen-code/serve/managed-runtime-ssh-worker.js'
     );
@@ -720,9 +722,9 @@ export async function runCliEntry(
     // The bin launcher only enables the cache for its in-process fast paths;
     // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
     // launches pay for compiling every loaded chunk on each start without it.
-    // Publishing the directory also lets the ACP/tool children they spawn
-    // reuse the cache.
-    await enableEntryCompileCache();
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells.
+    await enableEntryCompileCache(route !== 'managed-runtime-worker');
   }
 
   if (route === 'serve') {

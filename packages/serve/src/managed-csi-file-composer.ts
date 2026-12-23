@@ -53,6 +53,7 @@ export async function composeManagedCsiFiles(options: {
     throw new Error('Managed CSI file composition identity is unavailable.');
 
   let backend: ManagedCsiFileBackend | undefined;
+  let modelRegistered = false;
   try {
     return await options.mount.withVerifiedRoot(async () => {
       backend = await ManagedCsiFileBackend.open(
@@ -66,6 +67,7 @@ export async function composeManagedCsiFiles(options: {
         options.runtimeSessionId,
         directory,
       );
+      modelRegistered = true;
       workerConfig.setFileSystemService(storage);
       const config = workerConfig as unknown as Config;
       const history = new ManagedRuntimeFileHistory(
@@ -169,7 +171,7 @@ export async function composeManagedCsiFiles(options: {
       };
     });
   } catch (error) {
-    unregisterSessionModel(options.runtimeSessionId);
+    if (modelRegistered) unregisterSessionModel(options.runtimeSessionId);
     const joined = await Promise.allSettled([backend?.close()]);
     const mountResult = await Promise.allSettled([options.mount.close()]);
     const errors = [

@@ -256,7 +256,11 @@ function augmentResponse(raw: ServerResponse): Response {
     return res;
   };
   res.json = (body: unknown) => {
-    const payload = Buffer.from(JSON.stringify(body), 'utf8');
+    const serialized = JSON.stringify(body);
+    const payload =
+      serialized === undefined
+        ? Buffer.alloc(0)
+        : Buffer.from(serialized, 'utf8');
     if (!raw.hasHeader('Content-Type')) {
       raw.setHeader('Content-Type', 'application/json; charset=utf-8');
     }
@@ -335,10 +339,8 @@ export function createManagedRuntimeJsonBodyMiddleware(
       return;
     }
     const contentEncoding = getRequestHeader(req, 'content-encoding');
-    if (
-      contentEncoding !== undefined &&
-      contentEncoding.trim().toLowerCase() !== 'identity'
-    ) {
+    const normalizedEncoding = contentEncoding?.trim().toLowerCase();
+    if (normalizedEncoding && normalizedEncoding !== 'identity') {
       next(
         createBodyError(
           415,
@@ -611,7 +613,7 @@ export function createManagedRuntimeHttpApp(): Application {
               });
             }
           } catch (err) {
-            next(err);
+            next(err ?? new Error('Route handler threw.'));
           }
           return;
         }
@@ -647,7 +649,7 @@ export function createManagedRuntimeHttpApp(): Application {
               });
             }
           } catch (err) {
-            next(err);
+            next(err ?? new Error('Middleware threw.'));
           }
           return;
         }

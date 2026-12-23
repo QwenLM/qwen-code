@@ -1475,6 +1475,12 @@ export class ManagedToolExecutor {
       ? await tools.resolveTool(toolName)
       : tools.tools.get(toolName);
     if (tools.resolveTool) {
+      if (this.mcpCalls.has(reference.callId)) {
+        throw new ManagedToolConflictError(
+          'Managed Runtime protocol conflicts.',
+        );
+      }
+      this.assertLegacySession(reference.sessionId);
       const raced = this.entries.get(reference.callId);
       if (raced) {
         if (raced.version !== 2 || raced.measure !== measure) {
@@ -1698,6 +1704,11 @@ export class ManagedToolExecutor {
       ? await tools.resolveTool(toolName)
       : tools.tools.get(toolName);
     if (tools.resolveTool) {
+      if (this.mcpCalls.has(reference.callId)) {
+        throw new ManagedToolConflictError(
+          'Managed Runtime protocol conflicts.',
+        );
+      }
       if (this.entries.has(reference.callId)) return this.executeV3(request);
       this.assertLegacySession(reference.sessionId);
       if (!this.isAdmissionOpen || tools.isActive?.() === false) {

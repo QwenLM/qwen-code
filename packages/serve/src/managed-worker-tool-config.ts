@@ -586,6 +586,69 @@ export async function loadManagedToolFactory(
   return pending;
 }
 
+export class LazyManagedToolMap
+  implements ReadonlyMap<string, AnyDeclarativeTool>
+{
+  private readonly allowedSet: ReadonlySet<string>;
+
+  constructor(
+    private readonly allowedNames: readonly string[],
+    private readonly lookupMaterialized: (
+      toolName: string,
+    ) => AnyDeclarativeTool | undefined,
+  ) {
+    this.allowedSet = new Set(allowedNames);
+  }
+
+  get size(): number {
+    return this.allowedNames.length;
+  }
+
+  has(key: string): boolean {
+    return this.allowedSet.has(key);
+  }
+
+  get(key: string): AnyDeclarativeTool | undefined {
+    if (!this.allowedSet.has(key)) return undefined;
+    return this.lookupMaterialized(key);
+  }
+
+  keys(): MapIterator<string> {
+    return this.allowedNames.values();
+  }
+
+  *values(): MapIterator<AnyDeclarativeTool> {
+    for (const name of this.allowedNames) {
+      const tool = this.lookupMaterialized(name);
+      if (tool !== undefined) yield tool;
+    }
+  }
+
+  *entries(): MapIterator<[string, AnyDeclarativeTool]> {
+    for (const name of this.allowedNames) {
+      const tool = this.lookupMaterialized(name);
+      if (tool !== undefined) yield [name, tool];
+    }
+  }
+
+  [Symbol.iterator](): MapIterator<[string, AnyDeclarativeTool]> {
+    return this.entries();
+  }
+
+  forEach(
+    callbackfn: (
+      value: AnyDeclarativeTool,
+      key: string,
+      map: ReadonlyMap<string, AnyDeclarativeTool>,
+    ) => void,
+    thisArg?: unknown,
+  ): void {
+    for (const [key, value] of this.entries()) {
+      callbackfn.call(thisArg, value, key, this);
+    }
+  }
+}
+
 /**
  * Builds a boot-v1 ManagedToolSet that dynamically imports each tool only when
  * first invoked, avoiding eager parsing of all nine tool modules on first call.
@@ -606,6 +669,11 @@ export function createLazyManagedToolSet(
   registerSessionProjectDir(sessionId, projectDir);
   const instantiated = new Map<string, AnyDeclarativeTool>();
   const allowedSet = new Set(ALL_MANAGED_TOOL_NAMES);
+  // `tools.has`/`keys`/`size` expose the admitted tool names synchronously,
+  // while `tools.get()` returns only tools materialized via `resolveTool()`.
+  const tools = new LazyManagedToolMap(ALL_MANAGED_TOOL_NAMES, (toolName) =>
+    instantiated.get(toolName),
+  );
 
   return {
     sessionId,
@@ -615,7 +683,7 @@ export function createLazyManagedToolSet(
     projectDir,
     admitsDirectory: (candidate) =>
       config.getWorkspaceContext().isPathWithinWorkspace(candidate),
-    tools: instantiated,
+    tools,
     resolveTool: async (toolName) => {
       if (!allowedSet.has(toolName)) return undefined;
       const existing = instantiated.get(toolName);

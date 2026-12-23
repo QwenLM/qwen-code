@@ -20,6 +20,7 @@ import {
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 import {
   ALL_MANAGED_TOOL_NAMES,
+  LazyManagedToolMap,
   loadManagedToolFactory,
   ManagedWorkerToolConfig,
   RESIDENT_MANAGED_TOOL_NAMES,
@@ -60,67 +61,6 @@ export function createAssetKeyPruner(
       }
     }
   };
-}
-
-class LazyManagedToolMap implements ReadonlyMap<string, AnyDeclarativeTool> {
-  private readonly allowedSet: ReadonlySet<string>;
-
-  constructor(
-    private readonly allowedNames: readonly string[],
-    private readonly resolveTool: (
-      toolName: string,
-    ) => AnyDeclarativeTool | undefined,
-  ) {
-    this.allowedSet = new Set(allowedNames);
-  }
-
-  get size(): number {
-    return this.allowedNames.length;
-  }
-
-  has(key: string): boolean {
-    return this.allowedSet.has(key);
-  }
-
-  get(key: string): AnyDeclarativeTool | undefined {
-    if (!this.allowedSet.has(key)) return undefined;
-    return this.resolveTool(key);
-  }
-
-  keys(): MapIterator<string> {
-    return this.allowedNames.values();
-  }
-
-  *values(): MapIterator<AnyDeclarativeTool> {
-    for (const name of this.allowedNames) {
-      const tool = this.resolveTool(name);
-      if (tool !== undefined) yield tool;
-    }
-  }
-
-  *entries(): MapIterator<[string, AnyDeclarativeTool]> {
-    for (const name of this.allowedNames) {
-      const tool = this.resolveTool(name);
-      if (tool !== undefined) yield [name, tool];
-    }
-  }
-
-  [Symbol.iterator](): MapIterator<[string, AnyDeclarativeTool]> {
-    return this.entries();
-  }
-
-  forEach(
-    callbackfn: (
-      value: AnyDeclarativeTool,
-      key: string,
-      map: ReadonlyMap<string, AnyDeclarativeTool>,
-    ) => void,
-    thisArg?: unknown,
-  ): void {
-    for (const [key, value] of this.entries()) {
-      callbackfn.call(thisArg, value, key, this);
-    }
-  }
 }
 
 /**

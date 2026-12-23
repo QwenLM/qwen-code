@@ -1319,8 +1319,8 @@ describe('runCliEntry', () => {
           '/tmp/test-compile-cache',
         );
 
-        // Managed Runtime worker launches also enable V8 compile cache so
-        // repeated worker spawns and lazy tool loads reuse compiled bytecode.
+        // Managed Runtime worker launches enable in-process V8 compile cache
+        // without mutating process.env (which workspace shells inherit).
         enableSpy.mockClear();
         delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
         mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
@@ -1332,9 +1332,7 @@ describe('runCliEntry', () => {
         await runCliEntry(['managed-runtime-worker']);
 
         expect(enableSpy).toHaveBeenCalledTimes(1);
-        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBe(
-          '/tmp/test-compile-cache',
-        );
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
 
         // An explicit cache directory always wins over the generated one.
         enableSpy.mockClear();

@@ -286,4 +286,123 @@ describe('managed-runtime-http', () => {
     expect(compatOk.status).toBe(200);
     expect(JSON.parse(compatOk.body)).toEqual({ body: { hello: 'world' } });
   });
+
+  it('handles undefined JSON payloads, empty Content-Encoding, falsy sync throws, and keep-alive recovery after 413', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.post('/undef', (_req: Request, res: Response) => {
+      res.status(200).json(undefined);
+    });
+    app.post(
+      '/small',
+      createManagedRuntimeJsonBodyMiddleware(32),
+      (req: Request, res: Response) => {
+        res.status(200).json({ body: req.body });
+      },
+      handleManagedRuntimeJsonError,
+    );
+    app.post(
+      '/throw-undef',
+      () => {
+        throw undefined;
+      },
+      (_req: Request, res: Response) => {
+        res.status(200).json({ reached: 'next-normal-handler' });
+      },
+      (_err: unknown, _req: Request, res: Response, _next: unknown) => {
+        res.status(418).json({ caught: true });
+      },
+    );
+
+    const { port } = await startServer(app);
+
+    const undefRes = await sendRaw(port, 'POST', '/undef', {});
+    expect(undefRes.status).toBe(200);
+    expect(undefRes.body).toBe('');
+    expect(undefRes.headers['content-type']).toBe(
+      'application/json; charset=utf-8',
+    );
+
+    const emptyEnc = await sendRaw(
+      port,
+      'POST',
+      '/small',
+      { 'content-type': 'application/json', 'content-encoding': '' },
+      JSON.stringify({ ok: 1 }),
+    );
+    expect(emptyEnc.status).toBe(200);
+    expect(JSON.parse(emptyEnc.body)).toEqual({ body: { ok: 1 } });
+
+    const falsyThrow = await sendRaw(port, 'POST', '/throw-undef', {});
+    expect(falsyThrow.status).toBe(418);
+    expect(JSON.parse(falsyThrow.body)).toEqual({ caught: true });
+
+    // Oversized chunked payload triggers 413 with Connection: close so a
+    // keep-alive client can cleanly issue a follow-up request without poisoning.
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      const oversized = await new Promise<{
+        status: number;
+        connection: string | undefined;
+      }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: '/small',
+            method: 'POST',
+            agent,
+            headers: {
+              'content-type': 'application/json',
+              'transfer-encoding': 'chunked',
+            },
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                connection: res.headers.connection,
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.write('{"data":"');
+        req.write('x'.repeat(256));
+        req.end('"}');
+      });
+      expect(oversized.status).toBe(413);
+      expect(oversized.connection).toBe('close');
+
+      const followUp = await new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const req = http.request(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/small',
+              method: 'POST',
+              agent,
+              headers: { 'content-type': 'application/json' },
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk: Buffer) => {
+                body += chunk.toString('utf8');
+              });
+              res.on('end', () =>
+                resolve({ status: res.statusCode ?? 0, body }),
+              );
+            },
+          );
+          req.on('error', reject);
+          req.end(JSON.stringify({ ok: 2 }));
+        },
+      );
+      expect(followUp.status).toBe(200);
+      expect(JSON.parse(followUp.body)).toEqual({ body: { ok: 2 } });
+    } finally {
+      agent.destroy();
+    }
+  });
 });
