@@ -97,8 +97,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
+  createVideoNotifier,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
@@ -185,6 +187,7 @@ import { t } from '../../i18n/index.js';
 import { useDualOutput } from '../../dualOutput/DualOutputContext.js';
 import { shouldDisplayGoalStateCause } from '../utils/goal-runtime.js';
 import { sanitizeDisplayText } from '../../utils/extension-mention.js';
+import { createCliVideoHost, publishCliArtifacts } from './video-task-host.js';
 import { useSessionReferences } from './use-session-references.js';
 import process from 'node:process';
 import {
@@ -4252,6 +4255,7 @@ export const useLlmStream = (
       submitType: SendMessageType = SendMessageType.UserQuery,
       prompt_id?: string,
       metadata?: {
+        recordedVideoTaskId?: string;
         notificationDisplayText?: string;
         todoWorkChainId?: string;
         onDelivered?: () => void;
@@ -4577,12 +4581,26 @@ export const useLlmStream = (
           promptSubmitted?: PromptSubmitted;
         };
         try {
+          const goalTurn =
+            submitType === SendMessageType.Goal && queuedGoal
+              ? config.isGoalStagesEnabled?.()
+                ? {
+                    ...queuedGoal,
+                    goalStages: {
+                      enabled: true,
+                      stages: await readGoalStages(
+                        config.getSessionId?.() ?? '',
+                      ),
+                    },
+                  }
+                : queuedGoal
+              : undefined;
           preparedQuery =
             submitType === SendMessageType.Goal
-              ? queuedGoal
+              ? goalTurn
                 ? {
                     queryToSend: renderGoalContinuationTurn(
-                      queuedGoal,
+                      goalTurn,
                       config.getToolRegistry?.(),
                     ),
                     shouldProceed: true,
@@ -4979,6 +4997,9 @@ export const useLlmStream = (
                     setModTurnId(turn.id);
                   },
                 }
+              : {}),
+            ...(metadata?.recordedVideoTaskId
+              ? { userTurn: { promptId: prompt_id! } }
               : {}),
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
@@ -6690,6 +6711,12 @@ export const useLlmStream = (
         );
       });
 
+      await publishCliArtifacts(config, llmTools);
+      if (!isCurrentSession()) {
+        if (toolGoalBinding) releaseGoalTurn(toolGoalBinding);
+        return;
+      }
+
       // Only a batch the shared loop awaits sends a next round. The loop
       // abandons a batch only when its turn is cancelled, so the late results
       // of one reach here without it and are paired as cancelled.
@@ -8016,6 +8043,13 @@ export const useLlmStream = (
     };
   }, [admitNotification, config]);
 
+  useEffect(() => {
+    if (!isConfigInitialized) return;
+    const show = createVideoNotifier(addItem, admitNotification);
+    const manager = config.getVideoTaskManager?.();
+    return manager?.setHost(createCliVideoHost(config, show));
+  }, [addItem, admitNotification, config, isConfigInitialized]);
+
   // Register background shell terminal notification callback onto the shared queue.
   useEffect(() => {
     const registry = config.getBackgroundShellRegistry();
@@ -8251,6 +8285,9 @@ export const useLlmStream = (
         while (
           splitIdx < queue.length &&
           queue[splitIdx]!.sendMessageType === targetType &&
+          (splitIdx === 0 ||
+            (queue[0]!.kind !== 'video' &&
+              queue[splitIdx]!.kind !== 'video')) &&
           queue[splitIdx]!.todoWorkChainId === queue[0]!.todoWorkChainId
         ) {
           splitIdx++;
@@ -8268,6 +8305,9 @@ export const useLlmStream = (
           targetType,
           undefined,
           {
+            ...(batch[0]?.kind === 'video'
+              ? { recordedVideoTaskId: batch[0].taskId }
+              : {}),
             notificationDisplayText: combinedDisplayText,
             todoWorkChainId: batch[0]?.todoWorkChainId,
             onAdmissionFailed: () => {
@@ -8282,6 +8322,11 @@ export const useLlmStream = (
             },
             onRequestStarted: () => {
               const now = Date.now();
+              if (batch[0]?.kind === 'video' && batch[0].taskId) {
+                config
+                  .getChatRecordingService()
+                  ?.recordBackgroundNotificationDelivery(batch[0].taskId, true);
+              }
               displayDroppedSummary(now);
               for (const item of batch) {
                 if (!item.displayed) {

@@ -81,4 +81,4 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
 - **Real MySQL 8.4 integration test (`*MySqlIT`)**:
   - Concurrent `confirm-reattach` calls and concurrent registration/materialization against real MySQL 8.4 strict mode (`READ-COMMITTED`), verifying zero 500s, single winner, idempotent replay, and persisted audit/loss evidence.
 - **Repository gates**:
-  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.160.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.
+  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.163.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.

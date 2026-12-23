@@ -590,6 +590,9 @@ public class SurfaceAdmissionAcceptanceTest {
                         expect(entry, OPERATOR, 409, "unsupported_feature");
                         expect(entry, OWNER_RANK, 409, "unsupported_feature");
                     }
+                } else if (entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)) {
+                    expect(entry, OPERATOR, 409, "runtime_retry_unavailable");
+                    expect(entry, OWNER_RANK, 409, "runtime_retry_unavailable");
                 } else if (entry.capabilities().contains(Capability.DELIVERABLE_CREATE)
                         || entry.capabilities().contains(Capability.DELIVERABLE_DELETE)) {
                     expectAdmitted(entry, OPERATOR);
@@ -608,6 +611,7 @@ public class SurfaceAdmissionAcceptanceTest {
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
+                        || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_COMMAND);
                 expect(entry, null, actorRequired ? 401 : 404,
                         actorRequired
@@ -2147,6 +2151,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     ? "{\"reason\":\"host restarted\"}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\"" + nextKey()
                             + "\",\"reason\":\"host restarted\"}";
+            case SESSION_RUNTIME_RETRY -> "";
             case TRANSCRIPT_QUERY, ITEM_LIST, SESSION_RESOURCES, SESSION_AGENT_TRACE,
                     SESSION_TURN_TIMINGS -> "{\"sessionId\":\"" + session + "\"}";
             case TAIL_EVENTS -> "{\"sessionId\":\"" + session
@@ -2201,6 +2206,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,
                     SESSION_MODEL_STATISTICS, SESSION_ACTIVITY_STATS ->
                     "{\"sessionId\":\"" + session + "\"}";
+            case MODEL_HEALTH -> "{}";
             case SESSION_ACTIVITY -> "{\"sessionId\":\"" + session + "\",\"kind\":\"tools\"}";
             case MCP_MANAGEMENT -> {
                 if (entry == SurfaceRegistry.WEBSHELL_MCP_MANAGEMENT) {

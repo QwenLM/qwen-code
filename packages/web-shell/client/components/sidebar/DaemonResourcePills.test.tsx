@@ -669,6 +669,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW': '已用',
       ru: 'занято',
       ar: 'مستهلكة',
+      ja: '使用済み',
     };
     for (const lang of [
       'en',
@@ -676,6 +677,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW',
       'ru',
       'ar',
+      'ja',
     ] as const satisfies readonly WebShellLanguage[]) {
       const copy = getDaemonResourceCopy(lang);
       const line = formatResourceSummaryLine(headroom, lang);

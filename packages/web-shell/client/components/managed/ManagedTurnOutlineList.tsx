@@ -162,17 +162,17 @@ export function ManagedTurnOutlineList({
   const { language } = useI18n();
   const t = useConversationSearchI18n();
   const count = turns.length;
-  const { active, start, end, ordinals } = getManagedTurnOutlinePage(
-    count,
-    page,
-  );
-  const pageTurns = useMemo(
-    () =>
-      ordinals
+  const { active, start, end, pageTurns } = useMemo(() => {
+    const pageInfo = getManagedTurnOutlinePage(count, page);
+    return {
+      active: pageInfo.active,
+      start: pageInfo.start,
+      end: pageInfo.end,
+      pageTurns: pageInfo.ordinals
         .map((ordinal) => turns[ordinal])
         .filter((turn): turn is ManagedTurnOutlineItem => turn !== undefined),
-    [ordinals, turns],
-  );
+    };
+  }, [count, page, turns]);
 
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const activeTurnOnPage = pageTurns.find(

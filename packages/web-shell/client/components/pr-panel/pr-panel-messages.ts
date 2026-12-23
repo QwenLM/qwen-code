@@ -80,6 +80,153 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Commenting…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter to submit',
   'prPanel.discussion.composer.failed': 'Failed to post comment.',
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} viewed`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} viewed`,
+  'prPanel.files.markViewedAria': (v) => `Mark ${v?.['path'] ?? ''} as viewed`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Mark ${v?.['path'] ?? ''} as unviewed`,
+  'prPanel.files.viewedTooltip': 'Viewed on GitHub',
+  'prPanel.files.markViewedTooltip': 'Mark as viewed',
+  'prPanel.files.dismissedBadge': 'Changed',
+  'prPanel.files.dismissedTooltip': 'Changed since you last viewed this file',
+  'prPanel.files.viewedSyncFailed': 'Could not update viewed state on GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Permission denied: unable to update viewed state on GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `Expand diff for ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `Collapse diff for ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'Loading diff…',
+  'prPanel.changes.diffError': 'Failed to load file diff.',
+  'prPanel.changes.diffHeadMismatch':
+    'This pull request has newer commits. Refresh to view the updated diff.',
+  'prPanel.changes.diffNotFound':
+    'File diff is no longer available in this pull request.',
+  'prPanel.changes.diffRetry': 'Retry',
+  'prPanel.changes.diffRefresh': 'Refresh',
+  'prPanel.changes.binaryOrEmpty': 'Binary file or no textual diff available.',
+  'prPanel.changes.renamedWithoutChanges':
+    'File renamed without content changes.',
+  'prPanel.changes.renamedFrom': (v) => `Renamed from ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': 'Diff is too large to display inline.',
+  'prPanel.changes.diffTruncated':
+    'Diff truncated — open on GitHub to view full changes.',
+  'prPanel.changes.viewOnGitHub': 'View on GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `Unified diff for ${v?.['path'] ?? ''}`,
+};
+export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
+  'prPanel.tabs.ariaLabel': 'プルリクエストのセクション',
+  'prPanel.tabs.summary': '概要',
+  'prPanel.tabs.changes': '変更',
+  'prPanel.actions.copyLink': 'PR リンクをコピー',
+  'prPanel.actions.linkCopied': 'PR リンクをコピーしました',
+  'prPanel.actions.copyFailed': 'PR リンクをコピーできません',
+  'prPanel.actions.openInPanel': 'パネルで開く',
+  'prPanel.actions.openInPanelFor': (v) =>
+    `PR を開く #${v?.['number'] ?? ''} 右パネル内`,
+  'prPanel.actions.moreActions': 'PR のその他の操作',
+  'prPanel.actions.editLabels': 'ラベルを編集',
+  'prPanel.actions.closePrConfirmPrompt': (v) =>
+    `プルリクエストを閉じる #${v?.['number'] ?? ''}?`,
+  'prPanel.actions.addToChat': 'チャットに追加',
+  'prPanel.actions.addReportToChatAria': (v) =>
+    `追加 ${v?.['name'] ?? ''} チャットに報告`,
+  'prPanel.actions.addFileToChatAria': (v) =>
+    `追加 ${v?.['path'] ?? ''} でチャット`,
+  'prPanel.actions.addCommentToChatAria': (v) =>
+    `@ でコメントを追加${v?.['author'] ?? ''} でチャット`,
+  'prPanel.actions.addBodyToChatAria': 'プルリクエストの説明をチャットに追加',
+  'prPanel.actions.addThreadToChatAria': (v) =>
+    `レビュースレッドを追加: ${v?.['path'] ?? ''} でチャット`,
+  'prPanel.decisionUnsupported': 'PR 判定ビューには新しいデーモンが必要です。',
+  'prPanel.checks.toggleAria': 'CI チェックの詳細を表示/非表示',
+  'prPanel.checks.passingOnly': (v) => `${v?.['passing'] ?? 0} 成功`,
+  'prPanel.checks.failingCount': (v) => `${v?.['failing'] ?? 0} 失敗中`,
+  'prPanel.checks.pendingCount': (v) => `${v?.['pending'] ?? 0} 保留中`,
+  'prPanel.discussion.heading': 'ディスカッション',
+  'prPanel.discussion.loading': 'ディスカッションを読み込み中…',
+  'prPanel.discussion.error': 'ディスカッション全体の読み込みに失敗しました。',
+  'prPanel.discussion.retry': '再試行',
+  'prPanel.discussion.empty': '説明や議論はまだありません。',
+  'prPanel.discussion.filterAria': 'ディスカッション項目をフィルター',
+  'prPanel.discussion.filter.all': 'すべて',
+  'prPanel.discussion.filter.unresolved': (v) =>
+    `未解決のスレッド (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.filter.comments': 'コメントとレビュー',
+  'prPanel.discussion.filterEmpty':
+    '選択したフィルターに一致する項目はありません。',
+  'prPanel.discussion.openedBy': (v) =>
+    `@${v?.['author'] ?? ''} がこのプルリクエストを作成しました`,
+  'prPanel.discussion.noDescription': '説明はありません。',
+  'prPanel.discussion.minimized': '非表示のコメント',
+  'prPanel.discussion.truncatedBody':
+    'コンテンツを省略しました — 全文は GitHub で開いて確認してください。',
+  'prPanel.discussion.expand': '展開',
+  'prPanel.discussion.collapse': '折りたたむ',
+  'prPanel.discussion.openCommentAria': 'GitHub でコメントを開く',
+  'prPanel.discussion.loadOlder': '古いコメントを読み込む',
+  'prPanel.discussion.loadingOlder': '以前のコメントを読み込み中…',
+  'prPanel.discussion.fallbackNotice':
+    'PR サマリーの最近の抜粋を表示しています。',
+  'prPanel.discussion.reviewsTruncated': '一部の古いレビューは省略されました。',
+  'prPanel.discussion.threadsTruncated':
+    '一部のレビュースレッドは省略されました。',
+  'prPanel.discussion.thread.resolved': '解決済み',
+  'prPanel.discussion.thread.unresolved': '未解決',
+  'prPanel.discussion.thread.outdated': '古い',
+  'prPanel.discussion.thread.showDiff': '差分を表示',
+  'prPanel.discussion.thread.hideDiff': '差分を非表示',
+  'prPanel.discussion.thread.showThread': (v) =>
+    `解決済みスレッドを表示 (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.thread.hideThread': 'スレッドを非表示',
+  'prPanel.discussion.thread.commentsTruncated':
+    '他の返信は省略されています — GitHub で開いてください。',
+  'prPanel.discussion.thread.generalFile': 'スレッドを確認',
+  'prPanel.discussion.composer.placeholder': 'コメントを入力…',
+  'prPanel.discussion.composer.ariaLabel': 'このプルリクエストにコメントを追加',
+  'prPanel.discussion.composer.submit': 'コメント',
+  'prPanel.discussion.composer.submitting': 'コメント中…',
+  'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter で送信',
+  'prPanel.discussion.composer.failed': 'コメントを投稿できませんでした。',
+  'prPanel.changes.expandDiffAria': (v) => `${v?.['path'] ?? ''} の差分を展開`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `${v?.['path'] ?? ''} の差分を折りたたむ`,
+  'prPanel.changes.loadingDiff': '差分を読み込み中…',
+  'prPanel.changes.diffError': 'ファイルの差分を読み込めませんでした。',
+  'prPanel.changes.diffHeadMismatch':
+    'このプルリクエストに新しいコミットがあります。更新して最新の差分を表示してください。',
+  'prPanel.changes.diffNotFound':
+    'このファイルの差分は、このプルリクエストではもう利用できません。',
+  'prPanel.changes.diffRetry': '再試行',
+  'prPanel.changes.diffRefresh': '更新',
+  'prPanel.changes.binaryOrEmpty':
+    'バイナリファイル、または表示できるテキスト差分がありません。',
+  'prPanel.changes.renamedWithoutChanges':
+    'ファイル名のみ変更され、内容に変更はありません。',
+  'prPanel.changes.renamedFrom': (v) => `${v?.['path'] ?? ''} から名前を変更`,
+  'prPanel.changes.diffTooLarge':
+    '差分が大きすぎるため、ここには表示できません。',
+  'prPanel.changes.diffTruncated':
+    '差分を省略しました — すべての変更は GitHub で開いて確認してください。',
+  'prPanel.changes.viewOnGitHub': 'GitHub で表示',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `${v?.['path'] ?? ''} のユニファイド差分`,
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} 閲覧済み`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} 閲覧済み`,
+  'prPanel.files.markViewedAria': (v) =>
+    `${v?.['path'] ?? ''} を閲覧済みにする`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `${v?.['path'] ?? ''} の閲覧済みを解除`,
+  'prPanel.files.viewedTooltip': 'GitHub で閲覧済み',
+  'prPanel.files.markViewedTooltip': '閲覧済みにする',
+  'prPanel.files.dismissedBadge': '変更あり',
+  'prPanel.files.dismissedTooltip': '前回の閲覧後に変更されたファイルです',
+  'prPanel.files.viewedSyncFailed': 'GitHub で閲覧状態を更新できませんでした。',
+  'prPanel.files.viewedForbidden':
+    '権限がありません: GitHub で閲覧状態を更新できません。',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -152,6 +299,35 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '发表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '发表评论失败。',
+  'prPanel.files.viewedCount': (v) =>
+    `已阅 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已阅 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `将 ${v?.['path'] ?? ''} 标记为已阅`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已阅标记`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 标为已阅',
+  'prPanel.files.markViewedTooltip': '标为已阅',
+  'prPanel.files.dismissedBadge': '已变更',
+  'prPanel.files.dismissedTooltip': '上次已阅后文件有更新，建议重看',
+  'prPanel.files.viewedSyncFailed': '无法将文件已阅状态同步到 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '无权限更新 GitHub 上的文件已阅状态（当前凭证可能为只读）。',
+  'prPanel.changes.expandDiffAria': (v) => `展开 ${v?.['path'] ?? ''} 的差异`,
+  'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差异`,
+  'prPanel.changes.loadingDiff': '正在加载差异…',
+  'prPanel.changes.diffError': '加载文件差异失败。',
+  'prPanel.changes.diffHeadMismatch':
+    '此拉取请求已有新的提交，请刷新以查看最新差异。',
+  'prPanel.changes.diffNotFound': '此拉取请求中已找不到该文件的差异。',
+  'prPanel.changes.diffRetry': '重试',
+  'prPanel.changes.diffRefresh': '刷新',
+  'prPanel.changes.binaryOrEmpty': '二进制文件或无可展示的文本差异。',
+  'prPanel.changes.renamedWithoutChanges': '文件已重命名且内容无改动。',
+  'prPanel.changes.renamedFrom': (v) => `重命名自 ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': '差异过大，无法直接内联展示。',
+  'prPanel.changes.diffTruncated': '差异已截断——请在 GitHub 查看完整变更。',
+  'prPanel.changes.viewOnGitHub': '在 GitHub 查看',
+  'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的统一差异`,
 };
 
 export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -224,6 +400,35 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '發表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '發表評論失敗。',
+  'prPanel.files.viewedCount': (v) =>
+    `已閱 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已閱 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `將 ${v?.['path'] ?? ''} 標記為已閱`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已閱標記`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 標為已閱',
+  'prPanel.files.markViewedTooltip': '標為已閱',
+  'prPanel.files.dismissedBadge': '已變更',
+  'prPanel.files.dismissedTooltip': '上次已閱後檔案有更新，建議重看',
+  'prPanel.files.viewedSyncFailed': '無法將檔案已閱狀態同步至 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '無權限更新 GitHub 上的檔案已閱狀態（目前憑證可能為唯讀）。',
+  'prPanel.changes.expandDiffAria': (v) => `展開 ${v?.['path'] ?? ''} 的差異`,
+  'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差異`,
+  'prPanel.changes.loadingDiff': '正在載入差異…',
+  'prPanel.changes.diffError': '載入檔案差異失敗。',
+  'prPanel.changes.diffHeadMismatch':
+    '此拉取請求已有更新的提交，請重新整理以檢視最新差異。',
+  'prPanel.changes.diffNotFound': '此拉取請求中已找不到該檔案的差異。',
+  'prPanel.changes.diffRetry': '重試',
+  'prPanel.changes.diffRefresh': '重新整理',
+  'prPanel.changes.binaryOrEmpty': '二進位檔案或無文字差異可顯示。',
+  'prPanel.changes.renamedWithoutChanges': '檔案已重新命名且內容未變更。',
+  'prPanel.changes.renamedFrom': (v) => `重新命名自 ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': '差異內容過大，無法直接內嵌顯示。',
+  'prPanel.changes.diffTruncated': '差異已截斷——請在 GitHub 檢視完整變更。',
+  'prPanel.changes.viewOnGitHub': '在 GitHub 檢視',
+  'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的統一差異`,
 };
 
 export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -300,6 +505,45 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Отправка…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter для отправки',
   'prPanel.discussion.composer.failed': 'Не удалось отправить комментарий.',
+  'prPanel.files.viewedCount': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) =>
+    `Отметить ${v?.['path'] ?? ''} как просмотренный`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Снять отметку просмотра с ${v?.['path'] ?? ''}`,
+  'prPanel.files.viewedTooltip': 'Просмотрено на GitHub',
+  'prPanel.files.markViewedTooltip': 'Отметить просмотренным',
+  'prPanel.files.dismissedBadge': 'Изменён',
+  'prPanel.files.dismissedTooltip': 'Файл изменился с последнего просмотра',
+  'prPanel.files.viewedSyncFailed':
+    'Не удалось синхронизировать статус просмотра с GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Недостаточно прав для обновления статуса просмотра на GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `Развернуть diff для ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `Свернуть diff для ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'Загрузка diff…',
+  'prPanel.changes.diffError': 'Не удалось загрузить diff файла.',
+  'prPanel.changes.diffHeadMismatch':
+    'В этом пул-реквесте появились новые коммиты. Обновите, чтобы увидеть актуальный diff.',
+  'prPanel.changes.diffNotFound':
+    'Diff файла больше недоступен в этом пул-реквесте.',
+  'prPanel.changes.diffRetry': 'Повторить',
+  'prPanel.changes.diffRefresh': 'Обновить',
+  'prPanel.changes.binaryOrEmpty': 'Бинарный файл или нет текстовых изменений.',
+  'prPanel.changes.renamedWithoutChanges':
+    'Файл переименован без изменения содержимого.',
+  'prPanel.changes.renamedFrom': (v) => `Переименован из ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge':
+    'Diff слишком большой для встроенного отображения.',
+  'prPanel.changes.diffTruncated':
+    'Diff обрезан — откройте на GitHub для просмотра целиком.',
+  'prPanel.changes.viewOnGitHub': 'Открыть на GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `Единый diff для ${v?.['path'] ?? ''}`,
 };
 
 export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -374,4 +618,39 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'جارٍ النشر…',
   'prPanel.discussion.composer.hint': 'اضغط Cmd/Ctrl+Enter للإرسال',
   'prPanel.discussion.composer.failed': 'فشل نشر التعليق.',
+  'prPanel.files.viewedCount': (v) =>
+    `تمت معاينة ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `تمت معاينة ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `إلغاء تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.viewedTooltip': 'تمت المعاينة على GitHub',
+  'prPanel.files.markViewedTooltip': 'تحديد كمُعايَن',
+  'prPanel.files.dismissedBadge': 'تغيّر',
+  'prPanel.files.dismissedTooltip': 'تغيّر هذا الملف منذ آخر معاينة لك',
+  'prPanel.files.viewedSyncFailed': 'تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.files.viewedForbidden':
+    'تم رفض الإذن: تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.changes.expandDiffAria': (v) =>
+    `توسيع الفروقات للملف ${v?.['path'] ?? ''}`,
+  'prPanel.changes.collapseDiffAria': (v) =>
+    `طيّ الفروقات للملف ${v?.['path'] ?? ''}`,
+  'prPanel.changes.loadingDiff': 'جارٍ تحميل الفروقات…',
+  'prPanel.changes.diffError': 'فشل تحميل فروقات الملف.',
+  'prPanel.changes.diffHeadMismatch':
+    'يحتوي طلب السحب هذا على إيداعات أحدث. حدّث لعرض الفروقات المحدثة.',
+  'prPanel.changes.diffNotFound':
+    'لم تعد فروقات هذا الملف متوفرة في طلب السحب.',
+  'prPanel.changes.diffRetry': 'إعادة المحاولة',
+  'prPanel.changes.diffRefresh': 'تحديث',
+  'prPanel.changes.binaryOrEmpty': 'ملف ثنائي أو لا توجد فروقات نصية للعرض.',
+  'prPanel.changes.renamedWithoutChanges':
+    'تمت إعادة تسمية الملف دون تغييرات في المحتوى.',
+  'prPanel.changes.renamedFrom': (v) => `أُعيدت تسميته من ${v?.['path'] ?? ''}`,
+  'prPanel.changes.diffTooLarge': 'الفروقات كبيرة جداً للعرض المضمّن.',
+  'prPanel.changes.diffTruncated':
+    'تم اقتطاع الفروقات — افتح على GitHub لعرض التغييرات الكاملة.',
+  'prPanel.changes.viewOnGitHub': 'عرض على GitHub',
+  'prPanel.changes.diffRegionAria': (v) =>
+    `فروقات موحّدة للملف ${v?.['path'] ?? ''}`,
 };

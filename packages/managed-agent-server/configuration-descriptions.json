@@ -449,17 +449,13 @@
       "en": "Number of LiteTopic shards used for the shared wake bootstrap lane (`1` to `256`, default `16`). Sharding partitions `wake.requested` notices by Session id across `<wake-bootstrap-lite-topic>-0` .. `-(N-1)` so a node crashing while holding an unacknowledged wake only delays its own shard until broker client expiry instead of stalling the entire cluster. Setting `1` uses `wake-bootstrap-lite-topic` directly without a suffix. Values outside `1..256`, or combinations whose longest derived shard name `<base>-(N-1)` exceeds 64 characters, fail startup.",
       "zh": "共享唤醒引导通道使用的 LiteTopic 分片数（`1` 到 `256`，默认 `16`）。分片按 Session id 将 `wake.requested` 通知分散到 `<wake-bootstrap-lite-topic>-0` .. `-(N-1)`，使某个节点在持有未确认唤醒期间崩溃时仅延迟对应分片至 broker 客户端过期，而不再阻塞全集群唤醒。设为 `1` 时直接使用 `wake-bootstrap-lite-topic` 不带后缀。超出 `1..256` 范围，或最长派生分片名 `<base>-(N-1)` 超过 64 个字符时启动失败。"
     },
-    "qwen.managed-agent.events.batch-interval": {
-      "en": "How long streamed text output from the Hosted Harness is buffered before it is written to the Session's events as one batch; a batch is written sooner on reaching `qwen.managed-agent.events.batch-max-events` or `qwen.managed-agent.events.batch-max-bytes`. Startup refuses a zero or negative value. A plain number is milliseconds.",
-      "zh": "Hosted Harness 流式输出的文本在作为一个批次写入 Session 事件前缓冲的时长；批次达到 `qwen.managed-agent.events.batch-max-events` 或 `qwen.managed-agent.events.batch-max-bytes` 时会提前写入。零或负值启动时拒绝。不带单位的数字按毫秒计。"
-    },
     "qwen.managed-agent.events.batch-max-bytes": {
-      "en": "How many bytes of streamed text output one event batch may collect before it is written early, estimated as each delta's UTF-8 text plus 128 bytes. Startup refuses a zero or negative value.",
-      "zh": "单个事件批次在提前写入前可累积的流式文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。"
+      "en": "How many bytes of pushed Harness output one event-ingest batch may collect before it is written early, estimated as each delta's UTF-8 text plus 128 bytes. Startup refuses a zero or negative value.",
+      "zh": "单个事件上报批次在提前写入前可累积的 Harness 推送文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。"
     },
     "qwen.managed-agent.events.batch-max-events": {
-      "en": "How many streamed text deltas one event batch may collect before it is written early; the queue between the Harness stream reader and the writer also holds twice this many, at least 128. Startup refuses a zero or negative value.",
-      "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
+      "en": "How many pushed Harness events one event-ingest batch may collect before it is written early. Startup refuses a zero or negative value.",
+      "zh": "单个事件上报批次在提前写入前可累积的 Harness 推送事件条数。零或负值启动时拒绝。"
     },
     "qwen.managed-agent.events.delta-materialize-delay": {
       "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize at once, no sooner than `qwen.managed-agent.events.materialize-interval` after the previous pass. Startup refuses a negative value. A plain number is seconds.",

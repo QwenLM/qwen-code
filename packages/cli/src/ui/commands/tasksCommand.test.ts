@@ -105,6 +105,47 @@ describe('tasksCommand', () => {
     } as unknown as Parameters<typeof createMockCommandContext>[0]);
   });
 
+  it('lists partially delivered videos and retries only the failed download of a known task', async () => {
+    const retryDownload = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const list = () => [
+      {
+        taskId: 'vid_a',
+        phase: 'partial',
+        operation: 'frames',
+        canRetry: true,
+        outputs: [
+          { role: 'video', workspacePath: 'generated-videos/a.mp4' },
+          { role: 'lastFrame', state: 'download_failed' },
+        ],
+      },
+    ];
+    Object.assign(context.services.config!, {
+      getVideoTaskManager: () => ({ list, retryDownload }),
+    });
+    const result = await tasksCommand.action!(context, '');
+    expect(result).toMatchObject({
+      content: expect.stringContaining('[vid_a] partial'),
+    });
+    expect(result).toMatchObject({
+      content: expect.stringContaining('generated-videos/a.mp4'),
+    });
+    expect(result).toMatchObject({
+      content: expect.stringContaining('/tasks retry vid_a'),
+    });
+    await tasksCommand.action!(context, 'retry vid_b');
+    expect(retryDownload).not.toHaveBeenCalled();
+    expect(await tasksCommand.action!(context, 'retry vid_a')).toMatchObject({
+      messageType: 'info',
+    });
+    expect(retryDownload).toHaveBeenCalledExactlyOnceWith('vid_a');
+    expect(await tasksCommand.action!(context, 'retry vid_a')).toMatchObject({
+      messageType: 'error',
+    });
+  });
+
   it('opts in to running during streaming', () => {
     expect(tasksCommand.canRunDuringStreaming).toBe(true);
   });

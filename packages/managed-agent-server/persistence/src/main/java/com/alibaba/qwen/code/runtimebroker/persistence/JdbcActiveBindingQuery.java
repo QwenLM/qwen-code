@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
-import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 
 import javax.sql.DataSource;
 import java.sql.PreparedStatement;
@@ -9,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcRepositorySupport.BINDING_COLUMNS;
 
@@ -51,12 +51,38 @@ final class JdbcActiveBindingQuery {
         });
     }
 
-    static RuntimeScope mapScope(ResultSet result) throws SQLException {
-        return new RuntimeScope(result.getString("tenant_id"),
-                result.getString("workspace_id"),
-                result.getString("workspace_generation"),
-                result.getString("canonical_cwd"),
-                result.getString("capability_digest"),
-                result.getString("isolation_class"));
+    static Optional<RuntimeBindingRecord> findActiveByLeaseId(DataSource dataSource, String tenantId,
+            String storageId, String leaseId, BindingMapper mapper) {
+        if (tenantId == null || storageId == null || leaseId == null) {
+            return Optional.empty();
+        }
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
+                    + " FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?"
+                    + " AND (runtime_lease_id = ? OR runtime_lease_id IS NULL)"
+                    + " AND binding_state NOT IN ('FAILED','RELEASED')"
+                    + " AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048))"
+                    + " AND CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048))")) {
+                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 2, storageId);
+                JdbcRepositorySupport.setIdentity(statement, 3, leaseId);
+                JdbcRepositorySupport.setIdentity(statement, 4, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 5, storageId);
+                RuntimeBindingRecord match = null;
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        RuntimeBindingRecord r = mapper.map(rows);
+                        if ((r.getLease() != null && leaseId.equals(r.getLease().getLeaseId()))
+                                || (r.getProvisionSeed() != null && leaseId.equals(r.getProvisionSeed().getLeaseId()))) {
+                            if (match != null) {
+                                return Optional.empty();
+                            }
+                            match = r;
+                        }
+                    }
+                }
+                return Optional.ofNullable(match);
+            }
+        });
     }
 }

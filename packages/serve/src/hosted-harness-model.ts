@@ -30,7 +30,6 @@ export {
   isHostedReasoningEffortSupported,
 };
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
-import { HOSTED_MODEL_REQUEST_BYTES } from '@qwen-code/qwen-code-core/managed-runtime/hosted-recovery-records.js';
 import { captureManagedContext } from '@qwen-code/qwen-code-core/managed-runtime/managed-context-snapshot.js';
 
 import type {
@@ -568,6 +567,10 @@ export async function runHostedHarnessTextTurn(input: {
       lspDisabled: true,
       // Workspace tools come from the Turn; local ones were built only to be dropped.
       localToolsDisabled: true,
+      // Text is published in windows, so it need not be read chunk by chunk.
+      streamReadBatching: true,
+      // No suggestion, speculation or memory extraction reads the saved copy.
+      cacheSafeParamsCaptureDisabled: true,
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );
@@ -1558,12 +1561,6 @@ async function runPreparedHostedHarnessTextTurn(
         finishReason = undefined;
         usage.length = 0;
       };
-      prepare.maxSnapshotBytes =
-        input.prepareModel ||
-        input.publicChildModelRoute ||
-        input.toolTurn?.capturesChildModelRoute?.()
-          ? HOSTED_MODEL_REQUEST_BYTES
-          : 0;
       const usage: unknown[] = [];
       let finalOutputHandled = false;
       try {

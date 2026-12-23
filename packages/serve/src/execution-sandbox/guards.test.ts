@@ -631,6 +631,7 @@ describe('serve execution-sandbox guards', () => {
         'dynamic_workspace_registration',
         'git_workspace_clone',
         'workspace_local_open',
+        'workspace_local_file_open',
         'workspace_local_terminal',
         'voice_transcribe',
         'web_terminal',

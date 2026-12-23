@@ -186,7 +186,6 @@ qwen:
       heartbeat-interval: '15s'
       stream-timeout: '30m'
       read-grant-recheck-interval: '5s'
-      batch-interval: '75ms'
       materialize-interval: '100ms'
       delta-materialize-delay: '2s'
       replay-floor-enabled: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED:false}'
