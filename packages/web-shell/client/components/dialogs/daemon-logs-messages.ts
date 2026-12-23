@@ -184,3 +184,39 @@ export const DAEMON_LOGS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.logsViewer.errorGeneric': (v) =>
     `تعذر تحميل سجلات Daemon: ${v?.['error'] ?? ''}`,
 };
+
+export const DAEMON_LOGS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'daemon.logsViewer.title': '最近のデーモンログ',
+  'daemon.logsViewer.expand': '最近のログを表示',
+  'daemon.logsViewer.collapse': 'ログを隠す',
+  'daemon.logsViewer.levelGroupLabel': 'レベルでログを絞り込む',
+  'daemon.logsViewer.levelAll': 'すべて',
+  'daemon.logsViewer.searchPlaceholder': 'ログテキストを絞り込み…',
+  'daemon.logsViewer.searchAriaLabel': 'デーモンログを絞り込む',
+  'daemon.logsViewer.clearSearch': '絞り込みを解除',
+  'daemon.logsViewer.refresh': '更新',
+  'daemon.logsViewer.refreshing': '読み込み中…',
+  'daemon.logsViewer.copy': 'ログをコピー',
+  'daemon.logsViewer.copied': 'コピーしました',
+  'daemon.logsViewer.retry': '再試行',
+  'daemon.logsViewer.loading': '最近のログを読み込み中…',
+  'daemon.logsViewer.metaCount': (v) =>
+    `${v?.['returned'] ?? 0} / ${v?.['matched'] ?? 0} 件を表示 · ${v?.['size'] ?? ''}`,
+  'daemon.logsViewer.truncatedBadge': '末尾ウィンドウのみ表示',
+  'daemon.logsViewer.redactedNote': '認証情報はマスク済み',
+  'daemon.logsViewer.empty': 'まだログエントリは記録されていません。',
+  'daemon.logsViewer.emptyFiltered':
+    '現在のフィルターに一致するログはありません。',
+  'daemon.logsViewer.stderrOnly':
+    'ファイルログは無効です（stderr-only モード）。デーモンプロセスの標準エラー出力を直接確認してください。',
+  'daemon.logsViewer.unavailable':
+    '現在のデーモンログファイルは利用できません。',
+  'daemon.logsViewer.unsupported':
+    '接続中のデーモンバージョンはオンラインログ表示に対応していません。デーモンをアップグレードするか、ローカルログファイルを直接確認してください。',
+  'daemon.logsViewer.permissionDenied':
+    'デーモンログの表示にはプライマリデーモン接続とランタイム認証情報が必要です。',
+  'daemon.logsViewer.pathRejected':
+    'デーモンログのパスが安全検証に失敗しました（シンボリックリンクまたは非通常ファイル）。',
+  'daemon.logsViewer.errorGeneric': (v) =>
+    `デーモンログの読み込みに失敗しました: ${v?.['error'] ?? ''}`,
+};
