@@ -625,6 +625,12 @@ export function convertResponsesEventToGemini(
       return null;
     }
 
+    case 'response.function_call_arguments.done':
+    case 'response.custom_tool_call_input.delta':
+    case 'response.custom_tool_call_input.done':
+      state.toolCallOutput = true;
+      return null;
+
     case 'response.output_item.done': {
       const data = event.data as {
         output_index: number;

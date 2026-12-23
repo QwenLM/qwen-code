@@ -123,6 +123,60 @@ const rawAnthropicToolUseTextOnly = () =>
     stop_sequence: null,
     usage: { input_tokens: 1, output_tokens: 1 },
   } as never);
+const rawResponsesToolEventOnly =
+  (
+    event:
+      | 'response.function_call_arguments.delta'
+      | 'response.function_call_arguments.done'
+      | 'response.custom_tool_call_input.delta'
+      | 'response.custom_tool_call_input.done',
+  ) =>
+  () => {
+    const state = new ResponsesStreamState();
+    const delta = convertResponsesEventToGemini(
+      {
+        event: 'response.output_text.delta',
+        data: { delta: 'resp-event-text' },
+      },
+      'fake-model',
+      state,
+    );
+    convertResponsesEventToGemini(
+      {
+        event,
+        data: {
+          output_index: 0,
+          item_id: 'fc_1',
+          delta: '{}',
+          arguments: '{}',
+          input: 'ls',
+        },
+      },
+      'fake-model',
+      state,
+    );
+    const final = convertResponsesEventToGemini(
+      {
+        event: 'response.completed',
+        data: {
+          response: {
+            id: 'resp_1',
+            output: [
+              {
+                type: 'message',
+                id: 'msg_1',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'resp-event-text' }],
+              },
+            ],
+          },
+        },
+      },
+      'fake-model',
+      state,
+    );
+    return mergeStreamResponses([delta!, final!]);
+  };
 const protocolRawResponses = [
   [
     'Responses completed function_call without done',
@@ -130,6 +184,22 @@ const protocolRawResponses = [
   ],
   ['Responses incomplete unknown reason', rawResponsesIncompleteTimeout],
   ['Anthropic tool_use with text only', rawAnthropicToolUseTextOnly],
+  [
+    'Responses function_call_arguments.delta only',
+    rawResponsesToolEventOnly('response.function_call_arguments.delta'),
+  ],
+  [
+    'Responses function_call_arguments.done only',
+    rawResponsesToolEventOnly('response.function_call_arguments.done'),
+  ],
+  [
+    'Responses custom_tool_call_input.delta only',
+    rawResponsesToolEventOnly('response.custom_tool_call_input.delta'),
+  ],
+  [
+    'Responses custom_tool_call_input.done only',
+    rawResponsesToolEventOnly('response.custom_tool_call_input.done'),
+  ],
 ] as const;
 const rawOpenAI = (
   choice: Record<string, unknown> | Array<Record<string, unknown>>,

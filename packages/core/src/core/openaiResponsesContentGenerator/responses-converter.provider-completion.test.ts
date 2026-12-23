@@ -192,4 +192,43 @@ describe('Responses provider completion facts', () => {
       toolCallOutput: true,
     });
   });
+
+  it.each([
+    'response.function_call_arguments.delta',
+    'response.function_call_arguments.done',
+    'response.custom_tool_call_input.delta',
+    'response.custom_tool_call_input.done',
+  ] as const)(
+    'flags %s-only tool events even when completed output has only text',
+    (event) => {
+      const state = new ResponsesStreamState();
+      const delta = textDelta(state, 'text');
+      const toolEvent = conv(
+        event,
+        {
+          output_index: 0,
+          item_id: 'fc_1',
+          delta: '{}',
+          arguments: '{}',
+          input: 'ls',
+        },
+        state,
+      );
+      expect(toolEvent).toBeNull();
+      const final = conv(
+        'response.completed',
+        { response: { id: 'resp_1', output: [messageOutput('text')] } },
+        state,
+      );
+      expect(final?.providerCompletion).toEqual({
+        explicitFinishReason: true,
+        toolCallOutput: true,
+      });
+      const merged = mergeStreamResponses([delta!, final!]);
+      expect(merged.providerCompletion).toEqual({
+        explicitFinishReason: true,
+        toolCallOutput: true,
+      });
+    },
+  );
 });
