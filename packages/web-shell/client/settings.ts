@@ -94,11 +94,20 @@ const SETTING_KEYS = {
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
+  'setting:dictation-enabled': 'general.voice.enabled',
+  'setting:dictation-mode': 'general.voice.mode',
+  'setting:dictation-language': 'general.voice.language',
   'setting:image-model': 'imageModel',
   'setting:video-model': 'videoModel',
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+
+export const DICTATION_SETTINGS: ReadonlySet<string> = new Set([
+  SETTING_KEYS['setting:dictation-enabled'],
+  SETTING_KEYS['setting:dictation-mode'],
+  SETTING_KEYS['setting:dictation-language'],
+]);
 
 const BUILTIN_IDS = [
   'builtin:chat-width',

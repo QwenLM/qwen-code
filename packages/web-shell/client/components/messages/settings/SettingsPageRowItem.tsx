@@ -125,6 +125,7 @@ export interface SettingsPageRowItemProps {
   hasAppearance: boolean;
   localAppearance: boolean;
   workspaceRecapWritable?: boolean;
+  voiceModel?: DaemonSettingDescriptor;
 }
 
 export function settingsPageItemKey(
@@ -419,6 +420,11 @@ function SettingControl({
             : 'text'
       }
       value={value}
+      placeholder={
+        setting.key === 'general.voice.language'
+          ? t('settings.dictation.auto')
+          : undefined
+      }
       minimum={setting.minimum}
       maximum={setting.maximum}
       disabled={disabled}
@@ -467,6 +473,7 @@ export function SettingsPageRowItem({
   hasAppearance,
   localAppearance,
   workspaceRecapWritable,
+  voiceModel,
 }: SettingsPageRowItemProps) {
   const { t } = useI18n();
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
@@ -719,6 +726,9 @@ export function SettingsPageRowItem({
   const setting = item.setting;
   const label = formatSettingLabel(setting, t, hasAppearance);
   const description = formatSettingDescription(setting, t, hasAppearance);
+  const needsVoiceModel =
+    setting.key === 'general.voice.enabled' &&
+    (!voiceModel || !String(resolveValue(voiceModel, scope) ?? '').trim());
   const tightenHint =
     scope === 'workspace' && isTightenOnlySetting(setting)
       ? t('settings.tightenOnlyHint')
@@ -768,6 +778,7 @@ export function SettingsPageRowItem({
   // daemon rejects disallowed keys regardless of scope.
   const disabled =
     isBusy ||
+    (needsVoiceModel && resolveValue(setting, scope) !== true) ||
     (scope === 'workspace' &&
       setting.key === SESSION_RECAP_SETTING_KEY &&
       workspaceRecapWritable === false);
@@ -822,7 +833,13 @@ export function SettingsPageRowItem({
       <SettingsRow
         title={label}
         description={
-          [description, tightenHint, scopeHint, defaultHint]
+          [
+            needsVoiceModel && t('settings.dictation.chooseModel'),
+            description,
+            tightenHint,
+            scopeHint,
+            defaultHint,
+          ]
             .filter(Boolean)
             .join(' · ') || undefined
         }

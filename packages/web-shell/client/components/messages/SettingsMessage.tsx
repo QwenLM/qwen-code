@@ -56,7 +56,11 @@ import {
 import { FieldGroup, FieldSeparator } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  isItemVisible,
+  type WebShellSettingsOptions,
+} from '../../settings';
 import {
   collectPendingRestartLabels,
   countFilteredCategoryItems,
@@ -87,7 +91,12 @@ import {
 
 export { formatSettingLabel };
 
-const MEDIA_MODEL_KEYS = new Set(['voiceModel', 'imageModel', 'videoModel']);
+const MEDIA_MODEL_KEYS = new Set([
+  'voiceModel',
+  ...DICTATION_SETTINGS,
+  'imageModel',
+  'videoModel',
+]);
 const MODEL_FIELDS =
   'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
@@ -792,6 +801,7 @@ export function SettingsMessage({
     hasAppearance,
     localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
+    voiceModel: settings.find((setting) => setting.key === 'voiceModel'),
   };
   const renderRow = (item: SettingsPageItem, index: number) => (
     <SettingsPageRowItem

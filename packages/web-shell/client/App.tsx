@@ -652,6 +652,7 @@ import {
 import {
   isItemVisible,
   isSettingVisible,
+  DICTATION_SETTINGS,
   SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from './settings';
@@ -666,12 +667,14 @@ import {
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
+  resolveSettingsVoiceTarget,
   runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
   writeModelSettingForTarget,
   type SecondarySettingsSnapshot,
 } from './settings/model-setting-target';
+import { withDictationSettings } from './settings/dictation-settings';
 import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
 import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
@@ -17075,6 +17078,7 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        !DICTATION_SETTINGS.has(setting.key) &&
         (!stripPrimaryAuxModels ||
           (setting.key !== 'fastModel' && setting.key !== 'compactionModel')) &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
@@ -17103,7 +17107,12 @@ export function App({
       return settings;
     }
     if (voiceModelSettingsSupported && qualifiedVoiceSetting) {
-      settings.push(qualifiedVoiceSetting);
+      settings.push(
+        qualifiedVoiceSetting,
+        ...(qualifiedWorkspaceSettings?.settings.filter((setting) =>
+          DICTATION_SETTINGS.has(setting.key),
+        ) ?? []),
+      );
     }
     settings.push(
       ...qualifiedAuxOverrides,
@@ -28094,15 +28103,45 @@ export function App({
   ): React.ReactNode => {
     switch (panel) {
       case 'settings': {
+        const dictationTarget = resolveSettingsVoiceTarget({
+          scope: 'workspace',
+          secondarySettingsWorkspaceCwd,
+          mainVoiceTarget,
+          capabilities: workspace.capabilities,
+          ordinaryWorkspaces,
+          hasWorkspaceCatalog: Boolean(
+            workspace.capabilities?.workspaces || lockedWorkspaceCapability,
+          ),
+        });
+        const dictationWorkspace = ordinaryWorkspaces.find(
+          (entry) => entry.cwd === dictationTarget?.cwd,
+        );
+        const canEditDictation =
+          projectFeaturesAvailable &&
+          mainView === 'chat' &&
+          workspaceContextActive &&
+          (!settingsWorkspaceCwd ||
+            settingsWorkspaceCwd === dictationTarget?.cwd) &&
+          !dictationWorkspace?.ssh &&
+          dictationWorkspace?.trusted !== false;
         const renderSettingsPanel = (
           panelSettingsState: SettingsMessageSettingsState,
           refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
-            settingsState={withPolicyPreviewRefresh(
-              panelSettingsState,
-              sessionActions,
-              refreshOptions,
+            settingsState={withDictationSettings(
+              withPolicyPreviewRefresh(
+                panelSettingsState,
+                sessionActions,
+                refreshOptions,
+              ),
+              {
+                client: workspace.client,
+                target: canEditDictation ? dictationTarget : undefined,
+                features: workspace.capabilities?.features ?? [],
+                bumpVoiceRevision,
+                unavailable: t('session.workspaceActionUnavailable'),
+              },
             )}
             presentation={settingsPresentation}
             embedded

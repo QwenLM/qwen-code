@@ -8,6 +8,7 @@ import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
 import { THEME_SETTING_KEY } from '../../../themeContext';
 import {
+  DICTATION_SETTINGS,
   isItemVisible,
   isSettingVisible,
   type WebShellSettingsOptions,
@@ -81,7 +82,8 @@ export function selectSettingsCategoryView(
     ? activeRows.filter(
         (item) =>
           item.type === 'setting' &&
-          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          (SUB_DIALOG_KEYS.has(item.setting.key) ||
+            DICTATION_SETTINGS.has(item.setting.key)) &&
           item.setting.key !== 'modelFallbacks',
       )
     : [];
