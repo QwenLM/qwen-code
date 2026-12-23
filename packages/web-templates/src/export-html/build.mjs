@@ -946,10 +946,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
 // CSS bytes). Keep the existing 713 / 1,713 margins.
 // Chat noise modes (MessageList noise projection with transcript-stubbed filter
-// hooks) merged with main a0e63062195e measure 2,195,834 injected JS bytes on
-// Node 26.12.1 (2,033,742 separate CSS bytes). Re-track with the same
+// hooks) merged with main c1c9ada902b1 measure 2,180,777 injected JS bytes on
+// Node 26.12.1 (2,035,145 separate CSS bytes). Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_834;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_777;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
