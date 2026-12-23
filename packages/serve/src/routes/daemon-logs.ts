@@ -1025,6 +1025,7 @@ interface PlainQuoteSpan {
 function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
   const spans: PlainQuoteSpan[] = [];
   let inQuote: string | null = null;
+  let proseQuote: string | null = null;
   let open = -1;
   let i = 0;
   while (i < line.length) {
@@ -1038,9 +1039,23 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
         spans.push({ open, close: i });
         inQuote = null;
       }
-    } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
-      inQuote = ch;
-      open = i;
+    } else if (proseQuote !== null) {
+      if (ch === proseQuote) proseQuote = null;
+    } else if (ch === '"' || ch === "'") {
+      if (isFieldQuoteOpener(line, i)) {
+        inQuote = ch;
+        open = i;
+      } else if (
+        !(
+          ch === "'" &&
+          i > 0 &&
+          /[A-Za-z0-9]/.test(line[i - 1]!) &&
+          i + 1 < line.length &&
+          /[A-Za-z0-9]/.test(line[i + 1]!)
+        )
+      ) {
+        proseQuote = ch;
+      }
     }
     i += 1;
   }

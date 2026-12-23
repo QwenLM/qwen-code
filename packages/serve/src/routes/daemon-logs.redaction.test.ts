@@ -363,6 +363,43 @@ describe('daemon log redaction escape boundaries', () => {
     ]) {
       expect(proseApostropheUnknownScheme).not.toContain(secret);
     }
+    const proseSiblingQuotes = redactDaemonLogText(
+      [
+        String.raw`don't "config=" authorization: OAuth sec"retTailSecret1 status=200`,
+        String.raw`word "config=" authorization: OAuth sec"retTailSecret2 status=200`,
+        String.raw`user said "x=" authorization: OAuth token"tailSecret3 status=200`,
+        String.raw`user said "failed:" authorization: Negotiate sec"retTailSecret4 status=200`,
+        String.raw`don't 'config=' authorization: Negotiate sec'retTailSecret5 status=200`,
+        String.raw`don't "config=" proxy-authorization: OAuth sec"retTailSecret6 status=200`,
+        String.raw`don't "x=" prefix authorization: OAuth sec"retTailSecret7 status=200`,
+        String.raw`don't "config=" authorization: OAuth sec"retTailSecret8`,
+      ].join('\n'),
+    );
+    for (let index = 1; index <= 8; index += 1) {
+      expect(proseSiblingQuotes).not.toContain(`retTailSecret${index}`);
+    }
+    expect(proseSiblingQuotes).not.toContain('tailSecret3');
+    const openerPunctuationFields = redactDaemonLogText(
+      [
+        String.raw`msg: ('authorization: Negotiate sibParenOkSecret') status=200`,
+        String.raw`ctx=["authorization: OAuth sibBracketOkSecret"] status=200`,
+        String.raw`ctx={"note":"authorization: OAuth sibBraceOkSecret"} status=200`,
+        String.raw`ctx=[1,"authorization: OAuth sibCommaOkSecret"] status=200`,
+        String.raw`note : "authorization: OAuth sibColonOkSecret" status=200`,
+        String.raw`ctx={"authorization: OAuth braceDirectSecret"} status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'sibParenOkSecret',
+      'sibBracketOkSecret',
+      'sibBraceOkSecret',
+      'sibCommaOkSecret',
+      'sibColonOkSecret',
+      'braceDirectSecret',
+    ]) {
+      expect(openerPunctuationFields).not.toContain(secret);
+    }
+    expect(openerPunctuationFields).toContain('status=200');
     const repeatedUnknownSchemeLine =
       String.raw`note="authorization: Negotiate aB" `.repeat(20000);
     const unknownSchemePerfStart = performance.now();
