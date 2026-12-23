@@ -667,6 +667,11 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     expect(await findOption()).toMatchObject([
       { id: 'reasoning_effort', currentValue: 'max' },
     ]);
+
+    await writeRoute({ [prefKey]: { reasoning: { enabled: false } } });
+    expect(await findOption()).toMatchObject([
+      { id: 'reasoning_effort', currentValue: 'none' },
+    ]);
   });
 
   it('projects tiered Qwen controls for duplicate model routes', async () => {

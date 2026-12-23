@@ -12,6 +12,7 @@ import {
 } from './reasoning-effort.js';
 import type { ResolvedReasoning } from './reasoning-overrides.js';
 import { getRequestModel } from './request-model.js';
+import { isOpenRouterHostname } from './openaiContentGenerator/provider/openrouter.js';
 import { AuthType } from '../utils/auth-type.js';
 
 const FLASH_MODELS = new Set([
@@ -61,14 +62,6 @@ function isAnthropicNonNativeBaseUrl(baseUrl: string | undefined): boolean {
     hostname !== undefined &&
     hostname !== 'anthropic.com' &&
     !hostname.endsWith('.anthropic.com')
-  );
-}
-
-function isOpenRouterBaseUrl(baseUrl: string | undefined): boolean {
-  const hostname = hostnameOf(baseUrl);
-  return (
-    hostname === 'openrouter.ai' ||
-    (hostname !== undefined && hostname.endsWith('.openrouter.ai'))
   );
 }
 
@@ -144,7 +137,18 @@ export function getBuiltinDeepSeekReasoning(
     // DeepSeek: sending DeepSeek-only tiers like `max` to real Anthropic 400s.
     if (!isAnthropicNonNativeBaseUrl(config.baseUrl)) return undefined;
     const isOfficial = isDeepSeekOfficialBaseUrl(config.baseUrl);
-    if (!isDeepSeekV4Model(model) && !(isOfficial && FLASH_MODELS.has(raw))) {
+    // OpenRouter variant slugs carry a trailing `:variant` suffix (e.g.
+    // `deepseek/deepseek-v4.1-flash:free`) that `reasoningModelName` rejects.
+    const variantlessRaw = raw.replace(/:([^/|:]+)$/, '');
+    const anthropicModel =
+      reasoningModelName(raw) || reasoningModelName(variantlessRaw);
+    if (
+      !isDeepSeekV4Model(anthropicModel) &&
+      !(
+        isOfficial &&
+        (FLASH_MODELS.has(raw) || FLASH_MODELS.has(variantlessRaw))
+      )
+    ) {
       return undefined;
     }
     return {
@@ -160,7 +164,7 @@ export function getBuiltinDeepSeekReasoning(
   // `reasoning: { effort / enabled }` schema rather than DeepSeek's
   // `enable_thinking` + `reasoning_effort` fields.
   if (
-    isOpenRouterBaseUrl(config.baseUrl) &&
+    isOpenRouterHostname({ baseUrl: config.baseUrl }) &&
     (config.model ?? '').includes('/')
   ) {
     return undefined;

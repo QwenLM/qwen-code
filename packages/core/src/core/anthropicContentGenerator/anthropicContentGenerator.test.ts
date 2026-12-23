@@ -381,6 +381,7 @@ describe('AnthropicContentGenerator', () => {
           config: { maxOutputTokens: 500 },
         });
         expect(lastCall().req).not.toHaveProperty('thinking');
+        expect(lastCall().req).not.toHaveProperty('output_config');
       }
     },
   );

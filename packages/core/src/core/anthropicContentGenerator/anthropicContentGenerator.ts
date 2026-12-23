@@ -46,6 +46,7 @@ import {
   redactProxyError,
 } from '../../utils/runtimeFetchOptions.js';
 import { resolveRequestTimeout } from '../openaiContentGenerator/constants.js';
+import { isDeepSeekOfficialBaseUrl } from '../deepseek-reasoning.js';
 import { isOpenRouterHostname } from '../openaiContentGenerator/provider/openrouter.js';
 import {
   resolveStreamIdleTimeoutMs,
@@ -126,18 +127,9 @@ function normalizeStreamError(error: unknown): unknown {
 function isDeepSeekAnthropicHostname(
   contentGeneratorConfig: ContentGeneratorConfig,
 ): boolean {
-  const baseUrl = contentGeneratorConfig.baseUrl ?? '';
-  if (!baseUrl) return false;
-  try {
-    const hostname = new URL(baseUrl).hostname
-      .toLowerCase()
-      .replace(/\.+$/, '');
-    return (
-      hostname === 'api.deepseek.com' || hostname.endsWith('.api.deepseek.com')
-    );
-  } catch {
-    return false;
-  }
+  return isDeepSeekOfficialBaseUrl(
+    resolveEffectiveBaseUrl(contentGeneratorConfig),
+  );
 }
 
 /**
@@ -789,18 +781,22 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // consume the result so the wire shape stays internally consistent.
     const effectiveEffort = this.resolveEffectiveEffort(request);
     let thinking = this.buildThinkingConfig(request, effectiveEffort);
-    const outputConfig = this.buildOutputConfig(request, effectiveEffort);
+    let outputConfig = this.buildOutputConfig(request, effectiveEffort);
 
     // Compute per-request: `Config.setModel()` mutates contentGeneratorConfig
     // in place, so a constructor-time cache could go stale on a runtime
     // model switch. The detector is cheap (URL parse + string compare).
-    const profile = this.getReasoningCapabilities()?.profile;
+    const reasoningCapabilities = this.getReasoningCapabilities();
+    const profile = reasoningCapabilities?.profile;
     if (profile === 'anthropic-manual' && thinking?.type === 'enabled') {
       const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
-      thinking =
-        budget >= 1024 ? { ...thinking, budget_tokens: budget } : undefined;
-      if (thinking && sampling.temperature !== undefined)
-        sampling.temperature = 1;
+      if (budget >= 1024) {
+        thinking = { ...thinking, budget_tokens: budget };
+        if (sampling.temperature !== undefined) sampling.temperature = 1;
+      } else {
+        thinking = undefined;
+        outputConfig = undefined;
+      }
     } else if (
       profile === 'deepseek-anthropic' &&
       !isDeepSeekAnthropicHostname(this.contentGeneratorConfig) &&
@@ -812,8 +808,20 @@ export class AnthropicContentGenerator implements ContentGenerator {
       // 1024 <= budget_tokens < max_tokens even when DeepSeek's effort tier
       // maps to a larger nominal budget.
       const budget = Math.min(thinking.budget_tokens, sampling.max_tokens - 1);
-      thinking =
-        budget >= 1024 ? { ...thinking, budget_tokens: budget } : undefined;
+      if (budget >= 1024) {
+        thinking = { ...thinking, budget_tokens: budget };
+      } else {
+        // Thinking must stay off so the wire matches the stripped history.
+        // Drop output_config too, which otherwise re-enables thinking on
+        // default-ON routes; known-disableable hosts get an explicit off.
+        thinking =
+          isOpenRouterHostname({
+            baseUrl: resolveEffectiveBaseUrl(this.contentGeneratorConfig),
+          }) && reasoningCapabilities?.canDisable !== false
+            ? { type: 'disabled' }
+            : undefined;
+        outputConfig = undefined;
+      }
     }
     const isDeepSeek =
       isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
@@ -1230,11 +1238,12 @@ export class AnthropicContentGenerator implements ContentGenerator {
     // default DeepSeek thinking to ON when both `thinking` and `output_config`
     // are omitted, so disabling requires an explicit `{ type: 'disabled' }`
     // unless thinking is mandatory.
+    const effectiveBaseUrl = resolveEffectiveBaseUrl(
+      this.contentGeneratorConfig,
+    );
     const disabledThinking: AnthropicThinkingParam | undefined =
-      (isDeepSeekAnthropicHostname(this.contentGeneratorConfig) ||
-        isOpenRouterHostname({
-          baseUrl: resolveEffectiveBaseUrl(this.contentGeneratorConfig),
-        })) &&
+      (isDeepSeekOfficialBaseUrl(effectiveBaseUrl) ||
+        isOpenRouterHostname({ baseUrl: effectiveBaseUrl })) &&
       resolved?.profile === 'deepseek-anthropic' &&
       resolved.canDisable !== false
         ? { type: 'disabled' }

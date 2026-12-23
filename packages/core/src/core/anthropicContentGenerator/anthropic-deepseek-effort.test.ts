@@ -164,7 +164,7 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
     });
   });
 
-  it('omits manual thinking when max_tokens caps an inferred proxy budget below 1024 while preserving effort', async () => {
+  it('omits manual thinking and drops output_config when max_tokens caps an inferred proxy budget below 1024', async () => {
     const at1025 = await sendRequest({
       samplingParams: { max_tokens: 1_025 },
       reasoning: { effort: 'max' },
@@ -180,8 +180,8 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
       reasoning: { effort: 'max' },
     });
     expect(at1024['max_tokens']).toBe(1_024);
-    expect(at1024).toMatchObject({ output_config: { effort: 'max' } });
-    expect(at1024['thinking']).toBeUndefined();
+    expect(at1024).not.toHaveProperty('thinking');
+    expect(at1024).not.toHaveProperty('output_config');
 
     const requestCapAt1024 = await sendRequest(
       {
@@ -191,10 +191,8 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
       { config: { maxOutputTokens: 1_024 } },
     );
     expect(requestCapAt1024['max_tokens']).toBe(1_024);
-    expect(requestCapAt1024).toMatchObject({
-      output_config: { effort: 'max' },
-    });
-    expect(requestCapAt1024['thinking']).toBeUndefined();
+    expect(requestCapAt1024).not.toHaveProperty('thinking');
+    expect(requestCapAt1024).not.toHaveProperty('output_config');
 
     const requestCapAt1025 = await sendRequest(
       {
@@ -246,6 +244,58 @@ describe('AnthropicContentGenerator DeepSeek proxy effort routing', () => {
       authType: AuthType.USE_ANTHROPIC,
       model: 'DeepSeek/deepseek-v4.1-flash',
       baseUrl: 'https://openrouter.ai/api',
+      reasoning: { effort: 'max' },
+    });
+    expect(enabled).toMatchObject({
+      output_config: { effort: 'max' },
+      thinking: { type: 'enabled', budget_tokens: 128_000 },
+    });
+  });
+
+  it('supports :free variant slugs on OpenRouter Anthropic Messages for disabled thinking and clamp fallback', async () => {
+    const model = 'deepseek/deepseek-v4.1-flash:free';
+    const baseUrl = 'https://openrouter.ai/api';
+
+    const configOff = await sendRequestWithMeta(
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model,
+        baseUrl,
+        reasoning: false,
+      },
+      {},
+    );
+    expect(configOff.req).toMatchObject({ thinking: { type: 'disabled' } });
+    expect(configOff.req['output_config']).toBeUndefined();
+
+    const perRequestOff = await sendRequestWithMeta(
+      {
+        authType: AuthType.USE_ANTHROPIC,
+        model,
+        baseUrl,
+        reasoning: { effort: 'max' },
+      },
+      { config: { thinkingConfig: { includeThoughts: false } } },
+    );
+    expect(perRequestOff.req).toMatchObject({
+      thinking: { type: 'disabled' },
+    });
+    expect(perRequestOff.req['output_config']).toBeUndefined();
+
+    const clampDropped = await sendRequest({
+      authType: AuthType.USE_ANTHROPIC,
+      model,
+      baseUrl,
+      samplingParams: { max_tokens: 1_024 },
+      reasoning: { effort: 'max' },
+    });
+    expect(clampDropped).toMatchObject({ thinking: { type: 'disabled' } });
+    expect(clampDropped['output_config']).toBeUndefined();
+
+    const enabled = await sendRequest({
+      authType: AuthType.USE_ANTHROPIC,
+      model,
+      baseUrl,
       reasoning: { effort: 'max' },
     });
     expect(enabled).toMatchObject({
