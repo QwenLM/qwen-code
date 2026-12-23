@@ -305,6 +305,7 @@ describe('useInboxDecisionSnapshot', () => {
       expect(result.current).toMatchObject({
         available: true,
         cases: [snoozed, sibling],
+        reason: 'failed',
       });
       expect(listInboxCases).toHaveBeenCalledTimes(2);
 
@@ -405,13 +406,105 @@ describe('useInboxDecisionSnapshot', () => {
     await act(async () => {
       syncInboxDecisionCase(client, detail);
     });
-    expect(first.result.current.cases).toEqual([other, detail]);
+    expect(first.result.current.cases).toEqual([detail, other]);
     expect(second.result.current).toBe(first.result.current);
+    const unchanged = first.result.current;
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(first.result.current).toBe(unchanged);
 
     await act(async () => {
       syncInboxDecisionCase(client, { ...oldCase, title: 'stale' });
     });
-    expect(first.result.current.cases).toEqual([other, detail]);
+    expect(first.result.current.cases).toEqual([detail, other]);
+  });
+
+  it('keeps a newer synced case when an older in-flight list response arrives', async () => {
+    const { client, listInboxCases } = setup();
+    const oldRow = {
+      ...item('case', 7),
+      updatedAt: 7_000,
+      eventRefs: [{ id: 'event', version: 'v1' }],
+    };
+    const detail = {
+      ...item('case', 7),
+      updatedAt: 8_000,
+      eventRefs: [{ id: 'event', version: 'v2' }],
+    };
+    const nextUpdate = {
+      ...item('case', 7),
+      updatedAt: 9_000,
+      eventRefs: [{ id: 'event', version: 'v3' }],
+    };
+    const pending = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [oldRow] })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [nextUpdate] });
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    expect(result.current.cases).toEqual([oldRow]);
+
+    act(() => result.current.refresh());
+    await act(async () => {
+      syncInboxDecisionCase(client, detail);
+    });
+    expect(result.current.cases).toEqual([detail]);
+    await act(async () => {
+      pending.resolve({ items: [oldRow] });
+    });
+    expect(result.current.cases).toEqual([detail]);
+
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([nextUpdate]);
+  });
+
+  it('records a failed refresh over an empty snapshot and retries until recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, listInboxCases } = setup();
+      const fresh = item('fresh', 1);
+      listInboxCases
+        .mockResolvedValueOnce({ items: [] })
+        .mockRejectedValueOnce(new Error('service unavailable'))
+        .mockResolvedValueOnce({ items: [fresh] });
+      const { result } = renderHook(() =>
+        useInboxDecisionSnapshot(client, 'scope'),
+      );
+      await act(async () => {});
+      expect(result.current).toMatchObject({ available: true, cases: [] });
+      expect(result.current.reason).toBeUndefined();
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(1);
+
+      await act(async () => result.current.revalidate());
+      expect(listInboxCases).toHaveBeenCalledTimes(2);
+      expect(result.current).toMatchObject({
+        available: true,
+        cases: [],
+        reason: 'failed',
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listInboxCases).toHaveBeenCalledTimes(3);
+      expect(result.current).toMatchObject({
+        available: true,
+        cases: [fresh],
+      });
+      expect(result.current.reason).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes subscribed snapshots on the wake cadence only while reminders are pending', async () => {
@@ -518,6 +611,7 @@ describe('useInboxDecisionSnapshot', () => {
     expect(result.current).toMatchObject({
       available: true,
       cases: [item('a')],
+      reason: 'failed',
     });
     expect(getInboxAgentStatus).toHaveBeenCalledTimes(2);
     expect(listInboxCases).toHaveBeenCalledTimes(2);

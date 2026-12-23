@@ -269,6 +269,35 @@ describe('InboxScheduler', () => {
     expect(snapshot.revalidate).not.toHaveBeenCalled();
   });
 
+  it('shows load failure and retry over an empty snapshot with a failed refresh', async () => {
+    const { client } = makeClient([], {});
+    const snapshot = {
+      cases: [],
+      available: true,
+      reason: 'failed' as const,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(button('Needs my decision').disabled).toBe(false),
+    );
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(screen.getByText("Couldn't load decisions.")).toBeTruthy();
+    fireEvent.click(button('Retry'));
+    expect(snapshot.revalidate).toHaveBeenCalled();
+  });
+
   it('stops paginating when the server repeats a cursor without matching cases', async () => {
     const listInboxCases = vi.fn((query: { state?: string; cursor?: string }) =>
       Promise.resolve(

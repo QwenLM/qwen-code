@@ -111,6 +111,7 @@ import type {
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
 import type {
+  InboxAnalysisRequestGate,
   InboxAskManualHandoff,
   InboxAskScope,
   InboxAskTarget,
@@ -224,10 +225,27 @@ export function EventInboxPanel({
   >();
   const analysisSequenceRef = useRef(0);
   const [analysisSequence, setAnalysisSequence] = useState(0);
-  const commitAnalysis = useCallback(() => {
+  const advanceAnalysisSequence = useCallback(() => {
     analysisSequenceRef.current += 1;
     setAnalysisSequence(analysisSequenceRef.current);
     return analysisSequenceRef.current;
+  }, []);
+  const analysisRequestGate = useMemo<InboxAnalysisRequestGate>(() => {
+    let latest = 0;
+    const active = new Set<AbortController>();
+    return {
+      begin: (controller) => {
+        for (const previous of active) previous.abort();
+        active.clear();
+        active.add(controller);
+        latest += 1;
+        return latest;
+      },
+      end: (token) => {
+        if (token === latest) active.clear();
+      },
+      isCurrent: (token) => token === latest,
+    };
   }, []);
   const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
   const [agentViewContext, setAgentViewContext] = useState<{
@@ -316,6 +334,7 @@ export function EventInboxPanel({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!retryFocusRef.current || !decisions.available) return;
+    if (scope && !briefingWatermark) return;
     if (!showingAgent && agentOpen !== false) return;
     retryFocusRef.current = false;
     const root = rootRef.current;
@@ -332,7 +351,7 @@ export function EventInboxPanel({
         ) ??
         root.querySelector<HTMLElement>('[data-testid="event-inbox-refresh"]'));
     target?.focus();
-  }, [agentOpen, decisions.available, showingAgent]);
+  }, [agentOpen, briefingWatermark, decisions.available, scope, showingAgent]);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -1341,7 +1360,8 @@ export function EventInboxPanel({
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
-            onAnalysisCommitted={commitAnalysis}
+            advanceAnalysisSequence={advanceAnalysisSequence}
+            analysisRequestGate={analysisRequestGate}
             attention={
               alerts.length || prAlerts.length ? (
                 <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1414,7 +1434,8 @@ export function EventInboxPanel({
           target={askTarget}
           narrow={isNarrow}
           analysisSequence={analysisSequence}
-          onAnalysisCommitted={commitAnalysis}
+          advanceAnalysisSequence={advanceAnalysisSequence}
+          analysisRequestGate={analysisRequestGate}
           onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');

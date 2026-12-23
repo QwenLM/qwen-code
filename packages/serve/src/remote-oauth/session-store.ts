@@ -214,7 +214,9 @@ export class RemoteOAuthSessionStore {
       this.#pending.delete(oldestKey);
     }
 
-    const state = randomBytes(32).toString('base64url');
+    // 64 lowercase hex chars keep full 256-bit entropy while satisfying WeChat's
+    // documented `[a-zA-Z0-9]` <= 128-byte `state` constraint across all providers.
+    const state = randomBytes(32).toString('hex');
     const txCookieValue = randomBytes(32).toString('base64url');
     const codeVerifier = randomBytes(32).toString('base64url');
     const nonce = randomBytes(24).toString('base64url');
