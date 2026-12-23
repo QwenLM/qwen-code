@@ -35,6 +35,7 @@ import org.springframework.boot.web.servlet.context.ServletWebServerApplicationC
 import org.springframework.core.Ordered;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -1373,13 +1374,14 @@ class HostedSessionRelayFaultGatesIT {
     }
 
     /**
-     * Holds the session message relay: its scheduler runs one thread, so a
-     * task parked on it keeps every scan, and with it every handover, from
-     * running until the latch is released (the H4e-b3 hold).
+     * Holds the session message relay: a task parked on its scheduler and on
+     * every thread of its pool keeps every scan, and with it every handover,
+     * from running until the latch is released (the H4e-b3 hold).
      */
     private CountDownLatch holdRelay() throws InterruptedException {
         return SchedulerHold.hold(spring.getBean("messageRelayScheduler",
-                ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
+                ThreadPoolTaskScheduler.class), spring.getBean("messageRelayExecutor",
+                ThreadPoolTaskExecutor.class), Duration.ofSeconds(30));
     }
 
     /** The member's only outbound command row, as committed now. */

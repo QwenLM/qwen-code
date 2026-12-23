@@ -35,7 +35,6 @@ import { basicSetup, EditorView } from 'codemirror';
 import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   ChevronRightIcon,
   CircleHelpIcon,
   CirclePlusIcon,
@@ -102,6 +101,12 @@ import {
   type BuilderState,
   type Frequency,
 } from '../dialogs/scheduledTasksSchedule';
+import {
+  MediaArtifactPreview,
+  canPreviewVideo,
+  fileName,
+} from './MediaArtifactPreview';
+import { LocalFileActions } from './LocalFileActions';
 import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
@@ -127,7 +132,6 @@ import {
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
   normalizeArtifactMimeType,
-  normalizePath,
   readWorkspaceFileAsBlob,
   loadArtifactPreviewBody,
   wrapArtifactPreview,
@@ -143,6 +147,7 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
+import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -583,6 +588,9 @@ interface ArtifactPanelProps {
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskArchiveLoadFailed?: boolean;
+  sideTaskArchiveRetrying?: boolean;
+  onRetrySideTaskArchive?: () => void;
   /** Disables New side task controls while daemon load admission is paused. */
   overloadPaused?: boolean;
   onCreateSideTask?: () => void;
@@ -836,6 +844,9 @@ export function ArtifactPanel({
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskArchiveLoadFailed = false,
+  sideTaskArchiveRetrying = false,
+  onRetrySideTaskArchive,
   overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
@@ -999,6 +1010,24 @@ export function ArtifactPanel({
     activeTab?.kind === 'artifact'
       ? artifacts.find((item) => item.id === activeTab.artifactId)
       : undefined;
+
+  const localFilePath =
+    activeTab?.kind === 'file' &&
+    !activeTab.previewOnly &&
+    !activeTab.previewData &&
+    !activeTab.attachmentId &&
+    activeTab.previewContent === undefined
+      ? activeTab.workspacePath
+      : activeTabArtifact &&
+          !canPreviewVideo(activeTabArtifact) &&
+          canPreviewWorkspaceArtifact(activeTabArtifact) &&
+          !isArtifactContentReadBlocked(
+            activeTabArtifact as WebShellSessionArtifact,
+          ) &&
+          (activeTabArtifact.status === 'available' ||
+            activeTabArtifact.status === 'changed')
+        ? activeTabArtifact.workspacePath
+        : undefined;
 
   const renderTabIcon = (tab: ArtifactPanelTab): ReactNode => {
     const kind = getArtifactPanelTabKind(tab);
@@ -1205,7 +1234,10 @@ export function ArtifactPanel({
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          sideTasks.length === 0 && archivedSideTasks.length === 0
+          sideTasks.length === 0 &&
+          archivedSideTasks.length === 0 &&
+          !sideTaskArchiveLoadFailed &&
+          !sideTaskArchiveRetrying
             ? {
                 key: 'sideTask',
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
@@ -1328,42 +1360,16 @@ export function ArtifactPanel({
                           </span>
                         </DropdownMenuItem>
                       )}
-                      {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                        <>
-                          {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                          <DropdownMenuSub>
-                            <DropdownMenuSubTrigger>
-                              <ArchiveRestoreIcon />
-                              <span className={styles.sideTaskListTitle}>
-                                {t('sidebar.archivedTitle')} (
-                                {archivedSideTasks.length})
-                              </span>
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent
-                              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                              onMouseEnter={openSideTaskMenu}
-                              onMouseLeave={scheduleSideTaskMenuClose}
-                            >
-                              {archivedSideTasks.map((sideTask) => (
-                                <DropdownMenuItem
-                                  key={sideTask.sessionId}
-                                  onSelect={() => {
-                                    void onUnarchiveSideTasks([sideTask]);
-                                  }}
-                                >
-                                  <ArchiveRestoreIcon />
-                                  <span className={styles.sideTaskListTitle}>
-                                    {sideTask.title}
-                                  </span>
-                                  <span className={styles.sideTaskListTime}>
-                                    {t('sidebar.unarchive')}
-                                  </span>
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        </>
-                      )}
+                      <SideTaskArchiveMenuItems
+                        archivedSideTasks={archivedSideTasks}
+                        hasActiveSideTasks={sideTasks.length > 0}
+                        loadFailed={sideTaskArchiveLoadFailed}
+                        retrying={sideTaskArchiveRetrying}
+                        onRetry={onRetrySideTaskArchive}
+                        onUnarchiveSideTasks={onUnarchiveSideTasks}
+                        onMouseEnter={openSideTaskMenu}
+                        onMouseLeave={scheduleSideTaskMenuClose}
+                      />
                       {sideTasks.length > 0 && <DropdownMenuSeparator />}
                       <DropdownMenuItem
                         disabled={sideTasksLoading || overloadPaused}
@@ -1524,6 +1530,14 @@ export function ArtifactPanel({
             />
           </div>
         ))}
+      {localFilePath && activeWorkspaceActions?.localFileAction && (
+        <LocalFileActions
+          key={activeTab?.id}
+          path={localFilePath}
+          sizeBytes={activeTabArtifact?.sizeBytes}
+          actions={activeWorkspaceActions}
+        />
+      )}
       {canPreviewAttachment && (
         <button
           type="button"
@@ -3895,11 +3909,6 @@ function sortTree(node: FileTreeNode) {
   for (const child of node.children) sortTree(child);
 }
 
-function fileName(value: string) {
-  const parts = normalizePath(value).split('/').filter(Boolean);
-  return parts.at(-1) ?? value;
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
@@ -3951,6 +3960,34 @@ export function ArtifactDetail({
   }
 
   if (canPreviewWorkspaceFile && artifact.workspacePath) {
+    if (canPreviewVideo(artifact)) {
+      const version = getArtifactFreshnessKey(artifact);
+      return (
+        <MediaArtifactPreview
+          key={JSON.stringify([
+            sourceSessionId,
+            artifact.id,
+            version,
+            artifact.workspacePath,
+          ])}
+          workspacePath={artifact.workspacePath}
+          artifactVersion={version}
+          workspaceActions={workspaceActions}
+          mimeType={
+            /\.mov$/i.test(artifact.workspacePath)
+              ? 'video/quicktime'
+              : 'video/mp4'
+          }
+          videoArtifact={artifact}
+          fallback={
+            <DownloadableWorkspaceArtifact
+              artifact={artifact}
+              workspaceActions={workspaceActions}
+            />
+          }
+        />
+      );
+    }
     if (
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
@@ -4642,7 +4679,7 @@ function WorkspaceFilePreview({
           : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
-      <ImageArtifactPreview
+      <MediaArtifactPreview
         workspacePath={workspacePath}
         artifactVersion={artifactVersion}
         workspaceActions={workspaceActions}
@@ -4987,83 +5024,6 @@ function UnsupportedAttachmentPreview({
       <div className={styles.unsupportedAttachmentMeta}>
         {mimeType} · {formatArtifactSize(size)}
       </div>
-    </div>
-  );
-}
-
-function ImageArtifactPreview({
-  workspacePath,
-  artifactVersion,
-  workspaceActions,
-  mimeType,
-  onLoadError,
-}: {
-  workspacePath: string;
-  artifactVersion?: string;
-  workspaceActions: ArtifactWorkspaceActions;
-  mimeType: string;
-  onLoadError?: (error: string) => void;
-}) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const { t } = useI18n();
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | undefined;
-    setSrc(null);
-    setError(null);
-    readWorkspaceFileAsBlob(
-      (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
-      workspacePath,
-      mimeType,
-      {
-        statFile: (filePath) => workspaceActions.stat(filePath),
-        isCancelled: () => cancelled,
-      },
-    )
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const message = err instanceof Error ? err.message : String(err);
-        setError(message);
-        onLoadError?.(message);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [artifactVersion, mimeType, onLoadError, workspaceActions, workspacePath]);
-
-  return (
-    <div className={styles.imagePreviewWrap}>
-      {src ? (
-        <>
-          <img
-            className={styles.imagePreview}
-            src={src}
-            alt={fileName(workspacePath)}
-          />
-          <a
-            className={styles.imageDownloadButton}
-            href={src}
-            download={fileName(workspacePath)}
-            aria-label={t('artifact.downloadFile', {
-              name: fileName(workspacePath),
-            })}
-            title={t('common.download')}
-          >
-            <DownloadIcon size={16} strokeWidth={1.8} />
-          </a>
-        </>
-      ) : !error ? (
-        <div className={styles.empty}>{t('artifact.loadingImage')}</div>
-      ) : null}
-      {error && <div className={styles.previewError}>{error}</div>}
     </div>
   );
 }

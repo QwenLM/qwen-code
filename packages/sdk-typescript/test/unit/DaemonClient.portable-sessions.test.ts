@@ -8,7 +8,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient, previewSessionBundle } from '../../src/daemon/index.js';
 import type { DaemonTransport } from '../../src/daemon/DaemonTransport.js';
 
-const features = ['workspace_session_bundle_export_v1'];
+const features = [
+  'workspace_session_bundle_export_v1',
+  'workspace_session_import_v1',
+];
 const baseUrl = 'https://daemon.example/base';
 const options = { workspaceGeneration: 'gen/?', includeArtifacts: false };
 const workspaceId = 'registered/id';
@@ -182,6 +185,47 @@ describe('session bundles', () => {
     }
   });
 
+  it('requests registered files explicitly and exposes display paths from the preview only', async () => {
+    const entry = {
+      artifactId: '1',
+      title: '报告',
+      status: 'included',
+      file: { relativePath: '报告.md' },
+      relativePath: 'ignore',
+    };
+    const data = manifestPrefix({
+      artifactMode: 'partial',
+      artifacts: [entry, { ...summary.artifacts[2], status: 'missing' }],
+    });
+    const { workspace, requests } = setup(
+      () =>
+        new Response(data, { headers: { 'content-type': 'application/zip' } }),
+      [...features, 'workspace_session_bundle_export_files_v1'],
+    );
+    const download = await workspace.exportSessionBundle(sessionId, {
+      ...options,
+      includeArtifacts: true,
+    });
+    expect(requests.mock.calls[0]?.[0]).toContain('includeArtifacts=true');
+    expect(download.summary.artifacts).toEqual([
+      {
+        artifactId: '1',
+        title: '报告',
+        status: 'included',
+        relativePath: '报告.md',
+      },
+      { ...summary.artifacts[2], status: 'missing' },
+    ]);
+    await download.body.cancel();
+    await expect(
+      workspace.exportSessionBundle(sessionId, options),
+    ).rejects.toThrow('file selection');
+    const empty = manifestPrefix({ artifactMode: 'complete', artifacts: [] });
+    expect((await previewSessionBundle(new Blob([empty]))).artifactMode).toBe(
+      'complete',
+    );
+  });
+
   it('rejects a download from another session', async () => {
     const { workspace } = setup(
       () =>
@@ -209,7 +253,9 @@ describe('session bundles', () => {
         ...options,
         includeArtifacts: true,
       }),
-    ).rejects.toThrow('includeArtifacts');
+    ).rejects.toMatchObject({
+      capability: 'workspace_session_bundle_export_files_v1',
+    });
     await expect(
       workspace.exportSessionBundle(sessionId, {
         ...options,
@@ -220,5 +266,167 @@ describe('session bundles', () => {
       client.workspaceByCwd('/other').exportSessionBundle(sessionId, options),
     ).rejects.toThrow('registered workspace');
     expect(requests).not.toHaveBeenCalled();
+  });
+});
+
+function imported(operationId: string) {
+  return {
+    operationId,
+    workspaceId,
+    workspaceCwd: '/analysis',
+    sessionId,
+    status: 'succeeded',
+    artifacts: [],
+  };
+}
+
+describe('session imports', () => {
+  it('requires an import-capable workspace and rejects artifact requests before posting', async () => {
+    const file = new File(['example'], 'example.zip');
+    const items = [{ operationId: 'test', file }];
+    const config = { ...options, idPolicy: 'preserve' as const };
+    const unsupported = setup(
+      () => Response.json({}),
+      ['workspace_session_bundle_export_v1'],
+    );
+    await expect(
+      unsupported.workspace.importSessions(items, config),
+    ).rejects.toMatchObject({
+      capability: 'workspace_session_import_v1',
+    });
+    expect(unsupported.requests).not.toHaveBeenCalled();
+
+    const { workspace, requests } = setup(() => Response.json({}));
+    await expect(
+      workspace.importSessions(items, { ...config, includeArtifacts: true }),
+    ).rejects.toThrow('includeArtifacts');
+    await expect(
+      workspace.importSessions(items, {
+        ...config,
+        workspaceGeneration: 'old',
+      }),
+    ).rejects.toThrow('registered workspace');
+    expect(requests).not.toHaveBeenCalled();
+  });
+
+  it('checks the requested operation and workspace before returning a receipt', async () => {
+    const { workspace, requests } = setup(() =>
+      Response.json(imported('first')),
+    );
+    await expect(workspace.getSessionImport('..')).rejects.toThrow(
+      'operation ID',
+    );
+    expect(requests).not.toHaveBeenCalled();
+    await expect(workspace.getSessionImport('other')).rejects.toThrow(
+      'Invalid session import receipt',
+    );
+    await expect(workspace.getSessionImport('first')).resolves.toEqual(
+      imported('first'),
+    );
+  });
+
+  it('skips invalid keys without abandoning later items or polling a direct success', async () => {
+    const { workspace, requests } = setup(() =>
+      Response.json(imported('valid')),
+    );
+    const file = new File(['sample'], 'report.zip');
+    const results = await workspace.importSessions(
+      [
+        { file, operationId: 'bad/key' },
+        { file, operationId: 'valid' },
+      ],
+      { ...options, idPolicy: 'preserve' },
+    );
+    expect(results).toMatchObject([
+      {
+        operationId: 'bad/key',
+        status: 'failed',
+        error: { code: 'invalid_operation_id' },
+      },
+      imported('valid'),
+    ]);
+    expect(requests).toHaveBeenCalledOnce();
+  });
+
+  it('uploads each file with an independent key, polls acceptance and recovers a lost reply without reposting', async () => {
+    let polls = 0;
+    const { workspace, requests } = setup((path, init) => {
+      if (path.endsWith('/legacy'))
+        return Response.json(
+          ++polls === 1
+            ? { operationId: 'legacy', status: 'pending' }
+            : imported('legacy'),
+        );
+      if (path.endsWith('/new')) return Response.json(imported('new'));
+      const key = new Headers(init.headers).get('idempotency-key');
+      if (key === 'legacy')
+        return Response.json({ operationId: key }, { status: 202 });
+      if (key === 'bad')
+        return Response.json(
+          { code: 'incompatible', error: 'Invalid ZIP', retryable: false },
+          { status: 422 },
+        );
+      throw new TypeError('connection lost');
+    });
+    const files = ['legacy', 'bad', 'new'].map((operationId) => ({
+      operationId,
+      file: new File(
+        [operationId],
+        operationId === 'legacy' ? `${sessionId}.jsonl` : '报告.zip',
+      ),
+    }));
+    const config = { ...options, idPolicy: 'regenerate' as const };
+    const results = await workspace.importSessions(files, config);
+    expect(results).toEqual([
+      imported('legacy'),
+      {
+        operationId: 'bad',
+        status: 'failed',
+        error: {
+          code: 'incompatible',
+          message: 'Invalid ZIP',
+          retryable: false,
+        },
+      },
+      imported('new'),
+    ]);
+    const posts = requests.mock.calls.filter(
+      ([, init]) => init.method === 'POST',
+    );
+    expect(posts).toHaveLength(3);
+    for (const [index, [path, init]] of posts.entries()) {
+      expect(path).toBe(`${workspacePath}/session-imports`);
+      const headers = new Headers(init.headers);
+      expect(headers.get('idempotency-key')).toBe(files[index]?.operationId);
+      expect(headers.has('content-type')).toBe(false);
+      const form = init.body as FormData;
+      expect(JSON.parse(String(form.get('options')))).toEqual(config);
+      const file = form.get('file') as File;
+      expect(file.name).toBe(files[index]?.file.name);
+      expect(await file.text()).toBe(files[index]?.operationId);
+    }
+    expect(requests.mock.calls.at(-1)?.[0]).toBe(
+      `${workspacePath}/session-imports/new`,
+    );
+  });
+
+  it('keeps an uncertain upload pending and never exposes a different workspace receipt', async () => {
+    const { workspace, requests } = setup((_, init) => {
+      if (init.method === 'POST') throw new Error('timeout');
+      return Response.json({ ...imported('new'), workspaceId: 'wrong' });
+    });
+    const results = await workspace.importSessions(
+      [{ operationId: 'new', file: new File(['file'], 'test.zip') }],
+      { ...options, idPolicy: 'preserve' },
+    );
+    expect(results).toMatchObject([
+      {
+        operationId: 'new',
+        status: 'pending',
+        error: { code: 'session_import_unconfirmed' },
+      },
+    ]);
+    expect(results[0]?.sessionId).toBeUndefined();
+    expect(requests).toHaveBeenCalledTimes(2);
   });
 });
