@@ -27,8 +27,10 @@ export class PostCompactRestoredFilesAttachment extends BaseAttachment {
     filePath: string;
     content: string;
     truncated: boolean;
-    /** The file exceeded restoration limits; no file body joins the context. */
+    /** Only the file path is restored to context. */
     referenceOnly?: boolean;
+    /** Why only the path was restored; selects the model-facing wording. */
+    referenceReason?: 'path_only' | 'too_large';
     /** Canonical model output and structured payload from the actual Read. */
     formattedContent?: string;
     /** Notebook Read output may contain interleaved text and images. */
@@ -55,28 +57,34 @@ export class PostCompactRestoredFilesAttachment extends BaseAttachment {
     return this.files.flatMap((file) => {
       if (file.referenceOnly) return [systemReminder(formatRestoredFile(file))];
       if (file.formattedParts !== undefined) {
-        const call = systemReminder(
-          `Called the ${READ_FILE_TOOL_NAME} tool with the following input: ${JSON.stringify({ file_path: file.filePath })}`,
-        );
+        const call = `Called the ${READ_FILE_TOOL_NAME} tool with the following input: ${JSON.stringify({ file_path: file.filePath })}`;
         const parts = file.formattedParts;
         // Like a normal synthetic Read result, preserve image blocks instead
-        // of JSON-encoding their base64 into model-visible text.
-        const result = parts.some((part) => part.type === 'image')
-          ? {
+        // of JSON-encoding their base64 into model-visible text, and keep the
+        // synthetic Read header in the same multimodal user message so it stays
+        // paired with the images outside tool_result folding.
+        if (parts.some((part) => part.type === 'image')) {
+          return [
+            {
               role: 'user' as const,
-              content: parts.map((part) =>
-                part.type === 'text'
-                  ? {
-                      ...part,
-                      text: `<system-reminder>\n${part.text}\n</system-reminder>`,
-                    }
-                  : { ...part },
+              content: [{ type: 'text' as const, text: call }, ...parts].map(
+                (part) =>
+                  part.type === 'text'
+                    ? {
+                        ...part,
+                        text: `<system-reminder>\n${part.text}\n</system-reminder>`,
+                      }
+                    : { ...part },
               ),
-            }
-          : systemReminder(
-              `Result of calling the ${READ_FILE_TOOL_NAME} tool:\n${JSON.stringify(parts)}`,
-            );
-        return [call, result];
+            },
+          ];
+        }
+        return [
+          systemReminder(call),
+          systemReminder(
+            `Result of calling the ${READ_FILE_TOOL_NAME} tool:\n${JSON.stringify(parts)}`,
+          ),
+        ];
       }
       const [call, ...result] = formatRestoredFile(file).split('\n');
       return [systemReminder(call), systemReminder(result.join('\n'))];
@@ -88,11 +96,18 @@ export class PostCompactRestoredFilesAttachment extends BaseAttachment {
 export function formatRestoredFile(
   file: Pick<
     PostCompactRestoredFilesAttachment['files'][number],
-    'filePath' | 'content' | 'truncated' | 'referenceOnly' | 'formattedContent'
+    | 'filePath'
+    | 'content'
+    | 'truncated'
+    | 'referenceOnly'
+    | 'referenceReason'
+    | 'formattedContent'
   >,
 ): string {
   if (file.referenceOnly) {
-    return `Note: ${file.filePath} was read before the last conversation was summarized, but the contents are too large to include. Use ${READ_FILE_TOOL_NAME} tool if you need to access it.`;
+    return file.referenceReason === 'too_large'
+      ? `Note: ${file.filePath} was read before the last conversation was summarized, but the contents are too large to include. Use ${READ_FILE_TOOL_NAME} tool if you need to access it.`
+      : `Note: the file "${file.filePath}" was read or changed before this conversation was summarized. Its contents are not included here; use the ${READ_FILE_TOOL_NAME} tool if you need them.`;
   }
   // Legacy transcripts lack formattedContent. Fresh restores always use Read's output.
   const content =

@@ -12,6 +12,8 @@ import type {
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrVerification,
@@ -356,9 +358,7 @@ function isDaemonSessionPrActivity(
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true)
   );
 }
 
@@ -467,6 +467,77 @@ function isDaemonSessionPrAutoMergeRequest(
   );
 }
 
+const MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH = 256;
+const MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH = 4000;
+
+function isDisallowedDefaultTextCodePoint(
+  code: number,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  if (allowMultilineWhitespace && (code === 9 || code === 10 || code === 13)) {
+    return false;
+  }
+  if (code <= 31 || (code >= 127 && code <= 159)) return true;
+  if (code >= 0x200b && code <= 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code === 0xfeff) return true;
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+function hasDisallowedDefaultTextCharacter(
+  value: string,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  for (const ch of value) {
+    if (
+      isDisallowedDefaultTextCodePoint(
+        ch.codePointAt(0) ?? 0,
+        allowMultilineWhitespace,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDaemonSessionPrMergeCommitDefault(
+  value: unknown,
+): value is DaemonSessionPrMergeCommitDefault {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['title'], false))) &&
+    (v['message'] === undefined ||
+      (typeof v['message'] === 'string' &&
+        v['message'].length <= MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['message'], true))) &&
+    (v['messageTruncated'] === undefined ||
+      typeof v['messageTruncated'] === 'boolean')
+  );
+}
+
+function isDaemonSessionPrMergeDefaultCommitMessages(
+  value: unknown,
+): value is DaemonSessionPrMergeDefaultCommitMessages {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['squash'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['squash'])) &&
+    (v['merge'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['merge']))
+  );
+}
+
 /** Runtime guard for the live merge-info response body from the daemon. */
 export function isDaemonSessionPrMergeInfo(
   value: unknown,
@@ -500,12 +571,16 @@ export function isDaemonSessionPrMergeInfo(
       v['mergeable'] === 'unknown') &&
     (v['mergeStateStatus'] === undefined ||
       isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
+    (v['isMergeQueueEnabled'] === undefined ||
+      typeof v['isMergeQueueEnabled'] === 'boolean') &&
     (v['viewerCanMergeAsAdmin'] === undefined ||
       typeof v['viewerCanMergeAsAdmin'] === 'boolean') &&
     (v['viewerLogin'] === undefined ||
       (typeof v['viewerLogin'] === 'string' &&
         v['viewerLogin'].length > 0 &&
         v['viewerLogin'].length <= 100 &&
-        !hasControlCharacter(v['viewerLogin'])))
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['defaultCommitMessages'] === undefined ||
+      isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
   );
 }

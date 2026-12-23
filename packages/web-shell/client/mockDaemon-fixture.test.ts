@@ -187,6 +187,8 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
   const daemonPaths = [
     '/health',
     '/daemon/status',
+    '/daemon/inbox/agent/status',
+    '/daemon/inbox/agent/cases',
     '/capabilities',
     '/workspace-order',
     '/brand',
@@ -209,6 +211,7 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
     '/remote-workspaces',
     '/workspaces',
     '/workspaces/%2Ftmp%2Frepo/settings',
+    '/workspaces/%2Ftmp%2Frepo/settings/vision-bridge',
     '/workspaces/%2Ftmp%2Frepo/voice/',
     '/workspaces/%2Ftmp%2Frepo/providers',
     '/workspaces/%2Ftmp%2Frepo/skills',

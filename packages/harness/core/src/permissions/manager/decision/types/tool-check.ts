@@ -63,6 +63,8 @@ export interface ToolCheckContext<TReason = unknown> {
   readonly rules: PermissionRules;
   readonly cwd: string;
   readonly additionalDirectories: string[];
+  /** Pinned real paths for just the working directories in this check. */
+  readonly directoryTargets?: ReadonlyMap<string, Promise<string | undefined>>;
   // 宿主 PreToolUse hook 裁决，只读透传；组件不读取、不据此判定。
   readonly preToolUseHookVerdict?: PreToolUseHookVerdict;
   readonly rulesForTool: RulesForTool;

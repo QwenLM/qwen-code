@@ -22,6 +22,8 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
+import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 export type ManagedAgentSessionPhase =
   | 'created'
@@ -126,12 +128,29 @@ export function managedPermissionRulesEqual(
 export type ManagedSessionSkill = components['schemas']['SessionCreationSkill'];
 export type ManagedDiagnosticContextUsage =
   components['schemas']['ManagedDiagnosticContextUsage'];
+export type ManagedDiagnosticActivityStats =
+  components['schemas']['ManagedDiagnosticActivityStats'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
 export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
   components['schemas']['ManagedDiagnosticAgentTrace'];
+export type ManagedTurnPhaseTimings =
+  components['schemas']['ManagedTurnPhaseTimings'];
+export type ManagedToolPhaseTimings =
+  components['schemas']['ManagedToolPhaseTimings'];
+export type ManagedDiagnosticTurnTimingItem =
+  components['schemas']['ManagedDiagnosticTurnTimingItem'];
+export type ManagedDiagnosticTurnTimingsPage =
+  components['schemas']['ManagedDiagnosticTurnTimingsPage'];
+export type ManagedDiagnosticToolActivity =
+  components['schemas']['ManagedActivityInvocation'];
+export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
+  turnIds?: readonly string[];
+  cursor?: string;
+  limit?: number;
+};
 
 /**
  * Thrown by a {@link ManagedDiagnosticsProvider} when a diagnostic envelope's
@@ -143,8 +162,8 @@ export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
-  ): Promise<components['schemas']['ManagedDiagnosticActivityStats']>;
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+  ): Promise<ManagedDiagnosticActivityStats>;
   listActivity?(
     sessionId: string,
     options: ManagedAgentRequestOptions & {
@@ -153,13 +172,17 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<components['schemas']['ManagedDiagnosticActivityPage']>;
+  listTurnTimings?(
+    sessionId: string,
+    options?: ManagedDiagnosticTurnTimingsQuery,
+  ): Promise<ManagedDiagnosticTurnTimingsPage>;
   getContextUsage(
     sessionId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,
@@ -169,6 +192,11 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions & { cursor?: string; limit?: number },
   ): Promise<ManagedDiagnosticAgentTrace>;
+  getComponentTimings?: ManagedComponentTimingsReader;
+  getTurnTimeline?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedTurnCancelOperation =
@@ -180,6 +208,13 @@ export interface ManagedModelPreset {
   modelId?: string;
 }
 
+export type ManagedReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -187,6 +222,7 @@ export interface ManagedSessionOptions {
   inputAttachments?: boolean;
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -217,12 +253,18 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
+  reasoningEffort?: ManagedReasoningEffort;
 }
 
 export interface ManagedSessionModels {
-  models: { modelId: string; label: string }[];
+  models: {
+    modelId: string;
+    label: string;
+    reasoningEfforts?: ManagedReasoningEffort[];
+  }[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedModelChangeResult {
@@ -288,6 +330,7 @@ export interface ManagedAgentSessionSummary {
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
+    componentTimings?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;
@@ -308,6 +351,7 @@ export interface ManagedAgentSessionSummary {
 export type ManagedAgentSessionEventType =
   | 'accepted'
   | 'user_shell'
+  | 'context_compacted'
   | 'runtime_starting'
   | 'runtime_ready'
   | 'runtime_failed'
@@ -459,6 +503,17 @@ export interface ManagedAgentQuestionResponse {
 
 export type ManagedAgentActionResponse = string | ManagedAgentQuestionResponse;
 
+export type ManagedModelHealthStatus =
+  components['schemas']['ManagedModelHealthStatus'];
+export type ManagedModelHealthLastError =
+  components['schemas']['ManagedModelHealthLastError'];
+export type ManagedModelRouteHealthBaseline =
+  components['schemas']['ManagedModelRouteHealthBaseline'];
+export type ManagedModelRouteHealth =
+  components['schemas']['ManagedModelRouteHealth'];
+export type ManagedModelHealthSnapshot =
+  components['schemas']['ManagedModelHealthSnapshot'];
+
 export interface ManagedAgentProvider {
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
@@ -503,6 +558,8 @@ export interface ManagedAgentProvider {
   readonly canCancel: boolean;
   /** Present when the provider can filter the complete Session history by title. */
   readonly titleSearch?: boolean;
+  /** Present when the provider supports full-text Session title + message content search. */
+  readonly contentSearch?: boolean;
   readonly recovery?: {
     query(
       sessionId: string,
@@ -760,7 +817,11 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionModels>;
     submit(
       sessionId: string,
-      request: { modelId: string; expectedRevision: number },
+      request: {
+        modelId: string;
+        expectedRevision: number;
+        reasoningEffort?: ManagedReasoningEffort;
+      },
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedModelChangeResult>;
   };
@@ -828,6 +889,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -843,6 +905,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -877,6 +940,12 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly modelHealth?: {
+    query(
+      request?: { workspaceId?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<ManagedModelHealthSnapshot>;
+  };
   listSessions(
     options: ManagedAgentRequestOptions & {
       archiveState?: 'unarchived' | 'archived' | 'all';
@@ -888,6 +957,15 @@ export interface ManagedAgentProvider {
     sessions: ManagedAgentSessionSummary[];
     nextCursor?: string;
   }>;
+  searchSessions?(
+    options: ManagedAgentRequestOptions & {
+      query: string;
+      archiveState?: 'unarchived' | 'archived' | 'all';
+      workspaceId?: string;
+      unassignedOnly?: boolean;
+      limit?: number;
+    },
+  ): Promise<ManagedSessionSearchResult>;
   getSession(
     sessionId: string,
     options: ManagedAgentRequestOptions,
@@ -945,6 +1023,24 @@ export interface ManagedAgentProvider {
       onAlive?(): void;
     },
   ): AsyncIterable<ManagedAgentSessionEvent>;
+}
+
+export interface ManagedSessionSearchMatch {
+  readonly field: 'title' | 'content';
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly role?: 'user' | 'assistant';
+}
+
+export interface ManagedSessionSearchHit {
+  readonly session: ManagedAgentSessionSummary;
+  readonly match: ManagedSessionSearchMatch;
+}
+
+export interface ManagedSessionSearchResult {
+  readonly hits: ManagedSessionSearchHit[];
+  readonly truncated: boolean;
 }
 
 export interface ManagedAgentWorkspace {

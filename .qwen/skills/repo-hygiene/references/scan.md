@@ -40,7 +40,7 @@ hygiene findings.
     every migration is reversible, and generated artifacts match their source.
 
 - **cli/runtime** — command entry points plus the daemon HTTP server
-  (`packages/cli/src/commands/`, `packages/cli/src/serve/`,
+  (`packages/cli/src/commands/`, `packages/serve/src/`,
   `packages/cli/src/acp-integration/`, `packages/cli/src/services/`,
   `packages/cli/src/remoteInput/`, `packages/cli/src/dualOutput/`,
   `packages/cli/src/startup/`, `packages/cli/src/i18n/`, `packages/cli/src/utils/`,

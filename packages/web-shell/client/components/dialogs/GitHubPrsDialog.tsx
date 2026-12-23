@@ -38,10 +38,13 @@ import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import {
   PR_LIST_DEFAULT_LIMIT,
   computePrQuickFilterCounts,
+  enrichGitHubPullRequestsWithActivity,
   filterAndSortPullRequests,
   formatPrBranchDisplay,
   isPrNeedsAttention,
+  isPrVerificationFailed,
   sanitizeServerSearchQuery,
+  type FilterableGitHubPullRequest,
   type GitHubPrQuickFilter,
   type GitHubPrSortOrder,
   type GitHubPrStateFilter,
@@ -186,7 +189,7 @@ function PullRequestRow({
   onOpenDetail,
   onActionTriggered,
 }: {
-  pr: DaemonGitHubPullRequest;
+  pr: FilterableGitHubPullRequest;
   now: number;
   workspaceCwd: string;
   sessionId?: string;
@@ -215,7 +218,10 @@ function PullRequestRow({
         {t('workspacePrsS2.badge.closed')}
       </span>
     ) : null;
+  const isOpenLike = pr.state === 'open' || pr.state === 'draft';
   const needsAutofixAttention = isPrNeedsAttention(pr);
+  const hasConflict = isOpenLike && pr.mergeable === 'conflicting';
+  const hasFailingVerification = isOpenLike && isPrVerificationFailed(pr);
   const hasReviewBadge =
     pr.reviewDecision === 'approved' ||
     pr.reviewDecision === 'changes_requested' ||
@@ -238,9 +244,29 @@ function PullRequestRow({
         <span className={styles.prLine}>
           <PullRequestStateIcon state={pr.state} />
           <span className={styles.prTitle}>{pr.title}</span>
-          {(stateBadge || hasReviewBadge || hasChecks) && (
+          {(stateBadge ||
+            hasConflict ||
+            hasFailingVerification ||
+            hasReviewBadge ||
+            hasChecks) && (
             <span className={styles.prStatus}>
               {stateBadge}
+              {hasConflict && (
+                <span
+                  data-testid={`github-pr-conflict-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.conflict')}
+                </span>
+              )}
+              {hasFailingVerification && (
+                <span
+                  data-testid={`github-pr-verification-failed-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.verificationFailed')}
+                </span>
+              )}
               <ReviewBadge decision={pr.reviewDecision} />
               {hasChecks && <ChecksIcon checks={pr.checks} />}
             </span>
@@ -312,11 +338,67 @@ function PullRequestRow({
  * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
  * each row also keeps a direct external link icon button to GitHub.
  */
+const PR_URL_PATH_PATTERN =
+  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/;
+
+function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    const match = PR_URL_PATH_PATTERN.exec(parsed.pathname);
+    if (!match) return undefined;
+    // `host`, not `hostname`: a non-default port names a distinct endpoint that
+    // the backend's canonicalGhRepoHost keeps, while default ports are elided.
+    const host = parsed.host.toLowerCase();
+    const ownerRepo = `${match[1]}/${match[2]}`;
+    return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesTargetPullRequest(
+  candidate: DaemonGitHubPullRequest,
+  number: number,
+  url: string | undefined,
+): boolean {
+  if (candidate.number !== number) return false;
+  if (!url) return true;
+  const targetRepo = extractRepoSlugFromPrUrl(url)?.toLowerCase();
+  const candidateRepo = extractRepoSlugFromPrUrl(candidate.url)?.toLowerCase();
+  if (targetRepo && candidateRepo) {
+    return targetRepo === candidateRepo;
+  }
+  const normalize = (value: string) =>
+    value.split(/[?#]/, 1)[0]!.replace(/\/+$/, '').toLowerCase();
+  return normalize(candidate.url) === normalize(url);
+}
+
+function fallbackPullRequest(
+  number: number,
+  url?: string,
+): DaemonGitHubPullRequest {
+  return {
+    number,
+    title: '',
+    url: url ?? '',
+    author: '',
+    headRefName: '',
+    state: 'open',
+    reviewDecision: null,
+    checks: 'none',
+    updatedAt: 0,
+  };
+}
+
 export function GitHubPrsContent({
   workspaceCwd,
   sessionId,
-  gitCwd,
-  gitSessionId,
+  initialPrNumber,
+  initialPrUrl,
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
@@ -325,8 +407,9 @@ export function GitHubPrsContent({
 }: {
   workspaceCwd: string;
   sessionId?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
+  /** Open this PR detail (and its decision console) once the list loads. */
+  initialPrNumber?: number;
+  initialPrUrl?: string;
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
@@ -343,7 +426,7 @@ export function GitHubPrsContent({
   const restoreRowNumberRef = useRef<number | null>(null);
   const autofixCtx = useAutofixPrOptional();
   const watchIndex = autofixCtx?.watchIndex;
-  const { linksByPrUrl, recordBoundSession } =
+  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
     useWorkspacePrSessionLinks(workspaceCwd);
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
@@ -352,7 +435,16 @@ export function GitHubPrsContent({
   const [error, setError] = useState<PrsLoadError | null>(null);
   const [refreshError, setRefreshError] = useState<PrsLoadError | null>(null);
   const [selectedPr, setSelectedPr] = useState<DaemonGitHubPullRequest | null>(
-    null,
+    () =>
+      initialPrNumber !== undefined
+        ? fallbackPullRequest(initialPrNumber, initialPrUrl)
+        : null,
+  );
+  const [selectedPrRepo, setSelectedPrRepo] = useState<string | undefined>(
+    () =>
+      initialPrNumber !== undefined
+        ? extractRepoSlugFromPrUrl(initialPrUrl)
+        : undefined,
   );
   const [now, setNow] = useState(Date.now() / 1000);
 
@@ -370,6 +462,11 @@ export function GitHubPrsContent({
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const lastWorkspaceRef = useRef<string | null>(null);
+  const targetKey =
+    initialPrNumber !== undefined
+      ? `${initialPrNumber}:${initialPrUrl ?? ''}`
+      : undefined;
+  const resolvedTargetKeyRef = useRef<string | null>(targetKey ?? null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
@@ -423,7 +520,10 @@ export function GitHubPrsContent({
     if (nextState === stateFilter) return;
     setStateFilter(nextState);
     setLimit(PR_LIST_DEFAULT_LIMIT);
-    if (nextState !== 'open' && quickFilter === 'draft') {
+    if (
+      nextState !== 'open' &&
+      (quickFilter === 'draft' || quickFilter === 'ready_to_merge')
+    ) {
       setQuickFilter('all');
     }
   };
@@ -548,6 +648,33 @@ export function GitHubPrsContent({
   }, [loadPullRequests]);
 
   useEffect(() => {
+    if (targetKey === undefined) {
+      resolvedTargetKeyRef.current = null;
+      return;
+    }
+    if (resolvedTargetKeyRef.current === targetKey) return;
+    resolvedTargetKeyRef.current = targetKey;
+    const found = listRef.current?.available
+      ? listRef.current.pullRequests.find((candidate) =>
+          matchesTargetPullRequest(candidate, initialPrNumber!, initialPrUrl),
+        )
+      : undefined;
+    setSelectedPr(found ?? fallbackPullRequest(initialPrNumber!, initialPrUrl));
+    setSelectedPrRepo(extractRepoSlugFromPrUrl(initialPrUrl));
+  }, [initialPrNumber, initialPrUrl, targetKey]);
+
+  useEffect(() => {
+    if (initialPrNumber === undefined || !list?.available) return;
+    const found = list.pullRequests.find((candidate) =>
+      matchesTargetPullRequest(candidate, initialPrNumber, initialPrUrl),
+    );
+    if (!found) return;
+    setSelectedPr((prev) =>
+      prev && prev.number === initialPrNumber && !prev.title ? found : prev,
+    );
+  }, [initialPrNumber, initialPrUrl, list]);
+
+  useEffect(() => {
     if (selectedPr) return;
     const number = restoreRowNumberRef.current;
     if (number === null) return;
@@ -558,8 +685,14 @@ export function GitHubPrsContent({
   }, [selectedPr]);
 
   const rawPullRequests = useMemo(
-    () => (list?.available ? list.pullRequests : []),
-    [list],
+    () =>
+      list?.available
+        ? enrichGitHubPullRequestsWithActivity(
+            list.pullRequests,
+            activityByPrUrl,
+          )
+        : [],
+    [activityByPrUrl, list],
   );
   const counts = useMemo(
     () => computePrQuickFilterCounts(rawPullRequests, watchIndex),
@@ -625,12 +758,12 @@ export function GitHubPrsContent({
         <GitHubPrDetailView
           pr={selectedPr}
           workspaceCwd={workspaceCwd}
-          gitCwd={gitCwd}
-          gitSessionId={gitSessionId}
+          repo={selectedPrRepo}
           now={now}
           onBack={() => {
             restoreRowNumberRef.current = selectedPr.number;
             setSelectedPr(null);
+            setSelectedPrRepo(undefined);
           }}
           onActionTriggered={onActionTriggered}
           onDecisionMutated={handleRefresh}
@@ -709,7 +842,10 @@ export function GitHubPrsContent({
             onOpenSession={onOpenSession}
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
-            onOpenDetail={setSelectedPr}
+            onOpenDetail={(pr) => {
+              setSelectedPr(pr);
+              setSelectedPrRepo(undefined);
+            }}
             onActionTriggered={onActionTriggered}
           />
         ))}

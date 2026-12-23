@@ -36,7 +36,7 @@ export interface TextBlockParam {
 export interface ImageBlockParam {
   type: 'image';
   source:
-    | { type: 'base64'; media_type: string; data: string }
+    | { type: 'base64'; media_type: string; data: string; sourcePath?: string }
     | { type: 'url'; url: string };
   cache_control?: { type: 'ephemeral'; ttl?: string };
 }
@@ -189,6 +189,8 @@ export interface HumanInputSnapshot {
  */
 export interface UserMessage extends MessageBase {
   type: 'user';
+  /** Client-supplied source UUID preserved across queueing, execution, and history replay. */
+  source_uuid?: string;
   message: {
     role: 'user';
     content: string | ContentBlockParam[];
@@ -228,6 +230,8 @@ export interface UserMessage extends MessageBase {
   isUserDecision?: true;
   /** Task text a parent agent wrote for a subagent, not the user's own words. */
   isDelegatedTask?: true;
+  /** Skill identity when this message carries an injected Skill body (omitted when elided). */
+  invokedSkill?: { name: string; path?: string };
 }
 
 // ---------------------------------------------------------------------------

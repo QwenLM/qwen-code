@@ -483,7 +483,10 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await modelButton.click();
-  await page.getByRole('button', { name: 'qwen-plus', exact: true }).click();
+  await page
+    .locator('[data-web-shell-toolbar-popover]:visible')
+    .locator('[data-model-id="qwen-plus"]')
+    .click();
   await expect(modelButton).toHaveAttribute('title', 'qwen-plus');
   await modelButton.click();
   await page
@@ -2307,7 +2310,7 @@ test('lets a pasted image grow the composer without collapsing the text viewport
     })
     .toBeGreaterThanOrEqual(44);
 
-  await image.locator('..').getByRole('button').click();
+  await page.getByRole('button', { name: 'Remove image', exact: true }).click();
   await expect(image).toHaveCount(0);
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
 });

@@ -350,7 +350,6 @@ public class ManagedAgentPropertiesTest {
     private static final java.util.Set<String> MILLIS_BINDINGS =
             java.util.Set.of(
                     "Auth.allowedDrift",
-                    "Events.batchInterval",
                     "Events.materializeInterval",
                     "RuntimeBroker.childWorkspaceGitTimeout",
                     "Retention.scanDelay",
@@ -405,10 +404,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 46 is the current field
+        // exceptions would go unchecked. 45 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(46);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(45);
     }
 
     @Test
@@ -428,8 +427,7 @@ public class ManagedAgentPropertiesTest {
                         "qwen.managed-agent.dispatch.lease-duration=120",
                         "qwen.managed-agent.runtime-broker.v3-result-window=1800000",
                         "qwen.managed-agent.auth.allowed-drift=120000",
-                        "qwen.managed-agent.events.materialize-interval=250",
-                        "qwen.managed-agent.events.batch-interval=150")
+                        "qwen.managed-agent.events.materialize-interval=250")
                 .withUserConfiguration(PropertiesConfiguration.class)
                 .run(started -> {
                     assertThat(started).hasNotFailed();
@@ -445,9 +443,6 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getMaterializeInterval())
                             .isEqualTo(java.time.Duration.ofMillis(250));
-                    assertThat(started.getBean(ManagedAgentProperties.class)
-                            .getEvents().getBatchInterval())
-                            .isEqualTo(java.time.Duration.ofMillis(150));
                 });
     }
 
@@ -1560,5 +1555,20 @@ public class ManagedAgentPropertiesTest {
         assertThat(ManagedAgentProperties.childWorkspacesSupportedOn("Windows Server 2022")).isFalse();
         assertThat(ManagedAgentProperties.utf8FileNames("UTF-8")).isTrue();
         assertThat(ManagedAgentProperties.utf8FileNames("ANSI_X3.4-1968")).isFalse();
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeDefaultAndRange() {
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
+
+        for (int invalid : List.of(-1,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE + 1)) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(properties::validateWorkspaceFiles)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
     }
 }

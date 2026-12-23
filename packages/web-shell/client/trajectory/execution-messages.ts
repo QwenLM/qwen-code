@@ -36,6 +36,33 @@ export const TRAJECTORY_EXECUTION_MESSAGES_EN: Record<
   'trajectory.executions.status.interrupted': 'Interrupted',
   'trajectory.executions.status.not_started': 'Not executed',
 };
+export const TRAJECTORY_EXECUTION_MESSAGES_JA: Record<
+  string,
+  ExecutionMessage
+> = {
+  'trajectory.executions.title': '最近の実行',
+  'trajectory.executions.outside': (v) => `${v?.count ?? 0} 件の実行(履歴行外)`,
+  'trajectory.executions.omitted': (v) =>
+    `${v?.count ?? 0} 入力レコードを表示上限により省略`,
+  'trajectory.executions.clock': '実時間',
+  'trajectory.executions.elapsed': (v) => `概要 ${v?.duration ?? ''} 経過`,
+  'trajectory.executions.uncertain': '経過時間不明',
+  'trajectory.executions.metadata':
+    'ライフサイクルのメタデータのみで、引数と出力は提供されません。',
+  'trajectory.executions.locate': '履歴レコードに移動',
+  'trajectory.executions.unlinked':
+    'このウィンドウでは過去の内容はリンクされていません。必要に応じて履歴を更新してください。',
+  'trajectory.executions.outcome': '最終結果',
+  'trajectory.executions.executionStatus': '実行ステータス',
+  'trajectory.executions.status.running': '実行中',
+  'trajectory.executions.status.unknown': '不明',
+  'trajectory.executions.status.conflict': 'レコードの競合',
+  'trajectory.executions.status.success': '成功',
+  'trajectory.executions.status.error': '失敗',
+  'trajectory.executions.status.cancelled': 'キャンセル済み',
+  'trajectory.executions.status.interrupted': '中断',
+  'trajectory.executions.status.not_started': '未実行',
+};
 
 export const TRAJECTORY_EXECUTION_MESSAGES_ZH: Record<
   string,

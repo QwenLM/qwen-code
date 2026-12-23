@@ -17,6 +17,7 @@ import {
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -67,6 +68,10 @@ import {
   formatThresholdPercent,
 } from './SettingInput';
 import {
+  formatSubDialogTooltip,
+  type ModelValueLookup,
+} from '../../../settings/model-setting-target';
+import {
   formatSettingDescription,
   formatSettingLabel,
   formatSettingOption,
@@ -94,6 +99,8 @@ export interface SettingsPageRowItemProps {
   hasConnectionsCategory: boolean;
   onOpenDaemonStatus?: () => void;
   onSelectCategory: (categoryId: string) => void;
+  onGuardNavigation?: (action: () => void) => void;
+  modelValueLookup?: ModelValueLookup;
   categoryButtonRefs: MutableRefObject<Map<string, HTMLButtonElement>>;
   chatWidthMode: ChatWidthMode;
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
@@ -179,6 +186,7 @@ function SettingControl({
   onThemeChange,
   hasAppearance,
   localAppearance,
+  modelValueLookup,
   setFieldError,
   clearFieldError,
   clearLocalFieldError,
@@ -199,6 +207,7 @@ function SettingControl({
   onThemeChange: (theme: WebShellTheme) => void;
   hasAppearance: boolean;
   localAppearance: boolean;
+  modelValueLookup?: ModelValueLookup;
   setFieldError: (key: string, nextError: string, local?: boolean) => void;
   clearFieldError: (key: string) => void;
   clearLocalFieldError: (scopedKey: string) => void;
@@ -251,11 +260,12 @@ function SettingControl({
   }
 
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY) {
-    // Model output language is a user-level preference applied by the
-    // language command (which rewrites output-language.md and refreshes
-    // running sessions); an empty value means follow the user's input. The
-    // combobox offers the supported names but still accepts any language.
-    const effective = String(value ?? '').trim();
+    // Only user preferences go through the session's language command.
+    const scopedValue =
+      scope === 'user'
+        ? (setting.values.user ?? setting.values.userEffective ?? value)
+        : value;
+    const effective = String(scopedValue ?? '').trim();
     return (
       <OutputLanguageCombobox
         name={setting.key}
@@ -264,7 +274,12 @@ function SettingControl({
         options={setting.options ?? []}
         placeholder={t('settings.placeholder.general.outputLanguage')}
         disabled={disabled}
-        onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        onCommit={(next) => {
+          const language = String(next ?? '').trim();
+          return scope === 'workspace'
+            ? onSetValue(setting.key, language || 'auto')
+            : onOutputLanguageChange(language);
+        }}
       />
     );
   }
@@ -281,16 +296,24 @@ function SettingControl({
   }
 
   if (SUB_DIALOG_KEYS.has(setting.key)) {
+    const displayValue = formatValue(setting, scope, t, modelValueLookup);
+    const title = formatSubDialogTooltip(
+      setting.key,
+      resolveValue(setting, scope),
+    );
     return (
       <Button
         type="button"
         variant="outline"
         size="sm"
         disabled={disabled}
-        className="max-w-[260px] truncate"
+        title={title}
+        className="max-w-[min(260px,100%)] min-w-0 @2xl/field-group:w-[260px]"
         onClick={() => onSubDialog(setting.key, scope)}
       >
-        {formatValue(setting, scope, t) || t('settings.action.select')}
+        <span className="truncate">
+          {displayValue || t('settings.action.select')}
+        </span>
       </Button>
     );
   }
@@ -422,6 +445,8 @@ export function SettingsPageRowItem({
   hasConnectionsCategory,
   onOpenDaemonStatus,
   onSelectCategory,
+  onGuardNavigation,
+  modelValueLookup,
   categoryButtonRefs,
   chatWidthMode,
   onChatWidthModeChange,
@@ -576,6 +601,14 @@ export function SettingsPageRowItem({
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local') {
     return (
       <div key={item.localKey}>
@@ -632,11 +665,15 @@ export function SettingsPageRowItem({
                 size="sm"
                 className="max-md:min-h-10"
                 onClick={() => {
-                  onSelectCategory('Connections');
-                  // The pressed button unmounts with the swapped item
-                  // group; move focus to the destination nav pill so
-                  // keyboard users do not drop to body.
-                  categoryButtonRefs.current.get('Connections')?.focus();
+                  const openConnections = () => {
+                    onSelectCategory('Connections');
+                    // The pressed button unmounts with the swapped item
+                    // group; move focus to the destination nav pill so
+                    // keyboard users do not drop to body.
+                    categoryButtonRefs.current.get('Connections')?.focus();
+                  };
+                  if (onGuardNavigation) onGuardNavigation(openConnections);
+                  else openConnections();
                 }}
               >
                 <CableIcon data-icon="inline-start" aria-hidden="true" />
@@ -649,7 +686,10 @@ export function SettingsPageRowItem({
                 variant="outline"
                 size="sm"
                 className="max-md:min-h-10"
-                onClick={onOpenDaemonStatus}
+                onClick={() => {
+                  if (onGuardNavigation) onGuardNavigation(onOpenDaemonStatus);
+                  else onOpenDaemonStatus();
+                }}
               >
                 <ActivityIcon data-icon="inline-start" aria-hidden="true" />
                 {t('settings.localControl.openDaemonStatus')}
@@ -789,7 +829,7 @@ export function SettingsPageRowItem({
         control={
           // Keep the control mounted while saving: unmounting it would drop
           // the draft and defeat the rollback on a rejected write.
-          <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+          <div className="flex max-w-full flex-wrap items-center justify-start gap-2 @xl/field-group:justify-end">
             {isBusy && <Spinner />}
             <SettingControl
               setting={setting}
@@ -804,6 +844,7 @@ export function SettingsPageRowItem({
               onThemeChange={onThemeChange}
               hasAppearance={hasAppearance}
               localAppearance={localAppearance}
+              modelValueLookup={modelValueLookup}
               setFieldError={setFieldError}
               clearFieldError={clearFieldError}
               clearLocalFieldError={clearLocalFieldError}

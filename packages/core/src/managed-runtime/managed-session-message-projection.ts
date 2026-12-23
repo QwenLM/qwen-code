@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { isApiHistoryCompressionCandidate } from '../services/session-api-history.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   getManagedExecutionDiagnostics,
@@ -23,6 +24,7 @@ import {
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import {
   readManagedSessionLog,
   type LocalManagedSessionAuthority,
@@ -42,6 +44,7 @@ import {
   readManagedBranchCheckpoint,
 } from './managed-session-resources.js';
 import type {
+  ManagedSessionAppendOptions,
   ManagedSessionJournalScan,
   ManagedSessionResourceStore,
 } from './managed-session-storage.js';
@@ -370,6 +373,7 @@ export class ManagedSessionMessageProjection {
       diagnostics?: readonly ManagedInvocationObservation[];
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<{ receipt: ManagedSessionCommitReceipt; messageId: string }> {
     const record = input.record;
     if (typeof record.uuid !== 'string' || record.uuid.length === 0) {
@@ -421,6 +425,7 @@ export class ManagedSessionMessageProjection {
         },
       }),
       actor,
+      options,
     );
     return { receipt, messageId: record.uuid };
   }
@@ -451,8 +456,15 @@ export class ManagedSessionMessageProjection {
     this.bodies.remember(this.resources, ref, body);
   }
 
-  async projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
-    return this.projectRecords(throughSequence, true);
+  async projectModelRecords(
+    throughSequence?: number,
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ChatRecord[]> {
+    return this.projectRecords(
+      throughSequence,
+      true,
+      options?.fromLastCompaction,
+    );
   }
 
   /**
@@ -465,14 +477,16 @@ export class ManagedSessionMessageProjection {
    */
   async projectTurnRecords(
     throughSequence?: number,
-    events?: readonly ManagedSessionEvent[],
+    events?: readonly ManagedSessionEventOutline[],
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedTurnRecords(
-      events ?? this.authority.eventsInSequenceRange(1, sequence),
+      events ?? this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
+        fromLastCompaction: options?.fromLastCompaction,
         readBody: (ref) => this.bodies.read(this.resources, ref),
         readInlineBodies: this.resources.readMessageBodies
           ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
@@ -484,14 +498,16 @@ export class ManagedSessionMessageProjection {
   private async projectRecords(
     throughSequence: number | undefined,
     includeCompactions: boolean,
+    fromLastCompaction?: ManagedCompactionSkipOption,
   ): Promise<ChatRecord[]> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedModelRecords(
-      this.authority.eventsInSequenceRange(1, sequence),
+      this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
         includeCompactions,
+        fromLastCompaction,
         readBody: (ref) => this.bodies.read(this.resources, ref),
         readInlineBodies: this.resources.readMessageBodies
           ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
@@ -501,17 +517,25 @@ export class ManagedSessionMessageProjection {
   }
 }
 
+export type ManagedCompactionSkipOption =
+  | boolean
+  | ((summaryRecord: ChatRecord, compactionSequence: number) => boolean);
+
 export interface ProjectedManagedTurnRecords {
   readonly records: ChatRecord[];
   readonly modelRecords: ChatRecord[];
 }
 
+/** A whole event of a journal scan, or the outline a live Session keeps. */
+type ProjectedEvent = ManagedSessionEvent | ManagedSessionEventOutline;
+
 async function scanManagedModelEvents(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
     includeCompactions: boolean;
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],
@@ -539,28 +563,88 @@ async function scanManagedModelEvents(
     }
     pending.length = 0;
   };
-  for (const event of events) {
+  const eventList =
+    options.includeCompactions && options.fromLastCompaction
+      ? Array.isArray(events)
+        ? events
+        : [...events]
+      : events;
+  let skipBeforeSequence = 0;
+  let predecodedCompaction:
+    | { sequence: number; record: ChatRecord }
+    | undefined;
+  if (options.includeCompactions && options.fromLastCompaction) {
+    let lastCompaction:
+      | (ProjectedEvent & { kind: 'context.compacted' })
+      | undefined;
+    for (const event of eventList) {
+      if (event.sequence > throughSequence) break;
+      if (event.kind === 'context.compacted') lastCompaction = event;
+    }
+    if (lastCompaction !== undefined) {
+      const ref = assertManagedSessionDurableRef(
+        lastCompaction.payload['summaryRef'],
+        `${lastCompaction.kind} event ${lastCompaction.sequence} body`,
+      );
+      const body =
+        readInlineBodies &&
+        ref.kind === MANAGED_MESSAGE_KIND &&
+        ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES
+          ? (await readInlineBodies([ref]))[0]!
+          : await readBody(ref);
+      const summaryRecord = JSON.parse(body.toString('utf8')) as ChatRecord;
+      predecodedCompaction = {
+        sequence: lastCompaction.sequence,
+        record: summaryRecord,
+      };
+      if (
+        isApiHistoryCompressionCandidate(summaryRecord) &&
+        (options.fromLastCompaction === true ||
+          options.fromLastCompaction(summaryRecord, lastCompaction.sequence))
+      ) {
+        skipBeforeSequence = lastCompaction.sequence;
+      }
+    }
+  }
+  for (const event of eventList) {
     if (event.sequence > throughSequence) break;
-    const branch = await readManagedBranchCheckpoint(
-      event,
-      resources,
-      (id) => checkpoints.get(id),
-      throughSequence,
-    );
-    if (event.kind === 'checkpoint.committed')
+    if (event.sequence < skipBeforeSequence) {
+      if (event.kind === 'checkpoint.committed') {
+        checkpoints.set(
+          event.payload['checkpointId'] as string,
+          event.sequence,
+        );
+      }
+      continue;
+    }
+    let branch: ChatRecord | undefined;
+    if (event.kind === 'checkpoint.committed') {
+      branch = await readManagedBranchCheckpoint(
+        event,
+        resources,
+        (id) => checkpoints.get(id),
+        throughSequence,
+      );
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
+    }
     if (branch !== undefined) {
       await flush();
       onRecord(branch, false);
+    } else if (
+      predecodedCompaction !== undefined &&
+      event.sequence === predecodedCompaction.sequence
+    ) {
+      await flush();
+      onRecord(predecodedCompaction.record, true);
     } else if (
       event.kind === 'message.committed' ||
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
       const isCompaction = event.kind === 'context.compacted';
-      const ref = assertManagedSessionDurableRef(
-        event.payload[isCompaction ? 'summaryRef' : 'contentRef'],
-        `${event.kind} event ${event.eventId} body`,
-      );
+      // Parsing the event already validated the ref.
+      const ref = event.payload[
+        isCompaction ? 'summaryRef' : 'contentRef'
+      ] as unknown as ManagedSessionDurableRef;
       if (
         readInlineBodies &&
         ref.kind === MANAGED_MESSAGE_KIND &&
@@ -582,11 +666,12 @@ async function scanManagedModelEvents(
 
 /** Pure journal projection shared by live Sessions and frozen side queries. */
 export async function projectManagedModelRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
     includeCompactions?: boolean;
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],
@@ -612,10 +697,11 @@ export async function projectManagedModelRecords(
  * twice.
  */
 export async function projectManagedTurnRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],
