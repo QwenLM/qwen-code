@@ -36,9 +36,11 @@ import {
   DaemonStandaloneCreationOutcomeUnknownError,
   STANDALONE_SESSION_OPTIONS_CAPABILITY,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   createDaemonTranscriptStore,
   estimateDaemonTranscriptBlockBytes,
   extractServerTimestamp,
+  isDaemonEventType,
   isTaskExecutionMode,
   isTrimmedPermissionBlockId,
   isTrimmedToolBlockId,
@@ -1164,6 +1166,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const workspaceClientRef = useRef(workspace?.client);
   workspaceClientRef.current = workspace?.client;
+  const refreshCapabilitiesRef = useRef(workspace?.refreshCapabilities);
+  refreshCapabilitiesRef.current = workspace?.refreshCapabilities;
   const workspaceCapabilitiesRef = useRef(workspace?.capabilities);
   workspaceCapabilitiesRef.current = workspace?.capabilities;
   const workspaceGetCapabilitiesRef = useRef(workspace?.getCapabilities);
@@ -4436,6 +4440,32 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 event.id,
               );
             }
+            if (event.type === WORKSPACE_REGISTRATION_CHANGED_EVENT) {
+              const currentPromptId = activePromptsRef.current.get(
+                activeSession.sessionId,
+              )?.promptId;
+              if (
+                !replayingEvents &&
+                isConfigOwner() &&
+                workspaceClientRef.current === activeSession.client &&
+                isDaemonEventType(event, event.type) &&
+                event.data.sessionId === activeSession.sessionId &&
+                event.originatorClientId === activeSession.clientId &&
+                (!currentPromptId || currentPromptId === event.promptId) &&
+                // The SDK advances this cursor after yielding each event.
+                event.id > (activeSession.lastEventId ?? 0)
+              ) {
+                void refreshCapabilitiesRef
+                  .current?.()
+                  .catch((error: unknown) => {
+                    console.warn(
+                      'Could not refresh registered projects',
+                      error,
+                    );
+                  });
+              }
+              continue;
+            }
             try {
               if (
                 freshState.shouldForwardTurnNavigationEvent(
@@ -4446,6 +4476,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 turnNavigationStore.handleSessionEvent(
                   event.type,
                   activeSession,
+                  { replaying: replayingEvents },
                 );
               acceptedPermissions.observeEvent(activeSession.sessionId, event);
               if (event.type === 'session_messages_deleted') {

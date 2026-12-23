@@ -543,6 +543,9 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
 
+    const reservedSlot = home!.previousElementSibling;
+    expect(reservedSlot?.classList.contains('invisible')).toBe(true);
+    expect(reservedSlot?.getAttribute('aria-hidden')).toBe('true');
     expect(
       document.querySelectorAll('[data-web-shell-overload-strip]'),
     ).toHaveLength(1);

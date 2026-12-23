@@ -432,7 +432,8 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
+  'language.invalid':
+    'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
   'language.outputBusy':
@@ -442,7 +443,7 @@ export const RU_PART4: Record<
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -991,6 +992,7 @@ export const RU_PART4: Record<
       'записей',
     )} ${v?.name ?? ''}${v?.failedReasons ? ` (ошибки: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Источник',
+  'mcp.source.bundled': 'Встроенный',
   'mcp.source.extension': 'Расширение',
   'mcp.source.project': 'Проектный MCP (.mcp.json)',
   'mcp.source.workspace': 'Настройки рабочей области',
@@ -1003,6 +1005,7 @@ export const RU_PART4: Record<
   'mcp.status.needsApproval': 'Требуется подтверждение',
   'mcp.status.rejected': 'Отклонён',
   'mcp.status.connected': 'подключён',
+  'mcp.status.standby': 'в режиме ожидания',
   'mcp.status.connecting': 'подключение',
   'mcp.status.disconnected': 'отключён',
   'mcp.status.disconnectedTitle': 'Отключён',

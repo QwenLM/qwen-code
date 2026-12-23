@@ -126,7 +126,7 @@
           }
         },
         "oauth": {
-          "description": "Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "description": "Built-in third-party OAuth (GitHub, standard OIDC, DingTalk, and WeChat) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
           "additionalProperties": true
         },
@@ -304,6 +304,317 @@
               "maximum": 50
             }
           }
+        },
+        "inboxAgent": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "off",
+                "observe",
+                "assist",
+                "automatic"
+              ]
+            },
+            "workspaceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "modelServiceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "executionModelServiceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "session": {
+              "type": "object",
+              "properties": {
+                "strategy": {
+                  "type": "string",
+                  "enum": [
+                    "prefer_existing",
+                    "existing_only",
+                    "new_per_case"
+                  ]
+                },
+                "allowCreate": {
+                  "type": "boolean"
+                },
+                "useWorktree": {
+                  "type": "boolean"
+                },
+                "archive": {
+                  "type": "string",
+                  "enum": [
+                    "never",
+                    "on_completion"
+                  ]
+                },
+                "archiveDelayMinutes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "strategy",
+                "allowCreate",
+                "useWorktree",
+                "archive",
+                "archiveDelayMinutes"
+              ],
+              "additionalProperties": false
+            },
+            "limits": {
+              "type": "object",
+              "properties": {
+                "maxConcurrentTasks": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxTasksPerWorkspace": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxConcurrentDecisions": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxModelCallsPerHour": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxNewSessionsPerDay": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxAttemptsPerCase": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "maxConcurrentTasks",
+                "maxTasksPerWorkspace",
+                "maxConcurrentDecisions",
+                "maxModelCallsPerHour",
+                "maxNewSessionsPerDay",
+                "maxAttemptsPerCase"
+              ],
+              "additionalProperties": false
+            },
+            "knowledge": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "workspaceId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "workspaceId",
+                      "text"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "workspaceId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "workspaceId",
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "policies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "workspaceIds": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "eventKinds": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "permission_requested",
+                        "question_asked",
+                        "turn_errored",
+                        "sub_session_failed",
+                        "turn_completed",
+                        "sub_session_completed",
+                        "pr_attention",
+                        "pr_ready_to_merge",
+                        "pr_merged_cleanup",
+                        "daemon_issue"
+                      ]
+                    }
+                  },
+                  "prSignals": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "conflict",
+                        "failingCi",
+                        "changesRequested",
+                        "unresolvedThreads",
+                        "behind",
+                        "mergeReady",
+                        "merged"
+                      ]
+                    }
+                  },
+                  "instructions": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "observe",
+                      "assist",
+                      "automatic"
+                    ]
+                  },
+                  "allowedActions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "defer",
+                        "escalate_human",
+                        "dismiss_event",
+                        "complete_case",
+                        "dispatch_playbook",
+                        "resume_session",
+                        "archive_session",
+                        "create_session"
+                      ]
+                    }
+                  },
+                  "allowedPlaybooks": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "resolve_pr_conflict",
+                        "investigate_pr_ci",
+                        "address_pr_review",
+                        "post_merge_worktree_cleanup",
+                        "retry_transient_error",
+                        "summarize_sub_session"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "enabled",
+                  "workspaceIds",
+                  "eventKinds",
+                  "instructions",
+                  "mode",
+                  "allowedActions",
+                  "allowedPlaybooks"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "mode",
+            "workspaceIds",
+            "instructions",
+            "session",
+            "limits",
+            "knowledge",
+            "policies"
+          ],
+          "additionalProperties": false,
+          "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "restartRecovery": {
+          "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
+          "type": "object",
+          "properties": {
+            "autoContinue": {
+              "description": "Opt-in switch to automatically continue eligible interrupted sessions after a daemon restart. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxConcurrency": {
+              "description": "Maximum number of interrupted sessions automatically continued concurrently per workspace.",
+              "type": "number",
+              "default": 3,
+              "minimum": 1,
+              "maximum": 4
+            },
+            "cooldownMs": {
+              "description": "Delay in milliseconds after workspace activation before automatic continuation begins, and backoff interval when deferred by host load pressure.",
+              "type": "number",
+              "default": 5000,
+              "minimum": 0,
+              "maximum": 300000
+            }
+          }
         }
       }
     },
@@ -477,7 +788,7 @@
           "default": false
         },
         "language": {
-          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, ko, pt, fr, ca, ar",
+          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"it\", \"nl\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js). Options: auto, en, zh-TW, zh, ru, de, ja, ko, pt, fr, es, ca, ar",
           "enum": [
             "auto",
             "en",
@@ -489,6 +800,7 @@
             "ko",
             "pt",
             "fr",
+            "es",
             "ca",
             "ar"
           ],
@@ -500,12 +812,14 @@
           "default": "auto"
         },
         "displayLanguage": {
-          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru",
+          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja, ko",
           "enum": [
             "off",
             "zh-CN",
             "en",
-            "ru"
+            "ru",
+            "ja",
+            "ko"
           ],
           "default": "off"
         },
@@ -1162,6 +1476,11 @@
     },
     "imageModel": {
       "description": "Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.",
+      "type": "string",
+      "default": ""
+    },
+    "videoModel": {
+      "description": "Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.",
       "type": "string",
       "default": ""
     },
@@ -5643,7 +5962,7 @@
           "default": false
         },
         "mcpEvents": {
-          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
+          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",
           "default": false
         },

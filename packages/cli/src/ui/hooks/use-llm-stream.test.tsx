@@ -22,10 +22,8 @@ import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  INTERIM_MONITOR_MIN_TURN_INTERVAL_MS,
-  useLlmStream,
-} from './use-llm-stream.js';
+import { INTERIM_MONITOR_MIN_TURN_INTERVAL_MS } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import { useLlmStream } from './use-llm-stream.js';
 import * as atCommandProcessor from './atCommandProcessor.js';
 import type {
   TrackedToolCall,
@@ -1127,6 +1125,34 @@ describe('useLlmStream', () => {
         goalOrigin: 'user',
       }),
     );
+  });
+
+  it('displays a preempted shell result without starting an ordinary turn', async () => {
+    let waiting: string | undefined = 'bg_paused';
+    const current = {
+      getWaitingShellId: () => waiting,
+      peekNextUserBatchKey: () => undefined,
+    };
+    const { result, mockSendMessageStream } = renderTestHook(
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { current },
+    );
+    const notify =
+      mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+    await act(async () => {
+      result.current.preemptGoalTurn('Goal pause');
+      waiting = undefined;
+      notify('job finished', 'paused output', { shellId: 'bg_paused' });
+    });
+    expect(mockAddItem).toHaveBeenCalledWith(
+      { type: 'notification', text: 'job finished' },
+      expect.any(Number),
+    );
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
 
   it('queues background shell terminal notifications for the model loop', async () => {
@@ -15389,10 +15415,10 @@ describe('useLlmStream', () => {
             },
           };
           let snapshot: unknown = { goal: null, activity: 'idle' };
-          const goalListeners = new Set<() => void>();
+          const goalListeners = new Set<(state: unknown) => void>();
           mockConfig.getGoalRuntime = vi.fn(() => ({
             getSnapshot: () => snapshot,
-            subscribe: (listener: () => void) => {
+            subscribe: (listener: (state: unknown) => void) => {
               goalListeners.add(listener);
               return () => goalListeners.delete(listener);
             },
@@ -15401,7 +15427,7 @@ describe('useLlmStream', () => {
           // accepts after the session went idle.
           const broadcast = () =>
             act(() => {
-              for (const listener of goalListeners) listener();
+              for (const listener of goalListeners) listener(snapshot);
             });
           renderTestHook(
             [],
@@ -18364,13 +18390,17 @@ describe('useLlmStream', () => {
         expect(capturedRuntimeView).toBeUndefined();
       });
 
-      it('defers a cron notification while a Goal owns queued user messages, then delivers it exactly once', async () => {
+      it('delivers deferred cron work when the Goal completes during a shell wait', async () => {
         let queuedUserMessages = true;
-        let pendingSubmissionCount = 2;
+        Object.assign(mockBackgroundShellRegistry, {
+          get: () => ({ status: 'running' }),
+        });
         const goalQueueRef = {
           current: {
+            getWaitingShellId: () =>
+              queuedUserMessages ? undefined : 'bg_running',
             hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
-            getPendingSubmissionCount: vi.fn(() => pendingSubmissionCount),
+            getPendingSubmissionCount: vi.fn(() => 2),
             claimGoalTurn: vi.fn(() => undefined),
           },
         };
@@ -18378,9 +18408,13 @@ describe('useLlmStream', () => {
           goal: { status: 'active' },
           activity: 'running',
         };
+        let onChange!: (next: typeof snapshot) => void;
         const runtime = {
-          getSnapshot: vi.fn(() => snapshot),
-          subscribe: vi.fn(() => vi.fn()),
+          getSnapshot: () => snapshot,
+          subscribe: (listener: typeof onChange) => {
+            onChange = listener;
+            return vi.fn();
+          },
         } as unknown as ReturnType<Config['getGoalRuntime']>;
         mockConfig.getGoalRuntime = vi.fn(() => runtime);
 
@@ -18401,7 +18435,7 @@ describe('useLlmStream', () => {
           scheduler,
         );
 
-        const { rerender, client } = renderTestHook(
+        renderTestHook(
           [],
           undefined,
           undefined,
@@ -18432,23 +18466,10 @@ describe('useLlmStream', () => {
         // Phase 2: the user messages drain and the Goal completes, so the gate
         // admits the turn. The single queued notification is delivered once.
         queuedUserMessages = false;
-        snapshot = { goal: null, activity: 'idle' };
-        pendingSubmissionCount = 1;
+        snapshot = { goal: { status: 'complete' }, activity: 'idle' };
         mockSendMessageStream.mockClear();
         mockAddItem.mockClear();
-        rerender({
-          client,
-          history: [],
-          addItem: mockAddItem as unknown as UseHistoryManagerReturn['addItem'],
-          config: mockConfig,
-          onDebugMessage: mockOnDebugMessage,
-          handleSlashCommand: mockHandleSlashCommand as unknown as (
-            cmd: PartListUnion,
-          ) => Promise<SlashCommandProcessorResult | false>,
-          shellModeActive: false,
-          loadedSettings: mockLoadedSettings,
-          toolCalls: [],
-        });
+        act(() => onChange(snapshot));
 
         await waitFor(() =>
           expect(mockSendMessageStream).toHaveBeenCalledOnce(),
@@ -18482,6 +18503,7 @@ describe('useLlmStream', () => {
             };
           const goalQueueRef = {
             current: {
+              peekNextUserBatchKey: () => undefined,
               hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
               getPendingSubmissionCount: vi.fn(() => 1),
               claimGoalTurn: vi.fn(() => {
@@ -18516,6 +18538,18 @@ describe('useLlmStream', () => {
           };
         };
 
+        const renderQueuedNotifications = (
+          goalQueueRef: Parameters<typeof useLlmStream>[24],
+        ) =>
+          renderTestHook(
+            [],
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            goalQueueRef,
+          );
+
         const rerenderProps = (client: unknown) => ({
           client,
           history: [],
@@ -18537,16 +18571,36 @@ describe('useLlmStream', () => {
             )
             .map(([item]) => (item as { text: string }).text);
 
+        it('isolates recorded video notifications from each other', async () => {
+          const hosts = await import('./video-task-host.js');
+          const host = vi.spyOn(hosts, 'createCliVideoHost');
+          const delivered = vi.fn();
+          Object.assign(mockConfig, {
+            getVideoTaskManager: () => ({ setHost: vi.fn() }),
+            getChatRecordingService: () => ({
+              recordBackgroundNotificationDelivery: delivered,
+            }),
+          });
+          renderTestHook([]);
+          const show = host.mock.calls[0]![1];
+          act(() => {
+            show('first:completed', 'first video');
+            show('second:completed', 'second video');
+          });
+          await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
+          expect(delivered).toHaveBeenNthCalledWith(1, 'first:completed', true);
+          const first = mockSendMessageStream.mock.calls[0];
+          expect(JSON.stringify(first[0])).toContain('first video');
+          expect(JSON.stringify(first[0])).not.toContain('second video');
+          expect(first).toContainEqual(
+            expect.objectContaining({ userTurn: expect.anything() }),
+          );
+          host.mockRestore();
+        });
+
         it('evicts a queued monitor pulse before any other notification', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockBackgroundShellRegistry.setNotificationCallback,
@@ -18854,14 +18908,7 @@ describe('useLlmStream', () => {
 
         it('keeps a terminal monitor result ahead of an interim pulse', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockMonitorRegistry.setNotificationCallback,
@@ -18945,14 +18992,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           const workflowCallback = mockWorkflowRunRegistry.setCompletionCallback
             .mock.calls[0][0] as (
@@ -19056,14 +19096,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           mockAddItem.mockClear();
 
@@ -19096,16 +19129,20 @@ describe('useLlmStream', () => {
           expect(mockSendMessageStream).not.toHaveBeenCalled();
         });
 
-        it('drops an incoming notification rather than evict a protected one', async () => {
+        it.each(['early', 'late'])('keeps %s shell results', async (when) => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          Object.assign(mockConfig.getGoalRuntime(), {
+            getPendingShellWait: () =>
+              when === 'early' ? 'bg_main' : undefined,
+          });
+          Object.assign(goalQueueRef.current, {
+            getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
+          });
+          Object.assign(mockBackgroundShellRegistry, {
+            get: () => ({ status: 'completed' }),
+          });
+          const { result, rerender, client } =
+            renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockWorkflowRunRegistry.setCompletionCallback,
@@ -19135,12 +19172,18 @@ describe('useLlmStream', () => {
             }
           });
           await act(async () => {
+            shellCallback('awaited', '<awaited />', {
+              shellId: 'bg_main',
+              status: 'completed',
+            });
             shellCallback('shell done', '<shell-late />', {
               shellId: 'bg_late',
               status: 'completed',
             });
           });
 
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          expect(result.current.shouldHoldShellWait('bg_late')).toBe(false);
           release();
           rerender(rerenderProps(client));
           await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
@@ -19148,8 +19191,10 @@ describe('useLlmStream', () => {
           const submitted = JSON.stringify(
             mockSendMessageStream.mock.calls[0][0],
           );
-          // Workflow results are irreplaceable, so the late shell is the one
-          // that gives way.
+          expect(submitted.match(/<awaited \/>/g)).toHaveLength(1);
+          expect(submitted.indexOf('<awaited />')).toBeLessThan(
+            submitted.indexOf('<wf-0 />'),
+          );
           for (let i = 0; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
             expect(submitted).toContain(`<wf-${i} />`);
           }

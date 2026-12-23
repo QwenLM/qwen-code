@@ -196,6 +196,18 @@ export class SkillCommandLoader implements ICommandLoader {
                 content: `Skill "${skill.name}" is disabled.`,
               };
             }
+            // Read the body before applying side effects so a damaged skill
+            // cannot arm grants/hooks when its instructions fail.
+            let selectedBody: string;
+            try {
+              selectedBody = selected.body;
+            } catch (error) {
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: `Skill "${selected.name}" could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+              };
+            }
             // Apply the skill's declared side effects — allowedTools and
             // frontmatter hooks — before its body is submitted, exactly as the
             // Skill tool does when the model invokes it. Registering only the
@@ -205,7 +217,7 @@ export class SkillCommandLoader implements ICommandLoader {
 
             const body = buildSkillLlmContent(
               dirname(selected.filePath),
-              selected.body,
+              selectedBody,
             );
 
             // See BundledSkillLoader: the arguments are written down for the

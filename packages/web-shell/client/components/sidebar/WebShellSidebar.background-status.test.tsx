@@ -245,7 +245,15 @@ describe('WebShellSidebar background status readability', () => {
       hasRunningBackgroundTasks: true,
       isWaitingForPermission: true,
     };
-    active.sessions = [concurrentSession, approvalSession];
+    const retryingSession = {
+      sessionId: 'retrying-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Retrying Plus BG',
+      hasActivePrompt: true,
+      hasRunningBackgroundTasks: true,
+      retryStatus: { attempt: 1, maxRetries: 5, statusCode: 429 },
+    };
+    active.sessions = [concurrentSession, approvalSession, retryingSession];
     active.data = active.sessions;
 
     renderSidebar(
@@ -271,6 +279,20 @@ describe('WebShellSidebar background status readability', () => {
         ?.querySelector('[data-web-shell-session-running]')
         ?.getAttribute('aria-label'),
     ).toBe('Running');
+
+    // The retry label must win over the plain running name even though the
+    // trailing icon already names the background work.
+    const retryingRow = findRow('Retrying Plus BG');
+    expect(
+      retryingRow
+        ?.querySelector('[data-web-shell-session-retrying]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Retrying (1/5 · 429)');
+    expect(
+      retryingRow?.querySelector(
+        '[data-web-shell-session-background-tag="concurrent"]',
+      ),
+    ).not.toBeNull();
 
     const approvalRow = findRow('Needs Approval BG');
     expect(

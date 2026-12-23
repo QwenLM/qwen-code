@@ -112,7 +112,7 @@ import {
   relaunchAppInChildProcess,
   relaunchOnExitCode,
 } from './utils/relaunch.js';
-import { start_sandbox } from './serve/sandbox.js';
+import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
@@ -1140,7 +1140,11 @@ export async function main() {
 
   // Initialize output language file before config loads to ensure it's included in context
   if (!isBareMode(argv.bare)) {
-    initializeLlmOutputLanguage(settings.merged.general?.outputLanguage);
+    initializeLlmOutputLanguage(
+      settings.system?.settings.general?.outputLanguage ??
+        settings.user?.settings.general?.outputLanguage ??
+        settings.systemDefaults?.settings.general?.outputLanguage,
+    );
   }
 
   {
@@ -1358,7 +1362,7 @@ export async function main() {
 
     const wasRaw = process.stdin.isRaw;
     let kittyProtocolDetectionComplete: Promise<boolean> | undefined;
-    let themeAutoDetectionComplete: Promise<void> | undefined;
+    let terminalThemeReady: Promise<void> | undefined;
     if (config.isInteractive()) {
       registerCleanup(installInteractiveSignalHandlers(wasRaw));
     }
@@ -1381,21 +1385,13 @@ export async function main() {
       // Detect and enable Kitty keyboard protocol once at startup.
       kittyProtocolDetectionComplete = detectAndEnableKittyProtocol();
 
-      // Auto-detect theme (OSC 11 + COLORFGBG + macOS) when the user has
-      // opted into 'auto' or has not configured a theme at all. Kicked off
-      // here without awaiting so the OSC 11 timeout overlaps with the
-      // heavier startup work below (initializeApp, warnings) instead of
-      // blocking the critical path. The synchronous baseline picked above
-      // keeps the active theme valid in the meantime; this probe only
-      // refines it. Running inside the early-capture window is deliberate:
-      // the filter in startEarlyInputCapture absorbs the OSC 11 response
-      // bytes so they cannot leak into the TUI input, even though our
-      // probe attaches its own listener to parse the RGB value.
-      if (!configuredTheme || configuredTheme === AUTO_THEME_NAME) {
-        themeAutoDetectionComplete = themeManager
-          .resolveAutoThemeAsync()
+      // Probe while early input capture can consume OSC 11 replies. A fixed
+      // palette still needs the terminal background for dialog contrast.
+      if (process.stdout.isTTY && !process.env['NO_COLOR']) {
+        terminalThemeReady = themeManager
+          .initializeTerminalTheme(configuredTheme)
           .catch((err) => {
-            debugLogger.warn('Async theme auto-detection failed:', err);
+            debugLogger.warn('Terminal background detection failed:', err);
           });
       }
     }
@@ -1446,7 +1442,7 @@ export async function main() {
       // A Managed host runs its sessions' tools in Runtime workers.
       const managedRuntimeEnvironment =
         argv.acpExecutionEngine === 'managed'
-          ? (await import('./serve/managed-runtime-session-worker.js'))
+          ? (await import('@qwen-code/serve/managed-runtime-session-worker.js'))
               .createManagedRuntimeEnvironment
           : undefined;
       try {
@@ -1550,11 +1546,11 @@ export async function main() {
       setInteractiveMode(true);
       // Need kitty detection to be complete before we can start the interactive UI.
       await kittyProtocolDetectionComplete;
-      // Drain the auto-theme probe before render so the OSC 11 response is
+      // Drain the terminal background probe before render so the OSC 11 response is
       // absorbed by the early-capture filter (which is closed inside
       // startInteractiveUI) and so the first paint uses the refined theme
       // when the probe finishes in time.
-      await themeAutoDetectionComplete;
+      await terminalThemeReady;
       if (modsWanted(settings)) {
         const { createInteractiveModSession } = await import(
           './services/interactive-mod-session.js'

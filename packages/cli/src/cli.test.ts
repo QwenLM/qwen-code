@@ -71,19 +71,22 @@ const mocks = vi.hoisted(() => ({
   runManagedRuntimeBootstrap: vi.fn(),
 }));
 
-vi.mock('./serve/managed-runtime-bootstrap.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
-vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
-  runSessionSendMcp: mocks.runSessionSendMcp,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/agents/session-send-mcp-server.js',
+  () => ({
+    runSessionSendMcp: mocks.runSessionSendMcp,
+  }),
+);
 
-vi.mock('./serve/workspace-recovery-worker.js', () => ({
+vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
 }));
 
-vi.mock('./serve/managed-runtime-attestation-worker.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
 }));
 
@@ -95,7 +98,7 @@ vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
 }));
 
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
@@ -183,9 +186,7 @@ describe('resolveBootstrapRoute', () => {
     expect(resolveBootstrapRoute(['mcp', '--version'])).toBe('version');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
-    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(
-      'managed-runtime-worker',
-    );
+    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe('worker');
     expect(
       resolveBootstrapRoute([
         'agents',
@@ -193,7 +194,7 @@ describe('resolveBootstrapRoute', () => {
         '--url',
         'http://127.0.0.1:4170/x/send',
       ]),
-    ).toBe('session-send-mcp');
+    ).toBe('worker');
     expect(
       resolveBootstrapRoute(['agents', 'join', 'https://hub/join/w']),
     ).toBe('default');
@@ -915,12 +916,31 @@ describe('runCliEntry', () => {
   });
 
   it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
+      async () => {
+        expect(
+          process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
+        ).toBeUndefined();
+      },
+    );
     await runCliEntry(['managed-runtime-worker', '--standby']);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       undefined,
       undefined,
       { standby: true },
     );
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('runs the worker role it routed to when the script path is repeated', async () => {
+    await runCliEntry([
+      '/repo/dist/cli.js',
+      '/repo/dist/cli.js',
+      'managed-runtime-worker',
+      '--standby',
+    ]);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledOnce();
     expect(mocks.main).not.toHaveBeenCalled();
   });
 
@@ -1573,10 +1593,19 @@ describe('bootstrap import boundaries', () => {
     const install = source.indexOf(
       'installBundledChunkResolver(import.meta.url)',
     );
-    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+    const fastPathImport = source.indexOf("'@qwen-code/serve/fast-path.js'");
 
     expect(install).toBeGreaterThan(-1);
     expect(fastPathImport).toBeGreaterThan(install);
+  });
+
+  it('does not statically import the full gemini entry before the serve fast path can run', () => {
+    const cliSource = readFileSync('src/cli.ts', 'utf8');
+
+    expect(cliSource).not.toContain("import './llm.js'");
+    expect(cliSource).not.toContain("import { main } from './llm.js'");
+    expect(cliSource).not.toContain("process.argv[2] === 'serve'");
+    expect(cliSource).toContain("'@qwen-code/serve/fast-path.js'");
   });
 
   it('keeps fast-path-only dependencies out of static imports', () => {

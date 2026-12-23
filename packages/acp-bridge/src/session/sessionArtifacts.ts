@@ -5,18 +5,25 @@
  */
 
 import { createHash } from 'node:crypto';
-import { promises as fs, type BigIntStats, type Stats } from 'node:fs';
-import type { FileHandle } from 'node:fs/promises';
+import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isPrototypeMetadataKey,
   isAdoptableContentFingerprintKey,
+  isPublishedSourceLinkMetadataEntry,
+  isPublishedSourceLinkMetadataKey,
+  isPublisherSuppliedSourceMetadataKey,
   isReservedWorkspaceMetadataKey,
+  isStoreOwnedPublishedSourceMetadataKey,
   getWebPreviewSnapshotId,
   isNonSnapshotPublishedFileUrl,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY,
+  PUBLISHED_SOURCE_REVISION_METADATA_KEY,
+  PUBLISHED_SOURCE_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   sessionArtifactIdentityKey,
@@ -48,11 +55,14 @@ import type {
   SessionArtifactTurnAction,
   SessionArtifactTurnAttribution,
 } from '@qwen-code/qwen-code-core';
-import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-} from '@qwen-code/qwen-code-core/noFollowOpen';
 import { writeStderrLine } from '../internal/stderrLine.js';
+import {
+  getWorkspaceStatus,
+  isNotFoundError,
+  isOutsidePath,
+  type WorkspaceStatusExpected,
+} from './workspace-artifact-status.js';
+import { CountTrackedMap } from './live-summary-tracking.js';
 
 export type DaemonSessionArtifactKind =
   | 'file'
@@ -99,7 +109,6 @@ const SNAPSHOT_AFTER_DURABLE_EVENTS = 50;
 const MAX_SNAPSHOT_BACKOFF_MULTIPLIER = 4;
 const MAX_TOMBSTONED_IDS = 500;
 const MAX_STICKY_EPHEMERAL_IDS = 500;
-const MAX_WORKSPACE_HASH_BYTES = 100 * 1024 * 1024;
 // Built-in file-write tools whose results auto-record workspace artifacts.
 const WORKSPACE_AUTO_RECORD_TOOL_NAMES: ReadonlySet<string> = new Set([
   'write_file',
@@ -272,7 +281,11 @@ export class SessionArtifactAuthorizationError extends Error {
   }
 }
 
+const VIDEO_OUTPUT_PATH =
+  /^generated-videos\/vid_[0-9a-f]{32}(?:-[0-9a-f]{8})?(?:\.mp4|\.mov|-last-frame\.jpg)$/;
+
 interface SessionArtifactStoreOptions {
+  videoOutputCwd?: () => string;
   sessionId: string;
   workspaceCwd: string;
   runtimeBaseDir?: string;
@@ -286,6 +299,8 @@ interface SessionArtifactStoreOptions {
   worktreeRoot?:
     | string
     | (() => string | undefined | Promise<string | undefined>);
+  /** Invoked whenever `count()` changes (insert, delete, evict, restore, vanish). */
+  onCountChange?: () => void;
 }
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
@@ -308,22 +323,40 @@ interface StoredArtifact extends NormalizedArtifact {
   lastObservedMtimeMs?: number;
 }
 
-interface WorkspaceStatusExpected {
-  sizeBytes?: number;
-  mtimeMs?: string | number | boolean | null;
-  sha256?: string | number | boolean | null;
+const UNMATCHED_WORKSPACE_DROP_LOG_WINDOW_MS = 60_000;
+const MAX_UNMATCHED_WORKSPACE_DROP_LOG_KEYS = 256;
+
+function normalizeUnmatchedWorkspaceDropKey(
+  workspacePath: string | undefined,
+): string {
+  const normalized = (workspacePath ?? '')
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^(?:\.\/)+/, '');
+  const worktreeMatch = normalized.match(
+    /^(.*\/)?(\.qwen\/worktrees\/[^/]+|\.worktrees\/[^/]+)(?:\/|$)/,
+  );
+  if (worktreeMatch) {
+    return `${worktreeMatch[1] ?? ''}${worktreeMatch[2]}`;
+  }
+  return normalized;
 }
 
 export class SessionArtifactStore {
   private readonly sessionId: string;
   private readonly workspaceCwd: string;
+  private readonly videoOutputCwd?: () => string;
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
   private readonly persistence?: SessionArtifactPersistence;
   private readonly worktreeRootOption?:
     | string
     | (() => string | undefined | Promise<string | undefined>);
-  private readonly artifacts = new Map<string, StoredArtifact>();
+  private readonly artifacts: Map<string, StoredArtifact>;
+  private readonly unmatchedWorkspaceDropLogState = new Map<
+    string,
+    { lastLoggedAt: number; suppressed: number }
+  >();
   private receivedSeq = 0;
   private insertSeq = 0;
   private persistenceSeq = 0;
@@ -350,10 +383,14 @@ export class SessionArtifactStore {
   constructor(options: SessionArtifactStoreOptions) {
     this.sessionId = options.sessionId;
     this.workspaceCwd = options.workspaceCwd;
+    this.videoOutputCwd = options.videoOutputCwd;
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
     this.persistence = options.persistence;
     this.worktreeRootOption = options.worktreeRoot;
+    this.artifacts = options.onCountChange
+      ? new CountTrackedMap<string, StoredArtifact>(options.onCountChange)
+      : new Map<string, StoredArtifact>();
   }
 
   private async resolveConfiguredWorktreeRoot(): Promise<string | undefined> {
@@ -475,6 +512,42 @@ export class SessionArtifactStore {
     return this.artifacts.size;
   }
 
+  private logUnmatchedWorkspaceDrop(workspacePath: string | undefined): void {
+    const key = normalizeUnmatchedWorkspaceDropKey(workspacePath);
+    const now = Date.now();
+    const existing = this.unmatchedWorkspaceDropLogState.get(key);
+    if (
+      existing &&
+      now >= existing.lastLoggedAt &&
+      now - existing.lastLoggedAt < UNMATCHED_WORKSPACE_DROP_LOG_WINDOW_MS
+    ) {
+      existing.suppressed += 1;
+      this.unmatchedWorkspaceDropLogState.delete(key);
+      this.unmatchedWorkspaceDropLogState.set(key, existing);
+      return;
+    }
+    const suppressed = existing?.suppressed ?? 0;
+    if (existing) {
+      this.unmatchedWorkspaceDropLogState.delete(key);
+    } else if (
+      this.unmatchedWorkspaceDropLogState.size >=
+      MAX_UNMATCHED_WORKSPACE_DROP_LOG_KEYS
+    ) {
+      const oldest = this.unmatchedWorkspaceDropLogState.keys().next().value;
+      if (oldest !== undefined) {
+        this.unmatchedWorkspaceDropLogState.delete(oldest);
+      }
+    }
+    this.unmatchedWorkspaceDropLogState.set(key, {
+      lastLoggedAt: now,
+      suppressed: 0,
+    });
+    const suffix = suppressed > 0 ? ` suppressed=${suppressed}` : '';
+    writeStderrLine(
+      `[artifacts] session=${this.sessionId} action=dropped reason="unmatched workspace update" workspacePath=${JSON.stringify(workspacePath ?? '')}${suffix}`,
+    );
+  }
+
   async get(artifactId: string): Promise<DaemonSessionArtifact | undefined> {
     return this.enqueue(async () => {
       const artifact = this.artifacts.get(artifactId);
@@ -492,6 +565,100 @@ export class SessionArtifactStore {
       }
       return toPublicArtifact(artifact);
     });
+  }
+
+  // Video tasks report paths relative to their execution directory. File
+  // reads and artifact identities are always relative to the bound workspace.
+  private async videoWorkspacePath(outputPath: string): Promise<string> {
+    const cwd = this.videoOutputCwd?.() ?? this.workspaceCwd;
+    if (cwd === this.workspaceCwd) return outputPath;
+    const root = await this.getRealWorkspaceCwdForValidation();
+    const relative = path.relative(root, await fs.realpath(cwd));
+    return normalizeWorkspacePath(path.join(relative, outputPath), root);
+  }
+
+  /** One durable receipt per generated file, even when the caller lost the RPC reply. */
+  async publishVideoArtifact(
+    input: Record<string, unknown>,
+  ): Promise<{ artifactId: string; changes: SessionArtifactChange[] }> {
+    const {
+      sessionId,
+      turnId,
+      toolCallId,
+      workspacePath: outputPath,
+      mimeType,
+      sizeBytes,
+      metadata,
+    } = input;
+    const taskId =
+      metadata && typeof metadata === 'object' && 'taskId' in metadata
+        ? metadata.taskId
+        : undefined;
+    const role =
+      metadata && typeof metadata === 'object' && 'role' in metadata
+        ? metadata.role
+        : undefined;
+    const isFrame = role === 'lastFrame';
+    if (
+      sessionId !== this.sessionId ||
+      typeof turnId !== 'string' ||
+      !turnId ||
+      typeof toolCallId !== 'string' ||
+      !toolCallId ||
+      typeof taskId !== 'string' ||
+      !/^vid_[0-9a-f]{32}$/.test(taskId) ||
+      (!isFrame && role !== 'video') ||
+      typeof sizeBytes !== 'number' ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 1 ||
+      typeof outputPath !== 'string' ||
+      !outputPath.startsWith('generated-videos/' + taskId) ||
+      !VIDEO_OUTPUT_PATH.test(outputPath) ||
+      (isFrame
+        ? !outputPath.endsWith('.jpg') || mimeType !== 'image/jpeg'
+        : outputPath.endsWith('.jpg') ||
+          mimeType !==
+            (outputPath.endsWith('.mov') ? 'video/quicktime' : 'video/mp4'))
+    ) {
+      throw new SessionArtifactValidationError(
+        'Invalid video output',
+        'workspacePath',
+      );
+    }
+    const workspacePath = await this.videoWorkspacePath(outputPath);
+    const id = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath }),
+    );
+    const result = await this.upsertMany(
+      [
+        {
+          source: 'tool',
+          toolName: 'video_gen',
+          turnId,
+          toolCallId,
+          turnOrder: this.resolveTurnOrder(turnId),
+          workspacePath,
+          title: path.basename(workspacePath),
+          storage: 'workspace',
+          retention: 'restorable',
+          kind: isFrame ? 'image' : 'video',
+          mimeType: isFrame
+            ? 'image/jpeg'
+            : workspacePath.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4',
+          sizeBytes,
+          metadata: { taskId, role },
+        },
+      ],
+      { strict: true },
+    );
+    const stored = this.artifacts.get(id);
+    if (this.tombstonedIds.has(id)) return { artifactId: id, changes: [] };
+    if (!stored?.persistedAt || stored.status !== 'available')
+      throw new Error('Video output was not persisted or is unavailable');
+    return { artifactId: id, changes: result.changes };
   }
 
   async upsertMany(
@@ -513,21 +680,31 @@ export class SessionArtifactStore {
       for (const input of inputs) {
         try {
           if (await this.isUnmatchedWorkspaceUpdate(input)) {
-            writeStderrLine(
-              `[artifacts] session=${this.sessionId} action=dropped reason="unmatched workspace update" workspacePath=${JSON.stringify(input.workspacePath ?? '')}`,
-            );
+            this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
           }
           const expanded = await this.expandWorkspaceDirectoryInput(input);
           for (const item of expanded.inputs) {
             try {
-              normalizedResults.push(
-                await this.normalizeInput(
-                  item,
-                  ++this.receivedSeq,
-                  options.trustedPublisher === true,
-                ),
+              const normalized = await this.normalizeInput(
+                item,
+                ++this.receivedSeq,
+                options.trustedPublisher === true,
               );
+              if (
+                normalized.toolName === 'video_gen' &&
+                normalized.workspacePath
+              ) {
+                const previous = this.artifacts.get(normalized.id);
+                if (
+                  this.tombstonedIds.has(normalized.id) ||
+                  (previous?.toolName === 'video_gen' &&
+                    previous.persistedAt &&
+                    previous.status === 'available')
+                )
+                  continue;
+              }
+              normalizedResults.push(normalized);
             } catch (error) {
               if (validationStrict) {
                 throw error;
@@ -569,7 +746,15 @@ export class SessionArtifactStore {
         await this.reclaimSnapshotFiles(rollbackArtifacts);
       };
       try {
-        for (const normalized of coalesceByIdentity(normalizedResults)) {
+        const coalescedResults = coalesceByIdentity(normalizedResults);
+        const snapshotLinkedWorkspacePaths = new Set<string>();
+        for (const item of coalescedResults) {
+          const linkedPath = getTrustedSnapshotSourceWorkspacePath(item);
+          if (linkedPath) {
+            snapshotLinkedWorkspacePaths.add(linkedPath);
+          }
+        }
+        for (const normalized of coalescedResults) {
           const artifact = this.applyStickyEphemeralOverride(normalized);
           if (this.shouldSuppressTombstonedUpsert(artifact)) {
             writeStderrLine(
@@ -579,7 +764,10 @@ export class SessionArtifactStore {
           }
           const existing =
             this.artifacts.get(artifact.id) ??
-            this.findPublishedUpgradeTarget(artifact) ??
+            this.findPublishedUpgradeTarget(
+              artifact,
+              snapshotLinkedWorkspacePaths,
+            ) ??
             this.findPublishedWorkspaceTarget(artifact);
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
@@ -613,7 +801,10 @@ export class SessionArtifactStore {
             }
             const stored: StoredArtifact = {
               ...artifact,
-              metadata: stripDerivedFromTitleMarker(artifact.metadata),
+              metadata: await this.withLinkedWorkspaceSourceMetadata(
+                artifact,
+                stripDerivedFromTitleMarker(artifact.metadata),
+              ),
               insertSeq: ++this.insertSeq,
             };
             this.artifacts.set(stored.id, stored);
@@ -830,6 +1021,7 @@ export class SessionArtifactStore {
 
   private findPublishedUpgradeTarget(
     artifact: NormalizedArtifact,
+    snapshotLinkedWorkspacePaths?: ReadonlySet<string>,
   ): StoredArtifact | undefined {
     if (
       artifact.storage !== 'published' ||
@@ -853,6 +1045,7 @@ export class SessionArtifactStore {
       if (
         (existing.storage === 'workspace' &&
           existing.workspacePath &&
+          !snapshotLinkedWorkspacePaths?.has(existing.workspacePath) &&
           artifact.managedId ===
             managedIdForWorkspacePath(
               this.workspaceCwd,
@@ -866,6 +1059,89 @@ export class SessionArtifactStore {
     }
 
     return undefined;
+  }
+
+  private async withLinkedWorkspaceSourceMetadata(
+    artifact: NormalizedArtifact,
+    metadata: NormalizedArtifact['metadata'],
+  ): Promise<NormalizedArtifact['metadata']> {
+    if (
+      !metadata ||
+      (metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY] === undefined &&
+        metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY] === undefined)
+    ) {
+      return metadata;
+    }
+    const sourceWorkspacePath = getTrustedSnapshotSourceWorkspacePath(artifact);
+    const stripSourceLink = () => {
+      const next = Object.fromEntries(
+        Object.entries(metadata).filter(
+          ([key]) => !isPublishedSourceLinkMetadataKey(key),
+        ),
+      );
+      return Object.keys(next).length > 0 ? next : undefined;
+    };
+    const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+    if (
+      !sourceWorkspacePath ||
+      !artifact.turnId ||
+      typeof sourceSha256 !== 'string'
+    ) {
+      return stripSourceLink();
+    }
+    const sourceId = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath: sourceWorkspacePath }),
+    );
+    const source = this.artifacts.get(sourceId);
+    if (
+      !source ||
+      source.storage !== 'workspace' ||
+      source.kind !== 'html' ||
+      source.workspacePath !== sourceWorkspacePath ||
+      source.status !== 'available' ||
+      source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY] !== sourceSha256
+    ) {
+      return stripSourceLink();
+    }
+    const revision = source.revision ?? 1;
+    const attributed = source.turnAttributions?.length
+      ? source.turnAttributions.some(
+          (entry) =>
+            entry.turnId === artifact.turnId &&
+            entry.action !== 'removed' &&
+            entry.revision === revision,
+        )
+      : source.turnId === artifact.turnId;
+    if (!attributed) return stripSourceLink();
+
+    // The source may have changed since the tool read it. Skip the stat
+    // shortcut and keep the saved preview even if the file is now unreadable.
+    const current = await getWorkspaceStatus(
+      sourceWorkspacePath,
+      this.getRealWorkspaceCwd(),
+      undefined,
+      { hashContent: true, rejectSymlinks: false },
+    ).catch(() => undefined);
+    if (current?.sha256 !== sourceSha256) return stripSourceLink();
+    return {
+      ...metadata,
+      [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: source.id,
+      [PUBLISHED_SOURCE_REVISION_METADATA_KEY]: revision,
+    };
+  }
+
+  private hasSavedLocalPreview(url: string | undefined): boolean {
+    if (!isFileArtifactUrl(url)) return false;
+    for (const existing of this.artifacts.values()) {
+      if (
+        getNonEmptyPublishedUrl(existing) === url &&
+        getWebPreviewSnapshotId(existing) !== undefined
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private findSameTurnSupersededSnapshots(
@@ -945,6 +1221,13 @@ export class SessionArtifactStore {
         existing.storage === 'published' &&
         existing.managedId === managedId
       ) {
+        // An earlier publication may have had no registered source yet.
+        if (
+          /\.html?$/i.test(artifact.workspacePath) &&
+          this.hasSavedLocalPreview(existing.url)
+        ) {
+          return undefined;
+        }
         return existing;
       }
     }
@@ -1163,6 +1446,34 @@ export class SessionArtifactStore {
         }
         try {
           const input = persistedArtifactToInput(artifact);
+          // Older worktree videos were journaled as missing under a cwd-relative ID.
+          let expectedId = artifact.id;
+          if (
+            options.workspaceAccess !== 'metadata-only' &&
+            artifact.status === 'missing' &&
+            artifact.storage === 'workspace' &&
+            artifact.source === 'tool' &&
+            artifact.toolName === 'video_gen' &&
+            artifact.workspacePath &&
+            VIDEO_OUTPUT_PATH.test(artifact.workspacePath) &&
+            artifact.id ===
+              stableSessionArtifactId(
+                this.sessionId,
+                buildIdentityKey(artifact),
+              )
+          ) {
+            input.workspacePath = await this.videoWorkspacePath(
+              artifact.workspacePath,
+            );
+            expectedId = stableSessionArtifactId(
+              this.sessionId,
+              buildIdentityKey(input),
+            );
+            if (this.tombstonedIds.has(expectedId)) {
+              expectedExpiredDrops++;
+              continue;
+            }
+          }
           if (input.retention === 'pinned') {
             input.retention = 'restorable';
             warnings.push(
@@ -1199,7 +1510,7 @@ export class SessionArtifactStore {
           }
           const stickyApplied =
             normalized.persistenceWarning === 'sticky_override_active';
-          if (normalized.id !== artifact.id) {
+          if (normalized.id !== expectedId) {
             warnings.push(`skipped artifact with mismatched id ${artifact.id}`);
             continue;
           }
@@ -1879,6 +2190,15 @@ export class SessionArtifactStore {
         'workspacePath',
       );
     }
+    if (
+      input.toolName === 'video_gen' &&
+      (!stat.isFile() || stat.size !== input.sizeBytes)
+    ) {
+      throw new SessionArtifactValidationError(
+        'Video output changed before publication',
+        'workspacePath',
+      );
+    }
     let walkDir = absolutePath;
     let walkRelative = normalizedPath;
     if (stat.isSymbolicLink()) {
@@ -2121,9 +2441,23 @@ export class SessionArtifactStore {
         : await this.getInitialWorkspaceStatus(
             workspacePath,
             options.workspaceExpected,
-            { hashContent: options.hashWorkspaceContent !== false },
+            {
+              hashContent: options.hashWorkspaceContent !== false,
+              rejectSymlinks: input.toolName === 'video_gen',
+            },
           )
       : undefined;
+    if (
+      !options.fromRestore &&
+      input.toolName === 'video_gen' &&
+      (workspaceStatus?.status !== 'available' ||
+        workspaceStatus.sizeBytes !== input.sizeBytes)
+    ) {
+      throw new SessionArtifactValidationError(
+        'Video output changed before publication',
+        'workspacePath',
+      );
+    }
     if (workspaceStatus?.escaped) {
       throw new SessionArtifactValidationError(
         'workspacePath must stay inside the workspace',
@@ -2312,8 +2646,8 @@ export class SessionArtifactStore {
 
   private async getInitialWorkspaceStatus(
     workspacePath: string,
-    expected?: WorkspaceStatusExpected,
-    options: { hashContent: boolean } = { hashContent: true },
+    expected: WorkspaceStatusExpected | undefined,
+    options: { hashContent: boolean; rejectSymlinks: boolean },
   ): Promise<{
     status: DaemonSessionArtifactStatus;
     sizeBytes?: number;
@@ -2354,6 +2688,10 @@ export class SessionArtifactStore {
           sizeBytes: recordedWorkspaceSizeBytes(artifact),
           mtimeMs: artifact.metadata?.[WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY],
           sha256: artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY],
+        },
+        {
+          hashContent: true,
+          rejectSymlinks: artifact.toolName === 'video_gen',
         },
       );
       const contentChanged = isWorkspaceContentChanged(artifact, status);
@@ -3778,6 +4116,34 @@ function getNonEmptyPublishedUrl(
     : undefined;
 }
 
+function getTrustedSnapshotSourceWorkspacePath(
+  artifact: Pick<
+    NormalizedArtifact,
+    | 'trustedPublisher'
+    | 'kind'
+    | 'storage'
+    | 'managedId'
+    | 'url'
+    | 'source'
+    | 'toolName'
+    | 'metadata'
+  >,
+): string | undefined {
+  if (
+    !artifact.trustedPublisher ||
+    !isFileArtifactUrl(getNonEmptyPublishedUrl(artifact)) ||
+    getWebPreviewSnapshotId(artifact) === undefined
+  ) {
+    return undefined;
+  }
+  const sourceWorkspacePath =
+    artifact.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  return typeof sourceWorkspacePath === 'string' &&
+    /\.html?$/i.test(sourceWorkspacePath)
+    ? sourceWorkspacePath
+    : undefined;
+}
+
 function isExpectedExpiredLocalPublishedArtifact(
   sessionId: string,
   artifact: Partial<PersistedSessionArtifact>,
@@ -4326,9 +4692,12 @@ function normalizeMetadata(
       continue;
     }
     if (options.budget !== 'persisted') {
-      // Content fingerprints are stamped by the store or by the artifact tool,
-      // never by whoever supplied the input.
-      if (isReservedWorkspaceMetadataKey(key)) {
+      // Content fingerprints and source links are stamped by the store or by
+      // the artifact tool, never by untrusted callers.
+      if (
+        isReservedWorkspaceMetadataKey(key) ||
+        isStoreOwnedPublishedSourceMetadataKey(key)
+      ) {
         continue;
       }
       if (
@@ -4337,6 +4706,24 @@ function normalizeMetadata(
       ) {
         continue;
       }
+      if (
+        isPublisherSuppliedSourceMetadataKey(key) &&
+        (options.trustedPublisher !== true ||
+          !isPublishedSourceLinkMetadataEntry(
+            key,
+            value as string | number | boolean | null,
+          ))
+      ) {
+        continue;
+      }
+    } else if (
+      isPublishedSourceLinkMetadataKey(key) &&
+      !isPublishedSourceLinkMetadataEntry(
+        key,
+        value as string | number | boolean | null,
+      )
+    ) {
+      continue;
     }
     if (!key) {
       throw new SessionArtifactValidationError(
@@ -4466,131 +4853,6 @@ function inferKind(input: {
   return input.workspacePath ? 'file' : 'other';
 }
 
-async function getWorkspaceStatus(
-  workspacePath: string,
-  realWorkspaceCwd: Promise<string>,
-  expected?: WorkspaceStatusExpected,
-  options: { hashContent: boolean } = { hashContent: true },
-): Promise<{
-  status: DaemonSessionArtifactStatus;
-  sizeBytes?: number;
-  sha256?: string;
-  mtimeMs?: number;
-  escaped?: boolean;
-}> {
-  const realWorkspace = await realWorkspaceCwd;
-  const absolutePath = path.resolve(realWorkspace, workspacePath);
-  try {
-    const realPath = await fs.realpath(absolutePath);
-    const relative = path.relative(realWorkspace, realPath);
-    if (!relative || isOutsidePath(relative)) {
-      return { status: 'missing', escaped: true };
-    }
-    // Identity is compared on bigint stats: NTFS file ids are 64-bit and the
-    // Number spelling loses precision above 2^53, so two files created close
-    // together can round to the SAME numeric ino and defeat the swap check.
-    const preOpenStat = await fs.lstat(realPath, { bigint: true });
-    // Where O_NOFOLLOW does not exist (Windows) the helper compensates
-    // with an lstat/open/fstat identity check instead of collapsing to a
-    // plain open that follows symlinks (#8227).
-    const handle = await openNoFollow(realPath);
-    try {
-      if (!isSameFile(preOpenStat, await handle.stat({ bigint: true }))) {
-        return { status: 'missing', escaped: true };
-      }
-      // The identity fstat cannot be reused here: bigint stats return BigInt
-      // fields and truncate mtimeMs, breaking the Number comparisons below.
-      const stat = await handle.stat();
-      if (!stat.isFile()) {
-        throw new Error('path is not a regular file');
-      }
-      const expectedMtimeMs =
-        typeof expected?.mtimeMs === 'number' ? expected.mtimeMs : undefined;
-      const expectedSha256 =
-        typeof expected?.sha256 === 'string' ? expected.sha256 : undefined;
-      const unchanged =
-        expected?.sizeBytes === stat.size && expectedMtimeMs === stat.mtimeMs;
-      const sizeChanged =
-        expected?.sizeBytes !== undefined && expected.sizeBytes !== stat.size;
-      if (sizeChanged) {
-        return {
-          status: 'changed',
-          sizeBytes: stat.size,
-          mtimeMs: stat.mtimeMs,
-        };
-      }
-      if (unchanged) {
-        return {
-          status: 'available',
-          sizeBytes: stat.size,
-          mtimeMs: stat.mtimeMs,
-        };
-      }
-      if (stat.size > MAX_WORKSPACE_HASH_BYTES) {
-        return {
-          status: expectedSha256 ? 'changed' : 'available',
-          sizeBytes: stat.size,
-          mtimeMs: stat.mtimeMs,
-        };
-      }
-      if (!options.hashContent) {
-        return {
-          status: expectedSha256 ? 'changed' : 'available',
-          sizeBytes: stat.size,
-          mtimeMs: stat.mtimeMs,
-        };
-      }
-      const sha256 = await hashFile(handle);
-      if (expectedSha256 && sha256 !== expectedSha256) {
-        return {
-          status: 'changed',
-          sizeBytes: stat.size,
-          mtimeMs: stat.mtimeMs,
-          sha256,
-        };
-      }
-      return {
-        status: 'available',
-        sizeBytes: stat.size,
-        mtimeMs: stat.mtimeMs,
-        sha256,
-      };
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    if (isNoFollowSymlinkError(error)) {
-      return { status: 'missing', escaped: true };
-    }
-    if (isUnverifiableIdentityError(error)) {
-      // inode-0 volume: the file could not be proven identical to the one
-      // the pre-open check saw. Fail closed like a missing artifact, but
-      // do NOT flag a symlink escape we did not observe — the path passed
-      // the containment check above (#8227 follow-up).
-      return { status: 'missing' };
-    }
-    if (!isNotFoundError(error)) {
-      throw error;
-    }
-    if (await danglingSymlinkEscapesWorkspace(absolutePath, realWorkspace)) {
-      return { status: 'missing', escaped: true };
-    }
-    return { status: 'missing' };
-  }
-}
-
-function isSameFile(before: BigIntStats, after: BigIntStats): boolean {
-  return before.dev === after.dev && before.ino === after.ino;
-}
-
-async function hashFile(handle: FileHandle): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of handle.createReadStream({ start: 0 })) {
-    hash.update(chunk as Buffer);
-  }
-  return hash.digest('hex');
-}
-
 function withWorkspaceContentHashMetadata(
   metadata: Record<string, string | number | boolean | null> | undefined,
   workspaceStatus:
@@ -4699,27 +4961,6 @@ function isWorkspaceContentChanged(
   );
 }
 
-async function danglingSymlinkEscapesWorkspace(
-  absolutePath: string,
-  realWorkspace: string,
-): Promise<boolean> {
-  try {
-    const stat = await fs.lstat(absolutePath);
-    if (!stat.isSymbolicLink()) {
-      return false;
-    }
-    const target = await fs.readlink(absolutePath);
-    const parent = await fs.realpath(path.dirname(absolutePath));
-    const targetPath = path.resolve(parent, target);
-    return isOutsidePath(path.relative(realWorkspace, targetPath));
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return false;
-    }
-    throw error;
-  }
-}
-
 async function runInBatches<T>(
   items: T[],
   batchSize: number,
@@ -4730,25 +4971,10 @@ async function runInBatches<T>(
   }
 }
 
-function isNotFoundError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) {
-    return false;
-  }
-  const code = (error as { code?: unknown }).code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
 function isPlainMetadataObject(
   value: unknown,
 ): value is Record<string, string | number | boolean | null> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNoFollowSymlinkError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) {
-    return false;
-  }
-  return (error as { code?: unknown }).code === 'ELOOP';
 }
 
 export function makeClientArtifactInput(
@@ -4781,12 +5007,4 @@ export function makeClientArtifactInput(
     input.clientId = clientId;
   }
   return input;
-}
-
-function isOutsidePath(relative: string): boolean {
-  return (
-    relative === '..' ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  );
 }
