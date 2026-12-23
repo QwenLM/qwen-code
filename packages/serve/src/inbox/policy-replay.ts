@@ -91,6 +91,7 @@ export interface InboxReplaySettings extends InboxPolicySettings {
 }
 
 export interface InboxReplayModeShiftCounts {
+  readonly toOff: number;
   readonly toObserve: number;
   readonly toAssist: number;
   readonly toAutomatic: number;
@@ -601,6 +602,7 @@ export function replayInboxPolicies(
   let baselineHumanCount = 0;
   let candidateHumanCount = 0;
   let baselineModelCalls = 0;
+  let toOff = 0;
   let toObserve = 0;
   let toAssist = 0;
   let toAutomatic = 0;
@@ -627,6 +629,8 @@ export function replayInboxPolicies(
 
     if (candidate.mode === baseline.mode) {
       unchanged++;
+    } else if (candidate.mode === 'off') {
+      toOff++;
     } else if (candidate.mode === 'observe') {
       toObserve++;
     } else if (candidate.mode === 'assist') {
@@ -680,6 +684,7 @@ export function replayInboxPolicies(
     estimatedHumanDelta: candidateHumanCount - baselineHumanCount,
     estimatedCallsSaved: baselineModelCalls - eligibleCount,
     modeShiftCounts: {
+      toOff,
       toObserve,
       toAssist,
       toAutomatic,

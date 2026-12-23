@@ -135,6 +135,7 @@ describe('policy-replay', () => {
     expect(first.estimatedHumanDelta).toBe(-3);
     expect(first.estimatedCallsSaved).toBe(-3);
     expect(first.modeShiftCounts).toEqual({
+      toOff: 0,
       toObserve: 0,
       toAssist: 0,
       toAutomatic: 3,
@@ -316,6 +317,7 @@ describe('policy-replay', () => {
     expect(safeReport.falsePositiveCount).toBe(0);
     expect(safeReport.agreementRate).toBe(0.8);
     expect(safeReport.modeShiftCounts).toEqual({
+      toOff: 0,
       toObserve: 5,
       toAssist: 0,
       toAutomatic: 0,
@@ -863,6 +865,7 @@ describe('policy-replay', () => {
     expect(byId.get('ep-new-per-case')?.candidateAllowed).toBe(true);
     expect(byId.get('ep-new-per-case')?.verdict).toBe('agree');
     expect(report.modeShiftCounts).toEqual({
+      toOff: 0,
       toObserve: 0,
       toAssist: 1,
       toAutomatic: 1,

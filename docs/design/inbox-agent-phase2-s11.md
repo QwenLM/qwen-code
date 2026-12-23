@@ -30,7 +30,7 @@ A mainline `InboxFact` carries at most one matched PR signal. For `pr_attention`
 
 ## Report semantics
 
-`InboxReplayReport` distinguishes matched and eligible episodes from exact action matches, conflicts and false positives. `agreementRate` divides agreements by matched episodes, rounded to four decimals (zero for no matches). `estimatedHumanDelta` is candidate minus baseline interventions; only automatic execution avoids intervention. `estimatedCallsSaved` is baseline minus candidate planning opportunities, including passive choices. `modeShiftCounts` reports `toObserve`, `toAssist`, `toAutomatic` and `unchanged`.
+`InboxReplayReport` distinguishes matched and eligible episodes from exact action matches, conflicts and false positives. `agreementRate` divides agreements by matched episodes, rounded to four decimals (zero for no matches). `estimatedHumanDelta` is candidate minus baseline interventions; only automatic execution avoids intervention. `estimatedCallsSaved` is baseline minus candidate planning opportunities, including passive choices. `modeShiftCounts` reports `toOff`, `toObserve`, `toAssist`, `toAutomatic` and `unchanged`; transitions to `off` (unmatched candidate or a disabled agent) increment `toOff`, so the buckets always sum to `sampleCount`.
 
 Aggregates cover the entire scoped corpus. `samples` contains at most `MAX_INBOX_REPLAY_SAMPLES` (50). When truncated, it prioritizes `false_positive`, `conflict`, `disagree`, `agree`, then `unmatched`, preserving corpus order within each group.
 

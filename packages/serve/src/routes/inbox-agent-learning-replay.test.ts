@@ -161,6 +161,12 @@ describe('POST /daemon/inbox/agent/learning/replay', () => {
       (await post({ settings: candidate, workspaceIds: ['ws-a', 'ws-a'] }))
         .status,
     ).toBe(400);
+    expect(
+      (await post({ settings: candidate, workspaceIds: ['   '] })).status,
+    ).toBe(400);
+    expect(
+      (await post({ settings: candidate, workspaceIds: ['ws-a\n'] })).status,
+    ).toBe(400);
     expect((await post({ settings: { mode: 'invalid' } })).status).toBe(400);
     expect(
       (await post({ settings: { ...candidate, extra: true } })).status,
