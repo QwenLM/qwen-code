@@ -7608,6 +7608,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
         ...(opts.resolveWorktreeRoot !== undefined
@@ -15438,6 +15439,23 @@ export function createSessionControlPlane(
         SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
         { taskId, taskKind, ...(source ? { source } : {}) },
       );
+    },
+
+    async retryVideoDownload(sessionId, taskId, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      assertSessionResetNotPending(sessionId);
+      const release = beginSideRequest(entry);
+      try {
+        return await requestSessionStatus<{ retried: boolean }>(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.retryVideoDownload,
+          { taskId },
+        );
+      } finally {
+        release();
+      }
     },
 
     async controlSessionWorkflowTask(

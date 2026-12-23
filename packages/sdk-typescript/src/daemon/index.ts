@@ -29,6 +29,7 @@ export type {
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
 } from './inbox-agent.js';
+export type * from './inbox-scheduler.js';
 export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
@@ -850,6 +851,7 @@ export type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionMonitorRecentEvent,
   DaemonSessionMonitorTaskStatus,
+  DaemonVideoTaskSnapshot,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
   DaemonWorkflowApprovalStatusEntry,
