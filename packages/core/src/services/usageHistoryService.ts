@@ -2578,10 +2578,16 @@ async function rebuildFromSessionJsonl(
   );
   sidecars.clear();
   await sidecars.prefetch(candidates.map((c) => c.filePath));
+  const nativeSidecarRescanPaths = new Set<string>();
+  const nativeSidecarCountedPaths = new Set<string>();
   if (precomputedRustOutcomes) {
-    for (const filePath of [...precomputedRustOutcomes.keys()]) {
+    for (const [filePath, outcome] of [...precomputedRustOutcomes]) {
       if (sidecars.has(filePath)) {
         precomputedRustOutcomes.delete(filePath);
+        nativeSidecarRescanPaths.add(filePath);
+        if (outcome.status !== 'fallback') {
+          nativeSidecarCountedPaths.add(filePath);
+        }
       }
     }
   }
@@ -2751,6 +2757,7 @@ async function rebuildFromSessionJsonl(
     }> = [];
     let nonPrecomputedCount = 0;
     let batchCacheHits = 0;
+    let nativeSidecarRescanCount = 0;
     for (const {
       filePath,
       stats,
@@ -2758,7 +2765,12 @@ async function rebuildFromSessionJsonl(
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
       nonPrecomputedCount += 1;
-      if (sidecars.has(filePath)) continue;
+      if (sidecars.has(filePath)) {
+        if (nativeSidecarRescanPaths.has(filePath)) {
+          nativeSidecarRescanCount += 1;
+        }
+        continue;
+      }
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2878,7 +2890,10 @@ async function rebuildFromSessionJsonl(
       batchBaseScanned = progressTracker.beginScanBatch({
         usedNativeDiscovery,
         cacheHits: batchCacheHits,
-        needScan: Math.max(0, nonPrecomputedCount - batchCacheHits),
+        needScan: Math.max(
+          0,
+          nonPrecomputedCount - batchCacheHits - nativeSidecarRescanCount,
+        ),
         skipped: Math.max(0, candidates.length - replayCandidates.length),
       });
     }
@@ -3169,10 +3184,12 @@ async function rebuildFromSessionJsonl(
             } finally {
               postSidecar = await probeSidecarPathAsync(filePath);
               sidecars.set(filePath, postSidecar);
-              progressTracker?.onJsFileScanned(
-                batchBaseScanned,
-                rustBatchResolved,
-              );
+              if (!nativeSidecarCountedPaths.has(filePath)) {
+                progressTracker?.onJsFileScanned(
+                  batchBaseScanned,
+                  rustBatchResolved,
+                );
+              }
             }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
             const sidecarCacheState = resolveStableSidecarCacheState(

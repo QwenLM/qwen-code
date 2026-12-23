@@ -324,6 +324,64 @@ describe('Rust --projects-dir plan frame and loadUsageDashboardSources progress'
       totalRoots: 2,
     });
   });
+
+  it('does not double-count a telemetry-sidecar transcript re-read by JS after native discovery', async () => {
+    const previousMinDirs = process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '1';
+    try {
+      const root = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-usage-sidecar-root-'),
+      );
+      tempDirs.push(root);
+      const chatsA = path.join(root, 'projects', 'proj-a', 'chats');
+      const chatsB = path.join(root, 'projects', 'proj-b', 'chats');
+      await fs.mkdir(chatsA, { recursive: true });
+      await fs.mkdir(chatsB, { recursive: true });
+      await fs.writeFile(
+        path.join(chatsA, 'sess-a.jsonl'),
+        makeTranscriptLines('sess-a', '/w/a'),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(chatsB, 'sess-b.jsonl'),
+        makeTranscriptLines('sess-b', '/w/b'),
+        'utf8',
+      );
+      const sidecarRows = makeTranscriptLines('sess-b', '/w/b')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((row) => row['subtype'] === 'ui_telemetry');
+      await fs.writeFile(
+        path.join(chatsB, 'sess-b.telemetry.json'),
+        `${sidecarRows.map((row) => JSON.stringify(row)).join('\n')}\n`,
+        'utf8',
+      );
+
+      const events: UsageDashboardProgress[] = [];
+      const sources = await loadUsageDashboardSources([root], {
+        onProgress: (p) => events.push(p),
+      });
+      expect(sources.records).toHaveLength(2);
+
+      const scanEvents = events.filter((e) => e.stage === 'scanning');
+      expect(scanEvents.length).toBeGreaterThan(0);
+      expect(scanEvents.every((e) => (e.totalFiles ?? 0) <= 2)).toBe(true);
+      expect(scanEvents.at(-1)).toMatchObject({
+        stage: 'scanning',
+        scannedFiles: 2,
+        totalFiles: 2,
+        completedRoots: 2,
+        totalRoots: 2,
+      });
+    } finally {
+      if (previousMinDirs === undefined) {
+        delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+      } else {
+        process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = previousMinDirs;
+      }
+    }
+  });
 });
 
 describe('Rust discovery plan-frame resilience', () => {
