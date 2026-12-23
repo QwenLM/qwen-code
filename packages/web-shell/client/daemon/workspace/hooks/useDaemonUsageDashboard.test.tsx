@@ -280,6 +280,72 @@ describe('useDaemonUsageDashboard', () => {
     expect(loadUsageDashboardProgress).toHaveBeenCalledTimes(2);
   });
 
+  it('does not expose stale progress from the previous range during a range switch', async () => {
+    vi.useFakeTimers();
+    loadUsageDashboard.mockImplementation(
+      () => new Promise<DaemonUsageDashboard>(() => {}),
+    );
+    loadUsageDashboardProgress
+      .mockResolvedValueOnce({
+        active: true,
+        progress: {
+          stage: 'scanning',
+          scannedFiles: 10,
+          totalFiles: 50,
+          elapsedMs: 400,
+        },
+      })
+      .mockResolvedValueOnce({
+        active: true,
+        progress: {
+          stage: 'scanning',
+          scannedFiles: 20,
+          totalFiles: 60,
+          elapsedMs: 700,
+        },
+      });
+
+    const seen: Array<DaemonUsageDashboardProgress | undefined> = [];
+    function Harness({ range }: { range: DaemonUsageRange }) {
+      const { progress } = useDaemonUsageDashboard({ range, autoLoad: true });
+      seen.push(progress);
+      return null;
+    }
+
+    container = document.createElement('div');
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Harness range="today" />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(seen.at(-1)).toEqual({
+      stage: 'scanning',
+      scannedFiles: 10,
+      totalFiles: 50,
+      elapsedMs: 400,
+    });
+
+    seen.length = 0;
+    await act(async () => {
+      root!.render(<Harness range="week" />);
+    });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((progress) => progress === undefined)).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(loadUsageDashboardProgress).toHaveBeenCalledTimes(2);
+    expect(seen.at(-1)).toEqual({
+      stage: 'scanning',
+      scannedFiles: 20,
+      totalFiles: 60,
+      elapsedMs: 700,
+    });
+  });
+
   it('stops polling silently when an older daemon returns 404', async () => {
     vi.useFakeTimers();
     loadUsageDashboard.mockImplementation(

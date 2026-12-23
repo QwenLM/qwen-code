@@ -333,72 +333,80 @@ describe('Rust discovery plan-frame resilience', () => {
     resetUsageScannerForTesting();
   });
 
-  it('ignores a malformed plan frame and keeps native discovery results instead of failing the protocol', async () => {
-    const root = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-plan-malformed-'),
-    );
-    try {
-      const projectsDir = path.join(root, 'projects');
-      const chatsDir = path.join(projectsDir, 'proj-a', 'chats');
-      await fs.mkdir(chatsDir, { recursive: true });
-      const filePath = path.join(chatsDir, 's1.jsonl');
-      await fs.writeFile(filePath, makeTranscriptLines('s1', '/w'), 'utf8');
-      const st = await fs.stat(filePath);
-
-      setUsageScannerBinaryResolverForTesting(() => '/fake/qwen-session-scan');
-      const fakeSpawn = vi.fn(() => {
-        const emitter = new EventEmitter() as ChildProcess &
-          EventEmitter & {
-            stdin: PassThrough;
-            stdout: PassThrough;
-            stderr: PassThrough;
-            kill: ReturnType<typeof vi.fn>;
-          };
-        emitter.stdin = new PassThrough();
-        emitter.stdout = new PassThrough();
-        emitter.stderr = new PassThrough();
-        emitter.kill = vi.fn();
-        queueMicrotask(() => {
-          emitter.stdout.write(
-            '{"version":1,"type":"header","op":"summarize-usage"}\n',
-          );
-          emitter.stdout.write('{"type":"plan","discovered":1}\n');
-          emitter.stdout.write(
-            `${JSON.stringify({
-              type: 'disc',
-              idx: 0,
-              st: 'unchanged',
-              path: filePath,
-              reg: true,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              ms: 0,
-              mn: 0,
-            })}\n`,
-          );
-          emitter.stdout.write('{"type":"done","discovered":1}\n');
-          emitter.stdout.end();
-          setImmediate(() => emitter.emit('close', 0, null));
-        });
-        return emitter;
-      });
-      setUsageScannerSpawnForTesting(
-        fakeSpawn as unknown as typeof import('node:child_process').spawn,
+  it.each([
+    ['missing toScan', '{"type":"plan","discovered":1}\n'],
+    ['toScan over discovered', '{"type":"plan","discovered":1,"toScan":5}\n'],
+  ])(
+    'ignores a malformed plan frame (%s) and keeps native discovery results instead of failing the protocol',
+    async (_label, planFrame) => {
+      const root = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-plan-malformed-'),
       );
+      try {
+        const projectsDir = path.join(root, 'projects');
+        const chatsDir = path.join(projectsDir, 'proj-a', 'chats');
+        await fs.mkdir(chatsDir, { recursive: true });
+        const filePath = path.join(chatsDir, 's1.jsonl');
+        await fs.writeFile(filePath, makeTranscriptLines('s1', '/w'), 'utf8');
+        const st = await fs.stat(filePath);
 
-      const events: RustUsageDiscoveryProgress[] = [];
-      const result = await discoverAndSummarizeUsageWithRust({
-        projectsDir,
-        onProgress: (p) => events.push(p),
-      });
+        setUsageScannerBinaryResolverForTesting(
+          () => '/fake/qwen-session-scan',
+        );
+        const fakeSpawn = vi.fn(() => {
+          const emitter = new EventEmitter() as ChildProcess &
+            EventEmitter & {
+              stdin: PassThrough;
+              stdout: PassThrough;
+              stderr: PassThrough;
+              kill: ReturnType<typeof vi.fn>;
+            };
+          emitter.stdin = new PassThrough();
+          emitter.stdout = new PassThrough();
+          emitter.stderr = new PassThrough();
+          emitter.kill = vi.fn();
+          queueMicrotask(() => {
+            emitter.stdout.write(
+              '{"version":1,"type":"header","op":"summarize-usage"}\n',
+            );
+            emitter.stdout.write(planFrame);
+            emitter.stdout.write(
+              `${JSON.stringify({
+                type: 'disc',
+                idx: 0,
+                st: 'unchanged',
+                path: filePath,
+                reg: true,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                ms: 0,
+                mn: 0,
+              })}\n`,
+            );
+            emitter.stdout.write('{"type":"done","discovered":1}\n');
+            emitter.stdout.end();
+            setImmediate(() => emitter.emit('close', 0, null));
+          });
+          return emitter;
+        });
+        setUsageScannerSpawnForTesting(
+          fakeSpawn as unknown as typeof import('node:child_process').spawn,
+        );
 
-      expect(result).not.toBeNull();
-      expect(result?.entries).toHaveLength(1);
-      expect(result?.entries[0]?.kind).toBe('unchanged');
-      expect(events.length).toBeGreaterThan(0);
-      expect(events.every((e) => e.totalFiles === undefined)).toBe(true);
-    } finally {
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
+        const events: RustUsageDiscoveryProgress[] = [];
+        const result = await discoverAndSummarizeUsageWithRust({
+          projectsDir,
+          onProgress: (p) => events.push(p),
+        });
+
+        expect(result).not.toBeNull();
+        expect(result?.entries).toHaveLength(1);
+        expect(result?.entries[0]?.kind).toBe('unchanged');
+        expect(events.length).toBeGreaterThan(0);
+        expect(events.every((e) => e.totalFiles === undefined)).toBe(true);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
