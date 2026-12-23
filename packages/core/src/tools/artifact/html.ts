@@ -33,6 +33,11 @@ export const ARTIFACT_META_CSP =
 export const ARTIFACT_HOST_CSP_HEADER = `${ARTIFACT_META_CSP} frame-ancestors 'none'; sandbox allow-scripts;`;
 
 const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
+const ARTIFACT_CHARSET_META = '<meta charset="utf-8">';
+const ARTIFACT_VIEWPORT_META =
+  '<meta name="viewport" content="width=device-width, initial-scale=1">';
+const ARTIFACT_HEAD_WITH_VIEWPORT = `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_VIEWPORT_META}\n${ARTIFACT_CSP_META}`;
+const ARTIFACT_SYNTHESIZED_HEAD = `<head>${ARTIFACT_HEAD_WITH_VIEWPORT}`;
 
 /** Minimal CSS reset injected into bare body-only fragments so they look sane. */
 const CSS_RESET = `*,*::before,*::after{box-sizing:border-box}
@@ -368,17 +373,20 @@ export function wrapArtifactHtml(
   const doctypePrefix = doctypeTag ? '' : '<!doctype html>\n';
   const preambleEnd = headTag ? headTag.end : pos;
   const preamble = source.slice(0, preambleEnd);
+  // The exact protected head we generated was outside the original budget.
+  const preambleForLimit =
+    headTag && source.startsWith(ARTIFACT_SYNTHESIZED_HEAD, pos)
+      ? source.slice(0, pos)
+      : preamble;
   const unsafePreamble =
     preamble.includes('\x1b') ||
-    byteLength(doctypePrefix) + byteLength(preamble) > MAX_PREAMBLE_BYTES;
+    byteLength(doctypePrefix) + byteLength(preambleForLimit) >
+      MAX_PREAMBLE_BYTES;
 
   if ((!doctypeTag && !htmlTag && !headTag && !bodyTag) || unsafePreamble) {
     return `<!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-${ARTIFACT_CSP_META}
+${ARTIFACT_SYNTHESIZED_HEAD}
 <title>${safeTitle}</title>
 <style>${CSS_RESET}</style>
 </head>
@@ -393,16 +401,23 @@ ${source}
     ? ''
     : `\n<title>${safeTitle}</title>`;
   if (headTag) {
+    const headContents = source.slice(headTag.end);
+    // An exported preview can already start its head with our exact wrapper.
+    if (
+      !titleTag &&
+      (headContents.startsWith(
+        `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}`,
+      ) ||
+        headContents.startsWith(ARTIFACT_HEAD_WITH_VIEWPORT))
+    ) {
+      return doctypePrefix + source;
+    }
     const trailingNewline =
-      source[headTag.end] === '\n' || source[headTag.end] === '\r' ? '' : '\n';
-    return `${doctypePrefix}${preamble}\n<meta charset="utf-8">\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${source.slice(headTag.end)}`;
+      headContents[0] === '\n' || headContents[0] === '\r' ? '' : '\n';
+    return `${doctypePrefix}${preamble}\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${headContents}`;
   }
 
-  const injectedHead = `<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-${ARTIFACT_CSP_META}${titleTag}
-`;
+  const injectedHead = `${ARTIFACT_SYNTHESIZED_HEAD}${titleTag}\n`;
   return `${doctypePrefix}${preamble}${injectedHead}${source.slice(pos)}`;
 }
 

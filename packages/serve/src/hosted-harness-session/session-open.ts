@@ -127,6 +127,7 @@ import {
 import {
   findHostedCommittedModelOutput,
   findHostedModelRequest,
+  findHostedUnstartedPrompt,
   type HostedModelRequest,
 } from '../hosted-model-recovery.js';
 import { HostedMonitorSession } from '../hosted-monitor-session.js';
@@ -3104,7 +3105,9 @@ export function registerHostedSessionOpenRoutes({
           await stopPublicChildSource(session, unsettled);
         else await session.childAgents?.stopCancelledSources();
       }
-      let resume: { promptId: string; text: string; parts: Part[] } | undefined;
+      let resume:
+        | { promptId: string; text: string; parts?: Part[] }
+        | undefined;
       let resumeModel: HostedModelRequest | undefined;
       let committedModelOutput: { promptId: string } | undefined;
       if (
@@ -3127,6 +3130,9 @@ export function registerHostedSessionOpenRoutes({
               'Original model Prompt is missing.',
             );
           resume = { promptId: unsettled, text, parts: [] };
+        } else if (!committedModelOutput && driveRecovery) {
+          const text = await findHostedUnstartedPrompt(managed, unsettled);
+          if (text !== undefined) resume = { promptId: unsettled, text };
         }
       }
       // The extensions arm reuses extensionsCommandStepTakeover (computed with

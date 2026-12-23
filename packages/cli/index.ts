@@ -8,35 +8,20 @@
 
 // --- Global Entry Point ---
 
-// Java's private stdio worker bypasses the normal CLI module graph.
-const startup =
-  process.argv.length === 3 && process.argv[2] === 'managed-runtime-bootstrap'
-    ? Promise.all([
-        import('./src/serve-host.js'),
-        import('@qwen-code/serve/managed-runtime-bootstrap.js'),
-      ]).then(([{ installCliServeHost }, { runManagedRuntimeBootstrap }]) => {
-        installCliServeHost();
-        return runManagedRuntimeBootstrap();
-      })
-    : process.argv.length === 4 &&
-        process.argv[2] === 'managed-runtime-bootstrap-worker'
-      ? Promise.all([
-          import('./src/serve-host.js'),
-          import('@qwen-code/serve/managed-runtime-ssh-worker.js'),
-        ]).then(
-          ([{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }]) => {
-            installCliServeHost();
-            return runManagedRuntimeBootstrapWorker(process.argv[3]!);
-          },
-        )
-      : process.argv.length === 3 &&
-          process.argv[2] === '--workspace-recovery-worker'
-        ? import('@qwen-code/serve/workspace-recovery-worker.js').then(
-            ({ runWorkspaceRecoveryWorker }) => runWorkspaceRecoveryWorker(),
-          )
-        : import('./src/cli.js').then(({ runCliEntryPoint }) =>
-            runCliEntryPoint(),
-          );
+// The private worker roles bypass the normal CLI module graph.
+const startup = import('@qwen-code/serve/worker-roles.js').then(
+  async ({ resolveWorkerRole }) => {
+    const role = resolveWorkerRole(process.argv.slice(2));
+    if (role?.skipsStartup) {
+      const { installCliServeHost } = await import('./src/serve-host.js');
+      installCliServeHost();
+      await role.run();
+      return;
+    }
+    const { runCliEntryPoint } = await import('./src/cli.js');
+    await runCliEntryPoint();
+  },
+);
 
 void startup.catch((error: unknown) => {
   process.stderr.write(

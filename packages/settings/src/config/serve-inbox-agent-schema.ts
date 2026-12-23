@@ -7,12 +7,13 @@
 import { z } from 'zod';
 import type { SettingDefinition } from './settingsSchema.js';
 
-const id = z
-  .string()
-  .min(1)
-  .refine((s) => s.trim().length > 0 && !/\p{Cc}/u.test(s));
-const mode = z.enum(['off', 'observe', 'assist', 'automatic']);
-const eventKind = z.enum([
+export const INBOX_AGENT_MODES = [
+  'off',
+  'observe',
+  'assist',
+  'automatic',
+] as const;
+export const INBOX_AGENT_EVENT_KINDS = [
   'permission_requested',
   'question_asked',
   'turn_errored',
@@ -23,8 +24,8 @@ const eventKind = z.enum([
   'pr_ready_to_merge',
   'pr_merged_cleanup',
   'daemon_issue',
-]);
-const prSignal = z.enum([
+] as const;
+export const INBOX_AGENT_PR_SIGNALS = [
   'conflict',
   'failingCi',
   'changesRequested',
@@ -32,8 +33,8 @@ const prSignal = z.enum([
   'behind',
   'mergeReady',
   'merged',
-]);
-const playbook = z.enum([
+] as const;
+export const INBOX_AGENT_PLAYBOOK_IDS = [
   'maintain_pr',
   'diagnose_pr_readonly',
   'resolve_pr_conflict',
@@ -42,8 +43,8 @@ const playbook = z.enum([
   'post_merge_worktree_cleanup',
   'retry_transient_error',
   'summarize_sub_session',
-]);
-const action = z.enum([
+] as const;
+export const INBOX_AGENT_ACTION_IDS = [
   'defer',
   'escalate_human',
   'dismiss_event',
@@ -52,7 +53,32 @@ const action = z.enum([
   'resume_session',
   'archive_session',
   'create_session',
-]);
+] as const;
+export const INBOX_AGENT_NON_DISPATCH_ACTION_IDS = [
+  'defer',
+  'escalate_human',
+  'dismiss_event',
+  'complete_case',
+  'create_session',
+  'archive_session',
+  'resume_session',
+] as const;
+export const INBOX_AGENT_SESSION_STRATEGIES = [
+  'prefer_existing',
+  'existing_only',
+  'new_per_case',
+] as const;
+export const INBOX_AGENT_ARCHIVE_MODES = ['never', 'on_completion'] as const;
+
+const id = z
+  .string()
+  .min(1)
+  .refine((s) => s.trim().length > 0 && !/\p{Cc}/u.test(s));
+const mode = z.enum(INBOX_AGENT_MODES);
+const eventKind = z.enum(INBOX_AGENT_EVENT_KINDS);
+const prSignal = z.enum(INBOX_AGENT_PR_SIGNALS);
+const playbook = z.enum(INBOX_AGENT_PLAYBOOK_IDS);
+const action = z.enum(INBOX_AGENT_ACTION_IDS);
 const policy = z
   .strictObject({
     id,
@@ -87,10 +113,10 @@ export const inboxAgentSettingsSchema = z
     executionModelServiceId: id.optional(),
     instructions: z.string(),
     session: z.strictObject({
-      strategy: z.enum(['prefer_existing', 'existing_only', 'new_per_case']),
+      strategy: z.enum(INBOX_AGENT_SESSION_STRATEGIES),
       allowCreate: z.boolean(),
       useWorktree: z.boolean(),
-      archive: z.enum(['never', 'on_completion']),
+      archive: z.enum(INBOX_AGENT_ARCHIVE_MODES),
       archiveDelayMinutes: z.int().nonnegative(),
     }),
     limits: z.strictObject({

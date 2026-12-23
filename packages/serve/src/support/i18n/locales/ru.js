@@ -18,6 +18,78 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Исчерпана квота или баланс видеосервиса. Проверьте остаток и счета.',
+  'Reopen this session to resume tracking.':
+    'Откройте сеанс заново для возобновления отслеживания.',
+  'Reopen this session to resume downloading.':
+    'Откройте сеанс заново для возобновления загрузки.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Неверный ответ о статусе видео. Проверьте базовый URL и протокол видео, затем откройте сеанс заново.',
+  'Video task {{taskId}} completed.': 'Видеозадача {{taskId}} завершена.',
+  'Video task {{taskId}} partially completed.':
+    'Видеозадача {{taskId}} выполнена частично.',
+  'Video task {{taskId}} failed.': 'Ошибка видеозадачи {{taskId}}.',
+  'Browse files with /artifacts.': 'Откройте файлы командой /artifacts.',
+  'Video file': 'Видеофайл',
+  'Last frame': 'Последний кадр',
+  'No failed video download to retry.':
+    'Нет неудачных загрузок видео для повторной попытки.',
+  'Video download retry started.': 'Начата повторная загрузка видео.',
+  'Could not retry the video download.': 'Не удалось повторить загрузку видео.',
+  'No background tasks.': 'Нет фоновых задач.',
+  'Background tasks ({{count}} total)': 'Фоновые задачи (всего {{count}})',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Подсказка: в пустом поле нажмите ↓, чтобы выбрать фоновые задачи внизу, затем Enter для просмотра подробностей и хода выполнения.',
+  videos: 'видео',
+  'text to video': 'видео из текста',
+  'frames to video': 'видео из кадров',
+  'reference to video': 'видео по образцу',
+  'video editing': 'монтаж видео',
+  'video extension': 'продление видео',
+  submitting: 'отправка',
+  submission_unknown: 'результат отправки неизвестен',
+  queued: 'в очереди',
+  running: 'выполняется',
+  downloading: 'загрузка',
+  download_failed: 'ошибка загрузки',
+  publishing: 'публикация',
+  partial: 'выполнено частично',
+  completed: 'завершено',
+  failed: 'ошибка',
+  unavailable: 'недоступно',
+  paused: 'приостановлено',
+  pending: 'ожидание',
+  saved: 'сохранено',
+  registered: 'зарегистрировано',
+  '1 task done': 'Завершена 1 задача',
+  '{{count}} tasks done': 'Завершено задач: {{count}}',
+  'Video generation failed or was canceled.':
+    'Создание видео не удалось или было отменено.',
+  'Remote video task is no longer available.':
+    'Удалённая видеозадача больше недоступна.',
+  'Video saved. Last frame unavailable.':
+    'Видео сохранено. Последний кадр недоступен.',
+  'Last frame saved. Video unavailable.':
+    'Последний кадр сохранён. Видео недоступно.',
+  'Some generated files could not be downloaded.':
+    'Не удалось загрузить некоторые созданные файлы.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Отслеживание приостановлено. Откройте сеанс заново для повторной попытки.',
+  'Restore the original video route and credentials to resume.':
+    'Для продолжения восстановите исходные настройки видеосервиса и учётные данные.',
+  'Restore video service authorization to resume.':
+    'Для продолжения восстановите авторизацию видеосервиса.',
+  'Status temporarily unavailable. Retrying.':
+    'Статус временно недоступен. Повторная попытка.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'Файл сохранён. Откройте сеанс заново для повторной регистрации артефакта.',
+  'Saved output is missing or has changed.':
+    'Сохранённый файл отсутствует или изменён.',
+  'File saved. Retrying artifact registration.':
+    'Файл сохранён. Повторная регистрация артефакта.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Отправка не подтверждена. Идентификатор задачи не получен, фоновое отслеживание отключено. Не отправляйте повторно без проверки у поставщика.',
   Usage: 'Расход',
   Account: 'Аккаунт',
   'Subscription plan': 'Тариф',
@@ -25,6 +97,29 @@ export default {
   'Credits exhausted': 'Кредиты исчерпаны',
   'Estimated weekly reset': 'Ожидаемое обновление',
   'Weekly reset': 'Еженедельное обновление',
+  Artifacts: 'Артефакты',
+  'Browse files produced across workspace sessions':
+    'Просмотреть файлы, созданные в сеансах рабочей области',
+  'Current session': 'Текущий сеанс',
+  'Previous sessions': 'Предыдущие сеансы',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Выбрать · Enter Открыть · Пробел Просмотр · Esc Закрыть',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ Выбрать · Enter Открыть · Esc Назад',
+  'Esc Back': 'Esc Назад',
+  'Loading artifacts…': 'Загрузка артефактов…',
+  'No matching artifacts': 'Подходящих артефактов нет',
+  'No artifacts in this workspace': 'В этой рабочей области нет артефактов',
+  'Some sessions could not be read.': 'Не удалось прочитать некоторые сеансы.',
+  'Artifacts are unavailable in this workspace.':
+    'Артефакты недоступны в этой рабочей области.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Файл изменён или недоступен. Проверьте исходный путь и тип файла.',
+  'Opening files requires a local desktop.':
+    'Для открытия файлов нужен локальный рабочий стол.',
+  'Could not open this file. Check the path and default application.':
+    'Не удалось открыть файл. Проверьте путь и приложение по умолчанию.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'Предпросмотр PNG недоступен. Нажмите Esc, затем Enter, чтобы открыть файл локально.',
   user: 'пользователь',
   assistant: 'ассистент',
   thinking: 'размышление',
@@ -2635,6 +2730,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
   'toolDisplayName.McpEvents': 'Просмотр событий MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
+  'toolDisplayName.VideoGen': 'Генерация видео',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',

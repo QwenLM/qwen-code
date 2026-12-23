@@ -171,15 +171,23 @@ type Dependencies = {
   canRedirect: (workspaceId: string, sessionId: string) => boolean;
 };
 export class CaseError extends Error {
-  constructor(readonly status: 400 | 403 | 404 | 409) {
-    super(`Inbox case error: ${status}`);
+  constructor(
+    readonly status: 400 | 403 | 404 | 409,
+    detail?: string,
+  ) {
+    super(
+      detail
+        ? `Inbox case error: ${status} (${detail})`
+        : `Inbox case error: ${status}`,
+    );
   }
 }
 function check(
   condition: unknown,
   status: 400 | 403 | 404 | 409 = 409,
+  detail?: string,
 ): asserts condition {
-  if (!condition) throw new CaseError(status);
+  if (!condition) throw new CaseError(status, detail);
 }
 function terminal(state: State) {
   return state === 'completed' || state === 'cancelled';
@@ -241,21 +249,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     check(row.case.revision === expected && states.includes(row.case.state));
     return structuredClone(row);
   }
-  function save(
-    row: Entry,
-    state: State,
-    reason: string,
-    decisionId = row.case.decision?.id,
-  ) {
-    const c = row.case;
-    const at = Date.now();
-    c.state = state;
-    c.updatedAt = at;
-    c.revision++;
-    row.history.push({ at, state, reason, decisionId });
-    if (state !== 'ready') delete row.ready;
-    const validated = entry.parse(row);
-    const next = new Map(rows).set(c.id, validated);
+  function writeRows(next: Map<string, Entry>) {
     mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
     const tmp = `${deps.file}.${randomUUID()}.tmp`;
     try {
@@ -269,8 +263,33 @@ export function createInboxCaseStore(deps: Dependencies) {
       rmSync(tmp, { force: true });
       throw error;
     }
-    rows.set(c.id, validated);
-    return structuredClone(c);
+  }
+  function transition(
+    row: Entry,
+    state: State,
+    reason: string,
+    decisionId = row.case.decision?.id,
+  ) {
+    const c = row.case;
+    const at = Date.now();
+    c.state = state;
+    c.updatedAt = at;
+    c.revision++;
+    row.history.push({ at, state, reason, decisionId });
+    if (state !== 'ready') delete row.ready;
+    return entry.parse(row);
+  }
+  function save(
+    row: Entry,
+    state: State,
+    reason: string,
+    decisionId = row.case.decision?.id,
+  ) {
+    const validated = transition(row, state, reason, decisionId);
+    const next = new Map(rows).set(validated.case.id, validated);
+    writeRows(next);
+    rows.set(validated.case.id, validated);
+    return structuredClone(validated.case);
   }
   function record(row: Entry, feedback: string, outcome: string) {
     const decisionId = row.case.decision?.id;
@@ -283,11 +302,23 @@ export function createInboxCaseStore(deps: Dependencies) {
         at: Date.now(),
       });
   }
-  function recover(original: Entry) {
-    if (original.case.state === 'dispatching')
-      save(structuredClone(original), 'awaiting_user', 'receipt_unknown');
-    if (original.case.state === 'analyzing')
-      save(structuredClone(original), 'pending', 'analysis_interrupted');
+  function interruption(original: Entry) {
+    return original.case.state === 'dispatching'
+      ? (['awaiting_user', 'receipt_unknown'] as const)
+      : original.case.state === 'analyzing'
+        ? (['pending', 'analysis_interrupted'] as const)
+        : undefined;
+  }
+  let recovered: Map<string, Entry> | undefined;
+  for (const original of rows.values()) {
+    const next = interruption(original);
+    if (!next) continue;
+    const validated = transition(structuredClone(original), next[0], next[1]);
+    (recovered ??= new Map(rows)).set(validated.case.id, validated);
+  }
+  if (recovered) {
+    writeRows(recovered);
+    for (const [id, row] of recovered) rows.set(id, row);
   }
   function settleUndelivered(row: Entry, key: string) {
     const intent = row.intents.at(-1);
@@ -301,10 +332,48 @@ export function createInboxCaseStore(deps: Dependencies) {
       'not_delivered',
     );
   }
-  for (const original of rows.values()) recover(original);
   return {
     recoverInterrupted(id: string) {
-      recover(lookup(id));
+      const original = lookup(id);
+      const next = interruption(original);
+      if (!next) return;
+      const validated = transition(structuredClone(original), next[0], next[1]);
+      writeRows(new Map(rows).set(id, validated));
+      rows.set(id, validated);
+    },
+    recoverRef(id: string, from: string, to: string) {
+      if (from === to) return;
+      const next = new Map(rows);
+      let changed = false;
+      for (const original of rows.values()) {
+        const row = structuredClone(original);
+        let touched = false;
+        if (
+          row.seen.some((r) => r.id === id && r.version === from) &&
+          !row.seen.some((r) => r.id === id && r.version === to)
+        ) {
+          row.seen.push({ id, version: to });
+          touched = true;
+        }
+        if (
+          !terminal(row.case.state) &&
+          row.case.eventRefs.some((r) => r.id === id && r.version === from)
+        ) {
+          row.case.eventRefs = row.case.eventRefs.map((r) =>
+            r.id === id && r.version === from ? { id, version: to } : r,
+          );
+          if (!row.seen.some((r) => r.id === id && r.version === to)) {
+            row.seen.push({ id, version: to });
+          }
+          touched = true;
+        }
+        if (!touched) continue;
+        next.set(row.case.id, entry.parse(row));
+        changed = true;
+      }
+      if (!changed) return;
+      writeRows(next);
+      for (const [caseId, row] of next) rows.set(caseId, row);
     },
     ingest(
       value: z.input<typeof signal>,
@@ -330,18 +399,23 @@ export function createInboxCaseStore(deps: Dependencies) {
           : undefined;
       if (!origin && 'turnId' in source) {
         // A turn can reach the collector before its dispatch receipt is durable.
+        const blocked = [...rows.values()].find(
+          (row) =>
+            row.case.workspaceId === input.workspaceId &&
+            row.intents.some(
+              (intent) =>
+                !intent.receipt &&
+                !intent.failure &&
+                (intent.target ?? row.case.decision?.targetSessionId) ===
+                  source.sessionId,
+            ),
+        );
         check(
-          ![...rows.values()].some(
-            (row) =>
-              row.case.workspaceId === input.workspaceId &&
-              row.intents.some(
-                (intent) =>
-                  !intent.receipt &&
-                  !intent.failure &&
-                  (intent.target ?? row.case.decision?.targetSessionId) ===
-                    source.sessionId,
-              ),
-          ),
+          !blocked,
+          409,
+          blocked
+            ? `ambiguous turn for pending intent on session ${source.sessionId} (case ${blocked.case.id})`
+            : undefined,
         );
       }
       // Worker notifications must not invalidate a proposal or become PR evidence.
@@ -538,24 +612,37 @@ export function createInboxCaseStore(deps: Dependencies) {
       const parsed = caseChoice.safeParse(input);
       check(parsed.success, 400);
       const { revision, choice, decisionId, sessionId } = parsed.data;
-      const row = edit(caseId, revision, [
-        'pending',
-        'analyzing',
-        'awaiting_user',
-        'ready',
-        'dispatching',
-        'running',
-        'verifying',
-        'deferred',
-      ]);
+      const row = edit(
+        caseId,
+        revision,
+        choice === 'cancel'
+          ? [
+              'pending',
+              'analyzing',
+              'awaiting_user',
+              'ready',
+              'dispatching',
+              'running',
+              'verifying',
+              'deferred',
+            ]
+          : [
+              'awaiting_user',
+              'ready',
+              'dispatching',
+              'running',
+              'verifying',
+              'deferred',
+            ],
+      );
       const d = row.case.decision;
       if (choice === 'cancel') {
-        check(!d || !decisionId || d.id === decisionId);
+        check(!decisionId || d?.id === decisionId);
         record(row, choice, 'cancelled');
         return save(row, 'cancelled', choice, d?.id);
       }
       if (choice === 'retry') {
-        check(!d || !decisionId || d.id === decisionId);
+        check(!decisionId || d?.id === decisionId);
         check(!manualNotice(row));
         check(['awaiting_user', 'deferred', 'ready'].includes(row.case.state));
         check(!unresolved(row));

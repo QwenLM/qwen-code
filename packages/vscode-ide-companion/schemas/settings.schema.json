@@ -43,13 +43,49 @@
           "minimum": 0
         },
         "newSessionModel": {
-          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
+          "description": "Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).",
           "type": "string",
           "default": "default"
         },
         "subSessionModel": {
           "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
           "type": "string",
+          "default": "default"
+        },
+        "newSessionEffort": {
+          "description": "Default reasoning effort policy for new Web Shell threads without an explicit effort selection. Unsupported tiers are clamped to the target model capabilities. Options: default, last-used, inherit, lowest, balanced, highest, none, low, medium, high, xhigh, max",
+          "enum": [
+            "default",
+            "last-used",
+            "inherit",
+            "lowest",
+            "balanced",
+            "highest",
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "default"
+        },
+        "subSessionEffort": {
+          "description": "Reasoning effort policy for new delegated sub-sessions without an explicit model selection. Unsupported tiers are clamped to the target model capabilities. Options: default, model-default, inherit, lowest, balanced, highest, none, low, medium, high, xhigh, max",
+          "enum": [
+            "default",
+            "model-default",
+            "inherit",
+            "lowest",
+            "balanced",
+            "highest",
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "default": "default"
         },
         "maxSubSessionDepth": {
@@ -126,7 +162,7 @@
           }
         },
         "oauth": {
-          "description": "Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "description": "Built-in third-party OAuth (GitHub, standard OIDC, DingTalk, and WeChat) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
           "additionalProperties": true
         },
@@ -592,6 +628,31 @@
           ],
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "restartRecovery": {
+          "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
+          "type": "object",
+          "properties": {
+            "autoContinue": {
+              "description": "Opt-in switch to automatically continue eligible interrupted sessions after a daemon restart. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxConcurrency": {
+              "description": "Maximum number of interrupted sessions automatically continued concurrently per workspace.",
+              "type": "number",
+              "default": 3,
+              "minimum": 1,
+              "maximum": 4
+            },
+            "cooldownMs": {
+              "description": "Delay in milliseconds after workspace activation before automatic continuation begins, and backoff interval when deferred by host load pressure.",
+              "type": "number",
+              "default": 5000,
+              "minimum": 0,
+              "maximum": 300000
+            }
+          }
         }
       }
     },
@@ -5912,11 +5973,6 @@
           "type": "boolean",
           "default": true
         },
-        "todoStopGuard": {
-          "description": "Allow daemon and ACP sessions to continue an unfinished top-level Todo list for at most two consecutive primary-model calls without new user input. Requires tools.todoWrite.enabled. Mid-turn user input starts a fresh two-attempt stage. Disabled in safe, bare, and Approval plan modes.",
-          "type": "boolean",
-          "default": false
-        },
         "sessionWriterLease": {
           "description": "Enable cross-process write fencing for persisted ACP and daemon sessions. The effective value is frozen when the ACP or daemon process starts. Every concurrent ACP or daemon writer must enable the setting; interactive and headless writers remain outside the protocol.",
           "type": "boolean",
@@ -5935,6 +5991,11 @@
         },
         "streamingToolDispatch": {
           "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
+        },
+        "goalStages": {
+          "description": "Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.",
           "type": "boolean",
           "default": false
         },

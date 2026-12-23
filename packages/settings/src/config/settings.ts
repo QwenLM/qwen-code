@@ -264,7 +264,11 @@ export interface SettingsFile {
 }
 
 const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
-const REMOVED_EXPERIMENTAL_SETTINGS = ['unifiedAgentLoop', 'eventBusAgentLoop'];
+const REMOVED_EXPERIMENTAL_SETTINGS = {
+  unifiedAgentLoop: 'the agent loop can no longer be switched',
+  eventBusAgentLoop: 'the agent loop can no longer be switched',
+  todoStopGuard: 'the Todo Stop Guard no longer exists',
+};
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -318,10 +322,10 @@ function getSettingsFileKeyWarnings(
   }
 
   const experimental = settings['experimental'];
-  for (const key of REMOVED_EXPERIMENTAL_SETTINGS) {
+  for (const [key, reason] of Object.entries(REMOVED_EXPERIMENTAL_SETTINGS)) {
     if (isPlainObject(experimental) && experimental[key] !== undefined) {
       warnings.push(
-        `Warning: Setting 'experimental.${key}' was removed (the agent loop can no longer be switched) and will be ignored in ${settingsFilePath}.`,
+        `Warning: Setting 'experimental.${key}' was removed (${reason}) and will be ignored in ${settingsFilePath}.`,
       );
     }
   }
@@ -1353,9 +1357,11 @@ export function readSettingsSnapshot(
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
     tolerateUnsupportedVersion?: boolean;
+    globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
-  const { environment, tolerateUnsupportedVersion } = options;
+  const { environment, tolerateUnsupportedVersion, globalLayersSnapshot } =
+    options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1367,7 +1373,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment, tolerateUnsupportedVersion },
+    { environment, tolerateUnsupportedVersion, globalLayersSnapshot },
   );
 }
 
@@ -1838,15 +1844,16 @@ function readSettingsLayers(
   snapshotOf?: {
     readonly environment: Readonly<NodeJS.ProcessEnv>;
     readonly tolerateUnsupportedVersion?: boolean;
+    readonly globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
-  const reusedGlobalSnapshot = !snapshot
-    ? opts.globalLayersSnapshot
-    : undefined;
+  const reusedGlobalSnapshot = snapshot
+    ? snapshotOf.globalLayersSnapshot
+    : opts.globalLayersSnapshot;
   const globalLayers =
     reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
   const operatorSandbox =

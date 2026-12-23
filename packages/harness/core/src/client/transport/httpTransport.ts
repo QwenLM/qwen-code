@@ -9,15 +9,11 @@ import type { CustomRequest } from '../request/customRequest.js';
 import type { CustomResponse } from '../response/customResponse.js';
 import {
   fetchWithResolvedIp,
+  fetchWithoutCertVerification,
   proxiedFetch,
   withFetchTimeouts,
 } from '../../utils/fetch.js';
 import type { Transport } from './transport.js';
-import {
-  beginModelPhysicalSend,
-  failModelPhysicalSend,
-  finishModelPhysicalSend,
-} from './modelRequestPhysicalObservation.js';
 
 /**
  * Protocol-neutral HTTP wire transport. The input owns route selection results;
@@ -28,39 +24,34 @@ export class HttpTransport implements Transport {
     // Caller cancellation stays attached for the whole send, including body reads.
     const signal = input.signal;
     const init = withFetchTimeouts(
-        {
-          method: input.method,
-          headers: { ...input.headers },
-          ...(input.body !== undefined ? { body: input.body } : {}),
-          ...(signal !== undefined ? { signal } : {}),
-          ...(input.redirect !== undefined ? { redirect: input.redirect } : {}),
-        },
-        {
-          ...(input.connectTimeoutMs !== undefined
-            ? { connectTimeoutMs: input.connectTimeoutMs }
+      {
+        method: input.method,
+        headers: { ...input.headers },
+        ...(input.body !== undefined ? { body: input.body } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+        ...(input.redirect !== undefined ? { redirect: input.redirect } : {}),
+      },
+      {
+        ...(input.connectTimeoutMs !== undefined
+          ? { connectTimeoutMs: input.connectTimeoutMs }
+          : {}),
+        ...(input.responseHeadersTimeoutMs !== undefined
+          ? { requestTimeoutMs: input.responseHeadersTimeoutMs }
+          : input.requestTimeoutMs !== undefined
+            ? { requestTimeoutMs: input.requestTimeoutMs }
             : {}),
-          ...(input.responseHeadersTimeoutMs !== undefined
-            ? { requestTimeoutMs: input.responseHeadersTimeoutMs }
-            : input.requestTimeoutMs !== undefined
-              ? { requestTimeoutMs: input.requestTimeoutMs }
-              : {}),
-          bodyIdleTimeoutMs: input.streamResponse ? 0 : input.bodyIdleTimeoutMs,
-        },
-      );
-      const observation = beginModelPhysicalSend(input);
-      try {
-        output.raw = input.proxy
-          ? await proxiedFetch(input.url, init, { proxyUrl: input.proxy })
-          : input.ip
-            ? await fetchWithResolvedIp(input.url, init, {
-                ip: input.ip,
-                originalHostname: new URL(input.url).hostname,
-              })
-            : await proxiedFetch(input.url, init);
-        finishModelPhysicalSend(observation, () => output.raw?.status);
-      } catch (error) {
-        failModelPhysicalSend(observation, error);
-        throw error;
-      }
+        bodyIdleTimeoutMs: input.streamResponse ? 0 : input.bodyIdleTimeoutMs,
+      },
+    );
+    output.raw = input.proxy
+      ? await proxiedFetch(input.url, init, { proxyUrl: input.proxy })
+      : input.ip
+        ? await fetchWithResolvedIp(input.url, init, {
+            ip: input.ip,
+            originalHostname: new URL(input.url).hostname,
+          })
+        : input.skipTlsVerify
+          ? await fetchWithoutCertVerification(input.url, init)
+          : await proxiedFetch(input.url, init);
   }
 }
