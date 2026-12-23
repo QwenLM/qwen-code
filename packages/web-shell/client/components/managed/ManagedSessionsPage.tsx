@@ -89,6 +89,7 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
+import { useManagedModelHealth } from './use-managed-model-health';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
@@ -1508,6 +1509,13 @@ function ManagedSessionsContent({
     detail.summary,
     detail.refreshSummary,
     interactive,
+  );
+  const modelHealthWorkspaceId = sessionWorkspaceId ?? workspaceId;
+  const { healthByModelId, refreshModelHealth } = useManagedModelHealth(
+    provider,
+    modelHealthWorkspaceId
+      ? { workspaceId: modelHealthWorkspaceId }
+      : undefined,
   );
   const approvalChange = useManagedApprovalChange(
     provider,
@@ -3728,6 +3736,8 @@ function ManagedSessionsContent({
                 }
                 interactive={interactive}
                 creationSkills={creationSkills}
+                modelHealthById={healthByModelId}
+                onRefreshModelHealth={refreshModelHealth}
                 onWorkspaceCreated={(id) => {
                   setWorkspaceRevision((current) => current + 1);
                   onWorkspaceCreated?.(id);
@@ -4174,6 +4184,8 @@ function ManagedSessionsContent({
                     : displayedModel
                       ? [{ id: displayedModel, label: displayedModel }]
                       : [],
+                  modelHealthById: healthByModelId,
+                  onRefreshModelHealth: refreshModelHealth,
                   modelControlsDisabled:
                     !interactive ||
                     !modelChange.supported ||
