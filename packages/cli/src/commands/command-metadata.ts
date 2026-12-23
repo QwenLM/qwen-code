@@ -33,19 +33,9 @@ export const commandMetadata = {
     command: 'board',
     describe: 'Share work with other agents through a board',
   },
-  serve: {
-    command: 'serve',
-    describe:
-      'Run Qwen Code as a local HTTP daemon (Stage 1 experimental: --http-bridge)',
-  },
-  daemon: {
-    command: 'daemon',
-    describe: 'Inspect and control local qwen serve daemons',
-  },
-  attach: {
-    command: 'attach',
-    describe: 'Attach a terminal to a running daemon session',
-  },
+  serve: serveCommandMetadata.serve,
+  daemon: serveCommandMetadata.daemon,
+  attach: serveCommandMetadata.attach,
   sessions: {
     command: 'sessions',
     describe: 'Manage Qwen Code sessions',

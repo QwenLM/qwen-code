@@ -43,6 +43,8 @@ export const AUX_MODEL_SETTING_KEYS = new Set([
 export const SESSION_DEFAULT_MODEL_KEYS = new Set([
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
 ]);
 export const SUB_DIALOG_KEYS = new Set([
   ...AUX_MODEL_SETTING_KEYS,
