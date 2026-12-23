@@ -1272,6 +1272,7 @@ export {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
 } from './capabilities.js';
 export {
   isDaemonPrAutomationReport,
@@ -1347,6 +1348,17 @@ export {
   fetchWorkspaceGitHubPrDiscussion,
   type DaemonWorkspacePrDiscussionOptions,
 } from './workspace-pr-discussion.js';
+export {
+  isDaemonGitHubPrFileDiffResponse,
+  type DaemonGitHubPrFileDiff,
+  type DaemonGitHubPrFileDiffResponse,
+  type DaemonGitHubPrFileNoPatchReason,
+  type DaemonGitHubPrFileStatus,
+} from './workspace-pr-file-diff-types.js';
+export {
+  fetchWorkspaceGitHubPrFileDiff,
+  type DaemonWorkspacePrFileDiffOptions,
+} from './workspace-pr-file-diff.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,
