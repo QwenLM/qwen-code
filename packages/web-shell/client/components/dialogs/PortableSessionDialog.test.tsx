@@ -361,10 +361,69 @@ describe('portable sessions', () => {
     expect(document.body.textContent).toContain('Report · File not imported');
   });
 
-  it('recovers the file option after a lost response without storing file names', async () => {
+  it.each([true, false])(
+    'checks file consent on recovery (receipt exists: %s)',
+    async (hasReceipt) => {
+      const importSessions = vi
+        .fn()
+        .mockResolvedValueOnce([{ status: 'pending' }])
+        .mockResolvedValue([{ status: 'succeeded' }]);
+      await mount(
+        { kind: 'import', workspace },
+        { importSessions },
+        [workspace],
+        fileFeatures,
+      );
+      const file = new File(['a'], 'report.zip');
+      vi.mocked(previewSessionBundle).mockResolvedValueOnce(partial);
+      await chooseFiles(file);
+      await act(async () => checkbox('Import session files').click());
+      await act(async () => button('Import sessions').click());
+      const saved = resumeImports(baseUrl, [workspace])!;
+      expect(saved).toMatchObject({ pending: [{ includeArtifacts: true }] });
+      expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain(
+        'report',
+      );
+      act(() => root.unmount());
+      container.remove();
+      const getSessionImport = hasReceipt
+        ? vi.fn().mockResolvedValue({ status: 'failed' })
+        : vi
+            .fn()
+            .mockRejectedValue(
+              new DaemonHttpError(
+                404,
+                { code: 'operation_not_found' },
+                'Unknown import operation.',
+              ),
+            );
+      await mount(
+        saved,
+        { importSessions, getSessionImport },
+        [workspace],
+        fileFeatures,
+      );
+      expect(importSessions).toHaveBeenCalledTimes(1);
+      vi.mocked(previewSessionBundle).mockResolvedValueOnce(partial);
+      await chooseFiles(file);
+      if (!hasReceipt) {
+        const choice = checkbox('Import session files');
+        expect(choice.getAttribute('aria-checked')).toBe('false');
+        await act(async () => choice.click());
+      }
+      await act(async () => button('Retry').click());
+      expect(importSessions.mock.calls[1]).toEqual(
+        importSessions.mock.calls[0],
+      );
+    },
+  );
+
+  it('does not carry file consent to a replacement for a rejected archive', async () => {
     const importSessions = vi
       .fn()
-      .mockResolvedValueOnce([{ status: 'pending' }])
+      .mockResolvedValueOnce([
+        { status: 'failed', error: { code: 'invalid_session_bundle' } },
+      ])
       .mockResolvedValue([{ status: 'succeeded' }]);
     await mount(
       { kind: 'import', workspace },
@@ -372,38 +431,57 @@ describe('portable sessions', () => {
       [workspace],
       fileFeatures,
     );
-    const file = new File(['a'], 'report.zip');
     vi.mocked(previewSessionBundle).mockResolvedValueOnce(partial);
-    await chooseFiles(file);
+    await chooseFiles(new File(['a'], 'rejected.zip'));
     await act(async () => checkbox('Import session files').click());
     await act(async () => button('Import sessions').click());
-    const saved = resumeImports(baseUrl, [workspace])!;
-    expect(saved).toMatchObject({ pending: [{ includeArtifacts: true }] });
-    expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain(
-      'report',
+    const rejected = importSessions.mock.calls[0][0][0].operationId;
+
+    const replacement = new File(['b'], 'replacement.zip');
+    vi.mocked(previewSessionBundle).mockResolvedValueOnce(partial);
+    await chooseFiles(replacement);
+    expect(checkbox('Import session files').getAttribute('aria-checked')).toBe(
+      'false',
     );
-    act(() => root.unmount());
-    container.remove();
-    const getSessionImport = vi
-      .fn()
-      .mockRejectedValue(
-        new DaemonHttpError(
-          404,
-          { code: 'operation_not_found' },
-          'Unknown import operation.',
-        ),
-      );
+    expect(document.body.textContent).toContain('History only');
+    await act(async () => button('Retry').click());
+    expect(importSessions).toHaveBeenLastCalledWith(
+      [{ file: replacement, operationId: expect.any(String) }],
+      expect.objectContaining({ includeArtifacts: false }),
+    );
+    expect(importSessions.mock.calls[1][0][0].operationId).not.toBe(rejected);
+  });
+
+  it('does not carry file consent to a replacement for a ZIP that failed preview', async () => {
+    const importSessions = vi.fn().mockResolvedValue([{ status: 'succeeded' }]);
     await mount(
-      saved,
-      { importSessions, getSessionImport },
+      { kind: 'import', workspace },
+      { importSessions },
       [workspace],
       fileFeatures,
     );
+    vi.mocked(previewSessionBundle)
+      .mockResolvedValueOnce(partial)
+      .mockRejectedValueOnce(new Error('Invalid ZIP'));
+    await chooseFiles(
+      new File(['a'], 'report.zip'),
+      new File(['b'], 'invalid.zip'),
+    );
+    await act(async () => checkbox('Import session files').click());
+    await act(async () => button('Import sessions').click());
     expect(importSessions).toHaveBeenCalledTimes(1);
+
+    const replacement = new File(['c'], 'replacement.zip');
     vi.mocked(previewSessionBundle).mockResolvedValueOnce(partial);
-    await chooseFiles(file);
+    await chooseFiles(replacement);
+    expect(checkbox('Import session files').getAttribute('aria-checked')).toBe(
+      'false',
+    );
     await act(async () => button('Retry').click());
-    expect(importSessions.mock.calls[1]).toEqual(importSessions.mock.calls[0]);
+    expect(importSessions).toHaveBeenLastCalledWith(
+      [{ file: replacement, operationId: expect.any(String) }],
+      expect.objectContaining({ includeArtifacts: false }),
+    );
   });
 
   it('imports mixed files independently, retaining the operation ID only for the failed retry', async () => {

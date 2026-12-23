@@ -255,14 +255,17 @@ test('imports only to the selected workspace and keeps results readable on narro
   expect(requests).toEqual(['report.zip', sourceFile, replacement + '.jsonl']);
 });
 
-test('replaces only the ZIP rejected after preview and uses a fresh operation', async ({
+test('replaces a rejected ZIP with a fresh operation and file choice', async ({
   page,
 }) => {
   const keys: string[] = [];
-  const zip = await bundle();
+  const zip = await bundle(true);
   await page.route(/\/workspaces\/a\/session-imports$/, async (route) => {
     const operationId = route.request().headers()['idempotency-key'];
     keys.push(operationId);
+    expect(route.request().postData()).toContain(
+      `"includeArtifacts":${keys.length === 1}`,
+    );
     if (keys.length === 1) {
       await route.fulfill({
         status: 422,
@@ -292,11 +295,15 @@ test('replaces only the ZIP rejected after preview and uses a fresh operation', 
     },
   ]);
   await expect(dialog.getByText('Original report')).toBeVisible();
+  const files = dialog.getByRole('checkbox', { name: 'Import session files' });
+  await files.check();
   await dialog.getByRole('button', { name: 'Import sessions' }).click();
   await expect(dialog.getByText('Broken ZIP')).toBeVisible();
   const open = dialog.getByRole('button', { name: 'Open session' });
   await expect(open).toHaveCount(1);
   await dialog.getByLabel('Choose a replacement file').setInputFiles(file);
+  await expect(files).toBeVisible();
+  await expect(files).not.toBeChecked();
   await dialog.getByRole('button', { name: 'Retry report.zip' }).click();
   await expect(open).toHaveCount(2);
   expect(keys).toHaveLength(3);

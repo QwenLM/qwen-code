@@ -40,6 +40,7 @@ interface ImportRow {
   summary?: DaemonSessionBundleSummary;
   regenerate?: boolean;
   includeArtifacts?: boolean;
+  canChooseFiles?: boolean;
   invalid?: string;
   result?: DaemonSessionImportResult;
   error?: string;
@@ -138,7 +139,10 @@ export function ImportSessionsDialog({
             error.status === 404 &&
             (error.body as { code?: unknown } | null)?.code ===
               'operation_not_found'
-              ? { result: { operationId, status: 'failed' as const } }
+              ? {
+                  result: { operationId, status: 'failed' as const },
+                  canChooseFiles: true,
+                }
               : {}),
           };
         }
@@ -171,6 +175,8 @@ export function ImportSessionsDialog({
     setBusy(true);
     // A rejected bundle has a receipt bound to the original bytes.
     const replace = row.result?.error?.code === 'invalid_session_bundle';
+    const canChooseFiles =
+      replace || (row.canChooseFiles ?? Boolean(row.invalid));
     const selected = await inspect(
       file,
       replace ? randomUUID() : row.operationId,
@@ -183,7 +189,8 @@ export function ImportSessionsDialog({
           ? {
               ...selected,
               regenerate: item.regenerate,
-              includeArtifacts: item.includeArtifacts,
+              includeArtifacts: canChooseFiles ? false : item.includeArtifacts,
+              canChooseFiles,
             }
           : item,
       ),
@@ -224,7 +231,7 @@ export function ImportSessionsDialog({
       setRows((previous) =>
         previous.map((row) =>
           row.operationId === operationId
-            ? { ...row, ...options, result, error }
+            ? { ...row, ...options, canChooseFiles: false, result, error }
             : row,
         ),
       );
@@ -395,6 +402,30 @@ export function ImportSessionsDialog({
                       mode="preview"
                     />
                   )}
+                  {!result &&
+                    canInclude &&
+                    row.canChooseFiles &&
+                    hasFiles(row) && (
+                      <label className="flex items-center gap-2">
+                        <Checkbox
+                          checked={row.includeArtifacts === true}
+                          disabled={busy || checking}
+                          onCheckedChange={(value) =>
+                            setRows((previous) =>
+                              previous.map((item) =>
+                                item.operationId === row.operationId
+                                  ? {
+                                      ...item,
+                                      includeArtifacts: value === true,
+                                    }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                        {t('portable.importFiles')}
+                      </label>
+                    )}
                   {!result &&
                     row.file &&
                     !row.invalid &&
