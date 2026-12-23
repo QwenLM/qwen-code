@@ -2069,6 +2069,7 @@ export function WebShellSidebar({
   const primaryPagedSessions = useWorkspaceSessionPages({
     client: workspace.client,
     query: catalogQuery,
+    capabilities: workspace.capabilities,
     workspaceCwd: primaryWorkspaceCwd,
     firstPageSessions: primaryFirstPageSessions,
     firstPageNextCursor: primaryFirstPageNextCursor,

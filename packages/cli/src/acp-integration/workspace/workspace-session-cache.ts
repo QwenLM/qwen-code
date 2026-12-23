@@ -73,6 +73,39 @@ function isRealLoadedSettings(settings: LoadedSettings): boolean {
   );
 }
 
+const SETTINGS_ENV_REFERENCE =
+  /\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/;
+
+function containsEnvReference(value: unknown): boolean {
+  if (typeof value === 'string') return SETTINGS_ENV_REFERENCE.test(value);
+  if (Array.isArray(value)) return value.some(containsEnvReference);
+  if (value !== null && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some(
+      containsEnvReference,
+    );
+  }
+  return false;
+}
+
+/**
+ * The reuse path skips the model setters the reconcile loop applies. Those
+ * values come from env-expanded settings, and expansion happened before a
+ * first session's workspace `.env` was applied, so any remaining reference
+ * means the cached value cannot be trusted from file stamps alone.
+ */
+function modelSettingsNeedEnvExpansion(settings: LoadedSettings): boolean {
+  const merged = settings.merged as Record<string, unknown> | undefined;
+  if (!merged) return false;
+  return [
+    merged['model'],
+    merged['fastModel'],
+    merged['compactionModel'],
+    merged['imageModel'],
+    merged['visionModel'],
+    merged['modelProviders'],
+  ].some(containsEnvReference);
+}
+
 function computeSettingsFilesStamp(
   settings: LoadedSettings,
 ): string | undefined {
@@ -253,7 +286,18 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     if (!snapshot || snapshot.settingsFilesStamp === undefined) {
       return false;
     }
+    // Settings expand environment references while loading, which happens
+    // before a first session's workspace `.env` is applied. A file stamp
+    // cannot tell the literal `$VAR` from its expanded value, so never reuse
+    // when the merged settings still reference environment variables.
+    if (modelSettingsNeedEnvExpansion(settings)) {
+      return false;
+    }
     return computeSettingsFilesStamp(settings) === snapshot.settingsFilesStamp;
+  }
+
+  getSettingsFilesStamp(settings: LoadedSettings): string | undefined {
+    return computeSettingsFilesStamp(settings);
   }
 
   computeOwnWorkspaceEnvStamp(
@@ -499,6 +543,7 @@ export async function reconcileSessionSettingsBeforePublish(
     syncHostBaseUrlLayers();
     config.setFastModel?.(settings.merged.fastModel);
     config.setCompactionModel?.(settings.merged.compactionModel);
+    config.setVisionModel?.(settings.merged.visionModel);
     await config.setImageModel(settings.merged.imageModel);
     if (!deferWorkspaceActivation) {
       const isOwnWorkspace = isDaemonOwnWorkspace(
@@ -612,20 +657,30 @@ export async function reconcileSessionHooksBeforePublish(params: {
         settings: LoadedSettings;
         modelPreferencesRevision: number;
         filesValidAtRead: boolean;
+        readStamp: string | undefined;
       }
     | undefined;
   const getPostConfigRequestSettings = (): LoadedSettings => {
     const revision = getModelPreferencesReloadRevision();
     const filesValid = areSettingsFilesStillUnchanged();
+    const readStampStale =
+      postConfigRequestSettings !== undefined &&
+      postConfigRequestSettings.readStamp !== undefined &&
+      workspaceSessionCache.getSettingsFilesStamp(
+        postConfigRequestSettings.settings,
+      ) !== postConfigRequestSettings.readStamp;
     if (
       postConfigRequestSettings === undefined ||
       postConfigRequestSettings.modelPreferencesRevision !== revision ||
-      (postConfigRequestSettings.filesValidAtRead && !filesValid)
+      (postConfigRequestSettings.filesValidAtRead && !filesValid) ||
+      readStampStale
     ) {
+      const loaded = loadRequestSettings(workspaceRoot);
       postConfigRequestSettings = {
-        settings: loadRequestSettings(workspaceRoot),
+        settings: loaded,
         modelPreferencesRevision: revision,
         filesValidAtRead: filesValid,
+        readStamp: workspaceSessionCache.getSettingsFilesStamp(loaded),
       };
     }
     return postConfigRequestSettings.settings;

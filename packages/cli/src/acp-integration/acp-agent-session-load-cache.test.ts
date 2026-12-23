@@ -19,6 +19,7 @@ import {
   LoadedSettings,
   loadSettings,
   reloadEnvironment,
+  type Settings,
 } from '@qwen-code/settings/config/settings.js';
 import type {
   Config,
@@ -34,6 +35,8 @@ function createRealDiskSettings(
     disableAllHooks?: boolean;
     modelKey?: string;
     contextWindow?: number;
+    visionModel?: string;
+    fastModel?: string;
     workspaceDir?: string;
   } = {},
 ): {
@@ -49,8 +52,11 @@ function createRealDiskSettings(
   const workspaceQwenDir = path.join(workspaceRoot, '.qwen');
   fs.mkdirSync(workspaceQwenDir, { recursive: true });
   const workspacePath = path.join(workspaceQwenDir, 'settings.json');
-  const userObj = { disableAllHooks: options.disableAllHooks ?? false };
-  const workspaceObj = {
+  const userObj = {
+    disableAllHooks: options.disableAllHooks ?? false,
+    ...(options.visionModel ? { visionModel: options.visionModel } : {}),
+  };
+  const modelSettings = {
     model: {
       preferences: {
         [options.modelKey ?? 'qwen-oauth/qwen3-coder-plus']: {
@@ -59,6 +65,11 @@ function createRealDiskSettings(
       },
     },
   };
+  const workspaceObj = (
+    options.fastModel
+      ? { ...modelSettings, fastModel: options.fastModel }
+      : modelSettings
+  ) as Settings;
   fs.writeFileSync(userPath, JSON.stringify(userObj));
   fs.writeFileSync(workspacePath, JSON.stringify(workspaceObj));
 
@@ -106,11 +117,15 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
     initialize: ReturnType<typeof vi.fn>;
     setDisableAllHooks: ReturnType<typeof vi.fn>;
     setImageModel: ReturnType<typeof vi.fn>;
+    setVisionModel: ReturnType<typeof vi.fn>;
+    setFastModel: ReturnType<typeof vi.fn>;
     hookReload: ReturnType<typeof vi.fn>;
   } {
     const initialize = vi.fn().mockResolvedValue(undefined);
     const setDisableAllHooks = vi.fn().mockResolvedValue(undefined);
     const setImageModel = vi.fn().mockResolvedValue(undefined);
+    const setVisionModel = vi.fn();
+    const setFastModel = vi.fn();
     const hookReload = vi.fn().mockResolvedValue(undefined);
     const baseConfig = makeRestoreInnerConfig({});
     const config = {
@@ -127,8 +142,9 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       isHookSystemInitializing: vi.fn().mockReturnValue(false),
       setImageModel,
       reloadModelProvidersConfig: vi.fn(),
-      setFastModel: vi.fn(),
+      setFastModel,
       setCompactionModel: vi.fn(),
+      setVisionModel,
       usesWorkspaceModelPreferences: vi.fn().mockReturnValue(true),
       getBareMode: vi.fn().mockReturnValue(false),
       isSafeMode: vi.fn().mockReturnValue(false),
@@ -140,6 +156,8 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       initialize,
       setDisableAllHooks,
       setImageModel,
+      setVisionModel,
+      setFastModel,
       hookReload,
     };
   }
@@ -253,6 +271,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         disableAllHooks: false,
         modelKey: 'qwen-oauth/old-model',
         contextWindow: 64000,
+        visionModel: 'openai:vision-a',
       },
     );
     const atomicReloadSpy = vi
@@ -318,11 +337,153 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       // Disk edit invalidated the snapshot -> atomic reload + hook reload ran.
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
       expect(s1.setDisableAllHooks).toHaveBeenCalledWith(true);
+      // The moved reconcile loop must keep applying the auxiliary model setters.
+      expect(s1.setVisionModel).toHaveBeenCalledWith('openai:vision-a');
       expect(reloadWorkspaceModelPreferencesSpy).toHaveBeenCalledWith({
         preferences: { 'qwen-oauth/new-model': { contextWindow: 256000 } },
       });
       // Hooks & model preferences shared ONE loadRequestSettings read (2 total with initial settings_load).
       expect(loadSettings).toHaveBeenCalledTimes(2);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('takes the reload path when merged settings still reference environment variables', async () => {
+    const { settings } = createRealDiskSettings(tempRoot, {
+      workspaceDir,
+      modelKey: 'qwen-oauth/qwen3-coder-plus',
+      contextWindow: 64000,
+      fastModel: '$S4_FAST_MODEL',
+    });
+    const atomicReloadSpy = vi
+      .spyOn(settings, 'reloadScopesFromDiskAtomically')
+      .mockReturnValue(true);
+    vi.mocked(loadSettings).mockReturnValue(settings);
+
+    const s1 = makeSessionConfig('sess-env-ref', workspaceDir);
+    vi.mocked(loadCliConfig).mockResolvedValueOnce(s1.config);
+    vi.mocked(Session).mockImplementation(
+      (_id, cfg) =>
+        ({
+          getId: vi.fn().mockReturnValue(cfg.getSessionId()),
+          getConfig: vi.fn().mockReturnValue(cfg),
+          isIdle: vi.fn().mockReturnValue(true),
+          getDefaultReasoningConfig: vi.fn(),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          replayHistory: vi.fn().mockResolvedValue(undefined),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          dispose: vi.fn(),
+          reloadWorkspaceModelPreferences: vi.fn(),
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.loadSession({
+        sessionId: 'sess-env-ref',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+
+      // A literal placeholder cannot prove it matches the environment that
+      // will be in effect, so file stamps alone must not enable reuse.
+      expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
+      expect(s1.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('re-reads fallback settings when the file changes while hook reload is pending', async () => {
+    const settings0 = createRealDiskSettings(tempRoot, {
+      workspaceDir,
+      disableAllHooks: false,
+      modelKey: 'qwen-oauth/model',
+      contextWindow: 64000,
+    });
+    const json0 = {
+      user: fs.readFileSync(settings0.userPath, 'utf8'),
+      workspace: fs.readFileSync(settings0.workspacePath, 'utf8'),
+    };
+    const settings128 = createRealDiskSettings(tempRoot, {
+      workspaceDir,
+      disableAllHooks: true,
+      modelKey: 'qwen-oauth/model',
+      contextWindow: 128000,
+    });
+    const json128 = {
+      user: fs.readFileSync(settings128.userPath, 'utf8'),
+      workspace: fs.readFileSync(settings128.workspacePath, 'utf8'),
+    };
+    const settings256 = createRealDiskSettings(tempRoot, {
+      workspaceDir,
+      disableAllHooks: true,
+      modelKey: 'qwen-oauth/model',
+      contextWindow: 256000,
+    });
+    const json256 = {
+      user: fs.readFileSync(settings256.userPath, 'utf8'),
+      workspace: fs.readFileSync(settings256.workspacePath, 'utf8'),
+    };
+    fs.writeFileSync(settings0.userPath, json0.user);
+    fs.writeFileSync(settings0.workspacePath, json0.workspace);
+
+    vi.mocked(loadSettings)
+      .mockReturnValueOnce(settings0.settings)
+      .mockReturnValueOnce(settings128.settings)
+      .mockReturnValueOnce(settings256.settings);
+
+    const s1 = makeSessionConfig('sess-fallback', workspaceDir);
+    s1.initialize.mockImplementation(async () => {
+      // A save before reconciliation makes the snapshot unusable for the rest
+      // of the request, so every later read goes through the fallback path.
+      fs.writeFileSync(settings128.userPath, json128.user);
+      fs.writeFileSync(settings128.workspacePath, json128.workspace);
+    });
+    s1.setDisableAllHooks.mockImplementation(async () => {
+      // A second save while the hook reload is awaited must reach publication.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+      fs.writeFileSync(settings256.userPath, json256.user);
+      fs.writeFileSync(settings256.workspacePath, json256.workspace);
+    });
+    vi.mocked(loadCliConfig).mockResolvedValueOnce(s1.config);
+
+    const reloadWorkspaceModelPreferencesSpy = vi.fn();
+    vi.mocked(Session).mockImplementation(
+      (_id, cfg) =>
+        ({
+          getId: vi.fn().mockReturnValue(cfg.getSessionId()),
+          getConfig: vi.fn().mockReturnValue(cfg),
+          isIdle: vi.fn().mockReturnValue(true),
+          getDefaultReasoningConfig: vi.fn(),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          replayHistory: vi.fn().mockResolvedValue(undefined),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          dispose: vi.fn(),
+          reloadWorkspaceModelPreferences: reloadWorkspaceModelPreferencesSpy,
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.loadSession({
+        sessionId: 'sess-fallback',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+
+      expect(reloadWorkspaceModelPreferencesSpy).toHaveBeenCalledWith({
+        preferences: { 'qwen-oauth/model': { contextWindow: 256000 } },
+      });
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

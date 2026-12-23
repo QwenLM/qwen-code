@@ -135,7 +135,9 @@ export async function initializeExtensionsWithWorkspaceCache(params: {
   if (hydrated) {
     return;
   }
-  await extensionManager.refreshCache();
+  await extensionManager.refreshCache({
+    capturePreLoadStamps: workspaceSessionCache !== undefined,
+  });
   if (workspaceSessionCache) {
     const exported = extensionManager.exportCacheSnapshot();
     if (exported) {

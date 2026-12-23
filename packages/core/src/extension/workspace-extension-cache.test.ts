@@ -790,3 +790,146 @@ describe('workspace extension cache review regressions (round 2)', () => {
     expect(cold.exportCacheSnapshot()).not.toBeNull();
   });
 });
+
+describe('workspace extension cache review regressions (round 3)', () => {
+  let root: string;
+  let qwenHome: string;
+  let workspace: string;
+  let prevQwenHome: string | undefined;
+  let prevRuntimeBaseDir: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-ext-r3-'));
+    qwenHome = path.join(root, 'qwen-home');
+    workspace = path.join(root, 'ws');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    prevQwenHome = process.env['QWEN_HOME'];
+    prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    process.env['QWEN_HOME'] = qwenHome;
+    Storage.setRuntimeBaseDir(qwenHome);
+  });
+
+  afterEach(() => {
+    Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+    if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = prevQwenHome;
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function manager(): ExtensionManager {
+    return new ExtensionManager({
+      workspaceDir: workspace,
+      isWorkspaceTrusted: true,
+    });
+  }
+
+  function writeExtension(
+    name: string,
+    manifest: Record<string, unknown>,
+    extraFiles: Record<string, string> = {},
+  ): string {
+    const dir = path.join(qwenHome, 'extensions', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'qwen-extension.json'),
+      JSON.stringify({ name, version: '1.0.0', ...manifest }),
+    );
+    for (const [rel, content] of Object.entries(extraFiles)) {
+      const p = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, content);
+    }
+    return dir;
+  }
+
+  it('declines export when the plugin mcp.json changes right after it is read', async () => {
+    const pluginRoot = path.join(qwenHome, 'extensions', 'mcp-race');
+    fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(pluginRoot, 'bin', 'server'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    fs.writeFileSync(
+      path.join(pluginRoot, 'plugin.json'),
+      JSON.stringify({
+        $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+        name: 'mcp-race',
+        version: '1.0.0',
+      }),
+    );
+    const mcpPath = path.join(pluginRoot, 'mcp.json');
+    const writeMcp = (arg: string) =>
+      fs.writeFileSync(
+        mcpPath,
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+          mcpServers: {
+            demo: { type: 'stdio', command: './bin/server', args: [arg] },
+          },
+        }),
+      );
+    writeMcp('mcp-v1');
+    const originalReadFile = fs.promises.readFile;
+    vi.spyOn(fs.promises, 'readFile').mockImplementation(((
+      file: unknown,
+      ...rest: unknown[]
+    ) =>
+      (async () => {
+        const result = await (
+          originalReadFile as unknown as (
+            f: unknown,
+            ...r: unknown[]
+          ) => Promise<unknown>
+        )(file, ...rest);
+        // Rewrite immediately after the read returned the v1 bytes.
+        if (path.basename(String(file)) === 'mcp.json') {
+          writeMcp('mcp-v2');
+        }
+        return result;
+      })()) as unknown as typeof fs.promises.readFile);
+
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('declines export when a subresource tree nests deeper than the stamping walk', async () => {
+    writeExtension(
+      'deep-commands',
+      {},
+      { 'commands/a/b/c/d/one.md': '# one\n' },
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('stamps command files at the walk boundary and invalidates on their edit', async () => {
+    const dir = writeExtension(
+      'boundary-commands',
+      {},
+      { 'commands/a/b/c/one.md': '# one\n' },
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(path.join(dir, 'commands/a/b/c/one.md'), '# edited\n');
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('keeps caching an extension that ships hundreds of unrelated assets', async () => {
+    const assetFiles: Record<string, string> = {};
+    for (let i = 0; i < 600; i++) assetFiles[`assets/a-${i}.txt`] = 'x';
+    writeExtension('asset-heavy', {}, assetFiles);
+
+    const cold = manager();
+    await cold.refreshCache();
+    // The baseline walks only loader inputs; unrelated packaged assets no
+    // longer exhaust the watched-path budget and disable reuse.
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
+});

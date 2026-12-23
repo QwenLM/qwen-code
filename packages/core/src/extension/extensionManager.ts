@@ -177,7 +177,9 @@ import {
 } from './extension-git-credentials.js';
 import {
   bumpExtensionMutationEpoch,
-  captureExtensionRootStamps,
+  captureExtensionLoadBaseline,
+  captureExtensionSettingsBaseline,
+  capturePluginMcpPreLoadStamps,
   computeExtensionDirFingerprint,
   computeExtensionStoreFingerprint,
   exportExtensionManagerCacheSnapshot,
@@ -189,6 +191,14 @@ import type { TokenStorageType } from '../mcp/token-storage/types.js';
 const debugLogger = createDebugLogger('EXTENSIONS');
 
 export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
+
+interface InstalledExtensionLoadOptions {
+  manifestOnly?: boolean;
+  detailName?: string;
+  names?: ReadonlySet<string>;
+  capturePreLoadStamps?: boolean;
+  workspaceManifest?: WorkspaceExtensionsManifest | null;
+}
 
 interface LoadedExtensionManifest {
   format: ExtensionPackageFormat;
@@ -2014,12 +2024,16 @@ export class ExtensionManager {
   /**
    * Refreshes the extension cache from disk.
    */
-  async refreshCache(options?: { names?: string[] }): Promise<void> {
+  async refreshCache(options?: {
+    names?: string[];
+    capturePreLoadStamps?: boolean;
+  }): Promise<void> {
     await this.refreshCacheWithSnapshot(options);
   }
 
   async refreshCacheWithSnapshot(options?: {
     names?: string[];
+    capturePreLoadStamps?: boolean;
   }): Promise<ExtensionStoreSnapshot> {
     // A read-only refresh can reuse the cache while the Store is pinned.
     // Replacing the Extension objects here would change an executing tool graph.
@@ -2034,6 +2048,7 @@ export class ExtensionManager {
 
   private async loadExtensionCache(options?: {
     names?: string[];
+    capturePreLoadStamps?: boolean;
   }): Promise<ExtensionStoreSnapshot> {
     const requestedNames = new Set(
       options?.names?.filter(Boolean).map((name) => name.toLowerCase()),
@@ -2053,6 +2068,9 @@ export class ExtensionManager {
           this.workspaceDir,
           {
             ...(requestedNames.size > 0 ? { names: requestedNames } : {}),
+            ...(options?.capturePreLoadStamps !== undefined
+              ? { capturePreLoadStamps: options.capturePreLoadStamps }
+              : {}),
             // Hydration reads the candidate manifest for settings defaults
             // without publishing it to manager state before the load settles.
             workspaceManifest: manifestResult.manifest,
@@ -2420,12 +2438,7 @@ export class ExtensionManager {
 
   private async loadAllInstalledExtensions(
     workspaceDir: string,
-    options: {
-      manifestOnly?: boolean;
-      detailName?: string;
-      names?: ReadonlySet<string>;
-      workspaceManifest?: WorkspaceExtensionsManifest | null;
-    } = {},
+    options: InstalledExtensionLoadOptions = {},
   ): Promise<Extension[]> {
     const [primary, versioned] = await Promise.allSettled([
       this.loadExtensionsFromExtensionsDir(
@@ -2448,12 +2461,7 @@ export class ExtensionManager {
   private async loadExtensionsFromVersionsDir(
     versionsDir: string,
     workspaceDir: string,
-    options: {
-      manifestOnly?: boolean;
-      detailName?: string;
-      names?: ReadonlySet<string>;
-      workspaceManifest?: WorkspaceExtensionsManifest | null;
-    } = {},
+    options: InstalledExtensionLoadOptions = {},
   ): Promise<Extension[]> {
     let extNames: string[];
     try {
@@ -2484,12 +2492,7 @@ export class ExtensionManager {
   private async loadExtensionDirs(
     entries: ReadonlyArray<{ dir: string; versionSlot?: string }>,
     workspaceDir: string,
-    options: {
-      manifestOnly?: boolean;
-      detailName?: string;
-      names?: ReadonlySet<string>;
-      workspaceManifest?: WorkspaceExtensionsManifest | null;
-    },
+    options: InstalledExtensionLoadOptions,
   ): Promise<Extension[]> {
     const extensions: Extension[] = [];
     const batchSize = 4;
@@ -2530,12 +2533,7 @@ export class ExtensionManager {
   private async loadExtensionsFromExtensionsDir(
     extensionsDir: string,
     workspaceDir: string,
-    options: {
-      manifestOnly?: boolean;
-      detailName?: string;
-      names?: ReadonlySet<string>;
-      workspaceManifest?: WorkspaceExtensionsManifest | null;
-    } = {},
+    options: InstalledExtensionLoadOptions = {},
   ): Promise<Extension[]> {
     let subdirs: string[];
     try {
@@ -2566,10 +2564,15 @@ export class ExtensionManager {
    */
   private async loadExtensionManifestHead(
     context: LoadExtensionContext,
-    options: { createDataDir?: boolean; names?: ReadonlySet<string> } = {},
+    options: {
+      createDataDir?: boolean;
+      names?: ReadonlySet<string>;
+      capturePreLoadStamps?: boolean;
+    } = {},
   ): Promise<{
     extension: Extension;
     loadedManifest: LoadedExtensionManifest;
+    preLoadStamps?: Map<string, string> | null;
   }> {
     const { extensionDir } = context;
     const installMetadata = this.loadInstallMetadata(extensionDir);
@@ -2607,10 +2610,15 @@ export class ExtensionManager {
     context: LoadExtensionContext,
     installMetadata: ExtensionInstallMetadata | undefined,
     effectiveExtensionPath: string,
-    options: { createDataDir?: boolean; names?: ReadonlySet<string> },
+    options: {
+      createDataDir?: boolean;
+      names?: ReadonlySet<string>;
+      capturePreLoadStamps?: boolean;
+    },
   ): Promise<{
     extension: Extension;
     loadedManifest: LoadedExtensionManifest;
+    preLoadStamps?: Map<string, string> | null;
   }> {
     const { workspaceDir } = context;
     const loadedManifest = this.loadExtensionManifest({
@@ -2624,7 +2632,13 @@ export class ExtensionManager {
       });
     }
     const extensionId = getExtensionId(config, installMetadata);
+    let preLoadStamps: Map<string, string> | null | undefined;
     if (loadedManifest.format === 'agent-plugins-v1') {
+      if (options.capturePreLoadStamps !== false) {
+        // Sample mcp.json before the async read below: a rewrite between that
+        // read and the export stamp would otherwise look stable.
+        preLoadStamps = capturePluginMcpPreLoadStamps(effectiveExtensionPath);
+      }
       // The MCP load runs on the manifest-only path too (with its data-dir
       // creation disabled): its throws are part of the head's rejection set,
       // so skipping it there would make the catalog list extensions the full
@@ -2672,18 +2686,14 @@ export class ExtensionManager {
       extension.channels = config.channels;
     }
 
-    return { extension, loadedManifest };
+    return { extension, loadedManifest, preLoadStamps };
   }
 
   async loadExtension(
     context: LoadExtensionContext,
-    options: {
+    options: InstalledExtensionLoadOptions & {
       throwOnError?: boolean;
-      manifestOnly?: boolean;
-      detailName?: string;
-      names?: ReadonlySet<string>;
       versionSlot?: string;
-      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension | null> {
     const { extensionDir } = context;
@@ -2699,6 +2709,7 @@ export class ExtensionManager {
         createDataDir:
           !options.manifestOnly && options.detailName === undefined,
         names: options.names,
+        capturePreLoadStamps: options.capturePreLoadStamps,
       });
       extension = head.extension;
       if (options.versionSlot) extension.versionSlot = options.versionSlot;
@@ -2718,10 +2729,11 @@ export class ExtensionManager {
         // exactly the same extensions.
         return extension;
       }
-      if (!options.manifestOnly) {
+      const root = path.resolve(extension.path);
+      if (!options.manifestOnly && options.capturePreLoadStamps !== false) {
         this.preLoadStamps.set(
-          path.resolve(extension.path),
-          captureExtensionRootStamps(extension.path),
+          root,
+          captureExtensionLoadBaseline(extension, head.preLoadStamps),
         );
       }
 
@@ -2734,6 +2746,19 @@ export class ExtensionManager {
         loadedManifest.config.mcpServers &&
         config.settings?.length
       ) {
+        if (options.capturePreLoadStamps !== false) {
+          // These two files live outside the extension root, so sample them
+          // before `getEnvContents()` reads the stored values into the
+          // runtime MCP servers.
+          this.preLoadStamps.set(
+            root,
+            captureExtensionSettingsBaseline(
+              this.preLoadStamps.get(root),
+              this.getWorkspaceEnvFilePath(extension.id, context.workspaceDir),
+              this.getUserSettingsDirectory(extension.name),
+            ),
+          );
+        }
         try {
           const stored = await getEnvContents(
             config,

@@ -233,7 +233,8 @@ function walkWatchedDirectory(
   if (!addWatchedPath(dirPath, stamps)) {
     return false;
   }
-  if (stamps.get(path.resolve(dirPath)) === 'missing' || depth <= 0) {
+  const resolved = path.resolve(dirPath);
+  if (stamps.get(resolved) === 'missing') {
     return true;
   }
   let entries: fs.Dirent[];
@@ -249,6 +250,12 @@ function walkWatchedDirectory(
     }
     const childPath = path.join(dirPath, entry.name);
     if (entry.isDirectory() || entry.isSymbolicLink()) {
+      // The loaders glob these trees recursively; a nested directory below the
+      // stamping depth can change without moving any stamped entry, so decline
+      // instead of publishing a snapshot that cannot observe it.
+      if (depth <= 0) {
+        return false;
+      }
       if (!walkWatchedDirectory(childPath, depth - 1, stamps)) {
         return false;
       }
@@ -511,7 +518,7 @@ function declaresEnvironmentVariables(
  * the new stamp forever. Decline to cache such extensions.
  */
 function declaresSubresourcesOutsideRoot(extension: Extension): boolean {
-  // Exactly the tree `captureExtensionRootStamps()` walks before the load.
+  // Exactly the tree the pre-load baseline walks.
   const root = path.resolve(extension.path);
   const candidates: string[] = [];
   const collect = (value: unknown, honorAbsolute: boolean): void => {
@@ -610,19 +617,87 @@ function restorePortableHookMarkers(
   }
 }
 
-export function captureExtensionRootStamps(
-  rootDir: string,
+/**
+ * Pre-load baseline for one extension, built from the same subresource
+ * collector the export stamps with. Walking the whole extension root instead
+ * would stat unrelated packaged assets, exhaust the watched-path budget, and
+ * disable reuse for the entire workspace.
+ */
+export function captureExtensionPreLoadStamps(
+  extension: Extension,
+  extraPaths: readonly string[] = [],
+): Map<string, string> | null {
+  const entries = collectExtensionSubresourceStamps([extension], extraPaths);
+  return entries ? new Map(entries) : null;
+}
+
+/** Stamps known files (plugin `mcp.json`, extension settings) before they are read. */
+export function capturePreLoadFileStamps(
+  paths: readonly string[],
 ): Map<string, string> | null {
   const stamps = new Map<string, string>();
-  // One level deeper than each subresource walk so every path the collector
-  // can later stamp is already present in the pre-load baseline.
-  return walkWatchedDirectory(
-    path.resolve(rootDir),
-    MAX_SUBRESOURCE_DEPTH + 1,
-    stamps,
-  )
-    ? stamps
-    : null;
+  for (const targetPath of paths) {
+    if (!addWatchedPath(targetPath, stamps)) return null;
+  }
+  return stamps;
+}
+
+/**
+ * Combines baseline samples taken at different moments during the load. A
+ * path present in both must be unchanged, otherwise the bytes the load read
+ * cannot be tied to the stamp the export would record. `undefined` means no
+ * earlier sample was taken.
+ */
+export function mergePreLoadStamps(
+  earlier: ReadonlyMap<string, string> | null | undefined,
+  later: ReadonlyMap<string, string> | null,
+): Map<string, string> | null {
+  if (earlier === undefined) return later ? new Map(later) : null;
+  if (earlier === null || later === null) return null;
+  const merged = new Map(earlier);
+  for (const [watchedPath, stamp] of later) {
+    const existing = merged.get(watchedPath);
+    if (existing !== undefined && existing !== stamp) return null;
+    merged.set(watchedPath, stamp);
+  }
+  return merged;
+}
+
+export function capturePluginMcpPreLoadStamps(
+  pluginRoot: string,
+): Map<string, string> | null {
+  return capturePreLoadFileStamps([path.join(pluginRoot, 'mcp.json')]);
+}
+
+export function captureExtensionLoadBaseline(
+  extension: Extension,
+  earlier: ReadonlyMap<string, string> | null | undefined,
+): Map<string, string> | null {
+  return mergePreLoadStamps(
+    earlier,
+    captureExtensionPreLoadStamps(extension, [
+      path.join(extension.path, EXTENSIONS_CONFIG_FILENAME),
+      path.join(extension.path, AGENT_PLUGIN_MANIFEST),
+      path.join(
+        extension.installDir ?? extension.path,
+        INSTALL_METADATA_FILENAME,
+      ),
+    ]),
+  );
+}
+
+export function captureExtensionSettingsBaseline(
+  earlier: ReadonlyMap<string, string> | null | undefined,
+  workspaceEnvFilePath: string,
+  userSettingsDir: string,
+): Map<string, string> | null {
+  return mergePreLoadStamps(
+    earlier,
+    capturePreLoadFileStamps([
+      workspaceEnvFilePath,
+      path.join(userSettingsDir, EXTENSION_SETTINGS_FILENAME),
+    ]),
+  );
 }
 
 export function watchedStampsStableSincePreLoad(
@@ -634,7 +709,10 @@ export function watchedStampsStableSincePreLoad(
   const root = path.resolve(rootDir);
   const prefix = root + path.sep;
   for (const [watchedPath, stamp] of watchedStamps) {
-    if (watchedPath !== root && !watchedPath.startsWith(prefix)) continue;
+    // Manager-level files outside the root (store state, enablement) are
+    // written by the refresh itself; only baseline-sampled paths are compared.
+    const outsideRoot = watchedPath !== root && !watchedPath.startsWith(prefix);
+    if (outsideRoot && !preLoadStamps.has(watchedPath)) continue;
     if (stamp === 'missing' && !preLoadStamps.has(watchedPath)) continue;
     if (preLoadStamps.get(watchedPath) !== stamp) return false;
   }

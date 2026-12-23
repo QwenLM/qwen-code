@@ -16798,6 +16798,7 @@ class QwenAgent implements Agent {
             if (config !== this.config) updateSubscriptionCatalog(config);
             config.setFastModel?.(merged.fastModel);
             config.setCompactionModel?.(merged.compactionModel);
+            config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -17033,6 +17034,7 @@ class QwenAgent implements Agent {
             }
             config.setFastModel?.(newMerged.fastModel);
             config.setCompactionModel?.(newMerged.compactionModel);
+            config.setVisionModel?.(newMerged.visionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
