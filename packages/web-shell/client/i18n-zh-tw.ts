@@ -6317,6 +6317,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `來自卡片：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
   'mcpApp.loading': '正在載入 MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': '互動檢視',
