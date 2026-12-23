@@ -860,4 +860,31 @@ describe('RestartRecoveryPanel', () => {
       expect(container.textContent).toContain('上次重启中断了 1 个任务'),
     );
   });
+
+  it('distinguishes circuit-broken items while keeping manual Continue and Dismiss available', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([
+        {
+          sessionId: SESSION_A,
+          interruption: 'in_flight',
+          autoContinueCircuitBroken: true,
+          unplannedRecoveryCount: 3,
+        },
+      ]),
+    );
+
+    render({ dismissSupported: true });
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        '1 task interrupted by a restart',
+      ),
+    );
+    act(() => buttonByText('Review').click());
+    expect(
+      container.querySelector('[data-testid="restart-recovery-circuit-broken"]')
+        ?.textContent,
+    ).toContain('Auto-continue paused after repeated crashes');
+    expect(buttonByText('Continue').disabled).toBe(false);
+    expect(buttonByText('Dismiss').disabled).toBe(false);
+  });
 });

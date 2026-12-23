@@ -592,6 +592,8 @@ const DISCOVERY_EMPTY_SENTINEL =
 export interface McpEventsConnection {
   client: EventsClientExtension;
   connectionId: string;
+  /** Whether this very connection is up, whatever the shared status says. */
+  connected: boolean;
 }
 
 /**
@@ -630,7 +632,7 @@ export class McpClient {
   /** Tells a connect attempt that a later `connect()` replaced it. */
   private connectAttempts = 0;
   /** The MCP Events client of this connection, when events are active. */
-  private readonly events?: McpEventsConnection;
+  private readonly events?: Omit<McpEventsConnection, 'connected'>;
   /** How the last discovery listed tools, so that a refresh lists the same way. */
   private lastToolsListing?: {
     cliConfig: Config;
@@ -1030,10 +1032,14 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
-      const pageOptions = discoveryPageOptions(
-        this.serverConfig,
-        opts?.discoveryStartedAt,
-      );
+      let listingFailed = false;
+      const onFailure = () => {
+        listingFailed = true;
+      };
+      const pageOptions = {
+        ...discoveryPageOptions(this.serverConfig, opts?.discoveryStartedAt),
+        onFailure,
+      };
       const [prompts, resources, toolDiscovery] = await Promise.all([
         listMcpPrompts(this.serverName, this.client, pageOptions),
         listMcpResources(this.serverName, this.client, pageOptions),
@@ -1042,7 +1048,7 @@ export class McpClient {
           this.serverConfig,
           this.client,
           cliConfig,
-          { applyConfigFilters: opts?.applyConfigFilters ?? true },
+          { applyConfigFilters: opts?.applyConfigFilters ?? true, onFailure },
         ),
       ]);
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
@@ -1051,7 +1057,10 @@ export class McpClient {
         prompts.length === 0 &&
         tools.length === 0 &&
         resources.length === 0 &&
-        !toolDiscovery.hadVisibilityFilteredTools
+        !toolDiscovery.hadVisibilityFilteredTools &&
+        // A server may offer nothing but events. A failed listing also comes
+        // back empty, and says nothing about what the server offers.
+        (listingFailed || !this.events?.client.supported)
       ) {
         throw new Error(DISCOVERY_EMPTY_SENTINEL);
       }
@@ -1211,7 +1220,12 @@ export class McpClient {
   }
 
   getEvents(): McpEventsConnection | undefined {
-    return this.events;
+    return (
+      this.events && {
+        ...this.events,
+        connected: this.status === MCPServerStatus.CONNECTED,
+      }
+    );
   }
 
   clearOAuthState(): void {
@@ -2103,8 +2117,13 @@ async function discoverToolsWithMetadata(
   cliConfig: Config,
   // `relist`, after the server reported a change: skip the SDK's cached
   // listing, and report a failed listing instead of returning no tools.
-  opts?: { applyConfigFilters?: boolean; relist?: boolean },
+  opts?: {
+    applyConfigFilters?: boolean;
+    relist?: boolean;
+    onFailure?: () => void;
+  },
 ): Promise<ToolDiscoveryResult> {
+  let receivedToolPage = false;
   try {
     const { mcpToTool } = await import('@google/genai');
     const listedTools: Array<
@@ -2151,6 +2170,7 @@ async function discoverToolsWithMetadata(
         const result = await requestTools(
           cursor === undefined ? undefined : { cursor },
         );
+        receivedToolPage = true;
         for (const tool of result.tools) {
           tools.push(tool);
           declarationCounts.set(
@@ -2327,7 +2347,12 @@ async function discoverToolsWithMetadata(
     };
   } catch (error) {
     if (opts?.relist) throw error;
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      receivedToolPage ||
+      canUseModernTypedHelper(mcpClient, 'tools')
+    ) {
+      opts?.onFailure?.();
       debugLogger.error(
         `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2358,9 +2383,7 @@ function isMethodNotFound(error: unknown): boolean {
   // fall through to the message substring, which could hide a 401 or 503.
   if (isLegacyMcpTransportError(error)) return false;
   const code = (error as { code?: unknown } | null)?.code;
-  // Direct protocol errors reach discovery as request rejections rather than
-  // transport callbacks, so retain the numeric JSON-RPC fallback for them.
-  if (code === -32601) return true;
+  if (typeof code === 'number') return code === -32601;
   return error instanceof Error && error.message.includes('Method not found');
 }
 
@@ -2455,6 +2478,8 @@ export interface ListPagesOptions {
    * always requested.
    */
   deadline?: number;
+  /** Called when the listing fails or stops before the last page. */
+  onFailure?: () => void;
 }
 
 /**
@@ -2491,16 +2516,18 @@ async function collectPages<T>(
     signal?: AbortSignal,
   ) => Promise<{ items: T[]; nextCursor?: string }>,
   keyOf: (item: T) => string,
-  deadline?: number,
+  { deadline, onFailure }: ListPagesOptions = {},
 ): Promise<T[]> {
   const items: T[] = [];
   const seenKeys = new Set<string>();
   const seenCursors = new Set<string>();
-  const stop = (reason: string) =>
+  const stop = (reason: string) => {
+    onFailure?.();
     debugLogger.warn(
       `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
         `stopping after ${items.length} entries.`,
     );
+  };
   let cursor: string | undefined;
   let barrenPages = 0;
   for (let pages = 0; ; pages++) {
@@ -2554,6 +2581,8 @@ async function collectPages<T>(
       seenKeys.add(key);
       items.push(item);
     }
+    // `''` is a valid opaque cursor. Only a missing cursor ends the list.
+    if (next === undefined) break;
     // A server that ignores the cursor answers with the page it already
     // sent (duplicates are dropped above).
     if (cursor !== undefined && next === cursor) {
@@ -2568,10 +2597,6 @@ async function collectPages<T>(
       stop('returned no new entries on 2 pages in a row');
       break;
     }
-    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
-    // used for modern sessions, follows it too. tools/list treats it as
-    // terminal only because of the @google/genai pager.
-    if (next === undefined) break;
     // A server that cycles through cursors would otherwise loop forever.
     if (seenCursors.has(next)) {
       stop(`repeated cursor '${next}'`);
@@ -2629,7 +2654,7 @@ export async function listMcpPrompts(
                 return { items: page.prompts, nextCursor: page.nextCursor };
               },
               (prompt) => prompt.name,
-              options?.deadline,
+              options,
             ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
       {
@@ -2645,9 +2670,11 @@ export async function listMcpPrompts(
         invokeMcpPrompt(mcpServerName, mcpClient, prompt.name, params),
     }));
   } catch (error) {
-    // It's okay if this fails, not all servers will have prompts.
-    // Don't log an error if the method is not found, which is a common case.
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      canUseModernTypedHelper(mcpClient, 'prompts')
+    ) {
+      options?.onFailure?.();
       debugLogger.error(
         `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2768,7 +2795,7 @@ export async function listMcpResources(
                 return { items: page.resources, nextCursor: page.nextCursor };
               },
               (resource) => resource.uri,
-              options?.deadline,
+              options,
             ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
       {
@@ -2782,10 +2809,11 @@ export async function listMcpResources(
       serverName: mcpServerName,
     }));
   } catch (error) {
-    // It's okay if this fails; not all servers expose resources. Don't log
-    // when the method is simply absent (the common case for tool-only
-    // servers).
-    if (!isMethodNotFound(error)) {
+    if (
+      !isMethodNotFound(error) ||
+      canUseModernTypedHelper(mcpClient, 'resources')
+    ) {
+      options?.onFailure?.();
       debugLogger.error(
         `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,

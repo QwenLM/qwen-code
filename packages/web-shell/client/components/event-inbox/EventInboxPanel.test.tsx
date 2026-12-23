@@ -88,6 +88,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const mockClient = {
+  getInboxAgent: vi.fn().mockResolvedValue(undefined),
+  getInboxAgentSettings: vi.fn(),
+  getInboxAgentStatus: vi.fn(),
+  listInboxCases: vi.fn(),
+  analyzeInbox: vi.fn(),
   cancel: mocks.cancelSession,
   closeSession: mocks.releaseSession,
   archiveSessionsData: mocks.archiveSessionsData,
@@ -333,6 +338,67 @@ describe('EventInboxPanel', () => {
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
   });
+
+  it.each(['assist', 'off', 'unsupported', 'failed'])(
+    'discovers %s without running analysis',
+    async (mode) => {
+      mocks.scopedSessions = [makeSession({ hasTurnError: true })];
+      mockClient.listInboxCases.mockClear();
+      mockClient.getInboxAgentSettings.mockClear();
+      mockClient.getInboxAgentStatus.mockClear();
+      mockClient.getInboxAgent.mockResolvedValueOnce({
+        models: [],
+        messages: [],
+      });
+      if (mode === 'unsupported') {
+        mockClient.getInboxAgentStatus.mockRejectedValueOnce({ status: 404 });
+        mockClient.getInboxAgentSettings.mockRejectedValueOnce({ status: 404 });
+      } else {
+        const activeMode = mode === 'failed' ? 'assist' : mode;
+        mockClient.getInboxAgentStatus.mockResolvedValue({ mode: activeMode });
+        mockClient.getInboxAgentSettings.mockResolvedValue({
+          settings: { mode: activeMode },
+        });
+      }
+      if (mode === 'failed')
+        mockClient.listInboxCases.mockRejectedValueOnce(new Error());
+      else mockClient.listInboxCases.mockResolvedValue({ items: [] });
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      expect(mockClient.getInboxAgentStatus).toHaveBeenCalled();
+      expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
+        mode === 'assist' || mode === 'failed' ? 1 : 0,
+      );
+      expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
+      if (mode === 'assist') {
+        expect(screen.getByText('Needs my decision')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'All events' }));
+        expect(
+          screen
+            .getByTestId('event-inbox-tab-all')
+            .getAttribute('aria-selected'),
+        ).toBe('true');
+        const search = screen.getByTestId('event-inbox-search');
+        expect(search.closest('details')?.open).toBe(false);
+        fireEvent.click(screen.getByText('Filters'));
+        fireEvent.change(search, { target: { value: 'unmatched' } });
+        expect(screen.getByText('No matches')).toBeTruthy();
+        fireEvent.click(screen.getByText('Needs my decision'));
+        fireEvent.click(await screen.findByText(/Needs human attention/));
+        fireEvent.click(screen.getByRole('button', { name: /Alpha Session/ }));
+        expect(screen.getByTestId('event-inbox-side-archive')).toBeTruthy();
+        expect((search as HTMLInputElement).value).toBe('unmatched');
+        fireEvent.change(search, { target: { value: '' } });
+      }
+      expect(screen.queryByRole('region', { name: 'Inbox Agent' })).toBeNull();
+      expect(screen.getByTestId('event-inbox-card')).toBeTruthy();
+    },
+  );
 
   it('refuses a newly queued session after the archive confirmation opens', async () => {
     mocks.scopedSessions = [makeSession({ hasTurnError: true })];
@@ -866,11 +932,16 @@ describe('EventInboxPanel', () => {
     );
 
     expect(screen.getByText('事件收件箱')).toBeTruthy();
-    const cards = await screen.findAllByTestId('event-inbox-card');
-    expect(cards).toHaveLength(3);
+    const primaryCards = await screen.findAllByTestId('event-inbox-card');
+    expect(primaryCards).toHaveLength(2);
+    expect(
+      screen
+        .getByTestId('event-inbox-merged-group')
+        .getAttribute('data-expanded'),
+    ).toBe('false');
 
     // Click voice error card -> fallback detail + Open in main view.
-    const voiceCard = cards.find(
+    const voiceCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'turn_errored',
     )!;
     fireEvent.click(voiceCard);
@@ -885,7 +956,7 @@ describe('EventInboxPanel', () => {
     );
 
     // Click daemon issue card -> diagnostic card + Open Daemon Status.
-    const issueCard = cards.find(
+    const issueCard = primaryCards.find(
       (el) => el.getAttribute('data-event-kind') === 'daemon_issue',
     )!;
     fireEvent.click(issueCard);
@@ -895,7 +966,9 @@ describe('EventInboxPanel', () => {
     fireEvent.click(screen.getByTestId('event-inbox-open-daemon-status'));
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
 
-    // Inline archive action on merged PR cleanup card.
+    // Expand merged PR cleanup group -> reveals merged card and inline archive action.
+    fireEvent.click(screen.getByTestId('event-inbox-merged-group-toggle'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(3);
     const archiveBtn = screen.getByTestId('event-inbox-card-archive');
     fireEvent.click(archiveBtn);
     expect(mocks.archiveSessionsData).not.toHaveBeenCalled();

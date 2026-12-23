@@ -366,6 +366,10 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
+      './client/components/composer/shell-mode-messages.ts',
+      './client/components/composer/shell-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
@@ -546,6 +550,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/portable-session-messages.ts',
+      './client/components/dialogs/portable-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-ops-messages.ts',
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
@@ -627,6 +635,7 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
+    ['./client/i18n-ja.ts', './client/i18n-ja.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],
     ['./client/i18n-ru-part2.ts', './client/i18n-ru-part2.transcript-stub.ts'],
     ['./client/i18n-ru-part3.ts', './client/i18n-ru-part3.transcript-stub.ts'],

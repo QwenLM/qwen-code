@@ -91,9 +91,11 @@ public class RuntimeBrokerConfiguration {
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
     public ToolExecutionRepository toolExecutionRepository(
-            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings) {
+            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings,
+            ManagedAgentProperties properties) {
         return new JdbcToolExecutionRepository(dataSource,
-                bindings instanceof JdbcRuntimeBindingRepository original ? original : null);
+                bindings instanceof JdbcRuntimeBindingRepository original ? original : null,
+                properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
     }
 
     @Bean(destroyMethod = "close")

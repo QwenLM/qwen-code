@@ -136,7 +136,7 @@ export type PermissionDecisionReason =
 
 /**
  * Audit sink the mediator writes to. Implementation lives in
- * `packages/cli/src/serve/permission-audit.ts` and writes into an
+ * `packages/serve/src/permission-audit.ts` and writes into an
  * in-memory bounded ring on the bridge — NOT onto the SSE bus
  * (audit records and SSE wire events are intentionally separate
  * channels by design).
@@ -281,6 +281,17 @@ export interface MediatorDeps {
    * server-side membership decisions aligned.
    */
   votersForSession: (sessionId: string) => ReadonlySet<string>;
+  /**
+   * Optional lifecycle hook fired when a prompt transitions between zero and
+   * non-zero pending interactive permissions (excluding background workflow
+   * approvals). Not fired on `session_closed` teardowns so restart recovery
+   * preserves that the turn was awaiting user input when interrupted.
+   */
+  onPromptAwaitingUserInput?: (
+    sessionId: string,
+    promptId: string,
+    pending: boolean,
+  ) => void;
 }
 
 /**
@@ -292,6 +303,7 @@ export interface MediatorDeps {
  */
 interface MediatorPending {
   readonly requestId: string;
+  readonly desktopProject?: true;
   readonly sessionId: string;
   readonly promptId: string | undefined;
   readonly workflowApprovalToolCallId: string | undefined;
@@ -427,13 +439,16 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     }
     return new Promise<PermissionResolution>((resolve) => {
       // === BEGIN SYNCHRONOUS REGISTER (no awaits permitted) ===
-      const policy = this.policy;
+      const policy: PermissionPolicy = record.desktopProject
+        ? 'designated'
+        : this.policy;
       const votersAtIssue = this.deps.votersForSession(record.sessionId);
       const pending: MediatorPending = {
         requestId: record.requestId,
         sessionId: record.sessionId,
         promptId: record.promptId,
         workflowApprovalToolCallId: record.workflowApprovalToolCallId,
+        desktopProject: record.desktopProject,
         policy,
         originatorClientId: record.originatorClientId,
         allowedOptionIds: record.allowedOptionIds,
@@ -445,7 +460,22 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         timer: undefined,
         consensusQuorumCapNoted: false,
       };
+      const wasAwaitingForPrompt =
+        Boolean(record.promptId) &&
+        !record.workflowApprovalToolCallId &&
+        this.hasPendingForPrompt(record.sessionId, record.promptId!);
       this.pending.set(record.requestId, pending);
+      if (
+        record.promptId &&
+        !record.workflowApprovalToolCallId &&
+        !wasAwaitingForPrompt
+      ) {
+        this.safeNotifyAwaitingUserInput(
+          record.sessionId,
+          record.promptId,
+          true,
+        );
+      }
       this.safeAudit(() =>
         this.deps.audit.recordRequested(record, policy, votersAtIssue),
       );
@@ -593,6 +623,32 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       return { kind: 'unknown_request' };
     }
 
+    // Desktop project approvals require the authenticated local Desktop
+    // listener in addition to the forced `designated` originator policy.
+    if (pending.desktopProject && !vote.localDesktopRequest) {
+      return this.rejectForbidden(
+        pending,
+        vote,
+        'remote_not_allowed',
+        'Desktop project approval requires the local Desktop listener',
+      );
+    }
+
+    // Desktop project approvals also enforce originator-only cancellation so
+    // another attached local client cannot dismiss the originator's prompt.
+    if (
+      pending.desktopProject &&
+      pending.originatorClientId !== undefined &&
+      vote.clientId !== pending.originatorClientId
+    ) {
+      return this.rejectForbidden(
+        pending,
+        vote,
+        'designated_mismatch',
+        'designated_mismatch (voter is not the prompt originator)',
+      );
+    }
+
     // Voter cancel — bypasses policy dispatch; resolves cancelled
     // regardless of who voted (the bridge already validated `clientId`).
     if (vote.optionId === CANCEL_VOTE_SENTINEL) {
@@ -685,6 +741,27 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       (pending) =>
         pending.workflowApprovalToolCallId !== undefined &&
         pending.originatorClientId === clientId,
+      'agent_cancelled',
+    );
+  }
+
+  cancelDesktopProjectApprovalsForClient(
+    sessionId: string,
+    clientId: string,
+  ): void {
+    this.cancelPending(
+      sessionId,
+      (pending) =>
+        pending.desktopProject === true &&
+        pending.originatorClientId === clientId,
+      'agent_cancelled',
+    );
+  }
+
+  cancelDesktopProjectApprovalsForSession(sessionId: string): void {
+    this.cancelPending(
+      sessionId,
+      (pending) => pending.desktopProject === true,
       'agent_cancelled',
     );
   }
@@ -1071,6 +1148,21 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       pending.timer = undefined;
     }
     this.pending.delete(pending.requestId);
+    if (
+      pending.promptId &&
+      !pending.workflowApprovalToolCallId &&
+      !(
+        resolution.kind === 'cancelled' &&
+        resolution.reason === 'session_closed'
+      ) &&
+      !this.hasPendingForPrompt(pending.sessionId, pending.promptId)
+    ) {
+      this.safeNotifyAwaitingUserInput(
+        pending.sessionId,
+        pending.promptId,
+        false,
+      );
+    }
     // Note: emit the SSE `permission_resolved` BEFORE
     // writing to the resolved-LRU. Previously ordered emit-then-LRU and a
     // re-entrant subscriber synchronously casting another vote during
@@ -1133,6 +1225,33 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     while (this.resolvedOrder.length > MAX_RESOLVED_PERMISSION_RECORDS) {
       const oldest = this.resolvedOrder.shift();
       if (oldest !== undefined) this.resolved.delete(oldest);
+    }
+  }
+
+  private hasPendingForPrompt(sessionId: string, promptId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (
+        entry.sessionId === sessionId &&
+        entry.promptId === promptId &&
+        !entry.workflowApprovalToolCallId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private safeNotifyAwaitingUserInput(
+    sessionId: string,
+    promptId: string,
+    pending: boolean,
+  ): void {
+    const callback = this.deps.onPromptAwaitingUserInput;
+    if (!callback) return;
+    try {
+      callback(sessionId, promptId, pending);
+    } catch {
+      // Best-effort ledger metadata hook must never disrupt mediation.
     }
   }
 
@@ -1249,6 +1368,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       ...(pending.workflowApprovalToolCallId
         ? { workflowApprovalToolCallId: pending.workflowApprovalToolCallId }
         : {}),
+      ...(pending.desktopProject ? { desktopProject: true } : {}),
       originatorClientId: pending.originatorClientId,
       allowedOptionIds: pending.allowedOptionIds,
       issuedAtMs: pending.issuedAtMs,
