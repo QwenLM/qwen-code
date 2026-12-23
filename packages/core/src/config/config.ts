@@ -9613,6 +9613,7 @@ export class Config {
   }
 
   private async refreshMcpServers(): Promise<void> {
+    if (this.shutdownRequested) return;
     this.notifyMcpServerConfigChange();
     if (
       this.shellExecutionSandbox ||
@@ -9653,7 +9654,7 @@ export class Config {
         // The pool path returns an in-flight promise, so re-run after any
         // coalesced change to ensure the latest effective config is applied.
         let pass = 1;
-        while (this.mcpReconcilePending) {
+        while (this.mcpReconcilePending && !this.shutdownRequested) {
           this.mcpReconcilePending = false;
           pass += 1;
           this.debugLogger.debug(

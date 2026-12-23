@@ -4878,6 +4878,13 @@ describe('Server Config (config.ts)', () => {
       expect(passes).toHaveBeenCalledWith(config);
     });
 
+    it('does not restart MCP discovery for a reload after shutdown', async () => {
+      const { config, passes } = await initializedWithA();
+      await config.shutdown();
+      await config.reinitializeMcpServers({ b: srvB });
+      expect(passes).not.toHaveBeenCalled();
+    });
+
     it('coalesces a reconcile request that arrives mid-flight into one extra pass', async () => {
       const { config, passes } = await initializedWithA();
       // The first pass hangs until released, so the second call lands
