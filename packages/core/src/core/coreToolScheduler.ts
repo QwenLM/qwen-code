@@ -8428,6 +8428,8 @@ export class CoreToolScheduler {
       const explicitErrorType = thrownToolErrorType(executionError);
       const executionTimedOut =
         executionThrew && explicitErrorType === ToolErrorType.EXECUTION_TIMEOUT;
+      const executionDenied =
+        executionThrew && explicitErrorType === ToolErrorType.EXECUTION_DENIED;
       const aborted = signal.aborted && !executionTimedOut;
       if (executionThrew) {
         executionStatus = aborted ? 'cancelled' : 'error';
@@ -8456,7 +8458,9 @@ export class CoreToolScheduler {
             ? TOOL_SPAN_STATUS_TOOL_CANCELLED
             : executionTimedOut
               ? TOOL_SPAN_STATUS_TOOL_TIMEOUT
-              : TOOL_SPAN_STATUS_TOOL_EXCEPTION,
+              : executionDenied
+                ? TOOL_SPAN_STATUS_PERMISSION_DENIED
+                : TOOL_SPAN_STATUS_TOOL_EXCEPTION,
           cancelled: aborted,
           executionStatus,
           errorType:
