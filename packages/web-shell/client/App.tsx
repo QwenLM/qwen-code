@@ -5960,9 +5960,7 @@ export function App({
   const artifactPanelOpenRef = useRef(artifactPanelOpen);
   artifactPanelOpenRef.current = artifactPanelOpen;
   const artifactPanelTriggerRef = useRef<HTMLElement | null>(null);
-  const focusComposerAfterArtifactPanelCloseRef = useRef<(() => void) | null>(
-    null,
-  );
+  const panelComposerFocusRef = useRef<(() => void) | null>(null);
   const rememberArtifactPanelTrigger = useCallback(() => {
     if (
       !artifactPanelOpenRef.current &&
@@ -25244,9 +25242,7 @@ export function App({
     const onGlobalShortcut = (e: KeyboardEvent) => {
       if (interactionBlocked || isWebTerminalTarget(e)) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        if ((e.key === 'l' || e.key === 'y') && hasOpenModalSurface(portalRoot))
-          return;
-        if (e.key === 'l') {
+        if (e.key === 'l' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleClearScreen();
           return;
@@ -25257,7 +25253,7 @@ export function App({
           e.preventDefault();
           return;
         }
-        if (e.key === 'y') {
+        if (e.key === 'y' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleRetry();
           return;
@@ -27777,7 +27773,7 @@ export function App({
       : undefined;
   const revealPanelComposer = (focus = () => editorRef.current?.focus()) => {
     if (useFloatingArtifactPanel) {
-      focusComposerAfterArtifactPanelCloseRef.current = focus;
+      panelComposerFocusRef.current = focus;
       closeArtifactPanel();
     } else {
       setArtifactPanelFullscreen(false);
@@ -32038,9 +32034,9 @@ export function App({
                   onCloseAutoFocus={(event) => {
                     const trigger = artifactPanelTriggerRef.current;
                     artifactPanelTriggerRef.current = null;
-                    const focusComposer = focusComposerAfterArtifactPanelCloseRef.current;
+                    const focusComposer = panelComposerFocusRef.current;
                     if (focusComposer) {
-                      focusComposerAfterArtifactPanelCloseRef.current = null;
+                      panelComposerFocusRef.current = null;
                       event.preventDefault();
                       focusComposer();
                       return;
