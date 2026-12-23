@@ -18,7 +18,7 @@ vi.mock('@qwen-code/serve/support/commands/review/lib/git.js', () => ({
   gitProbe: mocks.gitProbe,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.writeStdoutLine,
 }));
 
