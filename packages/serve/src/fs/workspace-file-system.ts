@@ -412,6 +412,8 @@ export interface SameHostToolTextWriteRequest {
   };
 }
 
+type FileIdentity = { dev: string; ino: string; ctime: string };
+
 /**
  * Public boundary type. Routes consume this via the
  * factory's `forRequest(ctx)` so audit context is automatically
@@ -420,6 +422,11 @@ export interface SameHostToolTextWriteRequest {
 export interface WorkspaceFileSystem {
   /** Permanent regular-file deletion; absent on SSH/custom factories. */
   deleteFile?(input: string): Promise<ResolvedPath>;
+  /** Delete only when the recorded file still matches under the path lock. */
+  deleteFileIfUnchanged?(
+    input: string,
+    expected: FileIdentity,
+  ): Promise<ResolvedPath>;
   resolve(input: string, intent: Intent): Promise<ResolvedPath>;
   stat(p: ResolvedPath): Promise<FsStat>;
   readText(
@@ -1807,7 +1814,14 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     }
   }
 
-  async deleteFile(input: string): Promise<ResolvedPath> {
+  deleteFileIfUnchanged(input: string, expected: FileIdentity) {
+    return this.deleteFile(input, expected);
+  }
+
+  async deleteFile(
+    input: string,
+    expected?: FileIdentity,
+  ): Promise<ResolvedPath> {
     const start = performance.now();
     try {
       this.deps.generationGuard?.assertOpen();
@@ -1858,6 +1872,18 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         }
         if ((await fsp.realpath(parent)) !== parent) {
           throw new FsError('symlink_escape', 'Deletion parent changed');
+        }
+        if (expected) {
+          const { dev, ino, ctimeNs } = await fsp.lstat(target, {
+            bigint: true,
+          });
+          if (
+            String(dev) !== expected.dev ||
+            String(ino) !== expected.ino ||
+            String(ctimeNs) !== expected.ctime
+          ) {
+            throw new FsError('hash_mismatch', 'File changed before deletion');
+          }
         }
         this.deps.generationGuard?.assertOpen();
         assertTrustedForIntent(this.deps.trusted, 'delete');

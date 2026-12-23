@@ -33,6 +33,9 @@ export const ARTIFACT_META_CSP =
 export const ARTIFACT_HOST_CSP_HEADER = `${ARTIFACT_META_CSP} frame-ancestors 'none'; sandbox allow-scripts;`;
 
 const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
+const ARTIFACT_CHARSET_META = '<meta charset="utf-8">';
+const ARTIFACT_VIEWPORT_META =
+  '<meta name="viewport" content="width=device-width, initial-scale=1">';
 
 /** Minimal CSS reset injected into bare body-only fragments so they look sane. */
 const CSS_RESET = `*,*::before,*::after{box-sizing:border-box}
@@ -376,8 +379,8 @@ export function wrapArtifactHtml(
     return `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+${ARTIFACT_CHARSET_META}
+${ARTIFACT_VIEWPORT_META}
 ${ARTIFACT_CSP_META}
 <title>${safeTitle}</title>
 <style>${CSS_RESET}</style>
@@ -393,14 +396,27 @@ ${source}
     ? ''
     : `\n<title>${safeTitle}</title>`;
   if (headTag) {
+    const headContents = source.slice(headTag.end);
+    // An exported preview can already start its head with our exact wrapper.
+    if (
+      !titleTag &&
+      (headContents.startsWith(
+        `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}`,
+      ) ||
+        headContents.startsWith(
+          `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_VIEWPORT_META}\n${ARTIFACT_CSP_META}`,
+        ))
+    ) {
+      return doctypePrefix + source;
+    }
     const trailingNewline =
-      source[headTag.end] === '\n' || source[headTag.end] === '\r' ? '' : '\n';
-    return `${doctypePrefix}${preamble}\n<meta charset="utf-8">\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${source.slice(headTag.end)}`;
+      headContents[0] === '\n' || headContents[0] === '\r' ? '' : '\n';
+    return `${doctypePrefix}${preamble}\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${headContents}`;
   }
 
   const injectedHead = `<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+${ARTIFACT_CHARSET_META}
+${ARTIFACT_VIEWPORT_META}
 ${ARTIFACT_CSP_META}${titleTag}
 `;
   return `${doctypePrefix}${preamble}${injectedHead}${source.slice(pos)}`;

@@ -111,13 +111,16 @@ function system(
 ) {
   return { type: 'system', uuid, parentUuid, subtype, systemPayload };
 }
-const snapshot = system('snapshot', tool.uuid, 'session_artifact_snapshot', {
-  v: 2,
-  sequence: 1,
-  sessionId: source,
-  recordedAt: timestamp,
-  artifacts: [file],
-});
+function artifactSnapshot(artifact: PersistedSessionArtifact) {
+  return system('snapshot', tool.uuid, 'session_artifact_snapshot', {
+    v: 2,
+    sequence: 1,
+    sessionId: source,
+    recordedAt: timestamp,
+    artifacts: [artifact],
+  });
+}
+const snapshot = artifactSnapshot(file);
 function history(...records: object[]) {
   return (
     records
@@ -336,13 +339,14 @@ describe('preparePortableSession', () => {
   it('binds the verified copy to its original turn, tool call, slash card and resume history', async () => {
     const destination = await temp();
     const exported = preparePortableSession(example, source);
+    const sanitized = preparePortableSession(exported.jsonl, source);
     const copyPath = 'imports/' + target + '/' + workspacePath;
     const copy = {
       ...file,
       workspacePath: copyPath,
       id: stableSessionArtifactId(target, 'workspace:' + copyPath),
     };
-    const imported = preparePortableSession(exported.jsonl, source, {
+    const imported = preparePortableSession(sanitized.jsonl, source, {
       sessionId: target,
       cwd: destination,
       restoredArtifacts: new Map([[file.id, copy]]),
@@ -378,11 +382,59 @@ describe('preparePortableSession', () => {
       outputHistoryItems: [{ sessionArtifacts: [{ workspacePath: copyPath }] }],
     });
     expect(imported.jsonl).not.toMatch(
-      /omittedArtifacts|_portableArtifacts|portableStatus|\/origin/,
+      /omittedArtifacts|_portableArtifacts|portableStatus|portable-tool-artifact-id|\/origin/,
     );
     const again = preparePortableSession(imported.jsonl, target);
     expect(again.artifacts.map((a) => a.id)).toEqual([copy.id]);
     expect(again.jsonl).not.toContain(copyPath);
+  });
+
+  it.each([
+    ['the hook registered a different file', cwd + '/notes.txt'],
+    ['the older bundle carries no target', undefined],
+  ])('leaves the historical path omitted when %s', async (_, filePath) => {
+    const destination = await temp();
+    const hook = { ...file, source: 'hook' as const };
+    const exported = preparePortableSession(
+      history(
+        user,
+        {
+          ...model,
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  ...model.message.parts[0]!.functionCall,
+                  args: { file_path: filePath, content: 'hello' },
+                },
+              },
+            ],
+          },
+        },
+        tool,
+        artifactSnapshot(hook),
+      ),
+      source,
+    );
+    const copy = {
+      ...hook,
+      id: stableSessionArtifactId(target, 'workspace:imports/' + workspacePath),
+      workspacePath: 'imports/' + workspacePath,
+    };
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+      restoredArtifacts: new Map([[file.id, copy]]),
+    });
+    const { runtime, replay } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall?.args).toEqual({
+      content: 'hello',
+    });
+    expect(
+      replay?.records.find((record) => record.uuid === tool.uuid)
+        ?.toolCallResult?.artifacts,
+    ).toMatchObject([{ workspacePath: copy.workspacePath }]);
   });
 
   it('keeps a legacy tool card inert without an artifact journal', async () => {

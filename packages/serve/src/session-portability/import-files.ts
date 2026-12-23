@@ -22,6 +22,7 @@ import {
 import {
   MAX_ARTIFACT_BYTES,
   validateSelfContained,
+  wrapArtifactHtml,
 } from '@qwen-code/qwen-code-core/tools/artifact/html.js';
 import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { WorkspaceFileSystem } from '../fs/index.js';
@@ -63,7 +64,7 @@ async function destination(
 
 async function existing(file: string) {
   try {
-    return await lstat(file);
+    return await lstat(file, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     return undefined;
@@ -114,6 +115,12 @@ export async function restoreFiles(
     const staged = bundle.files.get(item.file.entry);
     check(staged);
     if (artifact.storage === 'workspace') {
+      check(
+        fs.deleteFileIfUnchanged,
+        'unsupported_workspace',
+        'This workspace does not support file restore.',
+        403,
+      );
       needed += item.file.sizeBytes;
       const relative = path.posix.join(prefix, item.file.relativePath);
       check(relative.length <= 500);
@@ -163,9 +170,24 @@ export async function restoreFiles(
         if (directories.has(parent)) continue;
         const dir = await destination(fs, root, parent);
         const stat = await existing(dir);
+        const priorIndex =
+          parent === prefix
+            ? created.findIndex(
+                (entry) =>
+                  'relativePath' in entry &&
+                  !entry.content &&
+                  entry.relativePath === parent,
+              )
+            : -1;
+        const prior = created[priorIndex];
         if (stat) {
           check(
-            parent !== prefix && stat.isDirectory(),
+            stat.isDirectory() &&
+              (parent !== prefix ||
+                (prior &&
+                  'relativePath' in prior &&
+                  prior.dev === String(stat.dev) &&
+                  prior.ino === String(stat.ino))),
             'file_already_exists',
             'A destination directory is in use.',
             409,
@@ -180,6 +202,7 @@ export async function restoreFiles(
           );
           await fs.createDirectory(dir);
           const { dev, ino } = await identity(dir);
+          if (priorIndex >= 0) created.splice(priorIndex, 1);
           created.push({ relativePath: parent, dev, ino });
           // A retry reuses the reserved ID and must recognize its own directory.
           await checkpoint();
@@ -206,11 +229,13 @@ export async function restoreFiles(
           .mtimeMs,
       };
     } else {
-      const html = new TextDecoder('utf-8', {
+      const fragment = new TextDecoder('utf-8', {
         fatal: true,
         ignoreBOM: true,
       }).decode(await readFile(staged));
-      check(validateSelfContained(html) === null);
+      check(validateSelfContained(fragment) === null);
+      const html = wrapArtifactHtml(fragment, artifact.title);
+      check(Buffer.byteLength(html) <= MAX_ARTIFACT_BYTES);
       ctx.assertCurrent();
       const snapshot = await saveArtifactSnapshot(
         html,
@@ -272,15 +297,9 @@ export async function checkImportFiles(
             (await fileDigest(target)) === item.content.digest,
         );
         if (rollback) {
-          const latest = await identity(target);
-          check(
-            fs.deleteFile &&
-              latest.dev === dev &&
-              latest.ino === ino &&
-              latest.ctime === ctime,
-          );
+          check(fs.deleteFileIfUnchanged);
           ctx.assertCurrent();
-          await fs.deleteFile(target);
+          await fs.deleteFileIfUnchanged(target, { dev, ino, ctime });
         }
       } else if (rollback) {
         ctx.assertCurrent();

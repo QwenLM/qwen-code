@@ -42,6 +42,8 @@ import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persist
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
 
+const PORTABLE_TOOL_ARTIFACT_METADATA = 'qwen-code:portable-tool-artifact-id';
+
 function pick<T extends object, K extends keyof T>(
   value: T,
   ...keys: K[]
@@ -183,13 +185,27 @@ function portableMessage(
       ) {
         throw new Error('Invalid session tool call.');
       }
+      const portableArgs =
+        args &&
+        refs.toolArguments(
+          args,
+          cwd,
+          name,
+          id,
+          part.partMetadata?.[PORTABLE_TOOL_ARTIFACT_METADATA],
+        );
       return {
         ...next,
         functionCall: {
           name,
           id: id && remap(id),
-          args: args && refs.toolArguments(args, cwd, name, id),
+          args: portableArgs?.args,
         },
+        ...(portableArgs?.artifactId && {
+          partMetadata: {
+            [PORTABLE_TOOL_ARTIFACT_METADATA]: portableArgs.artifactId,
+          },
+        }),
       };
     }
     if (part.functionResponse) {
@@ -537,8 +553,7 @@ export function preparePortableSession(
   const refs = new PortableArtifactReferences(
     journal.artifacts,
     sourceSessionId,
-    options?.skippedReasons,
-    options?.restoredArtifacts,
+    options,
   );
   const cwd = options?.cwd ?? '.';
   const taskIds = new Map<string, string>();
