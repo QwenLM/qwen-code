@@ -108,6 +108,7 @@ const BUILTIN_IDS = [
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
   'builtin:read-aloud',
+  'builtin:markdown-selection-actions',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',
