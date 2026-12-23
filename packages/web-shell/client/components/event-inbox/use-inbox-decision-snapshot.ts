@@ -42,6 +42,22 @@ const unavailableFor = (
   reason,
 });
 
+function isCaseStrictlyNewer(
+  candidate: DaemonInboxCase,
+  current: DaemonInboxCase,
+): boolean {
+  return (
+    isCaseAtLeastAsNew(candidate, current) &&
+    !isCaseAtLeastAsNew(current, candidate)
+  );
+}
+
+function caseIdentity(
+  item: Pick<DaemonInboxCase, 'workspaceId' | 'id'>,
+): string {
+  return JSON.stringify([item.workspaceId, item.id]);
+}
+
 function isNotFound(error: unknown) {
   return (
     typeof error === 'object' &&
@@ -99,6 +115,7 @@ async function readCases(
 class DecisionStore {
   private readonly listeners = new Set<() => void>();
   private request?: AbortController;
+  private syncChanges?: Map<string, DaemonInboxCase>;
   private pollTimer?: number;
   private sourceUnavailable = false;
 
@@ -131,30 +148,64 @@ class DecisionStore {
 
   private mergeSyncedCases(
     incoming: readonly DaemonInboxCase[],
-  ): DaemonInboxCase[] {
+    syncChanges: ReadonlyMap<string, DaemonInboxCase>,
+  ): { cases: DaemonInboxCase[]; needsConfirmation: boolean } {
     const currentByIdentity = new Map<string, DaemonInboxCase>();
     for (const existing of this.snapshot.cases) {
-      const identity = JSON.stringify([existing.workspaceId, existing.id]);
+      const identity = caseIdentity(existing);
       const previous = currentByIdentity.get(identity);
       if (!previous || isCaseAtLeastAsNew(existing, previous)) {
         currentByIdentity.set(identity, existing);
       }
     }
-    const merged: DaemonInboxCase[] = [];
-    const indexByIdentity = new Map<string, number>();
+    const incomingByIdentity = new Map<string, DaemonInboxCase>();
+    const incomingOrder: string[] = [];
     for (const row of incoming) {
-      const identity = JSON.stringify([row.workspaceId, row.id]);
-      const synced = currentByIdentity.get(identity);
-      const chosen = synced && isCaseAtLeastAsNew(synced, row) ? synced : row;
-      const index = indexByIdentity.get(identity);
-      if (index === undefined) {
-        indexByIdentity.set(identity, merged.length);
-        merged.push(chosen);
-      } else if (isCaseAtLeastAsNew(chosen, merged[index]!)) {
-        merged[index] = chosen;
+      const identity = caseIdentity(row);
+      const previous = incomingByIdentity.get(identity);
+      if (!previous) {
+        incomingOrder.push(identity);
+        incomingByIdentity.set(identity, row);
+      } else if (isCaseAtLeastAsNew(row, previous)) {
+        incomingByIdentity.set(identity, row);
       }
     }
-    return merged;
+    const resolved = new Map<string, DaemonInboxCase>();
+    let needsConfirmation = false;
+    for (const identity of incomingOrder) {
+      const row = incomingByIdentity.get(identity)!;
+      const current = currentByIdentity.get(identity);
+      const synced = syncChanges.get(identity);
+      if (synced && synced.state !== 'awaiting_user') {
+        if (isCaseStrictlyNewer(row, synced)) {
+          resolved.set(identity, row);
+        }
+        needsConfirmation = true;
+        continue;
+      }
+      const baseline = synced ?? current;
+      resolved.set(
+        identity,
+        baseline && isCaseAtLeastAsNew(baseline, row) ? baseline : row,
+      );
+    }
+    for (const existing of this.snapshot.cases) {
+      const identity = caseIdentity(existing);
+      if (resolved.has(identity) || incomingByIdentity.has(identity)) continue;
+      const synced = syncChanges.get(identity);
+      if (!synced || synced.state !== 'awaiting_user') continue;
+      resolved.set(identity, synced);
+      needsConfirmation = true;
+    }
+    const merged: DaemonInboxCase[] = [];
+    for (const identity of incomingOrder) {
+      const chosen = resolved.get(identity);
+      if (chosen) merged.push(chosen);
+    }
+    for (const [identity, chosen] of resolved) {
+      if (!incomingByIdentity.has(identity)) merged.push(chosen);
+    }
+    return { cases: merged, needsConfirmation };
   }
 
   private refresh = () => {
@@ -163,11 +214,16 @@ class DecisionStore {
     this.sourceUnavailable = false;
     const request = new AbortController();
     this.request = request;
+    const syncChanges = new Map<string, DaemonInboxCase>();
+    this.syncChanges = syncChanges;
     const { signal } = request;
     void readCases(this.client, signal)
       .then((result) => {
         if (signal.aborted) return;
-        if (this.request === request) this.request = undefined;
+        if (this.request === request) {
+          this.request = undefined;
+          this.syncChanges = undefined;
+        }
         if (result.kind === 'unavailable') {
           if (result.reason === 'failed') {
             this.retryableFailure();
@@ -178,11 +234,19 @@ class DecisionStore {
           return;
         }
         this.sourceUnavailable = false;
-        this.publish(this.mergeSyncedCases(result.cases), true);
+        const { cases, needsConfirmation } = this.mergeSyncedCases(
+          result.cases,
+          syncChanges,
+        );
+        this.publish(cases, true);
+        if (needsConfirmation) this.refresh();
       })
       .catch(() => {
         if (signal.aborted) return;
-        if (this.request === request) this.request = undefined;
+        if (this.request === request) {
+          this.request = undefined;
+          this.syncChanges = undefined;
+        }
         this.retryableFailure();
       });
   };
@@ -223,12 +287,28 @@ class DecisionStore {
       (candidate) =>
         candidate.workspaceId === item.workspaceId && candidate.id === item.id,
     );
-    if (matches.length === 0) return;
-    let latest = matches[0]!;
+    let latest = matches[0];
     for (const candidate of matches.slice(1)) {
-      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
+      if (!latest || isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
     }
-    if (!isCaseAtLeastAsNew(item, latest)) return;
+    if (latest && !isCaseAtLeastAsNew(item, latest)) return;
+    if (this.request && this.syncChanges) {
+      const identity = caseIdentity(item);
+      const recorded = this.syncChanges.get(identity);
+      if (!recorded || isCaseAtLeastAsNew(item, recorded)) {
+        this.syncChanges.set(identity, item);
+      }
+    }
+    if (!latest) {
+      if (item.state === 'awaiting_user') {
+        this.publish(
+          [...this.snapshot.cases, item],
+          true,
+          this.snapshot.reason,
+        );
+      }
+      return;
+    }
     if (
       matches.length === 1 &&
       JSON.stringify(matches[0]) === JSON.stringify(item)
@@ -269,6 +349,7 @@ class DecisionStore {
         this.stopWakePolling();
         this.request?.abort();
         this.request = undefined;
+        this.syncChanges = undefined;
         this.sourceUnavailable = false;
         this.snapshot = {
           ...unavailable,
