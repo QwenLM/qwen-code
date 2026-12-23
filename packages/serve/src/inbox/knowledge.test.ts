@@ -410,3 +410,112 @@ it('loads four structured knowledge layers under the shared 8-item / 4-experienc
     }),
   ).rejects.toThrow();
 });
+
+it('excludes top-ranked stale and disabled entries and entries without traceable evidence', () => {
+  const entries: InboxExperienceEntry[] = [
+    makeExperience({
+      id: 'stale-top',
+      status: 'stale',
+      prSignals: ['failingCi'],
+      evidenceEpisodeIds: ['ep-1', 'ep-2', 'ep-3'],
+      updatedAt: 9999,
+    }),
+    makeExperience({
+      id: 'disabled-top',
+      status: 'disabled',
+      prSignals: ['failingCi'],
+      evidenceEpisodeIds: ['ep-1', 'ep-2', 'ep-3'],
+      updatedAt: 9999,
+    }),
+    makeExperience({
+      id: 'no-evidence-plain',
+      prSignals: undefined,
+      evidenceEpisodeIds: [],
+      updatedAt: 9999,
+    }),
+    makeExperience({
+      id: 'active-ok',
+      prSignals: undefined,
+      evidenceEpisodeIds: ['ep-1'],
+      updatedAt: 100,
+    }),
+  ];
+
+  expect(
+    retrieveInboxExperience(entries, {
+      workspaceId: 'w',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      limit: 4,
+    }).map((item) => item.id),
+  ).toEqual(['active-ok']);
+});
+
+it('breaks retrieval ties by code-unit id order regardless of input order', () => {
+  const query = {
+    workspaceId: 'w',
+    eventKind: 'pr_attention',
+    prSignals: ['failingCi'],
+    limit: 4,
+  };
+  const canonicalEquivalent = [
+    makeExperience({ id: '\u00e9' }),
+    makeExperience({ id: 'e\u0301' }),
+  ];
+
+  expect(
+    retrieveInboxExperience(canonicalEquivalent, query).map((item) => item.id),
+  ).toEqual(['e\u0301', '\u00e9']);
+  expect(
+    retrieveInboxExperience([...canonicalEquivalent].reverse(), query).map(
+      (item) => item.id,
+    ),
+  ).toEqual(['e\u0301', '\u00e9']);
+
+  const casePair = [makeExperience({ id: 'i' }), makeExperience({ id: 'I' })];
+  expect(
+    retrieveInboxExperience(casePair, query).map((item) => item.id),
+  ).toEqual(['I', 'i']);
+});
+
+it('normalizes lone UTF-16 surrogates in every excerpt like the existing loader', async ({
+  onTestFinished,
+}) => {
+  const temp = await mkdtemp(join(await realpath(tmpdir()), 's9-surrogate-'));
+  onTestFinished(() => rm(temp, { recursive: true, force: true }));
+  const root = join(temp, 'w');
+  await mkdir(root);
+  const signal = new AbortController().signal;
+
+  expect(
+    await loadInboxKnowledge(
+      [{ workspaceId: 'w', text: '\uD800' }],
+      { workspaceId: 'w', root },
+      signal,
+    ),
+  ).toEqual(['\uFFFD']);
+
+  const loaded = await loadStructuredInboxKnowledge({
+    project: { workspaceId: 'w', root },
+    globalInstructions: 'global \uD800',
+    projectKnowledge: [{ workspaceId: 'w', text: 'project \uD800' }],
+    experienceEntries: [
+      makeExperience({
+        id: 'surrogate-exp',
+        title: 'title \uD800',
+        guidance: 'guidance \uD800',
+      }),
+    ],
+    eventKind: 'pr_attention',
+    prSignals: ['failingCi'],
+    signal,
+  });
+
+  expect(loaded.layers.global[0].content).toBe('global \uFFFD');
+  expect(loaded.layers.project[0].content).toBe('project \uFFFD');
+  expect(loaded.layers.experience[0].title).toBe('title \uFFFD');
+  expect(loaded.layers.experience[0].guidance).toBe('guidance \uFFFD');
+  expect(loaded.layers.experience[0].content).toBe(
+    'title \uFFFD: guidance \uFFFD',
+  );
+});

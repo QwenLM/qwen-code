@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createInboxExperienceStore,
   ExperienceStoreError,
+  MAX_EXPERIENCE_ENTRIES,
   MAX_EXPERIENCE_GUIDANCE_BYTES,
   MAX_EXPERIENCE_TITLE_BYTES,
 } from './experience-store.js';
@@ -154,6 +155,8 @@ describe('createInboxExperienceStore', () => {
         ...base,
         guidance: '界'.repeat(Math.ceil(MAX_EXPERIENCE_GUIDANCE_BYTES / 3)),
       },
+      { ...base, title: `a${' '.repeat(16_384)}` },
+      { ...base, guidance: `a${' '.repeat(16_384)}` },
       { ...base, status: 'archived' },
     ];
 
@@ -178,6 +181,96 @@ describe('createInboxExperienceStore', () => {
     expect(Buffer.byteLength(exact.guidance, 'utf8')).toBe(
       MAX_EXPERIENCE_GUIDANCE_BYTES,
     );
+
+    const rawLimit = store.upsert({
+      ...base,
+      title: `a${' '.repeat(16_383)}`,
+    });
+    expect(rawLimit.title).toBe('a');
+  });
+
+  it('caps stored entries at the limit while still allowing updates of existing entries', () => {
+    const dir = createTempDir('inbox-exp-cap-');
+    const file = join(dir, 'experience.json');
+    const rows = Array.from({ length: MAX_EXPERIENCE_ENTRIES }, (_, index) => ({
+      id: `exp-${String(index).padStart(4, '0')}`,
+      workspaceId: 'ws-a',
+      eventKinds: ['turn_errored'],
+      title: `Title ${index}`,
+      guidance: `Guidance ${index}`,
+      evidenceEpisodeIds: ['ep-1'],
+      status: 'active',
+      createdAt: 100,
+      updatedAt: 100,
+    }));
+    writeFileSync(file, JSON.stringify(rows), { mode: 0o600 });
+
+    const store = createInboxExperienceStore({
+      file,
+      isWorkspaceAuthorized: () => true,
+      now: () => 200,
+    });
+    expect(store.list()).toHaveLength(MAX_EXPERIENCE_ENTRIES);
+
+    try {
+      store.upsert({
+        workspaceId: 'ws-a',
+        eventKinds: ['turn_errored'],
+        title: 'One too many',
+        guidance: 'Rejected.',
+        evidenceEpisodeIds: ['ep-1'],
+      });
+      expect.unreachable('Expected ExperienceStoreError(400)');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ExperienceStoreError);
+      expect((error as ExperienceStoreError).status).toBe(400);
+    }
+
+    const updated = store.upsert({
+      id: 'exp-0000',
+      workspaceId: 'ws-a',
+      eventKinds: ['turn_errored'],
+      title: 'Updated at cap',
+      guidance: 'Still allowed.',
+      evidenceEpisodeIds: ['ep-1'],
+    });
+    expect(updated.id).toBe('exp-0000');
+    expect(updated.title).toBe('Updated at cap');
+    expect(store.list()).toHaveLength(MAX_EXPERIENCE_ENTRIES);
+  });
+
+  it('orders same-timestamp entries by code-unit id order regardless of insertion order', () => {
+    const ids = ['\u00e9', 'e\u0301', 'i', 'I'];
+    const build = (prefix: string, order: string[]) => {
+      const dir = createTempDir(prefix);
+      const store = createInboxExperienceStore({
+        file: join(dir, 'experience.json'),
+        isWorkspaceAuthorized: () => true,
+        now: () => 100,
+      });
+      for (const id of order) {
+        store.upsert({
+          id,
+          workspaceId: 'ws-a',
+          eventKinds: ['turn_errored'],
+          title: `Title ${id}`,
+          guidance: 'Guidance.',
+          evidenceEpisodeIds: ['ep-1'],
+        });
+      }
+      return store;
+    };
+
+    expect(
+      build('inbox-exp-order-a-', ids)
+        .listForWorkspace('ws-a')
+        .map((entry) => entry.id),
+    ).toEqual(['I', 'e\u0301', 'i', '\u00e9']);
+    expect(
+      build('inbox-exp-order-b-', [...ids].reverse())
+        .list()
+        .map((entry) => entry.id),
+    ).toEqual(['I', 'e\u0301', 'i', '\u00e9']);
   });
 
   it('enforces live workspace authorization and immediately hides revoked workspaces', () => {

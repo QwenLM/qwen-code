@@ -14,30 +14,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 
-export const INBOX_EXPERIENCE_EVENT_KINDS = [
-  'permission_requested',
-  'question_asked',
-  'turn_errored',
-  'sub_session_failed',
-  'turn_completed',
-  'sub_session_completed',
-  'pr_attention',
-  'pr_ready_to_merge',
-  'pr_merged_cleanup',
-  'daemon_issue',
-] as const;
-
-export const INBOX_EXPERIENCE_PR_SIGNALS = [
-  'conflict',
-  'failingCi',
-  'changesRequested',
-  'unresolvedThreads',
-  'behind',
-  'mergeReady',
-  'merged',
-] as const;
+export const INBOX_EXPERIENCE_EVENT_KINDS = INBOX_AGENT_EVENT_KINDS;
+export const INBOX_EXPERIENCE_PR_SIGNALS = INBOX_AGENT_PR_SIGNALS;
 
 export const INBOX_EXPERIENCE_STATUSES = [
   'active',
@@ -216,7 +200,10 @@ function compareEntries(
   left: InboxExperienceEntry,
   right: InboxExperienceEntry,
 ): number {
-  return right.updatedAt - left.updatedAt || left.id.localeCompare(right.id);
+  return (
+    right.updatedAt - left.updatedAt ||
+    (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+  );
 }
 
 export function createInboxExperienceStore(deps: InboxExperienceStoreDeps) {

@@ -149,9 +149,7 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
       candidate = candidate.slice(0, -1);
     }
   }
-  const encoded = Buffer.from(candidate, 'utf8');
-  if (encoded.length <= maxBytes) return candidate;
-  return decodeExcerpt(encoded, maxBytes);
+  return decodeExcerpt(Buffer.from(candidate, 'utf8'), maxBytes);
 }
 
 function isValidIdentifier(value: unknown): value is string {
@@ -350,7 +348,7 @@ export function retrieveInboxExperience(
       right.signalOverlapCount - left.signalOverlapCount ||
       right.evidenceEpisodeIds.length - left.evidenceEpisodeIds.length ||
       right.updatedAt - left.updatedAt ||
-      left.id.localeCompare(right.id),
+      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
   );
 
   return matched.slice(0, limit);
