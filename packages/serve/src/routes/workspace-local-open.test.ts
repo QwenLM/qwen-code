@@ -12,6 +12,9 @@ import {
   symlink,
   mkdir,
 } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tagListener } from '../local-control/listener-identity.js';
+import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspaceFileSystemFactory } from '../fs/index.js';
@@ -290,11 +293,14 @@ describe('POST /workspaces/:workspace/open-file', () => {
     isDefault: true,
   };
   async function setup() {
+    vi.clearAllMocks();
+    const generationGuard = createWorkspaceGenerationGuard();
     const cwd = await realpath(await mkdtemp(join(tmpdir(), 'local-open-')));
     const file = join(cwd, 'dog clip.mp4');
     await writeFile(file, 'video');
     const runtime = makeRuntime({
       primary: false,
+      generationGuard,
       workspaceId: 'other',
       workspaceCwd: cwd,
       routeFileSystemFactory: createWorkspaceFileSystemFactory({
@@ -311,7 +317,15 @@ describe('POST /workspaces/:workspace/open-file', () => {
       localFileOpenAvailable: true,
     };
     vi.mocked(localFileApplications).mockResolvedValue([player]);
-    return { cwd, file, openPathLocally, app: createApp(deps), deps };
+    return {
+      cwd,
+      file,
+      runtime,
+      generationGuard,
+      openPathLocally,
+      app: createApp(deps),
+      deps,
+    };
   }
 
   it('uses the selected workspace and exposes only compatible application metadata', async ({
@@ -329,14 +343,150 @@ describe('POST /workspaces/:workspace/open-file', () => {
       { id: 'player', name: 'Player', isDefault: true },
     ]);
     expect(openPathLocally).not.toHaveBeenCalled();
-    expect((await send('open')).status).toBe(200);
+    expect((await send('open')).body).toEqual({ opened: true });
     expect(openPathLocally).toHaveBeenCalledWith(file);
     expect((await send('open', 'player')).status).toBe(200);
     expect(openWithApplication).toHaveBeenCalledWith(file, player);
-    expect((await send('reveal')).status).toBe(200);
+    expect((await send('reveal')).body).toEqual({ opened: true });
     expect(revealLocalFile).toHaveBeenCalledWith(file);
     expect((await send('open', '/bin/sh')).status).toBe(400);
     expect(openWithApplication).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects non-local hosts, peers, secondary listeners and SSH workspaces', async ({
+    onTestFinished,
+  }) => {
+    const { cwd, app, deps, runtime, openPathLocally } = await setup();
+    onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+    const body = { path: 'dog clip.mp4', action: 'open' };
+    await request(app)
+      .post(route)
+      .set('Host', 'outside.example')
+      .set('Origin', 'http://outside.example')
+      .send(body)
+      .expect(403);
+    const remotePeer = createApp({
+      ...deps,
+      mutate: () => (req, _res, next) => {
+        Object.defineProperty(req.socket, 'remoteAddress', {
+          value: '192.0.2.1',
+        });
+        next();
+      },
+    });
+    await request(remotePeer).post(route).send(body).expect(403);
+    for (const kind of ['remote-access', 'local-control'] as const) {
+      const server = createServer(app);
+      tagListener(server, { kind });
+      await request(server).post(route).send(body).expect(403);
+    }
+    const ssh = createApp({
+      ...deps,
+      runtimes: [
+        {
+          ...runtime,
+          routeFileSystemFactory: {
+            ...runtime.routeFileSystemFactory,
+            sshWorkspace: { host: 'example.org', directory: '/remote' },
+          },
+        },
+      ],
+    });
+    await request(ssh).post(route).send(body).expect(400);
+    expect(openPathLocally).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown actions and application IDs outside open', async ({
+    onTestFinished,
+  }) => {
+    const { cwd, app, openPathLocally } = await setup();
+    onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+    for (const args of [
+      { action: 'unknown' },
+      { action: 'reveal', applicationId: 'player' },
+      { action: 'applications', applicationId: 'player' },
+    ]) {
+      await request(app)
+        .post(route)
+        .send({ path: 'dog clip.mp4', ...args })
+        .expect(400);
+    }
+    expect(localFileApplications).not.toHaveBeenCalled();
+    expect(revealLocalFile).not.toHaveBeenCalled();
+    expect(openPathLocally).not.toHaveBeenCalled();
+    expect(openWithApplication).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlink swaps after stat on every OS handoff',
+    async ({ onTestFinished }) => {
+      const { cwd, file, app, runtime, openPathLocally } = await setup();
+      onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+      const target = join(cwd, 'other.mp4');
+      await writeFile(target, 'other');
+      const factory = runtime.routeFileSystemFactory;
+      const forRequest = factory.forRequest.bind(factory);
+      vi.spyOn(factory, 'forRequest').mockImplementation((ctx) => {
+        const fs = forRequest(ctx);
+        const stat = fs.stat.bind(fs);
+        vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
+          const result = await stat(...args);
+          await rm(file);
+          await symlink(target, file);
+          return result;
+        });
+        return fs;
+      });
+      for (const args of [
+        { action: 'open' },
+        { action: 'open', applicationId: 'player' },
+        { action: 'reveal' },
+      ]) {
+        await request(app)
+          .post(route)
+          .send({ path: 'dog clip.mp4', ...args })
+          .expect(403, { error: 'Workspace file changed' });
+        await rm(file);
+        await writeFile(file, 'video');
+      }
+      expect(revealLocalFile).not.toHaveBeenCalled();
+      expect(openPathLocally).not.toHaveBeenCalled();
+      expect(openWithApplication).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports unavailable desktops, failed launches and closed runtimes separately', async ({
+    onTestFinished,
+  }) => {
+    const { cwd, app, openPathLocally, generationGuard } = await setup();
+    onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+    const open = () =>
+      request(app).post(route).send({ action: 'open', path: 'dog clip.mp4' });
+    openPathLocally.mockRejectedValueOnce(
+      new LocalPathOpenUnavailableError('no display'),
+    );
+    expect((await open().expect(501)).body.code).toBe(
+      'local_path_open_unavailable',
+    );
+    openPathLocally.mockRejectedValueOnce(
+      Object.assign(new Error('private command'), { code: 'ENOENT' }),
+    );
+    const failed = await open().expect(500);
+    expect(failed.body.code).toBe('local_path_open_failed');
+    expect(failed.text).not.toContain('private command');
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('ENOENT'),
+    );
+    vi.mocked(localFileApplications).mockImplementationOnce(async () => {
+      generationGuard.close();
+      return [player];
+    });
+    await request(app)
+      .post(route)
+      .send({ action: 'open', path: 'dog clip.mp4', applicationId: 'player' })
+      .expect(503)
+      .expect('Retry-After', '1');
+    expect(openWithApplication).not.toHaveBeenCalled();
   });
 
   it('rejects disallowed origins, non-operators, unavailable hosts and unsafe paths', async ({

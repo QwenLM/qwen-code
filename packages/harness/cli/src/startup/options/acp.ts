@@ -45,9 +45,7 @@ export async function runAcpOption(
       manager,
       managerReady,
       onInitialized: async () => {
-        await startupCoordinator.flushStartupMetrics(config, {
-          startup_milestone: 'acp_initialize_complete',
-        });
+        await startupCoordinator.flushStartupMetrics(config);
       },
     }),
   );

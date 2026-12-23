@@ -220,6 +220,7 @@ interface DaemonSessionClientStaticLike {
 
 interface DaemonSdkLike {
   DaemonClient: new (opts: {
+    clientType: 'unknown';
     baseUrl: string;
     token?: string;
   }) => DaemonClientLike;
@@ -966,6 +967,7 @@ export async function runChannelDaemonWorker(
     startupSignal,
   );
   const client = new sdk.DaemonClient({
+    clientType: 'unknown',
     baseUrl: opts.daemonUrl,
     ...(opts.daemonToken ? { token: opts.daemonToken } : {}),
   });
