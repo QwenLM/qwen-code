@@ -91,7 +91,6 @@ export interface QueryModelState {
   contextWindow?: number;
   contextWindowSelection?: CacheSafeQuerySnapshot['contextWindowSelection'];
   readonly initialThinkingBudget?: number;
-  readonly initialMaxOutputTokens?: number;
 }
 
 /** Facts fixed when the request is assembled; tools of this round use them. */
@@ -136,7 +135,6 @@ export interface ModelResult {
   dispatchedToolUseBlocks: ModelToolUseBlock[];
   responseText: string;
   malformedToolUse: boolean;
-  nextMaxOutputTokens?: number;
   /** complete / interrupted: the split response; failed: dispatched tool parts. */
   assistantMessages: AssistantMessage[];
   iterationHadThought: boolean;
@@ -194,6 +192,11 @@ export interface QueryControl {
   readonly toolSignal: AbortSignal;
   /** Cleanups run by Conversation when the query finishes. */
   readonly queryLifecycle: QueryLifecycle;
+  /**
+   * Waits until the query consumer has received and finished processing every
+   * `query.output` published before this call (or the query closes/aborts).
+   */
+  drainOutputs?: () => Promise<void>;
 }
 
 /** The settled response the tool continuation still needs. */
@@ -272,6 +275,12 @@ export interface QueryStateStore {
   create(input: QueryInput, initial: Omit<QueryState, 'input'>): QueryState;
   get(queryId: string): QueryState | undefined;
   delete(queryId: string): void;
+  /**
+   * Drop queries belonging to this session instance. Reopened sessions reuse
+   * the session ID and shared runtime, but own a different Config; a retiring
+   * instance must not remove its successor's active queries.
+   */
+  deleteSession?(sessionId: string, owner: Config): void;
 }
 
 export function createQueryStateStore(): QueryStateStore {
@@ -289,6 +298,13 @@ export function createQueryStateStore(): QueryStateStore {
     delete: (queryId) => {
       states.delete(queryId);
     },
+    deleteSession: (sessionId, owner) => {
+      for (const [queryId, state] of states) {
+        if (state.input.sessionId === sessionId && state.input.config === owner) {
+          states.delete(queryId);
+        }
+      }
+    },
   };
 }
 
@@ -302,4 +318,17 @@ export function currentRound(
     return undefined;
   }
   return round;
+}
+
+/** 取消优先于其他失败分类。 */
+export function isAbortedResult(
+  result: ModelResult,
+  signal: AbortSignal,
+): boolean {
+  return (
+    signal.aborted ||
+    result.failure === 'aborted' ||
+    result.failure === 'aborted_before_request' ||
+    result.interrupted?.failure.kind === 'abort'
+  );
 }

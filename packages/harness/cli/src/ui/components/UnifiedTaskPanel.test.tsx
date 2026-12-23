@@ -147,6 +147,34 @@ describe('WorkflowTaskDetailView', () => {
     unmount();
   });
 
+  it('lists a WebSocket monitor with its stop action', async () => {
+    const registry = new TaskRegistry();
+    const { lastFrame, unmount } = await renderWithProviders(
+      <TaskRegistryProvider registry={registry}>
+        <UnifiedTaskPanel
+          tasks={[
+            {
+              id: 'socket-watch',
+              type: 'monitor_ws',
+              status: 'running',
+              description: 'Watch build events',
+              startTime: Date.now(),
+              notified: false,
+              executionId: 123,
+              completionBehavior: 'notify',
+              isBackgrounded: true,
+            },
+          ]}
+        />
+      </TaskRegistryProvider>,
+      { width: 120 },
+    );
+    expect(lastFrame()).toContain('WebSocket monitors');
+    expect(lastFrame()).toContain('Watch build events');
+    expect(lastFrame()).toContain('k kill');
+    unmount();
+  });
+
   it('renders internal memory and dream agents in the unified panel', async () => {
     const registry = new TaskRegistry();
     const tasks = [

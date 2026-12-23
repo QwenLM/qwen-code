@@ -163,7 +163,7 @@
 .editorShell[data-web-shell-composer-variant='simple'] .toolbarRight > button,
 .editorShell[data-web-shell-composer-variant='simple']
   [data-web-shell-simple-voice]
-  button:has(> svg) {
+  button[data-web-shell-voice-icon-btn] {
   width: 44px;
   min-width: 44px;
   height: 44px;
@@ -2013,7 +2013,7 @@
 .editorShell
   .toolbarRight
   [data-web-shell-simple-voice]
-  button:has(> svg):not(:disabled):hover {
+  button[data-web-shell-voice-icon-btn]:not(:disabled):hover {
   background: radial-gradient(closest-side, var(--secondary) 99%, transparent)
     center / 32px 32px no-repeat;
 }
@@ -2128,12 +2128,21 @@
   text-overflow: ellipsis;
 }
 
+.modelHealthMetaBaseline {
+  opacity: 0.78;
+}
+
 .modelHealthDot {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 9999px;
   background: var(--muted-foreground);
+}
+
+.modelHealthDotBaseline {
+  background: transparent;
+  border: 1.5px solid var(--muted-foreground);
 }
 
 .modelHealthDotHealthy {
@@ -3399,6 +3408,42 @@
   object-fit: cover;
 }
 
+.imagePreviewTrigger {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.imagePreviewTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.draftImagePreview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+
+.draftImagePreview img {
+  width: 100%;
+  height: clamp(
+    40px,
+    calc((100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px)) * 0.28),
+    320px
+  );
+  object-fit: contain;
+}
+
 .imageUploadStatus {
   position: absolute;
   inset: auto 0 0;
@@ -3912,26 +3957,26 @@
 }
 
 .welcome
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true'] {
   order: 1;
   margin-block: 0 -4px;
 }
 
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   .mobileEditingKeys
   > button,
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   .mobileKeyboardPlaceholder {
   display: none;
 }
 
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   [data-web-shell-git-branch-label] {
   display: block;
   max-width: 112px;
@@ -3939,14 +3984,14 @@
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']
   [data-slot='select-value'] {
   display: none;
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   ) {
@@ -3955,13 +4000,13 @@
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   )
   .mobileEditingKeys,
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   )
@@ -3986,7 +4031,7 @@
 .welcome
   .content:not(:focus-within)
   .mobileEditingActions[data-mobile-layout='narrow']:not(
-    :has([data-web-shell-mobile-collapse-composer])
+    [data-has-collapse-composer='true']
   ) {
   display: none;
 }
@@ -4002,17 +4047,8 @@
 }
 
 @container (min-width: 330px) {
-  .welcome
-    .toolbar:not(
-      :has(
-        .toolbarRight button:not(.sendBtn),
-        .planControl,
-        .planChip,
-        .toolbarStart,
-        .toolbarEnd,
-        .toolbarRightCustom
-      )
-    )
+  .editorShell[data-web-shell-mobile-composer].welcome
+    .toolbar
     > .mobileControlsRow {
     order: 0;
     flex: 1 1 0;
@@ -4024,6 +4060,33 @@
 
     & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
       display: none;
+    }
+  }
+
+  .editorShell[data-web-shell-mobile-composer].welcome
+    .toolbar:has(
+      .toolbarRight button:not(.sendBtn),
+      .planControl,
+      .planChip,
+      .toolbarStart,
+      .toolbarEnd,
+      .toolbarRightCustom
+    )
+    > .mobileControlsRow {
+    order: -1;
+    flex: 0 1 100%;
+
+    & .toolBtn:not(.toolBtnCompact) {
+      padding-inline: 8px;
+      gap: 4px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) {
+      padding-inline: 6px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
+      display: inline-flex;
     }
   }
 }
@@ -4118,7 +4181,7 @@
   margin-top: -6px;
 }
 
-.mobileEditingActions:has(.mobileContextRow) {
+.mobileEditingActions[data-has-context-row='true'] {
   gap: 4px;
   margin-top: -4px;
 }
@@ -4149,13 +4212,16 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .mobileContextRow
-  > :has([data-web-shell-git-branch]) {
+  > [data-web-shell-git-branch-wrap],
+.editorShell[data-web-shell-mobile-composer]
+  .mobileContextRow
+  > [data-web-shell-git-branch] {
   min-width: 44px;
 }
 
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
-  > :has([data-web-shell-git-branch]),
+  > [data-web-shell-git-branch-wrap],
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
   > [data-web-shell-git-branch] {
@@ -4166,7 +4232,7 @@
 /* Host Git can shrink, but the built-in wrapper must fit its 44px chip. */
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
-  > :has([data-web-shell-git-branch-label]) {
+  > [data-web-shell-git-branch-builtin] {
   flex: 0 0 auto;
 }
 
@@ -4195,7 +4261,7 @@
   gap: 2px;
 }
 
-.mobileEditingActions:has(.mobileContextRow) .mobileEditingKeys {
+.mobileEditingActions[data-has-context-row='true'] .mobileEditingKeys {
   flex: 0 1 auto;
   min-height: 44px;
 }
@@ -4209,7 +4275,7 @@
   margin-inline-start: auto;
 }
 
-.mobileEditingActions:has(.mobileContextRow) .mobileEditingTail {
+.mobileEditingActions[data-has-context-row='true'] .mobileEditingTail {
   margin-inline-start: 2px;
 }
 
@@ -4273,7 +4339,7 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .contextRow
-  .workspaceSelectTrigger:has(+ *) {
+  .workspaceSelectTriggerPaired {
   max-width: 58%;
 }
 
@@ -4353,7 +4419,7 @@
 
 @container (min-width: 270px) {
   .editorShell
-    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    .mobileEditingActions[data-idle='true']:not([data-focus-visible='true']) {
     align-self: flex-end;
     position: relative;
     margin: -5px 0 -39px;
@@ -4387,15 +4453,14 @@
       margin-inline-end: 88px;
     }
 
-    &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
+    &[data-has-collapse-composer='true'] ~ .inputRow .editorArea {
       margin-inline-end: 132px;
     }
   }
 
-  /* Nesting this pseudo-element under :has() broadens style invalidation
-     in Chromium even when the mobile composer is absent. */
+  /* Keep the placeholder rule out of nested selectors and free of `:has()`. */
   .editorShell
-    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible))
+    .mobileEditingActions[data-idle='true']:not([data-focus-visible='true'])
     ~ .inputRow
     .editorArea
     .mobileTextarea::placeholder {

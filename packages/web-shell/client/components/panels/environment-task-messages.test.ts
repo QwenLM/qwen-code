@@ -10,6 +10,7 @@ import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   TASK_OBSERVABILITY_MESSAGES_AR,
   TASK_OBSERVABILITY_MESSAGES_EN,
+  TASK_OBSERVABILITY_MESSAGES_JA,
   TASK_OBSERVABILITY_MESSAGES_RU,
   TASK_OBSERVABILITY_MESSAGES_ZH,
   TASK_OBSERVABILITY_MESSAGES_ZH_TW,
@@ -17,6 +18,7 @@ import {
 import {
   ENVIRONMENT_TASK_MESSAGES_AR,
   ENVIRONMENT_TASK_MESSAGES_EN,
+  ENVIRONMENT_TASK_MESSAGES_JA,
   ENVIRONMENT_TASK_MESSAGES_RU,
   ENVIRONMENT_TASK_MESSAGES_ZH,
   ENVIRONMENT_TASK_MESSAGES_ZH_TW,
@@ -30,6 +32,7 @@ describe('environment task catalog parity', () => {
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_ZH_TW).sort()).toEqual(keys);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_RU).sort()).toEqual(keys);
     expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_AR).sort()).toEqual(keys);
+    expect(Object.keys(ENVIRONMENT_TASK_MESSAGES_JA).sort()).toEqual(keys);
     expect(TASK_OBSERVABILITY_MESSAGES_EN).toMatchObject(
       ENVIRONMENT_TASK_MESSAGES_EN,
     );
@@ -44,6 +47,9 @@ describe('environment task catalog parity', () => {
     );
     expect(TASK_OBSERVABILITY_MESSAGES_AR).toMatchObject(
       ENVIRONMENT_TASK_MESSAGES_AR,
+    );
+    expect(TASK_OBSERVABILITY_MESSAGES_JA).toMatchObject(
+      ENVIRONMENT_TASK_MESSAGES_JA,
     );
 
     expect(
@@ -74,7 +80,7 @@ describe('environment task catalog parity', () => {
     for (const key of keys) {
       const enA = getTranslator('en')(key, varsA);
       expect(enA).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const a = getTranslator(language)(key, varsA);
         const b = getTranslator(language)(key, varsB);
         expect(a).not.toBe(key);

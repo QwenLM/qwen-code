@@ -15,8 +15,9 @@ import type { SDKPromptSuggestionMessage } from '../protocol/schemas/sdk-message
 import type { Message } from '../protocol/transcript/message.js';
 import type { ToolResultBlockParam } from '../protocol/transcript/message.js';
 import { runLogger } from '../utils/runLogger.js';
+
 import { resolveBusinessIdentity } from '../core/agent-lifecycle-state.js';
-import { getClientMetadata } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import {
   getAssistantTextBlocks,
   getDisplayableUserText,
@@ -89,11 +90,71 @@ const META_WRAPPED_RE = /^\(.*\)$|^\[.*\]$/;
 const PREFIXED_LABEL_RE = /^[\p{L}\p{N}_-]+:\s/u;
 const MULTIPLE_SENTENCE_RE = /[.!?]\s+\p{L}/u;
 const HAS_FORMATTING_RE = /[\n*]|\*\*/;
-const EVALUATIVE_RE =
-  /thanks|thank you|looks good|sounds good|that works|that worked|that's all|nice|great|perfect|makes sense|awesome|excellent|不错|谢谢|可以了|挺好|很好|好的/;
+const EVALUATIVE_PHRASE_PATTERN = [
+  'thanks',
+  'thanks a lot',
+  'thanks for the help',
+  'thanks for everything',
+  'thank you',
+  'thank you very much',
+  'thank you so much',
+  'looks good',
+  'sounds good',
+  'looks good to me',
+  'sounds good to me',
+  'that works',
+  'that worked',
+  "that's all",
+  'that’s all',
+  "that's all folks",
+  'that’s all folks',
+  'nice',
+  'great',
+  'nice job',
+  'great job',
+  'nice work',
+  'great work',
+  'perfect',
+  'makes sense',
+  'awesome',
+  'excellent',
+  '不错',
+  '谢谢',
+  '谢谢了',
+  '谢谢你',
+  '可以了',
+  '挺好',
+  '挺好的',
+  '很好',
+  '好的',
+]
+  .sort((a, b) => b.length - a.length)
+  .map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|');
+// Acknowledgements can accompany a pleasantry, but remain valid on their own.
+// Latin phrases need a word boundary; Chinese pleasantries may be repeated.
+const EVALUATIVE_RE = new RegExp(
+  `^(?=.*(?:${EVALUATIVE_PHRASE_PATTERN}))` +
+    `(?:(?:${EVALUATIVE_PHRASE_PATTERN}|ok|okay|嗯|就这样(?:吧)?)(?!\\p{Script=Latin})[，,\\s]*)+` +
+    '[.!?。！？…]*$',
+  'iu',
+);
 const ASSISTANT_VOICE_RE =
   /^(let me|i'll|i've|i'm|i can|i would|i think|i notice|here's|here is|here are|that's|this is|this will|you can|you should|you could|sure,|of course|certainly|我来|我帮你|让我|这里是|这是)/i;
-const PERSONAL_ACTION_RE = /^(那就|那我|我去|我先|回头|待会|等下|一会儿)/;
+const PERSONAL_ACTION_RE =
+  /^(?:那就[，,]?\s*)?(?:(?:回头|待会儿?|等下|一会儿)[，,]?\s*)?(?:那我|我去|我先)/u;
+const DEFERRED_PERSONAL_ACTION_RE =
+  /^(?:那就[，,]?\s*)?(?:回头|待会儿?|等下|一会儿)[，,]?\s*那?我(?:再?看看|自己试试)[.!?。！？…]*$/u;
+const SIGN_OFF_RE =
+  /^(?:那就[，,]?\s*(?:先?这样(?:吧)?|吧)|(?:回头|待会儿?|等下|一会儿)(?:[，,]?\s*再(?:说|聊|看|弄|搞)(?:吧)?)?)[.!?。！？…]*$/u;
+const SUGGESTION_LIST_MARKER_RE =
+  /^(?:(?:\d+[.)]|-)(?:[ \t]+|(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])|$)|•[ \t]*)/u;
+const SUGGESTION_QUOTE_PAIRS = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['‘', '’'],
+]);
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/u;
 const SINGLE_WORD_ALLOWED = new Set([
   'yes',
@@ -114,8 +175,6 @@ const SINGLE_WORD_ALLOWED = new Set([
   'quit',
   'no',
 ]);
-
-const NO_SUGGESTION_SENTINEL = 'NO_SUGGESTION';
 
 const SUGGESTION_PROMPT = `You are the suggestion engine for an AI assistant's input box. Your job is to predict what the user would naturally type next as instructions to the assistant.
 
@@ -186,6 +245,8 @@ Keep it direct and task-oriented — avoid colloquial filler words, conversation
 
 Output: up to 3 suggestions, one per line, no numbering, no quotes, no explanation. Each suggestion should represent a distinct possible next step. If you can only think of 1 or 2 good ones, output fewer lines. If nothing fits at all, output exactly: NO_SUGGESTION`;
 
+const HOST_APPEND_COMMAND_PATTERN = /^\/[a-z][a-z0-9_:-]*$/u;
+
 const SHARED_SUGGESTION_PROMPT = `You are the suggestion engine for an AI assistant's input box. Predict the single message this user is most likely to type next from the visible conversation, not a generally useful follow-up.
 
 This is an app-generated request for a suggested next user message. The user did not write this request. The suggestion will appear in the user's empty message composer. They can accept it, edit it, or ignore it; it will not be sent automatically.
@@ -232,6 +293,8 @@ export interface PromptSuggestionRequest {
   promptId: string;
   signal?: AbortSignal;
   systemPromptOverride?: string;
+  /** Additional instructions for the recommendation prompt. */
+  promptSuggestionAppend?: string;
 }
 
 export interface TryGeneratePromptSuggestionRequest
@@ -305,10 +368,13 @@ export class PromptSuggestionService {
     const { messages, sessionId, promptId, signal, systemPromptOverride } =
       params;
     const { mode, forkEnabled } = feature;
-    const systemPrompt = buildSuggestionSystemPrompt(
-      systemPromptOverride,
-      mode,
-    );
+    const basePrompt =
+      mode === 'shared'
+        ? SHARED_SUGGESTION_PROMPT
+        : systemPromptOverride?.trim() || SUGGESTION_PROMPT;
+    const append = params.promptSuggestionAppend?.trim();
+    const hasHostAppend = append !== undefined;
+    const systemPrompt = append ? `${basePrompt}\n\n${append}` : basePrompt;
     const maxOutputTokens =
       mode === 'shared'
         ? SHARED_PROMPT_SUGGESTION_MAX_OUTPUT_TOKENS
@@ -370,17 +436,22 @@ export class PromptSuggestionService {
           ),
           abortSignal,
         );
-        const text = output?.trim();
-        const filterReason =
-          text && /[\r\n]/u.test(text)
-            ? 'multiple_lines'
-            : getSuggestionFilterReason(text ?? null, mode);
-        if (!text || filterReason) {
+        if (output === null) return null;
+        const trimmed = output.trim();
+        const { text, filterReason } = /[\r\n]/u.test(trimmed)
+          ? { text: trimmed, filterReason: 'multiple_lines' }
+          : readSuggestionLine(
+              normalizeSuggestionLine(trimmed),
+              mode,
+              hasHostAppend,
+            );
+        if (filterReason) {
           runLogger.debug('[PromptSuggestion] Fork candidate skipped', {
             promptId,
             sessionId,
             filterReason,
           });
+
           return null;
         }
         return {
@@ -487,18 +558,20 @@ export class PromptSuggestionService {
       });
 
       const lines = suggestion
-        .split('\n')
-        .map((line) => line.trim())
-        .map((line) => line.replace(/^\d+\.\s*/, ''))
-        .map((line) => line.replace(/^[-\u2022]\s*/, ''))
-        .map((line) => line.replace(/^["']|["']$/g, ''))
-        .map((line) => line.trim())
+        .split(/\r\n?|\n/u)
+        .map(normalizeSuggestionLine)
         .filter((line) => line.length > 0);
 
       let acceptedSuggestion: string | null = null;
+      const filterReasons: string[] = [];
       for (const line of lines) {
-        const filterReason = getSuggestionFilterReason(line, mode);
+        const { text, filterReason } = readSuggestionLine(
+          line,
+          mode,
+          hasHostAppend,
+        );
         if (filterReason) {
+          filterReasons.push(filterReason);
           runLogger.log('[PromptSuggestion] Rejected suggestion line', {
             promptId,
             sessionId,
@@ -507,11 +580,12 @@ export class PromptSuggestionService {
           });
           continue;
         }
-        acceptedSuggestion = line;
+        acceptedSuggestion = text;
         break;
       }
 
       if (!acceptedSuggestion) {
+
         runLogger.log('[PromptSuggestion] All suggestions rejected', {
           promptId,
           sessionId,
@@ -559,6 +633,7 @@ export async function tryGeneratePromptSuggestion({
   promptId,
   signal,
   systemPromptOverride,
+  promptSuggestionAppend,
   businessInfo,
 }: TryGeneratePromptSuggestionRequest): Promise<SDKPromptSuggestionMessage | null> {
   try {
@@ -570,6 +645,7 @@ export async function tryGeneratePromptSuggestion({
       promptId,
       signal,
       systemPromptOverride,
+      promptSuggestionAppend,
       businessInfo,
     });
   } catch (error) {
@@ -578,15 +654,6 @@ export async function tryGeneratePromptSuggestion({
     });
     return null;
   }
-}
-
-function buildSuggestionSystemPrompt(
-  systemPromptOverride: string | undefined,
-  mode: PromptSuggestionMode,
-): string {
-  if (mode === 'shared') return SHARED_SUGGESTION_PROMPT;
-  const override = systemPromptOverride?.trim();
-  return override || SUGGESTION_PROMPT;
 }
 
 interface DialogueRecord {
@@ -1007,6 +1074,67 @@ function stripSystemReminderBlocks(text: string): string {
   return text.replace(SYSTEM_REMINDER_BLOCK_RE, '').trim();
 }
 
+function hasSuggestionQuotePair(text: string): boolean {
+  const closingQuote = SUGGESTION_QUOTE_PAIRS.get(text.charAt(0));
+  if (!closingQuote || text.length < 2 || !text.endsWith(closingQuote)) {
+    return false;
+  }
+  // Treat intraword apostrophes in Latin text as part of the word.
+  const interior = text
+    .slice(1, -1)
+    .replace(/(?<=\p{Script=Latin})['’](?=\p{Script=Latin})/gu, '');
+  return !interior.includes(closingQuote);
+}
+
+function normalizeSuggestionLine(line: string): string {
+  const text = line.trim().replace(SUGGESTION_LIST_MARKER_RE, '');
+  if (!hasSuggestionQuotePair(text)) return text;
+  return text.slice(1, -1).trim().replace(SUGGESTION_LIST_MARKER_RE, '');
+}
+
+function unwrapSuggestionQuotes(text: string): string {
+  return hasSuggestionQuotePair(text) ? text.slice(1, -1).trim() : text;
+}
+
+function getHostAppendCommandFilterReason(
+  text: string,
+  mode: PromptSuggestionMode,
+): string | null {
+  // Also check commands exposed by Desktop's display cleanup.
+  const displayed = text
+    .replace(/^\d+\.\s*/u, '')
+    .replace(/^[-•]\s*/u, '')
+    .replace(/^["'“”‘’]|["'“”‘’]$/gu, '')
+    .trim();
+  for (const candidate of displayed === text ? [text] : [text, displayed]) {
+    const [prefix = ''] = candidate.split(/\s/u, 1);
+    if (!HOST_APPEND_COMMAND_PATTERN.test(prefix.toLowerCase())) continue;
+    const request = candidate.slice(prefix.length).trimStart();
+    if (!request) continue;
+    const reason = getSuggestionFilterReason(
+      unwrapSuggestionQuotes(request),
+      mode,
+      text,
+    );
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function readSuggestionLine(
+  text: string,
+  mode: PromptSuggestionMode,
+  hasHostAppend: boolean,
+): { text: string; filterReason: string | null } {
+  const commandFilterReason = hasHostAppend
+    ? getHostAppendCommandFilterReason(text, mode)
+    : null;
+  return {
+    text,
+    filterReason: commandFilterReason ?? getSuggestionFilterReason(text, mode),
+  };
+}
+
 export function shouldFilterSuggestion(
   suggestion: string | null,
   mode: PromptSuggestionMode = 'legacy',
@@ -1017,23 +1145,20 @@ export function shouldFilterSuggestion(
 function getSuggestionFilterReason(
   suggestion: string | null,
   mode: PromptSuggestionMode,
+  fullSuggestion?: string,
 ): string | null {
-  if (!suggestion) {
+  const trimmed = suggestion?.trim();
+  if (!trimmed) {
     return 'empty';
   }
 
-  const trimmed = suggestion.trim();
+  const wholeSuggestion = fullSuggestion ?? trimmed;
   const lower = trimmed.toLowerCase();
 
   if (lower === 'done') {
     return 'done';
   }
-  if (
-    trimmed === NO_SUGGESTION_SENTINEL ||
-    lower === 'no_suggestion' ||
-    trimmed.startsWith(NO_SUGGESTION_SENTINEL + ' ') ||
-    lower.startsWith('no_suggestion ')
-  ) {
+  if (lower === 'no_suggestion' || lower.startsWith('no_suggestion ')) {
     return 'no_suggestion';
   }
   if (
@@ -1041,7 +1166,7 @@ function getSuggestionFilterReason(
     lower === 'nothing found.' ||
     lower.startsWith('nothing to suggest') ||
     lower.startsWith('no suggestion') ||
-    META_SILENCE_RE.test(lower) ||
+    META_SILENCE_RE.test(fullSuggestion?.toLowerCase() ?? lower) ||
     /^\W*silence\W*$/.test(lower)
   ) {
     return 'meta_text';
@@ -1058,33 +1183,30 @@ function getSuggestionFilterReason(
   ) {
     return 'error_message';
   }
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
+  if (hasSuggestionQuotePair(trimmed)) {
     return 'quoted';
   }
   if (PREFIXED_LABEL_RE.test(trimmed)) {
     return 'prefixed_label';
   }
   if (mode === 'legacy') {
-    const wordCount = countSuggestionWords(trimmed);
+    const wordCount = countSuggestionWords(wholeSuggestion);
     if (wordCount < 2) {
-      if (!trimmed.startsWith('/') && !SINGLE_WORD_ALLOWED.has(lower)) {
+      if (!wholeSuggestion.startsWith('/') && !SINGLE_WORD_ALLOWED.has(lower)) {
         return 'too_few_words';
       }
     }
     if (wordCount > 20) {
       return 'too_many_words';
     }
-    if (trimmed.length >= 100) {
+    if (wholeSuggestion.length >= 100) {
       return 'too_long';
     }
     if (/[?!]/.test(trimmed)) {
       return 'question_or_exclamation';
     }
   } else {
-    if ([...trimmed].length > SHARED_MAX_SUGGESTION_CHARS) {
+    if ([...wholeSuggestion].length > SHARED_MAX_SUGGESTION_CHARS) {
       return 'too_long';
     }
     if (/[!！]/.test(trimmed)) {
@@ -1097,13 +1219,17 @@ function getSuggestionFilterReason(
   if (HAS_FORMATTING_RE.test(trimmed)) {
     return 'has_formatting';
   }
-  if (EVALUATIVE_RE.test(lower)) {
+  if (EVALUATIVE_RE.test(trimmed)) {
     return 'evaluative';
   }
   if (ASSISTANT_VOICE_RE.test(trimmed)) {
     return 'assistant_voice';
   }
-  if (PERSONAL_ACTION_RE.test(trimmed)) {
+  if (
+    PERSONAL_ACTION_RE.test(trimmed) ||
+    DEFERRED_PERSONAL_ACTION_RE.test(trimmed) ||
+    SIGN_OFF_RE.test(trimmed)
+  ) {
     return 'personal_action';
   }
 

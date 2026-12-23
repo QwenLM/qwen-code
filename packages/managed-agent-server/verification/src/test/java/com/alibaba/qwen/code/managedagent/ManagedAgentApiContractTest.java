@@ -1008,6 +1008,9 @@ class ManagedAgentApiContractTest {
                  "input":[{"type":"input_text","text":"hello"}]}
                 """)).get("id").asText();
         legacyState(tenant, sessionId);
+        exchange(drift, "retryInitialWorkspaceRuntime", 409,
+                post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
+                null);
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1816,6 +1819,16 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
                         .header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 1, instructions_source = 'IMPORTED',"
+                        + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
+                        + " instructions_files = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                "{\"revision\":1,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-a/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor), null);
@@ -2351,6 +2364,35 @@ class ManagedAgentApiContractTest {
                     post(web).header(TENANT, tenant).principal(principal),
                     "{\"sessionId\":\"" + session + "\",\"unexpected\":1}");
         }
+        JsonNode publicHealth = json(exchange(drift, "getManagedModelHealth", 200,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal), null));
+        assertThat(publicHealth.path("v").asInt()).isEqualTo(1);
+        assertThat(publicHealth.path("routes").isArray()).isTrue();
+        exchange(drift, "getManagedModelHealth", 401,
+                get("/v1/agents/model-health").header(TENANT, tenant), null);
+        exchange(drift, "getManagedModelHealth", 400,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal)
+                        .param("workspace_id", "   "), null);
+        exchange(drift, "getManagedModelHealth", 404,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal)
+                        .param("workspace_id", "missing-workspace"), null);
+        JsonNode webHealth = json(exchange(drift, "queryManagedModelHealth", 200,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal), "{}"));
+        assertThat(webHealth.path("v").asInt()).isEqualTo(1);
+        assertThat(webHealth.path("routes").isArray()).isTrue();
+        exchange(drift, "queryManagedModelHealth", 200,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal), null);
+        exchange(drift, "queryManagedModelHealth", 401,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant), "{}");
+        exchange(drift, "queryManagedModelHealth", 400,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"workspaceId\":\"   \"}");
+        exchange(drift, "queryManagedModelHealth", 400,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"unexpected\":true}");
+        exchange(drift, "queryManagedModelHealth", 404,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"workspaceId\":\"missing-workspace\"}");
     }
 
     private void exchangeWorkspaceRegistration(Map<String, String> drift, String tenant) throws Exception {

@@ -33,7 +33,10 @@ import type {
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
-import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type {
+  PromptLedgerEntry,
+  PromptLedgerRecord,
+} from './replay/prompt-ledger.js';
 import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
@@ -82,6 +85,12 @@ export type DiagnosticLineSink = (
  */
 export interface PromptLedgerSink {
   appendSync(sessionId: string, record: PromptLedgerRecord): void;
+  /**
+   * Optional side-entry append for metadata records such as
+   * `awaiting_user_input`. Best-effort; absent on sinks that only persist
+   * core prompt records.
+   */
+  appendEntrySync?(sessionId: string, entry: PromptLedgerEntry): void;
   /**
    * Uuid of the transcript's last record right now, or `undefined` when
    * there is no transcript evidence (fresh session, unreadable file). The

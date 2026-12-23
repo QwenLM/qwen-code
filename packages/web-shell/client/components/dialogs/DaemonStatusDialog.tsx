@@ -77,6 +77,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
 import {
   combineDaemonStatusWithManagedOps,
@@ -112,6 +113,10 @@ import {
   DaemonCleanupSection,
   type DaemonCleanupClient,
 } from './DaemonCleanupSection';
+import {
+  DaemonModelPerformanceSection,
+  type DaemonModelPerformanceClient,
+} from './DaemonModelPerformanceSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -1285,6 +1290,9 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const modelPerfClient = (
+    workspace as { client?: DaemonModelPerformanceClient }
+  ).client;
   const runtimeStopClient = (
     workspace as { client?: DaemonWorkspaceRuntimeStopClient }
   ).client;
@@ -2722,16 +2730,32 @@ function DaemonStatusDialogInner({
           </div>
 
           {managedLocalOpsEnabled && (
-            <ErrorBoundary
-              label="managed-local-ops"
-              fallback={
-                <div className={styles.empty}>
-                  {t('managedLocalOps.loadFailed')}
-                </div>
-              }
-            >
-              <ManagedLocalOpsCard controller={managedOps} />
-            </ErrorBoundary>
+            <>
+              <ErrorBoundary
+                label="managed-local-ops"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <ManagedLocalOpsCard controller={managedOps} />
+              </ErrorBoundary>
+              <ErrorBoundary
+                label="remote-compute-nodes"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <RemoteComputeNodesCard
+                  request={managedOpsRequester}
+                  gatewayOrigin={workspace.baseUrl}
+                  refreshKey={managedOpsRefreshKey}
+                />
+              </ErrorBoundary>
+            </>
           )}
 
           <StaticConfigCollapsibleSection
@@ -2793,6 +2817,7 @@ function DaemonStatusDialogInner({
           <DaemonPerfSummaryCard
             perf={resolvedOverloadReport.runtime.perf ?? report.runtime.perf}
           />
+          <DaemonModelPerformanceSection client={modelPerfClient} />
           <MetricsCharts
             series={report.runtime.metrics?.series ?? []}
             requestedGroup={metricsGroupRequest}

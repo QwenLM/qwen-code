@@ -89,6 +89,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+  'settings.label.experimental.goalStages': 'Goal Stages Workflow',
+  'settings.description.experimental.goalStages':
+    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -128,6 +131,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.fastModel': 'Fast Model',
   'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
+  'settings.option.serve.newSessionModel.last-used': 'Last used',
+  'settings.option.serve.newSessionModel.inherit': 'Current session',
   'settings.option.serve.subSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
   'settings.option.serve.newSessionModel.unavailable':
@@ -136,10 +141,40 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Channel unavailable — select another',
   'settings.label.serve.newSessionModel': 'New session model',
   'settings.description.serve.newSessionModel':
-    'For new Web Shell workspace threads without an explicit model. Existing sessions stay unchanged.',
+    'For new Web Shell threads without an explicit model. Existing sessions stay unchanged.',
   'settings.label.serve.subSessionModel': 'Sub-session model',
   'settings.description.serve.subSessionModel':
     'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
+  'settings.label.serve.newSessionEffort': 'New session reasoning effort',
+  'settings.description.serve.newSessionEffort':
+    'For new Web Shell threads without an explicit effort. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.newSessionEffort.default': 'Model default',
+  'settings.option.serve.newSessionEffort.last-used': 'Last used',
+  'settings.option.serve.newSessionEffort.inherit': 'Current session',
+  'settings.option.serve.newSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.newSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.newSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.newSessionEffort.none': 'Off',
+  'settings.option.serve.newSessionEffort.low': 'Low',
+  'settings.option.serve.newSessionEffort.medium': 'Medium',
+  'settings.option.serve.newSessionEffort.high': 'High',
+  'settings.option.serve.newSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.newSessionEffort.max': 'Max',
+  'settings.label.serve.subSessionEffort': 'Sub-session reasoning effort',
+  'settings.description.serve.subSessionEffort':
+    'Default reasoning effort for delegated sub-sessions. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.subSessionEffort.default': 'Default (local inherits)',
+  'settings.option.serve.subSessionEffort.model-default': 'Model default',
+  'settings.option.serve.subSessionEffort.inherit': 'Parent’s current effort',
+  'settings.option.serve.subSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.subSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.subSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.subSessionEffort.none': 'Off',
+  'settings.option.serve.subSessionEffort.low': 'Low',
+  'settings.option.serve.subSessionEffort.medium': 'Medium',
+  'settings.option.serve.subSessionEffort.high': 'High',
+  'settings.option.serve.subSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.subSessionEffort.max': 'Max',
   'settings.label.compactionModel': 'Compaction Model',
   'settings.label.videoModel': 'Video Model',
   'settings.description.videoModel':
@@ -401,6 +436,774 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
   'settings.description.worktree.cleanArchived':
     'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
+  'settings.markdownSelectionActions.title': 'Markdown selection actions',
+  'settings.markdownSelectionActions.description':
+    'Customize the quick-action buttons shown when selecting text in Markdown previews.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Button label (e.g. Simplify)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Prompt prefix (e.g. Simplify this: )',
+  'settings.markdownSelectionActions.add': 'Add action',
+  'settings.markdownSelectionActions.moveUp': 'Move up',
+  'settings.markdownSelectionActions.moveDown': 'Move down',
+  'settings.markdownSelectionActions.remove': 'Remove action',
+  'settings.markdownSelectionActions.reset': 'Reset to defaults',
+  'settings.markdownSelectionActions.empty':
+    'No quick actions configured. Selection input remains available.',
+};
+export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
+  'appearance.title': '外観',
+  'appearance.shared': 'デフォルトのカラーモード',
+  'appearance.sharedHint':
+    'CLI と、ローカルモードのないブラウザで使用されます。',
+  'appearance.mode': 'カラーモード',
+  'appearance.system': 'システムに従う',
+  'appearance.light': 'ライト',
+  'appearance.dark': 'ダーク',
+  'appearance.inherited': '共有のデフォルトを使用中',
+  'appearance.current': '現在のモード',
+  'appearance.theme': 'テーマ',
+  'appearance.themeHint':
+    'プリセットを選択してから、色とフォントを調整してください。',
+  'appearance.graphite-light': 'ソフトグラファイト',
+  'appearance.classic-light': 'クラシックホワイト',
+  'appearance.qwen-dark': 'Qwen ダーク',
+  'appearance.ink-dark': 'インクブルー',
+  'appearance.accent': 'アクセントカラー',
+  'appearance.accentHint': '選択範囲とキーボードフォーカスを強調表示します。',
+  'appearance.default': 'デフォルト',
+  'appearance.blue': '青',
+  'appearance.green': 'グリーン',
+  'appearance.violet': 'バイオレット',
+  'appearance.amber': 'アンバー',
+  'appearance.background': 'バックグラウンド',
+  'appearance.backgroundHint': '会話の背景を設定します。',
+  'appearance.foreground': 'フォアグラウンド',
+  'appearance.foregroundHint': 'メインテキストの色を設定します。',
+  'appearance.colorFormat':
+    '#336699 のような 6 桁のカラーコードを使用してください。',
+  'appearance.contrastLight':
+    'テキストを読みやすくするには、背景をより明るくするか、テキストをより暗くしてください。',
+  'appearance.contrastDark':
+    'テキストを読みやすくするには、背景をより暗くするか、テキストをより明るくしてください。',
+  'appearance.font': 'フォント',
+  'appearance.fontHint': 'メニューとコントロールのフォントを選択してください。',
+  'appearance.sans': 'システム',
+  'appearance.serif': '明朝体',
+  'appearance.mono': '等幅',
+  'appearance.advanced': '詳細設定',
+  'appearance.reset': '現在のテーマを復元',
+  'appearance.inherit': 'デフォルトのカラーモードを使用',
+  'appearance.care':
+    'ケアモードはコントラストを高めるためカスタムカラーを上書きします。',
+  'settings.invalidBrandName': '80 文字以内で入力してください。',
+  'settings.invalidBrandLogoPath':
+    'brand/team.svg の形式を使用してください。ファイル名は英字または数字で始め、A–Z、a–z、0–9、-、_ のみを使用します。',
+  'settings.label.ui.brand.name': 'ブランド名',
+  'settings.description.ui.brand.name':
+    'Web Shellに表示される名前（最大80文字）。空欄にするとデフォルトの名前に戻ります。',
+  'settings.label.ui.brand.logoPath': 'ブランドロゴ',
+  'settings.description.ui.brand.logoPath':
+    'brand/team.svg のようなパスを入力してください。SVG ファイル（最大 32 KiB）は、サーバー上のユーザー設定ファイルの隣にある brand/ フォルダー直下に置く必要があります。クリアすると既定のロゴに戻ります。',
+  'settings.label.ui.allowedApprovalModes': 'Web Shell の承認モード',
+  'settings.description.ui.allowedApprovalModes':
+    'デフォルトでは、Web Shell は default、auto-edit、auto、yolo を提供します。空のリスト ([]) を指定すると、すべての選択肢が非表示になります。ホスト設定が優先され、ワークスペース設定は無視されます。これは表示される選択肢にのみ影響し、現在のモードやバックエンドの権限には影響しません。',
+  'settings.label.model.reasoningEffort': 'デフォルトの推論強度',
+  'settings.description.model.reasoningEffort':
+    'エフォートレベルが保存されていないモデルに適用されます。各プロバイダーは、サポートされているレベルにマッピングします。未設定の場合は、モデルまたはプロバイダーのデフォルトが使用されます。',
+  'settings.label.worktree.defaultForNewSessions':
+    '新しいセッションでデフォルトで worktree を使用する',
+  'settings.description.worktree.defaultForNewSessions':
+    '信頼済みの Git ワークスペースでは、最初のメッセージを送信する際に Web Shell はデフォルトで分離された worktree を作成します。オフにすると、デフォルトで現在のブランチを使用します。明示的な選択やデーモン API には影響しません。',
+  'settings.label.ui.hideTips': 'ヒントを非表示',
+  'settings.description.ui.hideTips':
+    'インターフェース内の便利なヒントを非表示にします。',
+  'settings.label.general.outputLanguage': '言語: モデル出力',
+  'settings.description.general.outputLanguage':
+    'モデルが返信に使用する言語。空欄の場合は入力言語に従います（自動）。変更するとセッションの output-language.md が書き換えられ、実行中のセッションに適用されます。',
+  'settings.placeholder.general.outputLanguage': '自動 (入力に従う)',
+  'settings.option.general.outputLanguage.useCustom': (v) =>
+    `次を使用: "${v?.value ?? ''}"`,
+  'settings.label.experimental.generatedUi': '生成されたUI',
+  'settings.description.experimental.generatedUi':
+    'Web Shell などの対応するローカルセッションで、バンドルされた Generated UI のインタラクティブなビューを表示します。デフォルトで有効です。オフにすると実行中のセッションに即時に適用されます。オフの状態で開始したセッションをオンにするには、セッションを再作成する必要があります。',
+  'settings.description.general.showSessionRecap':
+    'しばらく離れて戻ってきたときに、入力欄の上へ展開可能な2行の「前回の続き」要約を自動表示します。デフォルトはオフです。この設定に関係なく、/recap で手動表示できます。',
+  'settings.models.editWindow': 'プロバイダーのウィンドウ上限',
+  'settings.modelPreferences.contextWindow': 'コンテキストウィンドウ',
+  'settings.modelPreferences.tokens': 'トークン',
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `1 から次の値までの整数を入力してください ${v?.tokens ?? ''}.`,
+  'settings.modelPreferences.alwaysOn': '常にオン',
+  'settings.modelPreferences.providerDefault': 'モデルのデフォルト',
+  'settings.modelPreferences.inherit': '継承値にリセット',
+  'settings.modelPreferences.source.system': 'ポリシー',
+  'settings.modelPreferences.source.user': 'ユーザー',
+  'settings.modelPreferences.source.workspace': 'ワークスペース',
+  'settings.modelPreferences.appliesNextTurn':
+    'これらの変更は、既存のタスクを含め、デフォルトに従うすべてのタスクで次のターンから適用されます。',
+  'settings.modelPreferences.saveFailed': 'モデル設定を保存できませんでした',
+  'settings.modelPreferences.retry': '再試行',
+  'settings.modelPreferences.catalogChanged':
+    'モデルカタログが変更されました。モデルを再読み込みして、編集内容を確認してください。',
+  'settings.modelPreferences.reload': 'モデルを再読み込み',
+  'settings.modelPreferences.unsavedIndicator': '未保存の変更',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'モデルのデフォルト設定に未保存の変更があります',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'モデルのデフォルト設定に未保存の変更があります。今移動すると変更は破棄されます。',
+  'settings.modelPreferences.continueEditing': '編集を続ける',
+  'settings.modelPreferences.discardChanges': '変更を破棄',
+  'settings.models.windowHint':
+    '空欄にするとモデル ID から上限を推測します。既存のセッションで新しい上限を使用するには再起動が必要です。',
+  'settings.models.windowSaved':
+    '保存しました。適用するには既存のセッションを再起動してください。',
+  'settings.models.externalChangeNotice':
+    'この設定は別の場所で更新されました。編集内容は保持されています。保存する前に確認してください。',
+  'settings.models.saved': '保存済み',
+  'model.setCompaction': '圧縮モデルを設定',
+  'settings.label.advisorModel': 'アドバイザーモデル',
+  'settings.label.fastModel': '高速モデル',
+  'settings.label.modelFallbacks': 'モデルフォールバック',
+  'settings.option.serve.newSessionModel.default': 'エージェントのデフォルト',
+  'settings.option.serve.newSessionModel.last-used': '前回使用したモデル',
+  'settings.option.serve.newSessionModel.inherit': '現在のセッションを引き継ぐ',
+  'settings.option.serve.subSessionModel.default': 'エージェントのデフォルト',
+  'settings.option.serve.subSessionModel.inherit': '親の現在のモデル',
+  'settings.option.serve.newSessionModel.unavailable':
+    'チャンネルを利用できません — 別のチャンネルを選択してください',
+  'settings.option.serve.subSessionModel.unavailable':
+    'チャンネルを利用できません — 別のチャンネルを選択してください',
+  'settings.label.serve.newSessionModel': '新しいセッションのモデル',
+  'settings.description.serve.newSessionModel':
+    'モデルが明示的に指定されていない新しい Web Shell ワークスペーススレッドに適用されます。既存のセッションは変更されません。',
+  'settings.label.serve.subSessionModel': 'サブセッションのモデル',
+  'settings.description.serve.subSessionModel':
+    '固定チャンネルを選択するか、確定した親モデルを継承します。明示的な選択が優先されます。',
+  'settings.label.serve.newSessionEffort': '新規セッションの推論強度',
+  'settings.description.serve.newSessionEffort':
+    '推論強度が明示的に指定されていない新しい Web Shell メインセッションに適用されます。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.newSessionEffort.default': 'モデルのデフォルト',
+  'settings.option.serve.newSessionEffort.last-used': '前回使用した設定',
+  'settings.option.serve.newSessionEffort.inherit':
+    '現在のセッションを引き継ぐ',
+  'settings.option.serve.newSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.newSessionEffort.balanced': 'バランス',
+  'settings.option.serve.newSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.newSessionEffort.none': 'オフ',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.newSessionEffort.max': '最大',
+  'settings.label.serve.subSessionEffort': 'サブセッションの推論強度',
+  'settings.description.serve.subSessionEffort':
+    '委任されたサブセッションのデフォルト推論強度を設定します。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.subSessionEffort.default':
+    'デフォルト（ローカルで自動継承）',
+  'settings.option.serve.subSessionEffort.model-default':
+    '対象モデルのデフォルト',
+  'settings.option.serve.subSessionEffort.inherit':
+    '親セッションの現在の強度を引き継ぐ',
+  'settings.option.serve.subSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.subSessionEffort.balanced': 'バランス',
+  'settings.option.serve.subSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.subSessionEffort.none': 'オフ',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.subSessionEffort.max': '最大',
+  'settings.label.compactionModel': '圧縮モデル',
+  'settings.label.videoModel': '動画モデル',
+  'settings.description.videoModel':
+    '専用のプロトコルと API キーを設定した動画生成モデルを選択してください。',
+  'settings.label.imageModel': '画像モデル',
+  'settings.label.voiceModel': '音声モデル',
+  'settings.description.advisorModel':
+    '最近の会話の進捗を確認するために使用するモデル。空欄にするとメインモデルを使用します。',
+  'settings.description.compactionModel':
+    '会話の圧縮に使用するモデル。空欄にするとメインモデルを使用します（プロンプトキャッシュの共有のため推奨）。',
+  'settings.description.imageModel':
+    '画像生成に使用するモデル。画像生成用途のカスタムモデルを追加し、ここで選択してください。',
+  'settings.description.voiceModel':
+    '音声文字起こしに使用するモデル。音声文字起こし用途のカスタムモデルを追加し、ここで選択してください。',
+  'settings.category.Review': 'レビュー',
+  'settings.category.Archived': 'アーカイブ済みの会話',
+  'settings.category.Desktop': 'デスクトップ',
+  'desktopConversations.title': '会話フォルダー',
+  'desktopConversations.description':
+    '単独の会話の作業ファイルを保存する場所。iCloud 以外のローカルフォルダを選ぶと、これらのファイルは iCloud ストレージに保存されません。フォルダを選択しない場合は、デーモンのデフォルトが適用されます。',
+  'desktopConversations.warning':
+    'フォルダを変更すると Qwen Code が再起動します。既存の会話は元のフォルダに残ります — 移動や削除は行われません — そして新しい会話だけが新しいフォルダを使用します。',
+  'desktopConversations.daemonDefault': 'デーモンのデフォルト',
+  'desktopConversations.default': 'デフォルト',
+  'desktopConversations.choose': 'フォルダーを選択…',
+  'desktopConversations.reset': 'デフォルトを使用',
+  'desktopConversations.loading': '読み込み中…',
+  'desktopConversations.loadFailed':
+    'Conversations フォルダーの設定を読み取れませんでした。',
+  'desktopConversations.restarting':
+    '保存しました。Qwen Code を新しいフォルダーで再起動しています。',
+  'desktopConversations.changeFailed': 'フォルダーを変更できませんでした',
+  'settings.title': '設定',
+  'settings.loading': '設定を読み込み中...',
+  'settings.empty': '利用可能な設定はありません。',
+  'settings.footer':
+    '↑↓ 移動  Enter 切り替え  Tab スコープ  r 再読み込み  ESC 閉じる',
+  'settings.footer.edit': 'Enter 保存  ESC キャンセル',
+  'settings.footer.theme': '↑↓ 移動  Enter 選択  ESC 戻る',
+  'settings.scope.user': 'ユーザー',
+  'settings.scope.workspace': 'ワークスペース',
+  'settings.scope.browser': 'このブラウザ',
+  'settings.scope.daemon': 'デーモン',
+  'settings.scope.desktop': 'デスクトップ',
+  'settings.scope.workspaceFileHint':
+    'このワークスペースに保存しました (.qwen/settings.json)。',
+  'settings.scope.userFileHint':
+    'すべてのワークスペースにグローバルに保存されました (~/.qwen/settings.json)。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'このカテゴリの設定はユーザースコープでのみ変更できます。',
+  'settings.scope.noSettingsInCategory':
+    'このカテゴリに設定可能な項目はありません。',
+  'settings.scope.switchToUser': 'ユーザー設定に切り替え',
+  'settings.search.placeholder': '設定を検索…',
+  'settings.search.ariaLabel': '設定を検索',
+  'settings.search.clear': '検索をクリア',
+  'settings.search.clearFilters': 'フィルターをクリア',
+  'settings.search.resultsCount': (v) => {
+    const count = Number(v?.count ?? 0);
+    return count === 1 ? '一致する設定 1 件' : `${count} 件の一致する設定`;
+  },
+  'settings.search.noResults':
+    '現在の検索またはフィルターに一致する設定はありません。',
+  'settings.filter.modifiedOnly': '変更済みのみ',
+  'settings.filter.noModified': (v) =>
+    `オーバーライドのある設定はありません: ${v?.scope ?? ''}.`,
+  'settings.value.on': 'オン',
+  'settings.value.off': 'オフ',
+  'settings.value.unset': '未設定',
+  'settings.action.edit': '編集',
+  'settings.action.select': '選択',
+  'settings.action.save': '保存',
+  'settings.action.reset': 'リセット',
+  'settings.reset.ariaLabel': (v) =>
+    `リセット ${v?.label ?? ''} オーバーライド`,
+  'settings.reset.unsupported':
+    'オーバーライドをリセットするには、より新しいデーモンが必要です。',
+  'settings.source.default': 'デフォルト',
+  'settings.source.inherited': (v) => `継承元: ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `上書き先: ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `デフォルト: ${v?.value ?? ''}`,
+  'settings.modifiedIn': (v) => `（変更箇所: ${v?.scope ?? ''})`,
+  'settings.alsoModifiedIn': (v) =>
+    `(以下でも変更されています: ${v?.scope ?? ''})`,
+  'settings.invalidNumber': '数値が不正です',
+  'settings.label.context.autoCompactThreshold': '自動コンパクトのしきい値',
+  'settings.description.context.autoCompactThreshold':
+    'コンテキスト自動圧縮の上限。1% (0.01) から 100% (1) まで指定できます。デフォルトは 85% (0.85) です。コンテキストウィンドウが小さい場合は、要約の余地を確保するためにより早く圧縮されることがあります。',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `次の範囲のパーセンテージを入力してください ${v?.min ?? ''} および ${v?.max ?? ''}.`,
+  'settings.invalidInteger': '値は整数である必要があります。',
+  'settings.numberOutOfRange': (v) =>
+    `値は次の範囲内である必要があります: ${v?.min ?? ''} および ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) =>
+    `値は次の値以上である必要があります: ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) =>
+    `値は次の値以下である必要があります: ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'ワークスペースはユーザー設定を厳しくすることのみ可能で、緩めることはできません。',
+  'settings.requiresRestart': 'この変更を有効にするには再起動が必要です。',
+  'settings.requiresRestartHint': '再起動が必要',
+  'settings.requiresRestartItems': (v) => `保留中: ${v?.items ?? ''}`,
+  'settings.localControl.title': 'ローカルコントロール',
+  'settings.localControl.description':
+    '同じ信頼されたネットワーク上のスマートフォンから、この Qwen Code セッションを続行できます。',
+  'settings.localControl.on': 'オン',
+  'settings.localControl.off': 'オフ',
+  'settings.localControl.network': 'ローカルネットワーク',
+  'settings.localControl.selectNetwork': 'ネットワークを選択',
+  'settings.localControl.qr': 'ローカルコントロールの QR コード',
+  'settings.localControl.enable': 'ローカルコントロールをオンにする',
+  'settings.localControl.disable': 'スマートフォンアクセスを切断',
+  'settings.localControl.explicitPick': 'デーモン起動時に命名',
+  'settings.localControl.encrypted': '暗号化済み',
+  'settings.localControl.unencrypted':
+    '暗号化なし — 信頼できるネットワークのみで使用。ネットワーク変更後は再度有効にしてください',
+  'settings.localControl.awake': 'このMacはスリープしません',
+  'settings.localControl.maySleep': 'このMacはスリープする可能性があります',
+  'settings.localControl.urlRedacted':
+    'このデーモンにはベアラートークンがないため、ペアリング URL はここには表示されません。デーモンを実行しているターミナルに出力されています。そちらからペアリングしてください。',
+  'settings.localControl.openDaemonStatus': 'デーモンの状態',
+  'settings.localControl.openConnections': 'リモートアクセスと接続',
+  'settings.localControl.openInSettings': '設定でローカルコントロールを開く',
+  'settings.models.title': 'モデル',
+  'settings.models.sessionDefaults': 'セッションのデフォルト',
+  'settings.models.auxiliary': '補助モデル',
+  'settings.models.advanced': '詳細設定',
+  'settings.models.refresh': '更新',
+  'settings.models.refreshModels': 'モデルを更新',
+  'settings.models.count': (v) =>
+    v?.count === 1 ? '1 件のモデル' : `${v?.count ?? 0} 件のモデル`,
+  'settings.models.current': '現在',
+  'settings.models.currentSummary': (v) => `現在: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'セッションの読み込み中または同期中は、モデルの切り替えを一時的に利用できません。',
+  'settings.models.switchOtherWorkspace':
+    'モデルの切り替えはアクティブなセッションのワークスペースに適用されます。このワークスペースでセッションを開いて、そのモデルを切り替えてください。',
+  'settings.models.welcomePreselectHint':
+    '次の新規セッションで使用するモデルを事前に選択します。セッションが開始されるまで settings.json は更新されません。',
+  'settings.models.filter': 'モデルを絞り込む',
+  'settings.models.noMatches': 'フィルターに一致するモデルがありません。',
+  'settings.models.actions': 'モデル操作',
+  'settings.models.otherWorkspaceNotice':
+    '選択したワークスペースのモデルを表示しています。追加、削除、プロバイダーのウィンドウ上限の編集、および下記のモデル別デフォルト設定はこのワークスペースに適用されます。現在のチャットモデルの選択はアクティブなワークスペースのままです。',
+  'settings.models.deleteTitle': (v) => `削除 ${v?.model ?? ''}?`,
+  'settings.models.deleteDescription':
+    'このモデルは設定から削除されており、選択できなくなりました。',
+  'settings.models.deleteScopeFile': '設定ファイル',
+  'settings.models.deleteImpactTitle':
+    '削除時に併せてクリアまたは更新される項目:',
+  'settings.models.deleteImpactActiveModel':
+    '現在アクティブなモデル (選択はクリアされます)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (フォールバックリストから削除)`,
+  'settings.models.defaults': 'モデルのデフォルト設定',
+  'settings.models.name': 'モデル名',
+  'settings.models.thinking': '思考中',
+  'settings.models.modified': (v) => `${v?.count ?? 0} 件変更`,
+  'settings.models.contextShort': (v) => `${v?.tokens ?? ''} コンテキスト`,
+  'settings.models.endpoint': 'エンドポイント',
+  'settings.models.edit': '編集',
+  'settings.models.save': '設定を保存',
+  'settings.modelPreferences.windowHint': (v) =>
+    `空欄にすると継承します。上限 ${v?.tokens ?? ''} トークン。`,
+  'settings.models.credentialEnv': 'キーの環境変数',
+  'settings.models.add': '+ モデルを追加',
+  'settings.models.addDisabled':
+    'モデルの追加はホストによって無効化されています。',
+  'settings.models.providerConfiguration': 'プロバイダー設定',
+  'settings.models.providerWarningsTitle': 'プロバイダー設定の警告',
+  'settings.models.editConfiguration': '設定を編集',
+  'settings.models.displayName': '表示名',
+  'settings.models.media': 'マルチメディア',
+  'settings.models.addRole': (v) => `${v?.role ?? ''}を追加`,
+  'settings.models.saveAndUse': '保存して使用',
+  'settings.models.chooseSaved':
+    '保存しました。使用するモデルを一覧から選択してください。',
+  'settings.models.wireApi': 'ワイヤー API',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': '目的',
+  'settings.models.purpose.fast': '高速',
+  'settings.models.purpose.vision': 'ビジョン',
+  'settings.models.purpose.realtime': 'リアルタイム',
+  'settings.models.badge.fast': '高速',
+  'settings.models.badge.vision': 'ビジョン',
+  'settings.models.badge.image': '画像',
+  'settings.models.badge.voice': '音声',
+  'settings.models.badge.realtime': 'ライブ音声',
+  'settings.models.visionCapableHint': '画像入力に対応',
+  'settings.models.purposeNotSelectable': (v) =>
+    `設定対象 ${v?.purpose ?? ''} のみ — 現在のチャットモデルとして選択できません。`,
+  'settings.models.scope': 'スコープ',
+  'settings.models.invalidBaseUrl':
+    '認証情報、クエリパラメーター、フラグメントを含まない http(s) URL を入力してください。',
+  'settings.models.envKeyTooLong': '環境変数名は 128 文字以内にしてください。',
+  'settings.models.savedReference': '保存済みのキー参照を維持',
+  'settings.models.workspaceEndpoint':
+    'このワークスペースエンドポイントでは、リージョンの前にワークスペース ID が必要です。',
+  'settings.models.invalidEnvKey':
+    '環境変数名は英字またはアンダースコアで始めてください (A-Z、0-9、_)。',
+  'settings.models.invalidVoiceWireApi':
+    '音声の文字起こしには OpenAI Chat Completions が必要です。',
+  'settings.models.saveFailed': 'モデル設定を保存できませんでした',
+  'settings.models.testConnection': '接続をテスト',
+  'settings.models.testingConnection': 'テスト中…',
+  'settings.models.testSaveFirst':
+    '接続をテストする前に変更を保存してください。',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `接続済み (${v.latencyMs} ms)` : '接続済み',
+  'settings.models.testFailed': '接続テストに失敗しました',
+  'settings.models.runtime': 'ランタイム',
+  'settings.models.savedConfiguration': '保存された設定',
+  'settings.models.ambiguousWindow':
+    '複数の設定がこのルートを共有しているため、ここではコンテキストウィンドウを編集できません。',
+  'settings.models.delete': '削除',
+  'settings.models.cancel': 'キャンセル',
+  'settings.models.empty': 'まだ設定済みのモデルはありません。',
+  'settings.models.loading': 'モデルを読み込み中…',
+  'settings.models.deleteFailed': 'モデルの削除に失敗しました',
+  'settings.models.runtimeSyncFailed':
+    '変更は保存されましたが、実行中のセッションを更新できませんでした。更新後のモデル一覧を使用する前に qwen serve を再起動してください。',
+  'model.autoVision': '自動選択',
+  'model.capability.vision': 'ビジョン',
+  'model.capability.audio': '音声',
+  'settings.models.fallbacks.title': 'モデルフォールバック',
+  'settings.models.fallbacks.hint': (v) =>
+    `最大 ${v?.max ?? 3}; メインモデルが容量上限に達したときに、順番に試行されます。`,
+  'settings.models.fallbacks.confirm': '確認',
+  'settings.models.fallbacks.empty': '選択可能なモデルがありません。',
+  'settings.models.fallbacks.saveFailed':
+    'フォールバックモデルを保存できませんでした',
+  'settings.models.fallbacks.limitReached': (v) =>
+    `最大 ${v?.max ?? 3} 件のフォールバックモデルを選択中。別のモデルを選ぶには、いずれかの選択を解除してください。`,
+  'settings.models.fallbacks.selectedOrder': '選択したフォールバック順序',
+  'settings.models.fallbacks.moveUp': (v) => `移動 ${v?.model ?? ''} 稼働中`,
+  'settings.models.fallbacks.moveDown': (v) =>
+    `移動 ${v?.model ?? ''} を下へ移動`,
+  'settings.models.fallbacks.remove': (v) => `削除 ${v?.model ?? ''}`,
+  'settings.corrupted': (v) =>
+    `設定ファイルが破損していました${v?.recovered === 'true' ? ' (バックアップから復元)' : ''}`,
+  'settings.label.ui.chatWidth': 'チャットの幅',
+  'settings.description.ui.chatWidth':
+    'フロントエンドのみのチャットコンテンツ幅。このブラウザーに保存されます。',
+  'settings.arrowKeyHistory.label': '矢印キーで履歴を呼び出す',
+  'settings.arrowKeyHistory.description':
+    'メッセージボックスで ↑ または ↓ を押すと以前のプロンプトを呼び出せます。このブラウザに保存されます。',
+  'settings.arrowKeyHistory.disabledByHost':
+    'ホストアプリが矢印キーによる履歴の呼び出しを無効にしています。',
+  'settings.label.ui.enableFollowupSuggestions': 'フォローアップ提案を有効化',
+  'settings.description.ui.enableFollowupSuggestions':
+    followupRecapMessages.ja.enabled,
+  'settings.label.ui.followupSuggestionCount': 'フォローアップ提案の数',
+  'settings.description.ui.followupSuggestionCount':
+    followupRecapMessages.ja.count,
+  'settings.option.ui.chatWidth.1000': '通常',
+  'settings.option.ui.chatWidth.wide': 'ウルトラワイド',
+  'settings.label.visionModel': 'ビジョンモデル',
+  'settings.description.visionModel':
+    'ビジョンブリッジとして使用する画像対応モデル。空欄の場合は自動選択されます。',
+  'model.setVisionTimeout': 'Vision Bridge のタイムアウトを設定',
+  'model.invalidOption': (v) =>
+    `/model のオプションが不正です: "${v?.option ?? ''}".`,
+  'model.invalidVisionTimeout': (v) =>
+    `--timeout の値が不正です: "${v?.value ?? ''}"。60、60s、90000ms のような正の整数の秒数を指定してください。`,
+  'settings.label.worktree.cleanArchived':
+    'アーカイブ済みセッションのワークツリーをクリーンアップ',
+  'settings.description.worktree.cleanArchived':
+    'true かつ worktree.maxRetained が 0 の場合でも、保持クリーンアップは対象となるアーカイブ済みセッションの worktree を削除します。ピン留めされたもの、cron に紐づくもの、オープン中のレビュー以外の PR を持つセッションは保護されます。worktree.maxRetained が 0 の間、アクティブなセッションの worktree は変更されません。worktree.maxRetained が 0 より大きい場合は効果がありません（アーカイブ済み worktree はすでに回収されているため）。',
+  'settings.category.Advanced': '詳細',
+  'settings.category.Connections': '接続',
+  'settings.category.Context': 'コンテキスト',
+  'settings.category.Daemon': 'デーモン',
+  'settings.category.Experimental': '実験的',
+  'settings.category.General': '一般',
+  'settings.category.Model': 'モデル',
+  'settings.category.Privacy': 'プライバシー',
+  'settings.category.Tools': 'ツール',
+  'settings.category.UI': 'インターフェース',
+  'settings.description.advisorMaxUses':
+    '各セッションで Advisor が行えるネイティブリクエストの最大回数です。実行役とそのサブエージェントで共有されます。失敗したリクエストも数えます。0 は無制限です。各リクエストはセッション内容を選択したプロバイダーへ送り、追加の token を消費します。user と system スコープの設定だけが有効です。',
+  'settings.description.agents.arena.preserveArtifacts':
+    '有効にすると、セッション終了後またはメインエージェント終了後も Arena の worktree とセッション状態ファイルを残します。',
+  'settings.description.autofixPr':
+    'PR 自動修復ウォッチのデフォルトのラウンド指示、起動時監査、プッシュ上限、自動事前圧縮の設定です（ユーザー単位、即時反映）。',
+  'settings.description.autofixPr.auditOnStart':
+    '外部レビューや CI の阻害がまだなくても、最初のラウンドで自審を一度実行します。',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    '新しい PR 修復ラウンドの開始前に、セッションがアイドルでコンテキストが閾値に達している場合、自動で圧縮します。',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    'ラウンド前の事前圧縮を起動するコンテキスト比率の閾値です（0.20–0.95）。',
+  'settings.description.autofixPr.defaultInstructions':
+    '指示が明示されていないとき、/autofix-pr ウォッチがデフォルトで注入するラウンド修復指示です。',
+  'settings.description.autofixPr.maxPushes':
+    '1 回の /autofix-pr ウォッチで許可する自動プッシュの上限です（1–100）。',
+  'settings.description.context.fileFiltering.enableFuzzySearch':
+    'ファイル検索でファジー検索を有効にします。',
+  'settings.description.context.fileFiltering.respectGitIgnore':
+    '検索時に .gitignore を尊重します。',
+  'settings.description.context.fileFiltering.respectQwenIgnore':
+    '検索時に .qwenignore を尊重します。',
+  'settings.description.experimental.agentCollaboration':
+    '永続化されたワークスペース Agent が共有タスクスレッド上で連携できるようにします（実験的）。Agent Team とは独立しており、一方のスイッチは他方を含意しません。有効化は連携の許可だけを意味します。Agent を外部呼び出し元へ公開すること、接続を信頼すること、host を登録することは、それぞれ明示的な設定が必要です。環境変数 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 でも有効にできます。',
+  'settings.description.experimental.agentTeam':
+    'agent チーム連携ツールを有効にします（実験的）。有効にすると、モデルは agent チームを作成し、team_create、team_delete、send_message、task_create、task_update、task_list で作業を調整できます。環境変数 QWEN_CODE_ENABLE_AGENT_TEAM=1 でも有効にできます。',
+  'settings.description.experimental.artifact':
+    'artifact ツールを有効にします。デフォルトはオンです。対話型の非 SDK セッションでは、モデルが自己完結した HTML ページを対話型 Artifact として公開し、ブラウザで開けます。非 SDK の daemon セッションでは、メタデータだけを記録する record_artifact ツールを使えます。false にするか QWEN_CODE_DISABLE_ARTIFACT=1 を指定すると、両方を無効にします。',
+  'settings.description.experimental.cron':
+    'セッション内の cron/loop ツールを有効にします。有効にすると、モデルは cron_create、cron_list、cron_delete で定期プロンプトを作成できます。環境変数 QWEN_CODE_DISABLE_CRON=1 で無効にできます。',
+  'settings.description.experimental.emitToolUseSummaries':
+    '各ツールバッチの完了後に短い LLM ラベルを生成します。完了したツールグループのラベルは汎用の Tool × N 見出しを置き換え、強制展開されたグループの下には控えめな ● <label> 行が表示されます。高速モデルの設定が必要です。',
+  'settings.description.experimental.goalStages':
+    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。',
+  'settings.description.experimental.liveVoice.enabled':
+    'macOS の Web Shell で実験的なリアルタイム音声対話を有効にします。',
+  'settings.description.experimental.liveVoice.shortcut':
+    'Qwen Live Host がグローバルに登録する Electron accelerator です。',
+  'settings.description.experimental.modelAvailabilityTracking':
+    'セッション内でリクエストをまたいでモデルの健全性を記憶します（実験的）。fallback モデルが容量エラー（429/503/529）で再試行を使い切ると、そのターンの残りのリクエストでは fallback チェーンがそのモデルをスキップし、次のターンで一度だけ再プローブします。明示的な再試行でもスキップされたモデルを再プローブします。primary モデルは毎リクエスト試行されます。恒久的なクォータ枯渇は即座に失敗し、一時的な容量スキップとしては扱いません。オフのときは fallback チェーンの動作は従来どおりです。',
+  'settings.description.experimental.mods':
+    '信頼済みのローカル対話端末、ヘッドレスセッション、ACP セッションで、有効な拡張の実験的 Mods を読み込みます。変更後は再起動が必要です。',
+  'settings.description.experimental.sessionWorkflow':
+    'Session Workflow DAG を表示し、Plan モードを計画してレビューとして表示します。',
+  'settings.description.experimental.sessionWriterLease':
+    '永続化された ACP および daemon セッションに、プロセス間の書き込みフェンスを有効にします。有効値は ACP または daemon プロセスの起動時に固定されます。同時に書き込む ACP または daemon はすべてこの設定をオンにする必要があります。対話型および headless の書き込み側はこのプロトコルに参加しません。',
+  'settings.description.experimental.streamingToolDispatch':
+    'イベントバス上で、OpenAI Responses が単一のツール呼び出し完了（response.output_item.done）を通知した時点で、条件を満たすローカル読み取り専用ツール（read_file、grep_search、glob、list_directory）を直ちに開始し、モデルストリーム全体の終了を待ちません。ツールライフサイクル Hook、Mod ツール Hook、マネージドなリモート実行、または制限付き headless ツール予算がある場合は、標準のバッチ経路に戻ります。QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 または =0 で上書きできます。プロジェクトの `.env` や `settings.env` ではこの変数を設定できません。',
+  'settings.description.fastModel':
+    'プロンプト提案と投機実行に使うモデルです。空欄の場合はメインモデルを使います。より小さく速いモデル（例: qwen3-coder-flash）は遅延とコストを下げられます。',
+  'settings.description.general.cleanupPeriodDays':
+    '~/.qwen/file-history/ にある /rewind 用セッションバックアップと、runtime debug/ 配下のセッション debug ログの保持日数です。バックグラウンドのクリーンアップは最大でも 1 日 1 回です。0 は最小保持（約 1 時間）で、直近 1 時間に触れたセッションと現在のアクティブセッションは保護されます。',
+  'settings.description.general.displayLanguage':
+    '端末と Web Shell で、モデルの返信と展開した思考をこの言語に翻訳して表示します。モデルは通常どおり回答し、保存された会話、モデルが読む内容、コピーしたテキストは原文のままです。翻訳する各ブロックで fast model を 1 回呼び、未設定ならセッションモデルを使います。追加のインストールや実験機能の有効化は不要です。変更は新しいセッションから有効です。',
+  'settings.description.general.enableAutoUpdate':
+    '起動時に更新を自動確認してインストールします。',
+  'settings.description.general.gitCoAuthor.commit':
+    'Qwen Code で commit を作成するとき、Co-authored-by trailer を追加し、ファイルごとの AI 帰属 git note を書き込みます。オフにすると両方を省略します。',
+  'settings.description.general.gitCoAuthor.pr':
+    'gh pr create の実行時に、PR 説明へ Qwen Code の帰属行を追加します。',
+  'settings.description.general.language':
+    'ユーザーインターフェースの言語です。auto を使うとシステム設定から自動検出します。~/.qwen/locales/ に JS 言語ファイルを置いてカスタム言語コードを使うこともできます。',
+  'settings.description.general.preventSystemSleep':
+    'Qwen Code がモデル応答をストリーミングしている間、またはツールを実行している間、システムのスリープを防ぎます。入力待ちや権限確認の状態ではスリープを妨げません。',
+  'settings.description.general.sessionRecapAwayThresholdMinutes':
+    '端末がフォーカスを失ってから何分後に、次の再フォーカスで自動レビューを起動するかです。デフォルトは Claude Code と同じ 5 分です。短いウィンドウ切り替えが多い場合は値を上げてください。',
+  'settings.description.goals.modelProposed':
+    'propose_goal ツールを制御します。モデルは承認用のセッション Goal を提案できます。“alwaysAsk”（デフォルト）は各提案を確認ダイアログに出し、受け入れるまで Goal は設定されません。“disabled” はこのツールを外します。手動の /goal には影響しません。認可確認に関わるため、User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.mcpServers': 'MCP サーバー設定。',
+  'settings.description.modelFallbacks':
+    'メインモデルが容量エラー（429/503/529）になったとき、順に試すフォールバックモデル ID のリストです（カンマ区切り、最大 3 件）。例: “qwen-plus,qwen-turbo”。CLI の --fallback-model でも設定できます。',
+  'settings.description.omni.enabled':
+    'omni メディアパイプラインを有効にします。@ で参照したメディアファイル（動画、画像、音声）と @https:// URL のメディアを識別（ffprobe）し、内容アドレスで .qwen/omni/objects/ に保存し、DashScope の一時アップロード経路で上げ、インライン base64 ではなく oss:// URL で渡します。DashScope 互換エンドポイントでのみ有効です。QWEN_CODE_ENABLE_OMNI=1 でも有効にできます。',
+  'settings.description.output.showTimestamps':
+    '各アシスタント返信の前に [HH:MM:SS] のタイムスタンプを表示します。',
+  'settings.description.policy.permissionStrategy':
+    '複数クライアント接続時の権限リクエストの決め方です。first-responder は最初に応答したクライアントが有効、designated はプロンプト開始側だけが決定、consensus は N-of-M の投票同意が必要、local-only は loopback クライアントだけが決定できます。daemon の再起動後に有効です。',
+  'settings.description.privacy.usageStatisticsEnabled':
+    '使用統計の収集を有効にします。',
+  'settings.description.review.approachRounds':
+    'PR が何ラウンドのレビューに達したあと、レビューが「問題に見えるのは現在のパッチそのものではなく変更の方向だ」という注意書きを追加できるかです。レビューが最初に測ってから diff も数倍に膨らんだ場合だけ現れ、Approve には出ません。開示専用で、新しい指摘を足さず、結論を変えず、何も阻害しません。各指摘は現在の diff の行に固定されるため、レビューはある方向の漏れを報告できても、方向を変えればそれらを一度になくせるとは言えません。0 は組み込みの 5 ラウンド閾値です。大きくするとこの文は遅く現れ、非常に大きくすると完全にオフになります。正の整数以外は無視されます。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されるため、リポジトリはレビュー担当者のレビュー方針を決められません。',
+  'settings.description.review.attribution':
+    'GitHub に公開する review 本文と行コメントに、モデルと CLI バージョンを示す帰属フッター（例: “_— qwen3-coder via Qwen Code /review (v0.21.2)_”）を付けます。オフにすると、公開 review に見える AI 帰属は付きません。フッターはなく、コメントや本文リストにも “**[Critical]**” / “**[Suggestion]**” の重大度マーカーはありません。帰属なしの内容も原文では識別できます。各コメントは見えない重大度マーカー（“<!-- qwen-review critical -->”）を持ち、review 本文は ledger マーカー（“<!-- qwen-review-ledger ... -->”）を持つため、コメントを読む自動化（GitHub API 自動化やこの設定と連動するワークフロー）は /review 成果物を識別でき、presubmit の重複検出も重大度マーカーでレビューアカウントの過去コメントを識別できます（他アカウントの帰属なしコメントを除く）。もう一つの影響として、qwen-autofix の Critical のみモード（第 5 ラウンド後、またはカウント窓の diff 増加予算で早期に有効）は、公開済みの指摘を Critical と識別できず処理を先送りできません。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.review.comment':
+    '各 PR /review を --comment 付き実行として扱います。フラグがなくても指摘を PR に公開します。公開は呼び出し時に指定した PR に結び付きます。レビューを常に公開したい場合だけオンにしてください。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.review.effort':
+    '/review で --effort がなく、プロジェクトが記憶した明示的な強度もないときのデフォルト強度です。“auto” は組み込み規則（PR は high、ローカル変更は medium）を保ちます。明示指定または記憶された強度が優先されます。有効な --comment は high を強制し、--fix は最低でも medium です。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.review.reverseAuditRounds':
+    '各高強度レビューにおける逆監査ループのラウンド上限を下げます。上限は通常 diff の形で決まります（小さい diff は 10、分割は 5、巨大 diff はレビュー期限があるとき 3、ないとき 5。この削減は CI 上限への対応で、上限があるときだけ効きます）。1 ラウンドは小さい diff では agent 1 つ、巨大 diff では約 90 分かかるためです。この設定は適用段階を下げることだけができ、上げることはできません。正の整数でない値や範囲外の値（3 未満、または計画自体の段階より大きい）は無視され、段階は変わりません。ここの JSON Schema に integer 型はないため、小数はエディタ検証を通りますが実行時に捨てられます。有効にする前に代償を理解してください。ループは連続 2 ラウンド新しい指摘がないと終わります。上限を下げても収束は速くならず、収束前に止まる回数が増えるだけです。その停止は未レビュー範囲として開示され、結論の上限は Comment に下がり、安いレビューは Approve を出せなくなります。レビュー費用全体を下げるなら、まず “effort” を使ってください。この設定はループを長く走らせません。レビュー期限は 1 回の実行を制約するだけで延長せず、巨大 diff で期限を設定すると上限は 5 から 3 に下がります。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.review.sandbox':
+    '隔離境界の中で、レビュー対象リポジトリ自身のコマンドを実行します。共有カーネルのサンドボックスでは二段階の依存インストール（ネットワーク経由の `--ignore-scripts` 取得 + オフラインのライフサイクルスクリプト再構築）、ビルド、テストスイート、変異プローブを行い、あなたの権限で直接実行しません。サンドボックス外のコマンドはレビュープロセスの全環境を継承します（CI ではモデルと GitHub の資格情報を含む）。“auto” は docker/podman の硬化コンテナを優先し、Linux でコンテナがなければ `bwrap` に戻り、どちらもなければ直接実行します。“required” はサンドボックス外の実行を拒否し、実行に依存する証拠だけを使えなくしてレビューは中止しません。“tiered” は信頼度で分けます（信頼済み PR はコンテナ/`bwrap`、非信頼または高リスクはハードウェア隔離、fail-closed）。“off” はデフォルトの直接実行を保ちます。User/System/SystemDefaults スコープだけが有効で、Workspace スコープは無視されます。',
+  'settings.description.review.severityFloor':
+    'PR /review で --severity-floor がないときの最低公開レベルです。“auto” はラウンドに応じたデフォルトを保ちます。第 5 ラウンドまでは Suggestion を公開し、第 6 ラウンド以降は Critical だけを公開します。本来公開できた高信頼の Suggestion は記録して先送りします（低信頼と Nice-to-have は従来どおり端末にだけ残ります）。“auto” では第 2–5 ラウンドで、前回以降変わっていないコードへの新しい Suggestion も先送りします。この規則がレビューラウンドで PR が膨らむのを防ぎます。“critical” は第 1 ラウンドからその姿勢を取り、“suggestion” は毎ラウンド Suggestion を公開します。PR 以外の対象にはラウンド概念がないため、この項目は無視されます。User、System、SystemDefaults スコープだけが有効で、Workspace の値は無視されます。',
+  'settings.description.serve.autofixPr':
+    'Daemon 側の PR 自動修復の中央スケジューリング、同時実行上限、マージ後処理、モデルルーティング設定です（ユーザー単位、再起動後に有効）。',
+  'settings.description.serve.maxSessions':
+    '1 つのワークスペースで同時に生存できるセッション数の上限です。超えた新規セッション要求は 503 を返し、既存セッションへの接続は影響を受けません。0 は無制限です。ユーザー、システム、システムデフォルトのスコープだけが有効です。qwen serve --max-sessions を渡した場合はコマンドライン引数が優先されます。変更後は daemon の再起動が必要です。',
+  'settings.description.tools.listDirectory.enabled':
+    '組み込みの list_directory ツールを有効にします。デフォルトはオフです。coreTools の許可リスト（--core-tools / tools.core）に明示された場合は自動で有効になります。',
+  'settings.description.tools.lspEnabled':
+    '実験的。`--experimental-lsp` なしで LSP のコード知能サービスを有効にします。定義へ移動、参照検索、ホバー、シンボル、診断、コードアクションです。デフォルトはオフです。サーバーはワークスペースの `.lsp.json` または有効な拡張から来て、あなたの権限で動きます。ワークスペースが宣言したサーバーは、フォルダーが明示的に信頼されている必要があります。`security.folderTrust.enabled` が有効でそのフォルダーが信頼済みか、IDE がそのワークスペースを信頼済みと報告する場合です。そうでなければスキップされます。`tools.executionSandbox` が設定されていると起動時に拒否されます。`--safe-mode`、`QWEN_CODE_SAFE_MODE=1`、`--bare` は LSP を有効にせず起動できます。QWEN_CODE_ENABLE_LSP=1 / QWEN_CODE_DISABLE_LSP=1 はこの設定を上書きします（無効が優先）。プロジェクトの `.env` や `settings.env` では設定できません。',
+  'settings.description.tools.mode':
+    '直接呼び出し、独立したサンドボックスでのコード実行、またはメインセッションでの REPL 変数の保持です。セーフモードとベアモードは直接呼び出しを使います。',
+  'settings.description.tools.shell.enableInteractiveShell':
+    'node-pty で対話型 shell 体験を提供します。未設定の場合、明示的な単発 prompt は child_process を使い、対話型および入力駆動モードは PTY を使います。',
+  'settings.description.tools.todoWrite.enabled':
+    '組み込みの todo_write ツールと、そのシステムプロンプト案内を有効にします。',
+  'settings.description.tools.toolSearch.enabled':
+    '有効にすると、deferred ツールはまず ToolSearch で schema を確認し、その後 ToolCall で呼び出します。橋渡しの閲覧と呼び出しはツール宣言リストを安定させます。橋渡しは reveal したツールを再宣言しないため、プロンプトサイズを減らし prompt-cache 接頭辞に触れません。ただし宣言リストは不変ではありません。セッションは次の場合に再宣言します。セッション復元時、ツールセット更新（MCP 発見、セッション中に初めて計画モードへ入る、サブエージェント定義の変更）がライブ履歴でまだ隠れた deferred ツールへの直接呼び出しを見つけたとき、サブエージェント定義の変更が agent ツール自身の説明を書き換えたとき、および MCP server がセッション中に alwaysLoadTools: true で登録されたときです。',
+  'settings.description.tools.toolSearch.threshold':
+    'セッション開始時に遅延ツール（組み込みのパック済みツールと MCP ツール）を事前読み込みするために割り当てるコンテキストウィンドウの割合です。すべての遅延ツールの schema が予算内なら、必要時読み込みではなくセッション開始時にすべて宣言し、初回利用前の tool_search 往復を省きます。0 は閾値ベースの事前読み込みを行わず、遅延ツールは必要時に ToolSearch + ToolCall 橋で読み込みます。',
+  'settings.description.tools.webSearch.enabled':
+    'false にすると組み込みの web_search ツールを無効にします。起動時の自動有効化は、enabled、model、環境変数だけで設定するバックエンドがすべて未設定であることを要求します。true の場合、環境変数だけで設定するバックエンドも未設定のときだけ自動導出を許し、そうでなければモデルの設定が必要です。環境変数による上書き: ENABLE_WEB_SEARCH。',
+  'settings.description.tools.webSearch.maxPerSession':
+    '1 セッションでの web_search 呼び出しの最大回数です（デフォルト 200、上限 10000。それ以外の値はデフォルトに戻ります）。カウントはサブエージェントと共有され、セッション切り替え（/clear、/resume、分岐）でリセットされます。上限に達すると以降の検索をスキップし、集めた内容で続けるようモデルに伝えます。環境変数による上書き: WEB_SEARCH_MAX_PER_SESSION。',
+  'settings.description.tools.webSearch.model':
+    '明示的な検索経路のモデル選択子です（“modelId” または “authType:modelId”）。WEB_SEARCH_BASE_URL が設定されている場合、それはそのエンドポイントの素のモデル ID です。そうでなければ、envKey 付きの DashScope 互換 modelProviders エントリに一致する必要があります。自動経路は qwen3.8-flash を使います。環境変数による上書き: WEB_SEARCH_MODEL。',
+  'settings.description.tools.webSearch.timeoutMs':
+    '1 回の web_search 呼び出しの総時間予算です。単位はミリ秒（デフォルト 120000、上限 600000。それ以外の値はデフォルトに戻ります）。検索 agent は複数のクエリを実行し、結果ページを開くことがあります。予算を超えたとき、少なくとも 1 回の検索呼び出しが完了していれば到達済みの部分結果を返します。最初の検索呼び出しが完了する前に予算が尽きた場合、実行済み検索のない叙述は監査可能な証拠ではないため、ツールはタイムアウトエラーを報告します。この予算より低い単一ツール実行上限（QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS）が先に発火して部分結果を捨てます。その上限はこの予算より高くしてください。環境変数による上書き: WEB_SEARCH_TIMEOUT_MS。',
+  'settings.description.tools.webSearch.webExtractor':
+    '検索 agent が検索結果ページを開いて読むことを許可し（DashScope web_extractor）、回答の根拠を強めます。DashScope はこれを別途課金します。環境変数による上書き: WEB_SEARCH_EXTRACTOR。',
+  'settings.description.tools.workflowNameOnly':
+    'モデルが名前付き workflow だけを実行するよう制限します。保存済み workflow と拡張付属の workflow を名前で呼び出します。モデルはインラインスクリプトやスクリプトパスを実行できず、実行中のスクリプトもパスでスクリプトを入れ子にできないため、モデル起点の各実行は Workflow(name:...) 権限規則に一致します。承認ポリシーの代わりにはなりません。モデルは新しい workflow ファイルを保存して名前で実行でき、特定の名前やスクリプト要約を対象とする承認規則は通常どおり確認します。ホストが ACP 経由で始める実行（run-saved、run-script、retry、rerun）は制限されません。QWEN_CODE_WORKFLOW_NAME_ONLY=1 でもオンになります。Workspace はこれを true にすることだけができます。',
+  'settings.description.tools.workflowSizeGuideline':
+    'モデルが書く動的 workflow の推奨規模です。“small” は agent 5 未満、“medium”（デフォルト）は 15 未満、“large” は 50 未満、“unrestricted” は指針を出しません。これは推奨であり強制制限ではありません。実行中の workflow が大規模と印される agent 数も決めます（QWEN_CODE_WORKFLOW_SIZE_WARNING_AGENTS で閾値を上書きできます）。変更は次のメッセージから有効です。',
+  'settings.description.tools.workflowsEnabled':
+    'Workflow ツールを有効にします。モデルは複数のサブエージェントを並列に動かすスクリプトを書いて実行できます。デフォルトはオフです。1 回の実行で多数のサブエージェントを送り、相応の token を消費することがあります。QWEN_CODE_ENABLE_WORKFLOWS=1 と QWEN_CODE_DISABLE_WORKFLOWS=1 はこの設定を上書きします（無効が優先）。Session Workflow の計画してレビュー表示とは無関係です。“workflow” という語が会話を誘導するのを止めるには、「Workflow キーワード起動を無効化」を見てください。',
+  'settings.description.ui.accessibility.enableLoadingPhrases':
+    '回転する読み込みフレーズを表示します。オフにすると、組み込みフレーズとホストのフレーズを隠します。',
+  'settings.description.ui.compactMode':
+    '廃止済み: コンパクト表示は TUI でも Web Shell でも常にオンです。既存の設定ファイルが警告を出さないよう、このキーを残しています。',
+  'settings.description.ui.disableWorkflowKeywordTrigger':
+    'オンにすると、プロンプトに `workflow` という語があっても、このターンを Workflow ツールへ柔らかく誘導しなくなります（フッターの `workflow active` 表示も抑制されます）。workflow 機能が有効なときだけ効きます。',
+  'settings.description.ui.enableUserFeedback':
+    '対話のあと任意のフィードバックダイアログを表示し、Qwen の改善に役立てます。',
+  'settings.description.ui.enableWelcomeBack':
+    '履歴のあるプロジェクトに戻ったとき、おかえりなさいダイアログを表示します。「新しいチャットセッションを開始」を選ぶと、プロジェクト要約が変わるまで再表示しません。',
+  'settings.description.ui.shellOutputMaxLines':
+    'インライン表示する shell 出力の最大行数です。0 にすると制限を外して全文を表示します。隠れた行数は +N lines インジケーターで示されます。',
+  'settings.description.ui.showModelHealth':
+    'Web Shell のモデル選択に、最近のモデル健全性指標を表示します。',
+  'settings.description.ui.showResponseTokensPerSecond':
+    'モデルのストリーミング中、返信 token 数の横にリアルタイムの tokens/秒の見積もりを表示します。次のセッションから有効です。',
+  'settings.description.ui.showStatusInTitle':
+    '端末ウィンドウのタイトルに Qwen Code のセッション名と状態を表示します。',
+  'settings.description.ui.showToolCallDetails':
+    'ツールの引数と結果をインライン表示します。オフにすると通常のツール呼び出しは 1 行の要約になります。仮想化された履歴では要約をクリックするか Ctrl+O で詳細を展開できます。承認プロンプト、ユーザーが始めた shell コマンド、フォーカス中の対話型 shell は展開されたままです。',
+  'settings.description.ui.sidebar.showArtifacts':
+    'Web Shell のサイドバーに成果物の入口を出します。オフにしても隠れるのはワークスペース成果物ライブラリのボタンだけで、セッション自身の成果物パネルは影響を受けません。',
+  'settings.description.ui.sidebar.showGoals':
+    'Web Shell のサイドバーに目標の入口を出します。オフにしても隠れるのはボタンだけで、目標は動き続け、/goal からそのページを開けます。',
+  'settings.description.ui.sidebar.showPrWatches':
+    'Web Shell のサイドバーに PR 監視の入口を出します。オフにしても隠れるのはボタンだけで、監視は動き続け、/autofix-pr からそのページを開けます。',
+  'settings.description.ui.sidebar.showResourceStrip':
+    'システムが健全でも、Web Shell サイドバー上部にコンパクトな Daemon 負荷、メモリ、ディスク余裕のバーを固定表示します。',
+  'settings.description.ui.theme': 'インターフェースのカラーテーマです。',
+  'settings.description.visionBridgeTimeoutMs':
+    'ビジョンブリッジの画像書き起こし呼び出し 1 回あたりのタイムアウトです（ミリ秒、正の整数、最大 2147483647）。空欄なら組み込みの 30 秒を使います。ビジョンエンドポイントが遅い場合やプロキシ経由の場合は大きくできます。/model --vision --timeout <秒数> でも設定できます。',
+  'settings.description.worktree.maxRetained':
+    '帰属が一意な管理ルートごとに、条件を満たす最近のセッション worktree をこの数だけ残します。デフォルトは 15 です。アクティブおよびピン留めセッションは削除候補の枠を使いません。0 は自動掃除だけを止め、明示的なスナップショット復元は禁止しません。帰属不明、ルートの重なり、設定が読めない場合は残します。孤児スナップショットはついでに削除しません。ツール/agent の worktree には影響しません。',
+  'settings.description.worktree.root':
+    '汎用 CLI worktree と Web Shell セッション worktree を作る、リポジトリ内の相対ディレクトリです（デフォルト .qwen/worktrees）。リポジトリ内である必要があり、絶対パス、.. による脱出、.git、および .qwen そのものは拒否されます。Arena worktree（agents.arena.worktreeBaseDir）には影響しません。',
+  'settings.label.advisorMaxUses': 'Advisor のセッション呼び出し上限',
+  'settings.label.agents.arena.preserveArtifacts': 'Arena の成果物を保持',
+  'settings.label.autofixPr': 'PR 自動修復ラウンドのデフォルト方針',
+  'settings.label.autofixPr.auditOnStart': '起動時に自審する',
+  'settings.label.autofixPr.autoCompressBeforeRound':
+    'ラウンド境界で自動事前圧縮',
+  'settings.label.autofixPr.autoCompressContextRatio':
+    '自動事前圧縮のコンテキスト閾値',
+  'settings.label.autofixPr.defaultInstructions': 'PR 自動修復のデフォルト指示',
+  'settings.label.autofixPr.maxPushes': '自動プッシュの最大回数',
+  'settings.label.context.fileFiltering.enableFuzzySearch':
+    'ファジー検索を有効化',
+  'settings.label.context.fileFiltering.respectGitIgnore': '.gitignore を尊重',
+  'settings.label.context.fileFiltering.respectQwenIgnore':
+    '.qwenignore を尊重',
+  'settings.label.experimental.agentCollaboration': 'Agent 連携を有効化',
+  'settings.label.experimental.agentTeam': 'Agent Team を有効化',
+  'settings.label.experimental.artifact': 'Artifacts を有効化',
+  'settings.label.experimental.cron': 'Cron/Loop ツールを有効化',
+  'settings.label.experimental.emitToolUseSummaries': 'ツール使用の要約',
+  'settings.label.experimental.goalStages': 'Goal ステージワークフロー',
+  'settings.label.experimental.liveVoice.enabled':
+    'Live Voice のリアルタイム音声',
+  'settings.label.experimental.liveVoice.shortcut':
+    'Live Voice のグローバルショートカット',
+  'settings.label.experimental.modelAvailabilityTracking': 'モデル可用性の台帳',
+  'settings.label.experimental.mods': 'Mods（実験的）',
+  'settings.label.experimental.sessionWorkflow':
+    'Session Workflow の計画とレビュー',
+  'settings.label.experimental.sessionWriterLease':
+    'ACP セッション書き込みリースを有効化',
+  'settings.label.experimental.streamingToolDispatch':
+    'ストリーミング中のツール先行実行',
+  'settings.label.general.cleanupPeriodDays': 'クリーンアップ周期（日）',
+  'settings.label.general.displayLanguage': '言語: 表示翻訳',
+  'settings.label.general.enableAutoUpdate': '自動更新を有効化',
+  'settings.label.general.gitCoAuthor.commit': '帰属: commit',
+  'settings.label.general.gitCoAuthor.pr': '帰属: PR',
+  'settings.label.general.language': '言語: UI',
+  'settings.label.general.preventSystemSleep': '実行中のシステムスリープを防止',
+  'settings.label.general.sessionRecapAwayThresholdMinutes':
+    'セッションレビューの離席閾値（分）',
+  'settings.label.general.showSessionRecap': 'セッションレビューを表示',
+  'settings.label.goals.modelProposed': 'モデルが提案する Goal',
+  'settings.label.mcpServers': 'MCP サーバー',
+  'settings.label.omni.enabled': 'Omni メディア配信を有効化',
+  'settings.label.output.showTimestamps': 'タイムスタンプを表示',
+  'settings.label.policy.permissionStrategy': '権限の調整方針',
+  'settings.label.privacy.usageStatisticsEnabled': '使用統計を有効化',
+  'settings.label.review.approachRounds': '方向性ヒントのラウンド閾値: review',
+  'settings.label.review.attribution': '帰属: review',
+  'settings.label.review.comment': 'デフォルトでコメントを公開: review',
+  'settings.label.review.effort': 'デフォルトの effort: review',
+  'settings.label.review.reverseAuditRounds': '逆監査ラウンド上限: review',
+  'settings.label.review.sandbox':
+    'レビュー対象コードをサンドボックス隔離: review',
+  'settings.label.review.severityFloor': '公開の下限: review',
+  'settings.label.serve.autofixPr': 'PR 自動修復のオーケストレーション',
+  'settings.label.serve.maxSessions': '同時セッション数の上限',
+  'settings.label.tools.listDirectory.enabled': 'ListDirectory を有効化',
+  'settings.label.tools.lspEnabled': 'LSP コード知能',
+  'settings.label.tools.mode': 'ツール呼び出しモード',
+  'settings.label.tools.shell.enableInteractiveShell': '対話型 Shell（PTY）',
+  'settings.label.tools.todoWrite.enabled': 'Todo Write を有効化',
+  'settings.label.tools.toolSearch.enabled': 'ToolSearch を有効化',
+  'settings.label.tools.toolSearch.threshold':
+    '遅延ツール事前読み込み閾値（%）',
+  'settings.label.tools.webSearch.enabled': 'WebSearch を有効化',
+  'settings.label.tools.webSearch.maxPerSession':
+    'セッションあたりの最大検索回数',
+  'settings.label.tools.webSearch.model': '検索モデル',
+  'settings.label.tools.webSearch.timeoutMs': '検索タイムアウト（ミリ秒）',
+  'settings.label.tools.webSearch.webExtractor': '検索結果ページを開く',
+  'settings.label.tools.workflowNameOnly': '名前付き Workflow のみ許可',
+  'settings.label.tools.workflowSizeGuideline': '動的 Workflow の規模',
+  'settings.label.tools.workflowsEnabled': '動的 Workflow',
+  'settings.label.ui.accessibility.enableLoadingPhrases':
+    '読み込みフレーズを有効化',
+  'settings.label.ui.compactMode': 'コンパクトモード',
+  'settings.label.ui.disableWorkflowKeywordTrigger':
+    'Workflow キーワード起動を無効化',
+  'settings.label.ui.enableUserFeedback': 'ユーザーフィードバックを有効化',
+  'settings.label.ui.enableWelcomeBack': 'おかえりなさいダイアログを表示',
+  'settings.label.ui.shellOutputMaxLines': 'Shell 出力の最大行数',
+  'settings.label.ui.showModelHealth': 'モデル健全性を表示',
+  'settings.label.ui.showResponseTokensPerSecond': '返信の Tokens/秒を表示',
+  'settings.label.ui.showStatusInTitle': 'タイトルバーに状態を表示',
+  'settings.label.ui.showToolCallDetails': 'ツール呼び出しの詳細を表示',
+  'settings.label.ui.sidebar.showArtifacts': '成果物の入口を表示',
+  'settings.label.ui.sidebar.showGoals': '目標の入口を表示',
+  'settings.label.ui.sidebar.showPrWatches': 'PR 監視の入口を表示',
+  'settings.label.ui.sidebar.showResourceStrip': '常時表示のリソースバー',
+  'settings.label.ui.theme': 'テーマ',
+  'settings.label.visionBridgeTimeoutMs':
+    'ビジョンブリッジのタイムアウト（ミリ秒）',
+  'settings.label.worktree.maxRetained': '保持するセッション Worktree の上限',
+  'settings.label.worktree.root': 'Worktree のルートディレクトリ',
+  'settings.option.general.displayLanguage.en': 'English',
+  'settings.option.general.displayLanguage.off': 'オフ',
+  'settings.option.general.displayLanguage.ru': 'ロシア語',
+  'settings.option.general.displayLanguage.zh-CN': '簡体字中国語',
+  'settings.option.goals.modelProposed.alwaysAsk': '常に確認',
+  'settings.option.goals.modelProposed.disabled': '無効',
+  'settings.option.model.reasoningEffort.high': '高',
+  'settings.option.model.reasoningEffort.low': '低',
+  'settings.option.model.reasoningEffort.max': '最大',
+  'settings.option.model.reasoningEffort.medium': '中',
+  'settings.option.model.reasoningEffort.xhigh': '極高',
+  'settings.option.policy.permissionStrategy.consensus': '合意の定足数',
+  'settings.option.policy.permissionStrategy.designated': '指定した開始側',
+  'settings.option.policy.permissionStrategy.first-responder': '最初の応答者',
+  'settings.option.policy.permissionStrategy.local-only': 'ローカルのみ',
+  'settings.option.review.effort.auto': '自動（PR は high、ローカルは medium）',
+  'settings.option.review.effort.high': '高',
+  'settings.option.review.effort.low': '低',
+  'settings.option.review.effort.medium': '中',
+  'settings.option.review.sandbox.auto':
+    '自動（コンテナまたは Linux bwrap が使えるとき）',
+  'settings.option.review.sandbox.off': 'オフ（レビュー対象コードを直接実行）',
+  'settings.option.review.sandbox.required':
+    '必須（サンドボックス外では実行しない）',
+  'settings.option.review.severityFloor.auto':
+    '自動（第 6 ラウンド以降は Critical のみ）',
+  'settings.option.review.severityFloor.critical':
+    'Critical のみ（毎ラウンド）',
+  'settings.option.review.severityFloor.suggestion': 'Suggestion と Critical',
+  'settings.option.tools.mode.code_mode': 'コードモード',
+  'settings.option.tools.mode.direct': '直接呼び出し',
+  'settings.option.tools.mode.repl': '永続 REPL',
+  'settings.option.tools.workflowSizeGuideline.large': '大（agent 50 未満）',
+  'settings.option.tools.workflowSizeGuideline.medium': '中（agent 15 未満）',
+  'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
+  'settings.option.tools.workflowSizeGuideline.unrestricted':
+    '制限なし（指針を出さない）',
+  'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
+  'settings.markdownSelectionActions.description':
+    'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
+  'settings.markdownSelectionActions.labelPlaceholder': 'ボタン名（例: 要約）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'プロンプト接頭辞（例: 要約してください: ）',
+  'settings.markdownSelectionActions.add': 'アクションを追加',
+  'settings.markdownSelectionActions.moveUp': '上へ移動',
+  'settings.markdownSelectionActions.moveDown': '下へ移動',
+  'settings.markdownSelectionActions.remove': 'アクションを削除',
+  'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
+  'settings.markdownSelectionActions.empty':
+    'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -486,10 +1289,42 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',
   'settings.option.serve.newSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.newSessionModel.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionModel.inherit': '继承当前会话',
   'settings.option.serve.subSessionModel.default': '沿用代理默认模型',
   'settings.option.serve.subSessionModel.inherit': '继承父会话当前模型',
   'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
+  'settings.label.serve.newSessionEffort': '新主会话推理强度',
+  'settings.description.serve.newSessionEffort':
+    '仅用于未指定推理强度的新 Web Shell 主会话；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.newSessionEffort.default': '沿用模型默认',
+  'settings.option.serve.newSessionEffort.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionEffort.inherit': '继承当前会话',
+  'settings.option.serve.newSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.newSessionEffort.balanced': '均衡',
+  'settings.option.serve.newSessionEffort.highest': '最高可用',
+  'settings.option.serve.newSessionEffort.none': '关闭',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '极高',
+  'settings.option.serve.newSessionEffort.max': '最高',
+  'settings.label.serve.subSessionEffort': '子会话推理强度',
+  'settings.description.serve.subSessionEffort':
+    '设置委派子会话的默认推理强度；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.subSessionEffort.default': '默认（本地自动继承）',
+  'settings.option.serve.subSessionEffort.model-default': '沿用目标模型默认',
+  'settings.option.serve.subSessionEffort.inherit': '继承父会话当前强度',
+  'settings.option.serve.subSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.subSessionEffort.balanced': '均衡',
+  'settings.option.serve.subSessionEffort.highest': '最高可用',
+  'settings.option.serve.subSessionEffort.none': '关闭',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '极高',
+  'settings.option.serve.subSessionEffort.max': '最高',
   'settings.label.compactionModel': '压缩模型',
   'settings.label.videoModel': '视频生成模型',
   'settings.description.videoModel':
@@ -974,6 +1809,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 计划并审阅',
   'settings.description.experimental.sessionWorkflow':
     '显示 Session Workflow DAG，并将 Plan 模式展示为计划并审阅。',
+  'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
+  'settings.description.experimental.goalStages':
+    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -1048,6 +1886,19 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
   'settings.description.autofixPr.autoCompressContextRatio':
     '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
+  'settings.markdownSelectionActions.title': 'Markdown 划词快捷动作',
+  'settings.markdownSelectionActions.description':
+    '自定义在 Markdown 预览中选中文本时显示的快捷按钮。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按钮名称（如：精简）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前缀（如：精简这段内容：）',
+  'settings.markdownSelectionActions.add': '添加动作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除动作',
+  'settings.markdownSelectionActions.reset': '恢复默认',
+  'settings.markdownSelectionActions.empty':
+    '未配置快捷动作，仍可直接使用划词输入框。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1156,12 +2007,50 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
   'settings.option.serve.newSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.newSessionModel.last-used': 'Последняя использованная',
+  'settings.option.serve.newSessionModel.inherit': 'Текущий сеанс',
   'settings.option.serve.subSessionModel.default': 'По умолчанию для агента',
   'settings.option.serve.subSessionModel.inherit': 'Текущая модель родителя',
   'settings.option.serve.newSessionModel.unavailable':
     'Канал недоступен, выберите другой',
   'settings.option.serve.subSessionModel.unavailable':
     'Канал недоступен, выберите другой',
+  'settings.label.serve.newSessionEffort': 'Глубина рассуждений нового сеанса',
+  'settings.description.serve.newSessionEffort':
+    'Для новых сеансов Web Shell без явно заданной глубины рассуждений. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.newSessionEffort.default': 'По умолчанию для модели',
+  'settings.option.serve.newSessionEffort.last-used':
+    'Последняя использованная',
+  'settings.option.serve.newSessionEffort.inherit': 'Текущий сеанс',
+  'settings.option.serve.newSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.newSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.newSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.newSessionEffort.none': 'Выкл.',
+  'settings.option.serve.newSessionEffort.low': 'Низкая',
+  'settings.option.serve.newSessionEffort.medium': 'Средняя',
+  'settings.option.serve.newSessionEffort.high': 'Высокая',
+  'settings.option.serve.newSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.newSessionEffort.max': 'Максимум',
+  'settings.label.serve.subSessionEffort':
+    'Глубина рассуждений дочернего сеанса',
+  'settings.description.serve.subSessionEffort':
+    'Глубина рассуждений по умолчанию для дочерних сеансов. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.subSessionEffort.default':
+    'По умолчанию (локально наследуется)',
+  'settings.option.serve.subSessionEffort.model-default':
+    'По умолчанию для модели',
+  'settings.option.serve.subSessionEffort.inherit': 'Текущий уровень родителя',
+  'settings.option.serve.subSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.subSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.subSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.subSessionEffort.none': 'Выкл.',
+  'settings.option.serve.subSessionEffort.low': 'Низкая',
+  'settings.option.serve.subSessionEffort.medium': 'Средняя',
+  'settings.option.serve.subSessionEffort.high': 'Высокая',
+  'settings.option.serve.subSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.subSessionEffort.max': 'Максимум',
   'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.videoModel': 'Видеомодель',
   'settings.description.videoModel':
@@ -1682,6 +2571,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Session Workflow: план и ревью',
   'settings.description.experimental.sessionWorkflow':
     'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
+  'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
+  'settings.description.experimental.goalStages':
+    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -1763,6 +2655,21 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Порог авто-сжатия контекста',
   'settings.description.autofixPr.autoCompressContextRatio':
     'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
+  'settings.markdownSelectionActions.title':
+    'Действия для выделения в Markdown',
+  'settings.markdownSelectionActions.description':
+    'Настройте кнопки быстрых действий, отображаемые при выделении текста в предпросмотре Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Название кнопки (напр., Упростить)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Префикс запроса (напр., Упрости это: )',
+  'settings.markdownSelectionActions.add': 'Добавить действие',
+  'settings.markdownSelectionActions.moveUp': 'Переместить вверх',
+  'settings.markdownSelectionActions.moveDown': 'Переместить вниз',
+  'settings.markdownSelectionActions.remove': 'Удалить действие',
+  'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
+  'settings.markdownSelectionActions.empty':
+    'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -1849,12 +2756,44 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',
   'settings.option.serve.newSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.newSessionModel.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionModel.inherit': 'الجلسة الحالية',
   'settings.option.serve.subSessionModel.default': 'النموذج الافتراضي للوكيل',
   'settings.option.serve.subSessionModel.inherit': 'نموذج الجلسة الأم الحالي',
   'settings.option.serve.newSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
   'settings.option.serve.subSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
+  'settings.label.serve.newSessionEffort': 'جهد استدلال الجلسة الجديدة',
+  'settings.description.serve.newSessionEffort':
+    'لجلسات Web Shell الجديدة دون اختيار صريح لجهد الاستدلال. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.newSessionEffort.default': 'افتراضي النموذج',
+  'settings.option.serve.newSessionEffort.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionEffort.inherit': 'الجلسة الحالية',
+  'settings.option.serve.newSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.newSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.newSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.newSessionEffort.none': 'إيقاف',
+  'settings.option.serve.newSessionEffort.low': 'منخفض',
+  'settings.option.serve.newSessionEffort.medium': 'متوسط',
+  'settings.option.serve.newSessionEffort.high': 'مرتفع',
+  'settings.option.serve.newSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.newSessionEffort.max': 'الأقصى',
+  'settings.label.serve.subSessionEffort': 'جهد استدلال الجلسة الفرعية',
+  'settings.description.serve.subSessionEffort':
+    'جهد الاستدلال الافتراضي للجلسات الفرعية المفوضة. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.subSessionEffort.default': 'افتراضي (يرث محلياً)',
+  'settings.option.serve.subSessionEffort.model-default': 'افتراضي النموذج',
+  'settings.option.serve.subSessionEffort.inherit': 'جهد الجلسة الأم الحالي',
+  'settings.option.serve.subSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.subSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.subSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.subSessionEffort.none': 'إيقاف',
+  'settings.option.serve.subSessionEffort.low': 'منخفض',
+  'settings.option.serve.subSessionEffort.medium': 'متوسط',
+  'settings.option.serve.subSessionEffort.high': 'مرتفع',
+  'settings.option.serve.subSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.subSessionEffort.max': 'الأقصى',
   'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.videoModel': 'نموذج الفيديو',
   'settings.description.videoModel':
@@ -2343,6 +3282,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'سير عمل الجلسة: التخطيط والمراجعة',
   'settings.description.experimental.sessionWorkflow':
     'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
+  'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
+  'settings.description.experimental.goalStages':
+    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',
@@ -2384,4 +3326,18 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
   'settings.description.worktree.cleanArchived':
     'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
+  'settings.markdownSelectionActions.title': 'إجراءات تحديد Markdown',
+  'settings.markdownSelectionActions.description':
+    'خصّص أزرار الإجراءات السريعة التي تظهر عند تحديد النص في معاينات Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'تسمية الزر (مثلًا: تبسيط)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'بادئة الطلب (مثلًا: بسّط هذا: )',
+  'settings.markdownSelectionActions.add': 'إضافة إجراء',
+  'settings.markdownSelectionActions.moveUp': 'نقل لأعلى',
+  'settings.markdownSelectionActions.moveDown': 'نقل لأسفل',
+  'settings.markdownSelectionActions.remove': 'إزالة الإجراء',
+  'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
+  'settings.markdownSelectionActions.empty':
+    'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
 };

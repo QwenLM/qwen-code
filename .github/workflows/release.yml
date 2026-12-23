@@ -75,6 +75,7 @@ jobs:
       managed_runtime_reuse_version: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_version }}'
       managed_runtime_reuse_sha256: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_sha256 }}'
       managed_runtime_reuse_size: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_size }}'
+      managed_runtime_reuse_input_key: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_input_key }}'
 
     steps:
       - &restore_release_workspace
@@ -810,7 +811,8 @@ jobs:
             needs.build_managed_runtime.result == 'skipped' &&
             needs.prepare.outputs.managed_runtime_reuse_version != '' &&
             needs.prepare.outputs.managed_runtime_reuse_sha256 != '' &&
-            needs.prepare.outputs.managed_runtime_reuse_size != ''
+            needs.prepare.outputs.managed_runtime_reuse_size != '' &&
+            needs.prepare.outputs.managed_runtime_reuse_input_key != ''
           )
         ) &&
         (
@@ -1100,7 +1102,9 @@ jobs:
           IS_PREVIEW: '${{ needs.prepare.outputs.is_preview }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
-          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh stage-github-release-draft'
 
       - name: 'Publish npm packages'
@@ -1131,8 +1135,9 @@ jobs:
           DRAFT_MANIFEST_SHA256: '${{ steps.stage_github_release_draft.outputs.draft_manifest_sha256 }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
-          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
-          MANAGED_RUNTIME_SHA256: '${{ needs.build_managed_runtime.outputs.asset_sha256 }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh create-github-release'
 
       - name: 'Verify Managed runtime public download channels'
@@ -1147,7 +1152,7 @@ jobs:
           REUSE_RUNTIME_SHA256: '${{ needs.prepare.outputs.managed_runtime_reuse_sha256 }}'
           REUSE_RUNTIME_SIZE: '${{ needs.prepare.outputs.managed_runtime_reuse_size }}'
           VERIFY_OSS_CHANNEL: "${{ github.repository == 'QwenLM/qwen-code' }}"
-          STREAM_JAR: 'false'
+          STREAM_JAR: 'true'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-channels'
 
       - name: 'Trigger ECS runner qwen update'
