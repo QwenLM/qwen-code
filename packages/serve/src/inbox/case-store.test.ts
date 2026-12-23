@@ -85,6 +85,17 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('rekeys open case refs and seen versions without bumping the case revision', () => {
+  const c = store.ingest(signal).case;
+  expect(c.eventRefs).toEqual([signal.event]);
+  store.recoverRef('ci', '1', '2');
+  const updated = store.get(c.id).case;
+  expect(updated.eventRefs).toEqual([{ id: 'ci', version: '2' }]);
+  expect(updated.revision).toBe(c.revision);
+  const duplicate = store.ingest(changed);
+  expect(duplicate).toMatchObject({ accepted: false, case: { id: c.id } });
+});
+
 it('coalesces signals, not repositories or workspaces, retaining only live versions', () => {
   const c = store.ingest(signal).case;
   const review = { id: 'review', version: '1' };

@@ -77,6 +77,10 @@ export interface InboxRunnerOptions {
     };
   };
   trusted(workspaceId: string): boolean;
+  recoverRef?(
+    from: { id: string; version: string },
+    to: { id: string; version: string },
+  ): void;
   /** Acknowledge only versions durably owned by S3, including duplicates. */
   accept(events: readonly InboxEvent[]): boolean | readonly InboxEvent[];
   available?(work: InboxAgentWork): boolean;
@@ -232,6 +236,10 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         baseline[i] = ref(event);
         baselineRecovered.add(stored.id);
         baselineChanged = true;
+        options.recoverRef?.(
+          { id: stored.id, version: stored.version },
+          { id: event.id, version: event.version },
+        );
       } else if (
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
@@ -312,6 +320,10 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       ) {
         seen.add(ref({ id: stored.id, version: liveVersion }));
         seenRecovered.add(stored.id);
+        options.recoverRef?.(
+          { id: stored.id, version: stored.version },
+          { id: stored.id, version: liveVersion },
+        );
       } else {
         staleSeen.push({
           id: stored.id,

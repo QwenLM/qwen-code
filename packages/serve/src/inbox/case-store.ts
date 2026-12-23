@@ -225,6 +225,21 @@ export function createInboxCaseStore(deps: Dependencies) {
     check(row.case.revision === expected && states.includes(row.case.state));
     return structuredClone(row);
   }
+  function persist(next: Map<string, Entry>) {
+    mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
+    const tmp = `${deps.file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify([...next.values()]), {
+        mode: 0o600,
+        flag: 'wx',
+        flush: true,
+      });
+      renameSync(tmp, deps.file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+  }
   function save(
     row: Entry,
     state: State,
@@ -240,19 +255,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     if (state !== 'ready') delete row.ready;
     const validated = entry.parse(row);
     const next = new Map(rows).set(c.id, validated);
-    mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
-    const tmp = `${deps.file}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, JSON.stringify([...next.values()]), {
-        mode: 0o600,
-        flag: 'wx',
-        flush: true,
-      });
-      renameSync(tmp, deps.file);
-    } catch (error) {
-      rmSync(tmp, { force: true });
-      throw error;
-    }
+    persist(next);
     rows.set(c.id, validated);
     return structuredClone(c);
   }
@@ -277,6 +280,40 @@ export function createInboxCaseStore(deps: Dependencies) {
   return {
     recoverInterrupted(id: string) {
       recover(lookup(id));
+    },
+    recoverRef(id: string, from: string, to: string) {
+      if (from === to) return;
+      const next = new Map(rows);
+      let changed = false;
+      for (const original of rows.values()) {
+        const row = structuredClone(original);
+        let touched = false;
+        if (
+          row.seen.some((r) => r.id === id && r.version === from) &&
+          !row.seen.some((r) => r.id === id && r.version === to)
+        ) {
+          row.seen.push({ id, version: to });
+          touched = true;
+        }
+        if (
+          !terminal(row.case.state) &&
+          row.case.eventRefs.some((r) => r.id === id && r.version === from)
+        ) {
+          row.case.eventRefs = row.case.eventRefs.map((r) =>
+            r.id === id && r.version === from ? { id, version: to } : r,
+          );
+          if (!row.seen.some((r) => r.id === id && r.version === to)) {
+            row.seen.push({ id, version: to });
+          }
+          touched = true;
+        }
+        if (!touched) continue;
+        next.set(row.case.id, entry.parse(row));
+        changed = true;
+      }
+      if (!changed) return;
+      persist(next);
+      for (const [caseId, row] of next) rows.set(caseId, row);
     },
     ingest(
       value: z.input<typeof signal>,

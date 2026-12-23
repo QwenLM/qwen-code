@@ -55,6 +55,12 @@ function event(id: string, workspaceId = 'a'): InboxEvent {
 function start(
   adapters?: InboxAgentAdapters,
   initialEvents: InboxEvent[] = [],
+  capabilities?: {
+    durable?: () => boolean;
+    fingerprint?: (id: string) => string | undefined;
+    refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
+    restored?: boolean;
+  },
 ) {
   const app = express();
   app.use(express.json());
@@ -100,6 +106,14 @@ function start(
           notify = undefined;
         };
       },
+      ...(capabilities
+        ? {
+            durable: capabilities.durable ?? (() => true),
+            fingerprint: capabilities.fingerprint ?? (() => undefined),
+            refs: capabilities.refs ?? (() => events),
+            restored: capabilities.restored ?? false,
+          }
+        : {}),
     },
   });
   stop = agent.stop;
@@ -190,6 +204,99 @@ it('baselines each workspace and hides cases after trust loss', async () => {
   expect(readFileSync(join(home, 'audit.runner'), 'utf8')).not.toContain(
     'private',
   );
+});
+
+it('forwards collector durability to the runner', async () => {
+  let durable = true;
+  const f = start(undefined, [], { durable: () => durable });
+  await f.enable();
+  durable = false;
+  const held = event('held');
+  f.emit(held);
+  expect((await f.get('/cases')).body.items).toEqual([]);
+  expect((await f.get('/status')).body.queued).toBe(0);
+  durable = true;
+  f.emit(held);
+  expect((await f.get('/cases')).body.items).toMatchObject([
+    { state: 'awaiting_user' },
+  ]);
+});
+
+it('forwards collector fingerprints across restart so cancelled notices do not re-open', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const notice: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR ready',
+    kind: 'pr_ready_to_merge',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(notice);
+  const item = (await first.get('/cases')).body.items[0];
+  expect(item).toMatchObject({
+    state: 'awaiting_user',
+    eventRefs: [{ id: 'pr', version: 'v1' }],
+  });
+  await first.api
+    .post(`${base}/cases/${item.id}/decision`)
+    .set(auth)
+    .send({ revision: item.revision, choice: 'cancel' })
+    .expect(200);
+  await stop();
+  const second = start(adapters, [{ ...notice, version: 'v2' }], {
+    fingerprint,
+    restored: false,
+  });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toMatchObject([{ id: item.id, state: 'cancelled' }]);
+  expect(items).toHaveLength(1);
+});
+
+it('realigns open case refs with recovered seen versions through daemon wiring', async () => {
+  const adapters = {
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+  };
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  const attention: InboxEvent = {
+    id: 'pr',
+    version: 'v1',
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR attention',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  };
+  const first = start(adapters, [], { fingerprint, restored: false });
+  await first.enable();
+  first.emit(attention);
+  const before = (await first.get('/cases')).body.items[0];
+  expect(before).toMatchObject({
+    state: 'pending',
+    eventRefs: [{ id: 'pr', version: 'v1' }],
+  });
+  await stop();
+  const second = start(adapters, [{ ...attention, version: 'v2' }], {
+    fingerprint,
+    restored: false,
+  });
+  const items = (await second.get('/cases')).body.items;
+  expect(items).toMatchObject([
+    {
+      id: before.id,
+      state: 'pending',
+      revision: before.revision,
+      eventRefs: [{ id: 'pr', version: 'v2' }],
+    },
+  ]);
+  expect(items).toHaveLength(1);
+  expect((await second.get('/status')).body.lastError).toBeUndefined();
 });
 
 it('retains unresolved PR versions across eviction and restart without blocking human notifications', async () => {
