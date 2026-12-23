@@ -521,6 +521,14 @@ export function RestartRecoveryPanel({
                         ? t('restartRecovery.interrupted')
                         : `${t('restartRecovery.interrupted')} (${row.interruption})`}
                 </p>
+                {row.autoContinueCircuitBroken && (
+                  <p
+                    className="mt-1 text-xs text-destructive"
+                    data-testid="restart-recovery-circuit-broken"
+                  >
+                    {t('restartRecovery.circuitBroken')}
+                  </p>
+                )}
                 {row.needsToolConfirmation && (
                   <p className="mt-1 text-xs">
                     {t('restartRecovery.toolTurnHint')}

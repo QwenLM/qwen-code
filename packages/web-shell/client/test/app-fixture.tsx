@@ -103,6 +103,9 @@ const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
   const { createPortal } = await import('react-dom');
+  const { ModelHealthEnabledContext } = await import(
+    '../ModelHealthEnabledContext'
+  );
   return {
     ManagedSessionsPage: (props: {
       sessionId?: string;
@@ -134,10 +137,12 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreated?: (workspaceId: string) => void;
     }) => {
       const [draft, setDraft] = React.useState('');
+      const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
         <section
           data-testid="managed-conversation"
           data-session={props.sessionId ?? 'new'}
+          data-model-health-enabled={String(modelHealthEnabled)}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
           data-enable-upgrade={String(props.enableDeploymentUpgrade)}
@@ -1093,7 +1098,6 @@ const {
         | undefined,
       streamingState: 'idle' as StreamingState,
       sessionHasActivePrompt: false,
-      renderStreamingTrailing: false,
       blocks: [] as unknown[],
       liveBlocks: undefined as unknown[] | undefined,
       snapshotCallOptions: [] as Array<
@@ -1810,7 +1814,6 @@ vi.mock('../components/ConversationSearch', () => ({
 }));
 
 vi.mock('../hooks/useMessages', () => ({
-  projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
   useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
     blocks === testState.liveBlocks && testState.streamingTailMessages
@@ -2408,6 +2411,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'modelFallbacks',
           'advisorModel',
           'imageModel',
+          'videoModel',
         ].flatMap((key) =>
           (['user', 'workspace'] as const).map((scope) =>
             React.createElement(
@@ -2552,6 +2556,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
                 (m) => m.id !== '' && !m.disabled,
               )?.id;
               const id =
+                props.mode === 'video' ||
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
                 props.mode === 'compaction' ||
@@ -3307,7 +3312,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt,
       backgroundLabel,
       backgroundKind,
-      trailing,
       onCancel,
       cancelArmed,
     }: {
@@ -3315,7 +3319,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt?: boolean;
       backgroundLabel?: string;
       backgroundKind?: string;
-      trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
     }) =>
@@ -3335,7 +3338,6 @@ vi.doMock('../components/StreamingStatus', async () => {
           onClick: onCancel,
           disabled: !onCancel,
         }),
-        testState.renderStreamingTrailing ? trailing : null,
       ),
   };
 });
@@ -4904,7 +4906,6 @@ beforeEach(() => {
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
   testState.sessionHasActivePrompt = false;
-  testState.renderStreamingTrailing = false;
   testState.blocks = [];
   testState.liveBlocks = undefined;
   testState.snapshotCallOptions = [];

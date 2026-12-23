@@ -2,7 +2,7 @@
 
 > English version: [2026-12-21-managed-runtime-atomic-release.md](./2026-12-21-managed-runtime-atomic-release.md)
 
-状态：已实现（P1），2026-12-21。
+状态：已实现（P1，#21679），2026-12-21；300 文件 compare 本地回退（#21824）与 `release-managed-runtime.yml` 纯手动化收口（#21835）已于 2026-12-22 落地。
 
 ## 背景与问题
 
@@ -22,11 +22,11 @@
 2. **切版前 `Managed Agent gate` 门禁**：对正式非 dry-run 发布阻断从红 `main`、进行中或缺失 gate 记录的 `main` 提交切版，同时妥善放行 dry-run、fork、非 `main` 热修复分支、`main` 上的 `[skip ci]` 提交以及运维显式 `force_skip_tests=true` 紧急覆盖，绝不制造死锁。
 3. **快慢验证分离**：在 `release.yml` 内只保留快速且关键的出包验证（~6 分钟，与 CLI 质量/集成测试完全并行），将 87 分钟全量回归继续留在 PR/`main`/定期 `sdk-java.yml` 与应急补发路径。
 4. **严格守住安全与信任边界**：将不受信任的 Maven 构建与 OIDC、`CI_BOT_PAT`、npm Trusted Publishing 及 Aliyun STS 凭证彻底隔离，所有发布辅助脚本均从 `github.workflow_sha` 钉死的 `.release-workflow` 检出目录加载执行。
-5. **保留应急补发入口**：保留 `.github/workflows/release-managed-runtime.yml` 作为应急补发与手工全量验证入口（并行推进期间由 P0 维护，本变更不修改该文件以避免冲突）。
+5. **保留应急补发入口**：保留 `.github/workflows/release-managed-runtime.yml` 作为手动应急补发与全量验证入口（P0/P1 并行推进期间未修改该文件，合入后已在 #21835 收敛为纯 `workflow_dispatch` 触发）。
 
 **非目标**
 
-- 在本次变更中修改 `.github/workflows/release-managed-runtime.yml`、`.github/workflows/ci.yml`、`ManagedAgentAcpIntegrationTest.java` 或 CLI 运行时下载逻辑（`packages/cli/src/serve/managed-local-*.ts`）——上述文件归属并行推进的 P0/P2 轨道。
+- 在初始 P1 变更中修改 `.github/workflows/release-managed-runtime.yml`、`.github/workflows/ci.yml`、`ManagedAgentAcpIntegrationTest.java` 或 CLI 运行时下载逻辑（`packages/cli/src/serve/managed-local-*.ts`）——上述文件归属并行推进的 P0/P2 轨道（`.github/workflows/release-managed-runtime.yml` 随后已在 #21835 收敛为纯手动触发）。
 - 将 87 分钟串行 `verification` 全量回归搬入 `release.yml`。
 - 在 `release.yml` 中发布 Maven Central 产物。
 
@@ -118,9 +118,9 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
 
 ### 6. 可复现单渠道补发与 P0 / P2 合并衔接边界
 
-- 在 P0、P1、P2 并行实施期间，本变更刻意**不修改**由 P0 负责的 `.github/workflows/release-managed-runtime.yml`。
+- 在 P0（#21667）、P1（#21679）、P2（#21678）并行实施期间，初始 P1 变更刻意**不修改**由 P0 负责的 `.github/workflows/release-managed-runtime.yml`。
 - **共享可复现构建时间戳**：`commit_release_version` 在创建 `chore(release): v<ver>` 版本提交时保留源提交的提交者时间戳（`GIT_COMMITTER_DATE="$(git show -s --format=%cI HEAD)"`）。由此，`release-managed-runtime.yml`（从 tag 提交的 `%cI` 计算 `BUILD_TIMESTAMP`）与 `release.yml` 的 `build_managed_runtime`（从 `release_sha` 的 `%cI` 计算 `BUILD_TIMESTAMP`）得到完全一致的 `project.build.outputTimestamp`，在 JDK 21 + Maven 3.9.11 下实测两种 profile 产出**逐字节完全一致**的 `qwen-managed-agent-server-<ver>.jar`。因此，无论 OSS 完好而 GitHub 缺失、还是 GitHub 完好而 OSS 缺失，手动单渠道补发都会在完好通道命中 `present` 并仅补传缺失通道，绝不会触发 `refusing overwrite`。
-- **合入后精简**：待 P0 与 P1 均合入后，可在后续小 PR 中移除 `.github/workflows/release-managed-runtime.yml` 的 `on: release: types: [published]` 触发器，消除多余的发版后重复构建并保留 `workflow_dispatch` 作为手动单渠道补发与全量验证入口；即使在移除前的过渡期内，自动触发也会因重建出逐字节一致的产物而在双通道命中 `present` 幂等跳过，不会破坏线上制品或误报红灯。
+- **合入后精简（已由 #21835 完成）**：在 P0（#21667）与 P1（#21679）均合入后，#21835 已移除 `.github/workflows/release-managed-runtime.yml` 的 `on: release: types: [published]` 触发器与失效的 `release` 事件分支，消除了多余的发版后重复构建，并保留 `workflow_dispatch`（默认开启 `dry_run: true`、强制要求 `refs/heads/main` 且对非 CLI/非法标签 fail-closed）作为手动单渠道补发与全量验证入口。
 
 ## 验证与验收标准
 
@@ -133,7 +133,7 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
    - 所有解析 `release.yml` 与 `run-release-step.sh` 的既有测试套件全部通过（`release-workflow.test.js`、`release-workflow.handoff.test.js`、`release-workflow.batch0-credentials.test.js`、`release-workflow.reconcile.test.js`、`release-branch-retry.test.js`、`release-fanout-workflows.test.js`、`publish-export-renderer-oss.test.js`、`upload-aliyun-oss-assets.test.js`、`install-script.test.js`、`macos-native-helpers.test.js`、`ai-release-notes-workflow.test.js`、`managed-runtime-release.test.js`、`audio-prebuilds.test.js`、`runtime-archive-cache.test.js`、`package-scripts.test.js`）。
    - 新增 P1 专项行为与安全测试覆盖：
      - `build_managed_runtime` 最小权限（仅 `contents: read`）、零 OIDC/secrets/environment、`release_sha` 检出、快速 Maven 参数（保留 Javadoc、不跑 `-DforkCount=1 -DreuseForks=false` 全量串行回归、`outputTimestamp` 钉死）以及通过 `artifact_id` + `asset_sha256` 交接产物（含缺失 `pom.xml` 时产出 `has_runtime=false`）。
-     - `check-managed-agent-gate` 各分支语义：绿/红/进行中/缺失 `main`、`[skip ci]` 提交（绿/红 `main`）、按完整 40 位 SHA 指定 `main` 提交（有/无 run 均 fail-closed）、`tier=none` 第一父链分页与未覆盖 Java 差异阻断、非 `main` 热修复分支、`dry_run`、`force_skip_tests` 以及 API/`/jobs` 故障 fail-closed。
+     - `check-managed-agent-gate` 各分支语义：绿/红/进行中/缺失 `main`、`[skip ci]` 提交（绿/红 `main`）、按完整 40 位 SHA 指定 `main` 提交（有/无 run 均 fail-closed）、`tier=none` 第一父链分页与未覆盖 Java 差异阻断（含 GitHub compare 触及 300 文件上限时的本地 git diff 回退）、非 `main` 热修复分支、`dry_run`、`force_skip_tests` 以及 API/`/jobs` 故障 fail-closed。
      - `verify-managed-runtime-artifact` 哈希、校验和文件与 `JarLauncher` 不匹配拒绝。
      - `publish-managed-runtime-oss` 认证预检幂等跳过、字节不一致 fail-closed、从 `GITHUB_ENV` 与子进程环境擦除 9 个 STS 别名以及公网 HTTPS 校验。
      - `stage-github-release-draft` + `create-github-release` Draft-then-Publish 全流程（仅清理本工作流归属旧草稿并保留人工草稿、npm 前全量资产清单与 SHA-256 校验、PATCH 前归属/ID/大小/摘要复核、`CI_BOT_PAT` 原子 `PATCH draft=false`）及 `verify-managed-runtime-channels` 双通道公网校验。
