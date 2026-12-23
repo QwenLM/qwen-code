@@ -176,6 +176,7 @@ import {
   useSessionPrBindController,
 } from '../dialogs/BindSessionPrDialog';
 import { MoveSessionDialog } from '../dialogs/MoveSessionDialog';
+import { usePortableSessions } from './usePortableSessions';
 import { DialogShell } from '../dialogs/DialogShell';
 import {
   resolveWorkspaceRemovalMenuAction,
@@ -6785,6 +6786,14 @@ export function WebShellSidebar({
   }, [connection.capabilities, workspace.capabilities, workspaces]);
 
   const navigationBase = useWebShellNavigation()?.basePath;
+  const { bundleAction, importAction, portableDialog } = usePortableSessions({
+    client: workspace.client,
+    baseUrl: workspaceOrderScope,
+    features: workspaceFeatures,
+    workspaces: sidebarWorkspaces,
+    onOpenSession: handleLoadSession,
+    onRefresh: sessionCatalogController.refreshWorkspace,
+  });
   const buildSessionActions = useCallback(
     (
       session: DaemonSessionSummary,
@@ -6998,6 +7007,16 @@ export function WebShellSidebar({
             setMoveCandidate(session);
           },
         });
+      if (
+        !standalone &&
+        trusted &&
+        !isLiveSession &&
+        !isScheduledTaskSession(session) &&
+        sessionActionItems.has('export')
+      ) {
+        const bundle = bundleAction(session, busy || running);
+        if (bundle) items.push(bundle);
+      }
       const bindPrItem: SessionActionSheetItem | null =
         !standalone &&
         sessionActionItems.has('bindPr') &&
@@ -7142,6 +7161,7 @@ export function WebShellSidebar({
       menuGroupsWorkspaceCwd,
       getMoveTargets,
       moveSubmitting,
+      bundleAction,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -9889,6 +9909,7 @@ export function WebShellSidebar({
             onClose={bindPrDialog.close}
           />
         )}
+        {portableDialog}
         {moveCandidate && (
           <MoveSessionDialog
             targets={getMoveTargets(moveCandidate)}
@@ -11217,6 +11238,9 @@ export function WebShellSidebar({
                                       workspaceIndex >= 0 &&
                                       orderedProjectWorkspaces.length > 1;
                                     const menuActions: WorkspaceMenuActions = {
+                                      importSessions: overloadPaused
+                                        ? undefined
+                                        : importAction(ws),
                                       ...(canTrust
                                         ? {
                                             trust: () =>
