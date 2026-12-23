@@ -22,6 +22,7 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { promisify } from 'node:util';
 import express from 'express';
+import { SessionArtifactStore } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import { saveArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
@@ -422,6 +423,73 @@ describe('workspace session history export', () => {
     });
     expect(records[0]).toMatchObject({ message: { parts: [{ text: title }] } });
   });
+
+  it.each(['missing', 'missing then refreshed', 'ephemeral'] as const)(
+    'exports a file registered again after it was %s, but not later edits',
+    async (initial) => {
+      const { selected, transcript, query, download } = await setup();
+      const { workspaceCwd } = selected;
+      await writeFile(transcript, history(sessionId, workspaceCwd, title));
+      const store = new SessionArtifactStore({
+        sessionId,
+        workspaceCwd,
+        persistence: {
+          recordEvent: async (systemPayload) => {
+            const record = {
+              type: 'system',
+              subtype: 'session_artifact_event',
+              uuid: randomUUID(),
+              parentUuid: 'assistant',
+              sessionId,
+              cwd: workspaceCwd,
+              timestamp: systemPayload.recordedAt,
+              version: 'test',
+              systemPayload,
+            };
+            await appendFile(transcript, JSON.stringify(record) + '\n');
+          },
+          recordSnapshot: async () => {},
+        },
+      });
+      const file = path.join(workspaceCwd, report);
+      const input = {
+        title: report,
+        workspacePath: report,
+        source: 'client' as const,
+        clientId: 'writer',
+      };
+      if (initial === 'ephemeral') {
+        await writeFile(file, 'report');
+        await store.upsertMany([{ ...input, retention: 'ephemeral' }]);
+      } else {
+        await store.upsertMany([input]);
+        await writeFile(file, 'report');
+        if (initial === 'missing then refreshed') {
+          const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6_000);
+          const { artifacts } = await store.list();
+          now.mockRestore();
+          expect(artifacts[0]?.status).toBe('available');
+        }
+      }
+      await store.upsertMany([{ ...input, retention: 'restorable' }]);
+      const requestFiles = () =>
+        download()
+          .query({ ...query, includeArtifacts: true })
+          .responseType('arraybuffer')
+          .expect(200);
+      const { files } = await unpack((await requestFiles()).body, [
+        'artifacts/workspace/' + report,
+      ]);
+      expect(files[0]!.toString()).toBe('report');
+      await writeFile(file, 'edited');
+      expect(
+        (await unpack((await requestFiles()).body)).manifest,
+      ).toMatchObject({
+        artifactMode: 'partial',
+        artifacts: [{ status: 'changed' }],
+      });
+    },
+  );
 
   it('skips a size-only registration even if the live list has observed a digest', async () => {
     const { selected, transcript, original, query, download } = await setup();

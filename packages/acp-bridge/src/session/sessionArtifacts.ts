@@ -301,6 +301,9 @@ interface SessionArtifactStoreOptions {
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
   identityKey: string;
+  // Only registration reads count. A status refresh can fill in the same
+  // metadata before a previously missing file is explicitly registered.
+  registeredWorkspaceSha256?: string;
   receivedSeq: number;
   retentionExplicit: boolean;
   retentionSource: DaemonSessionArtifactSource;
@@ -1765,7 +1768,11 @@ export class SessionArtifactStore {
       sequence,
       recordedAt,
       changes: durableChanges.map((change) =>
-        toPersistedChange(change, recordedAt),
+        toPersistedChange(
+          change,
+          recordedAt,
+          this.artifacts.get(change.artifactId),
+        ),
       ),
       artifactCount: restorableCount,
     };
@@ -2385,6 +2392,7 @@ export class SessionArtifactStore {
       id,
       identityKey,
       receivedSeq,
+      registeredWorkspaceSha256: workspaceStatus?.sha256,
       retentionExplicit,
       retentionSource: source,
       trustedPublisher,
@@ -2877,6 +2885,7 @@ function mergeBatchArtifact(
     revision: existing.revision ?? next.revision,
     status: next.status,
     sizeBytes: mergeSizeBytes(existing, next),
+    registeredWorkspaceSha256: next.registeredWorkspaceSha256,
     metadata: stripDerivedFromTitleMarker(
       refreshDisplay ? stripExpandedFromDirectoryMarker(metadata) : metadata,
     ),
@@ -2926,6 +2935,7 @@ function mergeArtifact(
   const publishedUpdate = publishedUpgrade || publishedRefresh;
   const next: StoredArtifact = {
     ...existing,
+    registeredWorkspaceSha256: incoming.registeredWorkspaceSha256,
     id: publishedUpdate ? incoming.id : existing.id,
     identityKey: publishedUpdate ? incoming.identityKey : existing.identityKey,
     kind: publishedUpdate ? incoming.kind : existing.kind,
@@ -3071,10 +3081,10 @@ function mergeArtifact(
     next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
   }
 
-  const changed = !publicArtifactsEqual(
-    toPublicArtifact(existing),
-    toPublicArtifact(next),
-  );
+  const changed =
+    (hasRegisteredWorkspaceContent(next) &&
+      next.registeredWorkspaceSha256 !== existing.registeredWorkspaceSha256) ||
+    !publicArtifactsEqual(toPublicArtifact(existing), toPublicArtifact(next));
   if (changed) {
     next.updatedAt = now;
   }
@@ -3795,13 +3805,28 @@ function workspaceExpectedFromArtifact(
   };
 }
 
+function hasRegisteredWorkspaceContent(artifact: StoredArtifact) {
+  return (
+    artifact.storage === 'workspace' &&
+    artifact.registeredWorkspaceSha256 !== undefined &&
+    artifact.registeredWorkspaceSha256 ===
+      artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY]
+  );
+}
+
 function toPersistedChange(
   change: SessionArtifactChange,
   recordedAt: string,
+  stored: StoredArtifact | undefined,
 ): SessionArtifactEventRecordPayload['changes'][number] {
   return {
     action: change.action,
     artifactId: change.artifactId,
+    ...(change.action === 'updated' &&
+    stored &&
+    hasRegisteredWorkspaceContent(stored)
+      ? { workspaceContentVerified: true }
+      : {}),
     ...(change.artifact
       ? { artifact: toPersistedArtifact(change.artifact, recordedAt) }
       : {}),

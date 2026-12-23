@@ -185,6 +185,7 @@ export type SessionArtifactPersistedRemovalReason =
 export interface SessionArtifactPersistedChange {
   action: SessionArtifactPersistedChangeAction;
   artifactId: string;
+  workspaceContentVerified?: true;
   artifact?: PersistedSessionArtifact;
   reason?: SessionArtifactPersistedRemovalReason;
 }
@@ -989,6 +990,9 @@ function normalizePersistedChange(
   return {
     action,
     artifactId,
+    ...(action === 'updated' && value['workspaceContentVerified'] === true
+      ? { workspaceContentVerified: true }
+      : {}),
     ...(artifact ? { artifact } : {}),
     ...(reason === 'explicit' ||
     reason === 'eviction' ||

@@ -45,7 +45,12 @@ function verifyWorkspaceDigests(
   for (const record of journal) {
     if (record.subtype !== 'session_artifact_event') continue;
     const event = normalizeEventPayload(record.systemPayload, []);
-    for (const { action, artifactId, artifact } of event?.changes ?? []) {
+    for (const {
+      action,
+      artifactId,
+      artifact,
+      workspaceContentVerified,
+    } of event?.changes ?? []) {
       if (
         action === 'removed' ||
         artifact?.storage !== 'workspace' ||
@@ -57,6 +62,7 @@ function verifyWorkspaceDigests(
       const previous = registrations.get(artifactId);
       if (
         action === 'created' ||
+        workspaceContentVerified ||
         (previous &&
           sameWorkspaceRegistration(previous, artifact) &&
           (artifact.revision ?? 0) > (previous.revision ?? 0))
