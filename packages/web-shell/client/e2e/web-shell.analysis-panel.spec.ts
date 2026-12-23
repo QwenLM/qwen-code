@@ -127,6 +127,18 @@ test('loops through source details in a narrow Shadow DOM drawer', async ({
   expect(
     await panel.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
   ).toBe(true);
+  await expect(panel.locator('[data-web-shell-analysis-close]')).toBeFocused();
+  await page.keyboard.press('Tab');
+  const toggle = panel.locator('[data-web-shell-column-profile-toggle]');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  const profile = panel.locator('[data-web-shell-column-profile]');
+  await expect(profile.locator('select')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(profile.locator('dd').last()).toHaveText('3.5');
+  await page.keyboard.press('Shift+Tab');
+  await expect(toggle).toBeFocused();
   await panel.locator('[data-web-shell-chart-point-add]').focus();
   await page.keyboard.press('Tab');
   await expect(panel.locator('summary')).toBeFocused();
@@ -273,6 +285,46 @@ for (const mobile of [false, true]) {
           await expect(grid).toHaveJSProperty('scrollTop', 100);
         }
         await move();
+        const toggle = panel.locator('[data-web-shell-column-profile-toggle]');
+        const profile = panel.locator('[data-web-shell-column-profile]');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(profile).toHaveCount(0);
+        if (mobile) await toggle.tap();
+        else await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        const column = profile.getByRole('combobox', { name: 'Column' });
+        await column.selectOption(file ? '1' : '2');
+        await expect(column.locator('option:checked')).toHaveText(
+          file ? 'B · Value' : 'C · Score',
+        );
+        await expect(profile.locator('dd')).toHaveText(
+          file
+            ? [
+                '0 / 52 · 0%',
+                '52',
+                '0',
+                '52 / 52 · 100%',
+                '2',
+                '91',
+                '≈ 28.230769230769231',
+              ]
+            : ['0 / 2 · 0%', '2', '0', '2 / 2 · 100%', '78', '97', '87.5'],
+        );
+        const chart = panel.locator('[data-web-shell-table-chart]');
+        await expect(chart.locator('select').first()).toHaveValue(
+          file ? '0' : '1',
+        );
+        await expect(chart.locator('select').last()).toHaveValue('2');
+        await expect(chart.locator('svg[role="img"]')).toHaveAttribute(
+          'aria-label',
+          /^Line:/,
+        );
+        await expect(
+          chart.locator('[data-web-shell-chart-point="0"]'),
+        ).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.locator('[data-web-shell-composer-tag]')).toHaveCount(
+          0,
+        );
         const add = panel.locator('[data-web-shell-chart-point-add]');
         if (mobile) await add.tap();
         else await add.click();

@@ -174,6 +174,7 @@ export function TableChartAction({
                   destination={destination}
                   preview={preview}
                   closeRef={panelClose}
+                  sample={panel}
                   valid={sameSample(panel, sample)}
                   onInvalidate={() => setButton(null)}
                   onClose={closePanel}
