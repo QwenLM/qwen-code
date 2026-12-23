@@ -354,6 +354,9 @@ class DecisionStore {
         ? detailRemoval
         : listRemoval;
     if (item.state !== 'awaiting_user') {
+      if (removal && !isCaseAtLeastAsNew(item, removal)) {
+        return;
+      }
       if (!detailRemoval || isCaseAtLeastAsNew(item, detailRemoval)) {
         this.detailRemovals.set(identity, item);
       }

@@ -821,6 +821,44 @@ describe('useInboxDecisionSnapshot', () => {
     first.resolve({ items: [] });
   });
 
+  it('keeps a newer list removal tombstone against a stale deferred detail', async () => {
+    const { client, listInboxCases } = setup();
+    const initial = item('a', 7);
+    const sibling = item('b', 1);
+    const staleDeferred = {
+      ...item('a', 5),
+      state: 'deferred' as const,
+    };
+    const staleAwaiting = item('a', 6);
+    const confirmation = Promise.withResolvers<DaemonInboxCasePage>();
+    listInboxCases
+      .mockResolvedValueOnce({ items: [initial, sibling] })
+      .mockResolvedValueOnce({ items: [sibling] })
+      .mockReturnValueOnce(confirmation.promise);
+    const { result } = renderHook(() =>
+      useInboxDecisionSnapshot(client, 'scope'),
+    );
+    await act(async () => {});
+    await act(async () => result.current.refresh());
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      syncInboxDecisionCase(client, staleDeferred);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      syncInboxDecisionCase(client, staleAwaiting);
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      confirmation.resolve({ items: [sibling] });
+    });
+    expect(result.current.cases).toEqual([sibling]);
+    expect(listInboxCases).toHaveBeenCalledTimes(3);
+  });
+
   it('does not resurrect a case when a deferred detail arrives after a failed refresh', async () => {
     const { client, listInboxCases } = setup();
     const initial = item('a', 1);
