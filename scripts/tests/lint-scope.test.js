@@ -253,7 +253,13 @@ describe.skipIf(process.platform === 'win32')(
     it('does not stage the shell lane for unsourced extensionless non-shell files', async () => {
       put(
         'entry.sh',
-        '#!/bin/sh\n# source ./Dockerfile\necho source LICENSE\nfind . -name Makefile\nsource ./real.sh Dockerfile\n',
+        `#!/bin/sh
+# source ./Dockerfile
+echo source LICENSE
+find . -name Makefile
+source ./real.sh Dockerfile
+printf '%s\\n' 'Setup (optional) source ./Dockerfile before continuing'
+`,
       );
       put('Dockerfile', 'FROM node:22\n');
       put('LICENSE', 'Apache-2.0\n');
@@ -304,6 +310,11 @@ describe.skipIf(process.platform === 'win32')(
         'case-arm source',
         'entry.sh',
         '#!/bin/sh\ncase "$1" in prod) . ./helper ;; esac\n',
+      ],
+      [
+        'indented case-arm source',
+        'entry.sh',
+        '#!/bin/sh\ncase "$1" in\n  prod|stage) . ./helper ;;\nesac\n',
       ],
     ])(
       'escalates when an extensionless helper is referenced via %s',
