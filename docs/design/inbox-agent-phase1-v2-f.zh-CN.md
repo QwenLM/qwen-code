@@ -22,11 +22,11 @@
 
 - **范围内**：
   - `packages/settings/src/config/serve-inbox-agent-schema.ts` 及同步生成的 `packages/vscode-ide-companion/schemas/settings.schema.json`。
-  - `packages/cli/src/serve/inbox/readonly-diagnosis.ts`（新增辅助模块，承载常量、摘要清洗与原生转录受验回读）。
-  - `packages/cli/src/serve/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`。
+  - `packages/serve/src/inbox/readonly-diagnosis.ts`（新增辅助模块，承载常量、摘要清洗与原生转录受验回读）。
+  - `packages/serve/src/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`。
   - 单元测试与真实打包 Daemon HTTP 进程级 E2E 测试。
 - **范围外**：
-  - 旧手动 Copilot 的 `packages/cli/src/serve/inbox/plan.ts`（不改动，不暴露 `diagnose_pr_readonly`）。
+  - 旧手动 Copilot 的 `packages/serve/src/inbox/plan.ts`（不改动，不暴露 `diagnose_pr_readonly`）。
   - 修改型剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）、`resume_session` 或任何写入/Shell 工具。
   - 对 `DaemonClient.ts`、`acpAgent.ts`、`Session.ts`、`server.ts`、`session-control-plane.ts` 的任何修改。
 
@@ -35,8 +35,8 @@
 ### 1. 剧本注册与信号匹配
 
 - 在 `packages/settings/src/config/serve-inbox-agent-schema.ts` 的 `serve.inboxAgent` 策略 `allowedPlaybooks` 枚举中新增 `'diagnose_pr_readonly'`，并同步更新 `packages/vscode-ide-companion/schemas/settings.schema.json`。
-- 在 `packages/cli/src/serve/inbox/case-plan.ts`（`choice` schema 与 `supportsInboxPlaybook`）中接入 `diagnose_pr_readonly`，匹配 `role === 'create'` 的 `pr_attention` 四类可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`），并在 `case-execution.ts` 中允许其覆盖多信号 PR。
-- 保持 `packages/cli/src/serve/inbox/plan.ts` 完全不变。
+- 在 `packages/serve/src/inbox/case-plan.ts`（`choice` schema 与 `supportsInboxPlaybook`）中接入 `diagnose_pr_readonly`，匹配 `role === 'create'` 的 `pr_attention` 四类可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`），并在 `case-execution.ts` 中允许其覆盖多信号 PR。
+- 保持 `packages/serve/src/inbox/plan.ts` 完全不变。
 
 ### 2. 动作级与剧本级最小权限
 
@@ -99,7 +99,7 @@
 
 ## 约束与风险
 
-- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `301f34717f63` 与主分支 merge base `b9536f40d57d` 均返回 exit `0`。
+- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `3f1cfbae262d` 与主分支 merge base `0532bfef32d0` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
 - **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head；不匹配或无法读取时以 `workspace_head_mismatch` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
 - **已核实失败终态与未知在途轮次**：仅持久化 `terminal=error|cancelled` 记录会记为 `dispatch_failed` 并释放工作区任务名额；`in_flight`/缺失回执轮次保持 `receipt_unknown`，在人工处理前继续占位。

@@ -22,11 +22,11 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 - **In scope**:
   - `packages/settings/src/config/serve-inbox-agent-schema.ts` and regenerated `packages/vscode-ide-companion/schemas/settings.schema.json`.
-  - `packages/cli/src/serve/inbox/readonly-diagnosis.ts` (new helper for constants, summary sanitization, and verified native transcript readback).
-  - `packages/cli/src/serve/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`.
+  - `packages/serve/src/inbox/readonly-diagnosis.ts` (new helper for constants, summary sanitization, and verified native transcript readback).
+  - `packages/serve/src/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`.
   - Unit tests and bundled daemon HTTP process E2E tests.
 - **Out of scope**:
-  - Legacy manual Copilot `packages/cli/src/serve/inbox/plan.ts` (unchanged; does not expose `diagnose_pr_readonly`).
+  - Legacy manual Copilot `packages/serve/src/inbox/plan.ts` (unchanged; does not expose `diagnose_pr_readonly`).
   - Mutating playbooks (`maintain_pr`, `investigate_pr_ci`, `address_pr_review`, `resolve_pr_conflict`, `post_merge_worktree_cleanup`, `retry_transient_error`, `summarize_sub_session`), `resume_session`, or write/shell tools.
   - Any modification to `DaemonClient.ts`, `acpAgent.ts`, `Session.ts`, `server.ts`, or `session-control-plane.ts`.
 
@@ -35,8 +35,8 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 ### 1. Playbook Registration and Matching
 
 - Add `'diagnose_pr_readonly'` to `serve.inboxAgent` policy `allowedPlaybooks` in `packages/settings/src/config/serve-inbox-agent-schema.ts` and sync `packages/vscode-ide-companion/schemas/settings.schema.json`.
-- Extend `packages/cli/src/serve/inbox/case-plan.ts` (`choice` schema and `supportsInboxPlaybook`) so `diagnose_pr_readonly` matches `pr_attention` facts with `role === 'create'` and any of the four actionable signals (`failingCi`, `conflict`, `changesRequested`, `unresolvedThreads`), including multi-signal PRs in `case-execution.ts`.
-- Leave `packages/cli/src/serve/inbox/plan.ts` untouched.
+- Extend `packages/serve/src/inbox/case-plan.ts` (`choice` schema and `supportsInboxPlaybook`) so `diagnose_pr_readonly` matches `pr_attention` facts with `role === 'create'` and any of the four actionable signals (`failingCi`, `conflict`, `changesRequested`, `unresolvedThreads`), including multi-signal PRs in `case-execution.ts`.
+- Leave `packages/serve/src/inbox/plan.ts` untouched.
 
 ### 2. Action- and Playbook-Level Least Privilege
 
@@ -99,7 +99,7 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 ## Constraints and Risks
 
-- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against the stacked base `301f34717f63` and the main merge base `b9536f40d57d`.
+- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against the stacked base `3f1cfbae262d` and the main merge base `0532bfef32d0`.
 - **Per-case attempt budget**: `store.ingest` intentionally does not reset `attempts`, so `create_session` + `diagnose_pr_readonly` consumes 2 attempts (matching the default `maxAttemptsPerCase: 2`). Re-diagnosing a subsequent commit on the same case requires `maxAttemptsPerCase >= 3`.
 - **Workspace checkout requirement**: Read-only diagnosis requires the workspace's actual `git rev-parse HEAD` to equal the PR head at dispatch and again before recording; a mismatched or unreadable checkout holds as `awaiting_user` with `workspace_head_mismatch` / `workspace_head_unavailable` and writes no dedup marker.
 - **Verified terminal failures vs unknown turns**: Only a persisted `terminal=error|cancelled` row is recorded as `dispatch_failed` and releases the workspace task slot; `in_flight` / missing-receipt turns remain `receipt_unknown` and continue to occupy capacity until resolved manually.
