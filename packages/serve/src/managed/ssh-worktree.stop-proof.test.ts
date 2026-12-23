@@ -94,6 +94,27 @@ async function waitForFile(file: string, timeoutMs = 15_000): Promise<string> {
   throw new Error(`Timed out waiting for ${file}`);
 }
 
+async function waitForStepRecordState(
+  file: string,
+  ready: (record: Record<string, unknown>) => boolean,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const record = JSON.parse(await fs.readFile(file, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (ready(record)) return;
+    } catch {
+      // Not ready yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for step record state in ${file}`);
+}
+
 async function waitForProcessDead(
   pid: number,
   pgid = false,
@@ -535,6 +556,8 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
         { pid: 99999999, gitPgid: 0 },
         { pid: 99999999, gitPgid: -1 },
         { pid: -1, gitPgid: null },
+        { pid: 1.5, gitPgid: null },
+        { pid: 99999999, gitPgid: 1.5 },
       ]) {
         const overflowStep = {
           operationId: 'op_pid_overflow_01',
@@ -696,6 +719,7 @@ exec ${JSON.stringify(realGit)} "$@"
         generation: 1,
         execution: 'exec-git-pgid',
       };
+      const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
 
       const binDir = path.join(base, 'bin');
       await fs.mkdir(binDir, { recursive: true });
@@ -743,9 +767,16 @@ exec ${JSON.stringify(realGit)} "$@"
       expect(gitPid).toBeGreaterThan(0);
       cleanupPgid.add(gitPid);
 
-      // Give the parent one tick to finish persisting the synchronous PGID
-      // record, then SIGKILL ONLY the parent bootstrap Node process.
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Wait until the parent has persisted the spawned Git process group,
+      // then SIGKILL ONLY the parent bootstrap Node process.
+      await waitForStepRecordState(
+        stepRecordPath(containerDir, plan.worktreeId, step),
+        (record) =>
+          record['state'] === 'active' &&
+          record['gitState'] === 'running' &&
+          record['gitPid'] === gitPid &&
+          record['gitPgid'] === gitPid,
+      );
       child.kill('SIGKILL');
       await new Promise<void>((resolve) => child.once('exit', () => resolve()));
       if (child.pid) {
