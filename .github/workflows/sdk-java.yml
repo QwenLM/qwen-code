@@ -250,8 +250,8 @@ jobs:
           # Prefer a pool-provisioned Maven tree (installed via
           # .github/scripts/ecs-runner/install-qwen-maven.sh) when its pinned
           # SHA-512 marker matches MAVEN_SHA512 and it is not writable by a
-          # non-root runner user (the lib/ and core-jar checks mirror the
-          # installer's --check). Degrade to the host cache + mirror download
+          # non-root runner user (these checks mirror the installer's
+          # --check). Degrade to the host cache + mirror download
           # on unprovisioned hosts, partial trees, or version bumps.
           preinstalled="${MAVEN_PREINSTALL_DIR:-/opt/maven/${MAVEN_VERSION}}"
           core_jar="${preinstalled}/lib/maven-core-${MAVEN_VERSION}.jar"
@@ -264,13 +264,15 @@ jobs:
             [ ! -L "${preinstalled}/bin/mvn" ] && [ -f "${preinstalled}/bin/mvn" ] && [ -x "${preinstalled}/bin/mvn" ] &&
             [ ! -L "${preinstalled}/lib" ] && [ -d "${preinstalled}/lib" ] &&
             [ ! -L "${core_jar}" ] && [ -f "${core_jar}" ] &&
+            [ ! -L "${preinstalled}/boot" ] && [ -d "${preinstalled}/boot" ] &&
             [ ! -L "${boot_jar}" ] && [ -f "${boot_jar}" ] &&
             [ ! -L "${preinstalled}/.sha512" ] && [ -f "${preinstalled}/.sha512" ] &&
             [ "$(tr -d '[:space:]' < "${preinstalled}/.sha512")" = "${MAVEN_SHA512}" ] &&
             { [ "$(id -u)" -eq 0 ] ||
               { [ ! -w "${preinstalled}" ] && [ ! -w "${preinstalled}/bin" ] &&
                 [ ! -w "${preinstalled}/bin/mvn" ] && [ ! -w "${preinstalled}/lib" ] &&
-                [ ! -w "${core_jar}" ] && [ ! -w "${preinstalled}/.sha512" ]; }; }; then
+                [ ! -w "${core_jar}" ] && [ ! -w "${preinstalled}/boot" ] &&
+                [ ! -w "${boot_jar}" ] && [ ! -w "${preinstalled}/.sha512" ]; }; }; then
             echo "Using preinstalled Maven ${MAVEN_VERSION} at ${preinstalled}"
             echo "${preinstalled}/bin" >> "${GITHUB_PATH}"
             exit 0

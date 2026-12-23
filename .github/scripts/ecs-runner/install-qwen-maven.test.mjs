@@ -222,6 +222,8 @@ exec /usr/bin/id "$@"
         '.sha512',
         'lib',
         `lib/maven-core-${TEST_VERSION}.jar`,
+        'boot',
+        BOOT_JAR_REL,
       ]) {
         const p = rel ? join(dest, rel) : dest;
         try {
@@ -273,6 +275,8 @@ function lockDownPreinstalledForNonRoot(dest) {
   chmodSync(join(dest, 'bin', 'mvn'), 0o555);
   chmodSync(join(dest, 'lib', `maven-core-${TEST_VERSION}.jar`), 0o444);
   chmodSync(join(dest, 'lib'), 0o555);
+  chmodSync(join(dest, BOOT_JAR_REL), 0o444);
+  chmodSync(join(dest, 'boot'), 0o555);
   chmodSync(join(dest, '.sha512'), 0o444);
   chmodSync(join(dest, 'bin'), 0o555);
   chmodSync(dest, 0o555);
@@ -397,10 +401,12 @@ test('installer replaces stale checksum installation and --check rejects tampere
     const dest = join(h.prefixRoot, TEST_VERSION);
     mkdirSync(join(dest, 'bin'), { recursive: true });
     mkdirSync(join(dest, 'lib'), { recursive: true });
+    mkdirSync(join(dest, 'boot'), { recursive: true });
     writeFileSync(join(dest, 'bin', 'mvn'), '#!/usr/bin/env bash\nexit 0\n', {
       mode: 0o755,
     });
     writeFileSync(join(dest, 'lib', `maven-core-${TEST_VERSION}.jar`), 'old');
+    writeFileSync(join(dest, BOOT_JAR_REL), 'old');
     writeFileSync(join(dest, '.sha512'), '0'.repeat(128) + '\n');
 
     const checkStale = runBashFile(installScript, ['--check'], h.env);
@@ -431,7 +437,7 @@ test('installer replaces stale checksum installation and --check rejects tampere
   }
 });
 
-test('installer --check rejects writable lib or core jar, a missing core jar, and unexpected mvn output', () => {
+test('installer --check rejects writable lib, core jar or boot paths, a missing core or launcher jar, and unexpected mvn output', () => {
   const h = makeHarness({ curlBehavior: 'intranet-ok', withJava: true });
   try {
     const install = runBashFile(installScript, [], h.env);
@@ -468,6 +474,41 @@ test('installer --check rejects writable lib or core jar, a missing core jar, an
     assert.equal(checkMissingJar.status, 1);
     assert.match(checkMissingJar.stderr, /core jar missing or symlinked/);
     writeFileSync(jarPath, 'fixture-jar-bytes', { mode: 0o444 });
+
+    // The launcher jar bin/mvn execs joins the same list: a writable boot/
+    // lets it be swapped even when the jar itself stays locked.
+    const bootJarPath = join(dest, BOOT_JAR_REL);
+    chmodSync(join(dest, 'boot'), 0o775);
+    const checkWritableBoot = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkWritableBoot.status, 1);
+    assert.match(
+      checkWritableBoot.stderr,
+      /Refusing group\/world-writable Maven path/,
+    );
+    assert.match(checkWritableBoot.stderr, /\/boot \(/);
+    chmodSync(join(dest, 'boot'), 0o755);
+
+    chmodSync(bootJarPath, 0o664);
+    const checkWritableBootJar = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkWritableBootJar.status, 1);
+    assert.match(
+      checkWritableBootJar.stderr,
+      /Refusing group\/world-writable Maven path/,
+    );
+    assert.match(
+      checkWritableBootJar.stderr,
+      /plexus-classworlds-2\.9\.0\.jar/,
+    );
+    chmodSync(bootJarPath, 0o444);
+
+    rmSync(bootJarPath);
+    const checkMissingBootJar = runBashFile(installScript, ['--check'], h.env);
+    assert.equal(checkMissingBootJar.status, 1);
+    assert.match(
+      checkMissingBootJar.stderr,
+      /launcher jar missing or symlinked/,
+    );
+    writeFileSync(bootJarPath, 'fixture-jar-bytes', { mode: 0o444 });
 
     const mvnPath = join(dest, 'bin', 'mvn');
     writeFileSync(mvnPath, '#!/usr/bin/env bash\necho "Apache Maven 0.0.0"\n', {
@@ -658,6 +699,8 @@ test('workflow Set up Maven step falls back when exactly one preinstalled path i
     { rel: 'lib', lockedMode: 0o555, violatingMode: 0o755 },
     { rel: jarRel, lockedMode: 0o444, violatingMode: 0o644 },
     { rel: jarRel, remove: true },
+    { rel: 'boot', lockedMode: 0o555, violatingMode: 0o755 },
+    { rel: BOOT_JAR_REL, lockedMode: 0o444, violatingMode: 0o644 },
     { rel: BOOT_JAR_REL, remove: true },
     // A locked tree reached through a symlink can only be rejected by the
     // leaf symlink guard.

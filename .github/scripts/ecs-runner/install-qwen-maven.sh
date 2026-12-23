@@ -42,6 +42,9 @@ if [[ ! "${MAVEN_SHA512}" =~ ^[0-9a-f]{128}$ ]]; then
 fi
 
 dest="${MAVEN_PREFIX_ROOT}/${MAVEN_VERSION}"
+# bin/mvn's classworlds launcher classpath. Its version is not derived from
+# MAVEN_VERSION, so the workflow gate pins the same literal.
+boot_jar="${dest}/boot/plexus-classworlds-2.9.0.jar"
 
 verify_install() {
   local verbose="${1:-0}"
@@ -63,6 +66,10 @@ verify_install() {
     [ "${verbose}" = 1 ] && echo "Maven core jar missing or symlinked: ${dest}/lib/maven-core-${MAVEN_VERSION}.jar" >&2
     return 1
   fi
+  if [ -L "${boot_jar}" ] || [ ! -f "${boot_jar}" ]; then
+    [ "${verbose}" = 1 ] && echo "Maven launcher jar missing or symlinked: ${boot_jar}" >&2
+    return 1
+  fi
   if [ -L "${dest}/.sha512" ] || [ ! -f "${dest}/.sha512" ]; then
     [ "${verbose}" = 1 ] && echo "Maven checksum marker missing or symlinked: ${dest}/.sha512" >&2
     return 1
@@ -72,7 +79,7 @@ verify_install() {
     [ "${verbose}" = 1 ] && echo "Maven checksum marker mismatch at ${dest}/.sha512 (expected ${MAVEN_SHA512})" >&2
     return 1
   fi
-  for path in "${dest}" "${dest}/bin" "${dest}/bin/mvn" "${dest}/lib" "${dest}/lib/maven-core-${MAVEN_VERSION}.jar" "${dest}/.sha512"; do
+  for path in "${dest}" "${dest}/bin" "${dest}/bin/mvn" "${dest}/lib" "${dest}/lib/maven-core-${MAVEN_VERSION}.jar" "${dest}/boot" "${boot_jar}" "${dest}/.sha512"; do
     mode="$(ls -ld -- "${path}" | awk '{print $1}')"
     case "${mode}" in
       ?????w* | ????????w*)
