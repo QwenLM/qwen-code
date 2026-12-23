@@ -71,6 +71,7 @@ import {
 } from './managed-local-runtime-cache.js';
 import {
   openManagedLocalState,
+  readManagedLocalStateFile,
   resetManagedLocalStorageBeforeStartup,
   type ManagedLocalState,
 } from './managed-local-state.js';
@@ -193,6 +194,28 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
     normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
     normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
   );
+}
+
+function assertWorkerGatewaySpawnPortsAvailable(
+  config: {
+    readonly publicPort: number;
+    readonly providerPort: number;
+    readonly proxyPort: number;
+  },
+  reservedPorts: ReadonlyMap<number, string>,
+): void {
+  for (const [label, port] of [
+    ['publicPort', config.publicPort],
+    ['providerPort', config.providerPort],
+    ['proxyPort', config.proxyPort],
+  ] as const) {
+    const conflict = reservedPorts.get(port);
+    if (conflict) {
+      throw new Error(
+        `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
+      );
+    }
+  }
 }
 
 export function managedLocalJavaEnvironment(
@@ -454,13 +477,38 @@ export async function runManagedLocalServe(
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
-  // Validate opt-in worker-gateway config before any destructive reset or
-  // state initialization. The final config is resolved again after opening
-  // state so its dbPath uses the canonical data directory.
-  resolveManagedLocalWorkerGatewayConfig(
+  // Validate opt-in worker-gateway config and spawn port collisions before
+  // any destructive reset or state initialization. The final config is
+  // resolved again after opening state so its dbPath uses the canonical data
+  // directory.
+  const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     { dataDirectory: validated.dataDirectory },
     process.env,
   );
+  if (workerGatewayPreflight.mode === 'spawn') {
+    const persistedState = await readManagedLocalStateFile(
+      validated.dataDirectory,
+    );
+    const reservedPorts = new Map<number, string>([
+      [options.port, 'Managed local public port'],
+    ]);
+    if (persistedState) {
+      reservedPorts.set(
+        persistedState.javaPort,
+        'Managed local Java control plane port',
+      );
+      if (channelsRequested && persistedState.internalPort !== undefined) {
+        reservedPorts.set(
+          persistedState.internalPort,
+          'Managed local channel internal port',
+        );
+      }
+    }
+    assertWorkerGatewaySpawnPortsAvailable(
+      workerGatewayPreflight,
+      reservedPorts,
+    );
+  }
   if (options.resetLocalStorage) {
     const resetResult = await resetManagedLocalStorageBeforeStartup(
       validated.dataDirectory,
@@ -699,21 +747,20 @@ export async function runManagedLocalServe(
       process.env,
     );
     if (workerGatewayConfig.mode === 'spawn') {
-      const reservedPorts = new Set<number>([options.port, state.javaPort]);
+      const reservedPorts = new Map<number, string>([
+        [options.port, 'Managed local public port'],
+        [state.javaPort, 'Managed local Java control plane port'],
+      ]);
       if (channelInternalPort !== undefined) {
-        reservedPorts.add(channelInternalPort);
+        reservedPorts.set(
+          channelInternalPort,
+          'Managed local channel internal port',
+        );
       }
-      for (const [label, port] of [
-        ['publicPort', workerGatewayConfig.publicPort],
-        ['providerPort', workerGatewayConfig.providerPort],
-        ['proxyPort', workerGatewayConfig.proxyPort],
-      ] as const) {
-        if (reservedPorts.has(port)) {
-          throw new Error(
-            `Worker gateway ${label} (${port}) conflicts with a Managed local service port.`,
-          );
-        }
-      }
+      assertWorkerGatewaySpawnPortsAvailable(
+        workerGatewayConfig,
+        reservedPorts,
+      );
     }
     const { models, defaultModelId } = loadManagedLocalModels();
     if (

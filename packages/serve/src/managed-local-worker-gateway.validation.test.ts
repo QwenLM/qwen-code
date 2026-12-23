@@ -5,10 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 import {
   buildManagedLocalWorkerGatewayJavaEnv,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
+  startManagedLocalWorkerGateway,
 } from './managed-local-worker-gateway.js';
 
 const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
@@ -81,5 +83,80 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         env,
       ).mode,
     ).toBe('spawn');
+  });
+
+  it('rejects proxy origins with credentials, query, fragment, or path', () => {
+    for (const proxyOrigin of [
+      'https://user:pass@proxy.example.test',
+      'https://proxy.example.test/?x=1',
+      'https://proxy.example.test/#frag',
+      'https://proxy.example.test/prefix',
+    ]) {
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          proxyOrigin,
+        }),
+      ).toThrow(/must not contain path, query, fragment, or credentials/);
+    }
+  });
+
+  it('resolves the default dbPath from the provided child cwd', () => {
+    const cwd = path.resolve('worker-gateway-custom-cwd');
+    const config = resolveManagedLocalWorkerGatewayConfig(
+      { enabled: true, entryPath: process.execPath },
+      {},
+      cwd,
+    );
+    expect(config.mode).toBe('spawn');
+    if (config.mode !== 'spawn') {
+      throw new Error('Expected spawn config');
+    }
+    expect(config.dbPath).toBe(path.join(cwd, 'worker-gateway.db'));
+  });
+
+  it('bounds external readiness probing by the total ready timeout budget', async () => {
+    const started = Date.now();
+    const fetchImpl: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = () => reject(new Error('probe aborted'));
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort, { once: true });
+      });
+    const config = resolveManagedLocalWorkerGatewayConfig({
+      url: 'http://127.0.0.1:9',
+    });
+    await expect(
+      startManagedLocalWorkerGateway(config, {
+        fetchImpl,
+        readyTimeoutMs: 120,
+        healthTimeoutMs: 2_000,
+        pollIntervalMs: 10,
+      }),
+    ).rejects.toThrow(/did not become healthy within 120ms/);
+    expect(Date.now() - started).toBeLessThan(1_200);
+  });
+
+  it('includes child stderr tail in startup timeout diagnostics', async () => {
+    const config = resolveManagedLocalWorkerGatewayConfig({
+      enabled: true,
+      command: process.execPath,
+      args: [
+        '-e',
+        "process.stderr.write('child startup blew up: detail-xyz\\n'); setInterval(() => {}, 1000);",
+      ],
+      publicPort: 18930,
+      providerPort: 18931,
+      proxyPort: 18932,
+    });
+    await expect(
+      startManagedLocalWorkerGateway(config, {
+        readyTimeoutMs: 1_500,
+        pollIntervalMs: 20,
+        stopGraceMs: 200,
+      }),
+    ).rejects.toThrow(/child startup blew up: detail-xyz/);
   });
 });

@@ -869,10 +869,11 @@ async function readValidatedManagedLocalStateFile(
 }
 
 export async function readManagedLocalStateFile(
-  canonicalDirectory: string,
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
 ): Promise<ManagedLocalState | undefined> {
+  const resolved = resolveManagedLocalDataDirectory(directory);
   try {
-    return await readValidatedManagedLocalStateFile(canonicalDirectory);
+    return await readValidatedManagedLocalStateFile(resolved);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return undefined;

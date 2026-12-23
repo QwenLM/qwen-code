@@ -46,10 +46,15 @@ vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: async () => ({}),
 }));
-vi.mock('./managed-local-state.js', () => ({
-  openManagedLocalState: mocks.openState,
-  resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
-}));
+vi.mock('./managed-local-state.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./managed-local-state.js')>();
+  return {
+    ...actual,
+    openManagedLocalState: mocks.openState,
+    resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
+  };
+});
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
 }));
@@ -472,6 +477,107 @@ describe('runManagedLocalServe front-door parity', () => {
     expect(mocks.resetStorage).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('rejects worker-gateway port collisions with public and persisted private ports before reset or opening state', async () => {
+    const runtime = {
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    };
+    const dataDirectory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-port-preflight-'),
+    );
+    try {
+      const scenarios = [
+        {
+          port: 18999,
+          publicPort: '18999',
+          expected:
+            /publicPort \(18999\) conflicts with Managed local public port 18999/,
+        },
+        {
+          port: 0,
+          publicPort: '5011',
+          expected:
+            /publicPort \(5011\) conflicts with Managed local Java control plane port 5011/,
+        },
+      ];
+      for (const [index, scenario] of scenarios.entries()) {
+        if (index === 1) {
+          await writeFile(
+            path.join(dataDirectory, 'state.json'),
+            JSON.stringify({
+              schemaVersion: 1,
+              installationId: '12345678-1234-4123-8123-123456789abc',
+              publicToken: 'a'.repeat(64),
+              signingKey: 'a'.repeat(64),
+              harnessToken: 'a'.repeat(64),
+              brokerToken: 'a'.repeat(64),
+              writerBindingKey: 'a'.repeat(64),
+              runtimeCredentialKey: `${'A'.repeat(43)}=`,
+              capabilityDigest: `sha256:${'b'.repeat(64)}`,
+              javaPort: 5011,
+              harnessPort: 5012,
+            }),
+            { mode: 0o600 },
+          );
+        }
+        vi.clearAllMocks();
+        vi.unstubAllEnvs();
+        mocks.resolveRuntime.mockResolvedValue(runtime);
+        stubWorkerGatewayEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: scenario.publicPort,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18998',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18997',
+        });
+        await expect(
+          runManagedLocalServe({
+            port: scenario.port,
+            dataDirectory,
+            resetLocalStorage: true,
+          }),
+        ).rejects.toThrow(scenario.expected);
+        expect(mocks.resetStorage).not.toHaveBeenCalled();
+        expect(mocks.openState).not.toHaveBeenCalled();
+        expect(mocks.spawn).not.toHaveBeenCalled();
+      }
+    } finally {
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects worker-gateway port collisions with freshly opened managed-local state before spawning', async () => {
+    const release = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.openState.mockResolvedValue({
+      state: { ...sampleState(), javaPort: 18780 },
+      directory: '/tmp/managed-local-opened',
+      release,
+    });
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+    });
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: '/tmp/managed-local-opened',
+      }),
+    ).rejects.toThrow(
+      /publicPort \(18780\) conflicts with Managed local Java control plane port 18780/,
+    );
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it('fails fast on duplicate, symlink-aliased, and parent/child nested workspaces before runtime resolution', async () => {
