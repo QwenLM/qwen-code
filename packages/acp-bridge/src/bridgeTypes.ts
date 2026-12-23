@@ -3673,7 +3673,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       eventDetailMode?: LiveReplayMode;
       content?: readonly BridgePromptContentBlock[];
     },
-  ): { accepted: boolean; messageId?: string; reason?: 'session_idle' };
+  ): {
+    accepted: boolean;
+    messageId?: string;
+    reason?: 'session_idle';
+    duplicate?: boolean;
+  };
 
   createSessionAttachmentUpload(
     sessionId: string,

@@ -5245,6 +5245,7 @@ export interface DaemonMidTurnMessageResult {
   accepted: boolean;
   messageId?: string;
   reason?: 'session_idle';
+  duplicate?: boolean;
 }
 
 export interface DaemonRemoveMidTurnMessageResult {
