@@ -14,6 +14,19 @@ export type DeviceCodePollStatus =
   | 'denied'
   | 'expired';
 
+export interface WorkerGatewayNodeCapacity {
+  readonly cpuCores?: number | null;
+  readonly memoryFreeBytes?: number | null;
+  readonly memoryTotalBytes?: number | null;
+  readonly diskFreeBytes?: number | null;
+  readonly activeSessions?: number | null;
+  readonly maxSessions?: number | null;
+  readonly activeTurns?: number | null;
+  readonly maxTurns?: number | null;
+  readonly weight?: number | null;
+  readonly reportedAt?: number | null;
+}
+
 export interface WorkerGatewayNode {
   readonly nodeId: string;
   readonly displayName: string;
@@ -30,9 +43,10 @@ export interface WorkerGatewayNode {
   readonly revokedAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
-  // Step 2b optional capacity and drain fields
+  // Step 2b optional capacity and drain fields (normalized from nested `capacity` or flat fields)
   readonly cpuCores?: number | null;
   readonly memoryFreeBytes?: number | null;
+  readonly memoryTotalBytes?: number | null;
   readonly diskFreeBytes?: number | null;
   readonly activeSessions?: number | null;
   readonly maxSessions?: number | null;
@@ -40,6 +54,8 @@ export interface WorkerGatewayNode {
   readonly maxTurns?: number | null;
   readonly weight?: number | null;
   readonly draining?: boolean;
+  readonly lastProbeAt?: number | null;
+  readonly capacity?: WorkerGatewayNodeCapacity | null;
 }
 
 export interface DeviceCodeStartRequest {
@@ -126,6 +142,7 @@ export interface PersonalWorkspaceRecord {
 export interface PlacementPreviewRequest {
   readonly workspaceId?: string;
   readonly nodeId?: string;
+  readonly nodeIds?: readonly string[];
   readonly requiredCapabilities?: readonly string[];
   readonly preferredNodeIds?: readonly string[];
 }
@@ -332,16 +349,93 @@ function parseErrorPayload(
   );
 }
 
+function optionalNumber(value: unknown): number | null | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (value === null) {
+    return null;
+  }
+  return undefined;
+}
+
+function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
+  const cap = isRecord(raw['capacity']) ? raw['capacity'] : undefined;
+  const pick = (key: string): number | null | undefined => {
+    const flat = optionalNumber(raw[key]);
+    if (flat !== undefined) {
+      return flat;
+    }
+    return cap ? optionalNumber(cap[key]) : undefined;
+  };
+  const cpuCores = pick('cpuCores');
+  const memoryFreeBytes = pick('memoryFreeBytes');
+  const memoryTotalBytes = pick('memoryTotalBytes');
+  const diskFreeBytes = pick('diskFreeBytes');
+  const activeSessions = pick('activeSessions');
+  const maxSessions = pick('maxSessions');
+  const activeTurns = pick('activeTurns');
+  const maxTurns = pick('maxTurns');
+  const weight = pick('weight');
+  return {
+    ...(raw as unknown as WorkerGatewayNode),
+    ...(cpuCores !== undefined ? { cpuCores } : {}),
+    ...(memoryFreeBytes !== undefined ? { memoryFreeBytes } : {}),
+    ...(memoryTotalBytes !== undefined ? { memoryTotalBytes } : {}),
+    ...(diskFreeBytes !== undefined ? { diskFreeBytes } : {}),
+    ...(activeSessions !== undefined ? { activeSessions } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(weight !== undefined ? { weight } : {}),
+  };
+}
+
+function normalizePlacementCandidate(
+  raw: unknown,
+): PlacementPreviewCandidate | null {
+  if (!isRecord(raw) || typeof raw['nodeId'] !== 'string') {
+    return null;
+  }
+  const cap = isRecord(raw['capacity']) ? raw['capacity'] : undefined;
+  const pick = (key: string): number | null | undefined => {
+    const flat = optionalNumber(raw[key]);
+    if (flat !== undefined) {
+      return flat;
+    }
+    return cap ? optionalNumber(cap[key]) : undefined;
+  };
+  const cpuCores = pick('cpuCores');
+  const memoryFreeBytes = pick('memoryFreeBytes');
+  const diskFreeBytes = pick('diskFreeBytes');
+  const activeSessions = pick('activeSessions');
+  const maxSessions = pick('maxSessions');
+  const activeTurns = pick('activeTurns');
+  const maxTurns = pick('maxTurns');
+  const weight = pick('weight');
+  return {
+    ...(raw as unknown as PlacementPreviewCandidate),
+    ...(cpuCores !== undefined ? { cpuCores } : {}),
+    ...(memoryFreeBytes !== undefined ? { memoryFreeBytes } : {}),
+    ...(diskFreeBytes !== undefined ? { diskFreeBytes } : {}),
+    ...(activeSessions !== undefined ? { activeSessions } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(weight !== undefined ? { weight } : {}),
+  };
+}
+
 function unwrapNodePayload(payload: unknown): WorkerGatewayNode {
   if (isRecord(payload)) {
     if (
       isRecord(payload['node']) &&
       typeof payload['node']['nodeId'] === 'string'
     ) {
-      return payload['node'] as unknown as WorkerGatewayNode;
+      return normalizeWorkerNode(payload['node']);
     }
     if (typeof payload['nodeId'] === 'string') {
-      return payload as unknown as WorkerGatewayNode;
+      return normalizeWorkerNode(payload);
     }
   }
   throw new WorkerGatewayClientError(
@@ -395,9 +489,9 @@ export function buildWorkerEnrollCommand(
 ): string {
   const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
   if (cleanOrigin) {
-    return `qwen worker start --gateway ${cleanOrigin} --enrollment-token ${enrollmentToken}`;
+    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --allow <path>`;
   }
-  return `qwen worker start --enrollment-token ${enrollmentToken}`;
+  return `qwen worker connect --token ${enrollmentToken} --allow <path>`;
 }
 
 export function createWorkerGatewayClient(
@@ -573,7 +667,10 @@ export function createWorkerGatewayClient(
       }
       return {
         supported: true,
-        nodes: parsed['nodes'] as WorkerGatewayNode[],
+        nodes: parsed['nodes']
+          .filter(isRecord)
+          .filter((item) => typeof item['nodeId'] === 'string')
+          .map(normalizeWorkerNode),
       };
     },
 
@@ -711,8 +808,14 @@ export function createWorkerGatewayClient(
       ) {
         body['requiredCapabilities'] = [...request.requiredCapabilities];
       }
-      if (request.preferredNodeIds && request.preferredNodeIds.length > 0) {
-        body['preferredNodeIds'] = [...request.preferredNodeIds];
+      const requestedNodeIds =
+        request.nodeIds && request.nodeIds.length > 0
+          ? request.nodeIds
+          : request.preferredNodeIds && request.preferredNodeIds.length > 0
+            ? request.preferredNodeIds
+            : undefined;
+      if (requestedNodeIds) {
+        body['nodeIds'] = [...requestedNodeIds];
       }
       const parsed = await requestJson<unknown>(
         `${API_BASE_PATH}/placement:preview`,
@@ -730,7 +833,9 @@ export function createWorkerGatewayClient(
         );
       }
       const candidates = Array.isArray(parsed['candidates'])
-        ? (parsed['candidates'] as PlacementPreviewCandidate[])
+        ? parsed['candidates']
+            .map(normalizePlacementCandidate)
+            .filter((item): item is PlacementPreviewCandidate => item !== null)
         : [];
       const selectedNodeId =
         typeof parsed['selectedNodeId'] === 'string' &&

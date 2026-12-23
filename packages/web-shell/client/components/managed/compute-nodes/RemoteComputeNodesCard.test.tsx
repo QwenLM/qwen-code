@@ -539,13 +539,13 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker start --gateway https://gw.example.com --enrollment-token qw_enr_token_xyz',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --allow <path>',
     );
     await act(async () => {
       findButtonByText(dialog!, 'Copy command')!.click();
     });
     expect(writeClipboardMock).toHaveBeenCalledWith(
-      'qwen worker start --gateway https://gw.example.com --enrollment-token qw_enr_token_xyz',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --allow <path>',
     );
   });
 

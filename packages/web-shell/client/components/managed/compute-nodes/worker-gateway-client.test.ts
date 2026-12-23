@@ -333,14 +333,120 @@ describe('worker-gateway-client', () => {
     expect(formatCountdownMmSs(125_000, 0)).toBe('02:05');
     expect(formatCountdownMmSs(0, 10_000)).toBe('00:00');
     expect(buildWorkerEnrollCommand('tok_123', 'https://gw.example.com/')).toBe(
-      'qwen worker start --gateway https://gw.example.com --enrollment-token tok_123',
+      'qwen worker connect --server https://gw.example.com --token tok_123 --allow <path>',
     );
     expect(buildWorkerEnrollCommand('tok_123')).toBe(
-      'qwen worker start --enrollment-token tok_123',
+      'qwen worker connect --token tok_123 --allow <path>',
     );
     expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
     ).toBe(false);
+  });
+
+  it('normalizes nested Step 2b node.capacity payloads and sends nodeIds for placement:preview', async () => {
+    const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        calls.push({ url, body });
+        if (url.endsWith('/v1/personal-workers/nodes')) {
+          return jsonResponse({
+            nodes: [
+              {
+                nodeId: 'pwn_nested_1',
+                displayName: 'Nested Cap Node',
+                status: 'ACTIVE',
+                onlineState: 'ONLINE',
+                online: true,
+                draining: false,
+                tokenGeneration: 1,
+                protocolVersion: 1,
+                clientVersion: '0.31.0',
+                platform: 'linux',
+                capabilities: ['files/1'],
+                allowedRoots: ['/work'],
+                lastHeartbeatAt: 1700000000000,
+                lastProbeAt: 1700000001000,
+                revokedAt: null,
+                createdAt: 1700000000000,
+                updatedAt: 1700000001000,
+                capacity: {
+                  cpuCores: 16,
+                  memoryFreeBytes: 17_179_869_184,
+                  memoryTotalBytes: 34_359_738_368,
+                  diskFreeBytes: 214_748_364_800,
+                  activeSessions: 2,
+                  maxSessions: 8,
+                  activeTurns: 1,
+                  maxTurns: 4,
+                  weight: 250,
+                  reportedAt: 1700000001000,
+                },
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/v1/personal-workers/placement:preview')) {
+          return jsonResponse({
+            selectedNodeId: 'pwn_nested_1',
+            candidates: [
+              {
+                nodeId: 'pwn_nested_1',
+                eligible: true,
+                score: 0.91,
+                capacity: {
+                  cpuCores: 16,
+                  memoryFreeBytes: 17_179_869_184,
+                  diskFreeBytes: 214_748_364_800,
+                  activeSessions: 2,
+                  maxSessions: 8,
+                  weight: 250,
+                },
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMock,
+    });
+    const list = await client.listNodes();
+    expect(list.supported).toBe(true);
+    expect(list.nodes[0]).toMatchObject({
+      nodeId: 'pwn_nested_1',
+      cpuCores: 16,
+      memoryFreeBytes: 17_179_869_184,
+      diskFreeBytes: 214_748_364_800,
+      activeSessions: 2,
+      maxSessions: 8,
+      activeTurns: 1,
+      maxTurns: 4,
+      weight: 250,
+    });
+
+    const preview = await client.previewPlacement({
+      preferredNodeIds: ['pwn_nested_1'],
+      requiredCapabilities: ['files/1'],
+    });
+    expect(calls.at(-1)?.body).toEqual({
+      nodeIds: ['pwn_nested_1'],
+      requiredCapabilities: ['files/1'],
+    });
+    expect(preview.candidates[0]).toMatchObject({
+      nodeId: 'pwn_nested_1',
+      cpuCores: 16,
+      memoryFreeBytes: 17_179_869_184,
+      maxSessions: 8,
+      weight: 250,
+    });
   });
 });
