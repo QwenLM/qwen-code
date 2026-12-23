@@ -283,24 +283,47 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(releaseYaml.jobs.build_managed_runtime.if).toBe(
       "${{ needs.prepare.outputs.managed_runtime_reuse_version == '' }}",
     );
+    expect(
+      releaseYaml.on.workflow_dispatch.inputs.force_rebuild_managed_runtime,
+    ).toMatchObject({ type: 'boolean', required: false, default: false });
     const reuseStep = releaseYaml.jobs.prepare.steps.find(
       (s) => s.name === 'Resolve reusable Managed runtime',
     );
     expect(reuseStep).toBeDefined();
     expect(reuseStep['continue-on-error']).toBe(true);
     expect(reuseStep.env.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(reuseStep.env.RELEASE_SHA).toBe(
+      '${{ steps.source.outputs.release_sha }}',
+    );
+    expect(reuseStep.env.FORCE_REBUILD_MANAGED_RUNTIME).toBe(
+      "${{ github.event.inputs.force_rebuild_managed_runtime == 'true' }}",
+    );
     expect(reuseStep.run).toBe(
       '.release-workflow/.github/scripts/run-release-step.sh resolve-managed-runtime-reuse',
+    );
+    expect(releaseYaml.jobs.prepare.outputs).toMatchObject({
+      managed_runtime_reuse_version:
+        '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_version }}',
+      managed_runtime_reuse_sha256:
+        '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_sha256 }}',
+      managed_runtime_reuse_size:
+        '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_size }}',
+      managed_runtime_reuse_input_key:
+        '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_input_key }}',
+    });
+    expect(releaseYaml.jobs.publish.if).toContain(
+      "needs.prepare.outputs.managed_runtime_reuse_input_key != ''",
     );
 
     // Download uses immutable artifact-id from build_managed_runtime.
     expect(steps[downloadRuntime].with['artifact-ids']).toBe(
       '${{ needs.build_managed_runtime.outputs.artifact_id }}',
     );
-    // Pre-build reused channel check streams the full JAR bytes before pinning.
+    // Both pre-build and post-publish reused channel checks stream full JAR bytes.
     expect(steps[verifyReusedPreBuild].env.STREAM_JAR).toBe('true');
-    // Pin step passes write-scoped token and size/reuse inputs so reuse mode
-    // can authoritatively check draft conflicts and both paths enforce the CLI size limit.
+    expect(steps[verifyChannels].env.STREAM_JAR).toBe('true');
+    // Pin step passes write-scoped token and size/reuse inputs so both fresh
+    // and reuse paths authoritatively check draft pin compatibility and size limits.
     expect(steps[pinManifest].env.GITHUB_TOKEN).toBe('${{ github.token }}');
     expect(steps[pinManifest].env.REUSE_RUNTIME_VERSION).toBe(
       '${{ needs.prepare.outputs.managed_runtime_reuse_version }}',
@@ -308,16 +331,18 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(steps[pinManifest].env.RUNTIME_SIZE).toContain(
       'needs.build_managed_runtime.outputs.asset_size',
     );
-    // Draft staging and final publish verify the runtime pin marker.
-    expect(steps[stageDraft].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
-      '${{ needs.build_managed_runtime.outputs.input_key }}',
-    );
-    expect(steps[ghPublish].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
-      '${{ needs.build_managed_runtime.outputs.input_key }}',
-    );
-    expect(steps[ghPublish].env.MANAGED_RUNTIME_SHA256).toBe(
-      '${{ needs.build_managed_runtime.outputs.asset_sha256 }}',
-    );
+    // Draft staging and final publish verify the runtime pin marker on both fresh and reuse runs.
+    for (const stepIdx of [stageDraft, ghPublish]) {
+      expect(steps[stepIdx].env.REUSE_RUNTIME_VERSION).toBe(
+        '${{ needs.prepare.outputs.managed_runtime_reuse_version }}',
+      );
+      expect(steps[stepIdx].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
+        "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}",
+      );
+      expect(steps[stepIdx].env.MANAGED_RUNTIME_SHA256).toBe(
+        "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}",
+      );
+    }
     // OIDC step uses exact sts.aliyuncs.com audience and is scoped to official non-dry-run fresh builds.
     expect(steps[ossAuth].with.audience).toBe('sts.aliyuncs.com');
     expect(steps[ossAuth].if).toContain(

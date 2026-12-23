@@ -331,13 +331,18 @@ describe('HostedTextDeltaStream coalescing', () => {
     vi.useRealTimers();
   });
 
-  function fakeStream(onFirstDelta?: () => void) {
+  function fakeStream(
+    onFirstDelta?: () => void,
+    buffer?: HostedPromptDeltaBuffer,
+    onDelta?: () => void,
+  ) {
     const commits: string[] = [];
     const append = vi.fn(async () => undefined as void);
     const session = {
       activation: { activationId: 'activation-1', epoch: 1 },
       authority: {
         sessionHeader: { sessionKey: {} },
+        committedSequence: 1,
         appendExecutionEvent: async (
           _command: unknown,
           event: (sequence: number) => {
@@ -356,9 +361,59 @@ describe('HostedTextDeltaStream coalescing', () => {
     return {
       commits,
       append,
-      stream: new HostedTextDeltaStream(session, 'turn-1', onFirstDelta),
+      stream: new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        onFirstDelta,
+        buffer,
+        onDelta,
+      ),
     };
   }
+
+  /** Sends a chunk every 50 ms and returns when each commit happened. */
+  async function commitTimes(
+    durationMs: number,
+    send: (text: string) => Promise<void>,
+    count: () => number,
+  ) {
+    const times: number[] = [];
+    let seen = count();
+    for (let at = 0; at <= durationMs; at += 10) {
+      if (at > 0) await vi.advanceTimersByTimeAsync(10);
+      if (at % 50 === 0) await send('x');
+      if (count() > seen) times.push(at);
+      seen = count();
+    }
+    return times;
+  }
+  const paced = [
+    0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2500, 3000, 3500,
+    4000,
+  ];
+
+  it('widens the window after two seconds of each message', async () => {
+    const { stream, commits } = fakeStream();
+    const send = (text: string) => stream.delta(text);
+    const count = () => commits.length;
+    expect(await commitTimes(4000, send, count)).toEqual(paced);
+    await stream.takeMessageId();
+    expect(await commitTimes(4000, send, count)).toEqual(paced);
+  });
+
+  it('starts the answer at the short window after a long thought', async () => {
+    const wake = vi.fn();
+    const buffer = new HostedPromptDeltaBuffer();
+    const { stream } = fakeStream(wake, buffer, wake);
+    const count = () => wake.mock.calls.length;
+    expect(
+      await commitTimes(4000, (text) => stream.thought(text), count),
+    ).toEqual(paced);
+    await stream.flush();
+    expect(
+      await commitTimes(4000, (text) => stream.delta(text), count),
+    ).toEqual(paced);
+  });
 
   it('commits the first text at once and later text once per window', async () => {
     const { stream, commits } = fakeStream();

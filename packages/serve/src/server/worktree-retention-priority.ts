@@ -175,3 +175,22 @@ export async function selectWorktreeEvictionOrder<
 
   return [...evictableArchived, ...evictedActive];
 }
+
+export async function selectWorktreeEvictionOrderRecheckingOwners<
+  T extends RetentionEvictionCandidate,
+>(
+  candidates: readonly T[],
+  limit: number,
+  options: WorktreeEvictionSelectionOptions & {
+    isOwnerActive: (candidate: T) => Promise<boolean>;
+  },
+): Promise<T[]> {
+  const initial = await selectWorktreeEvictionOrder(candidates, limit, options);
+  if (initial.length === 0) return initial;
+  const stillEligible: T[] = [];
+  for (const candidate of candidates) {
+    if (await options.isOwnerActive(candidate)) continue;
+    stillEligible.push(candidate);
+  }
+  return selectWorktreeEvictionOrder(stillEligible, limit, options);
+}
