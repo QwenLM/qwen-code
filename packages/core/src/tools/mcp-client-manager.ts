@@ -1663,27 +1663,18 @@ export class McpClientManager {
         this.purgeServerRegistries(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+      this.pool?.untrackSdkClient(serverName, existingClient, true);
     }
 
-    // For SDK MCP servers, pass the sendSdkMcpMessage callback.
-    const sdkCallback = isSdkMcpServerConfig(serverConfig)
-      ? this.sendSdkMcpMessage
-      : undefined;
-
-    const client = new McpClient(
-      serverName,
-      serverConfig,
-      this.toolRegistry,
-      this.cliConfig.getPromptRegistry(),
-      this.cliConfig.getWorkspaceContext(),
-      this.cliConfig.getDebugMode(),
-      sdkCallback,
-    );
-
-    this.clients.set(serverName, client);
-    this.eventEmitter?.emit('mcp-client-update', this.clients);
-
+    let client: McpClient | undefined;
+    let reservedWorkspaceSlot = false;
     try {
+      ({ client, reservedWorkspaceSlot } = this.createDirectClient(
+        serverName,
+        serverConfig,
+      ));
+      this.clients.set(serverName, client);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
       await client.connect();
       await client.discover(cliConfig, {
         discoveryStartedAt,
@@ -1737,7 +1728,7 @@ export class McpClientManager {
       // `discoverAllMcpTools` (bulk) catch and `readResource`
       // (lazy spawn) catch. All three paths now use the same
       // weReserved-driven cleanup.
-      if (weReservedSlot) {
+      if (weReservedSlot || reservedWorkspaceSlot) {
         // transport
         // leak — when `connect()` succeeded (transport established)
         // but `discover()` later threw, deleting the client without
@@ -1747,12 +1738,14 @@ export class McpClientManager {
         // Errors from disconnect are intentionally swallowed
         // (we're already in a discovery-failure catch; double-
         // throwing would lose the original error context).
-        try {
-          await client.disconnect();
-        } catch {
-          // best-effort transport cleanup
+        if (client) {
+          try {
+            await this.disconnectDirectClient(serverName, client);
+          } catch {
+            // best-effort transport cleanup
+          }
         }
-        this.releaseSlotName(serverName);
+        if (weReservedSlot) this.releaseSlotName(serverName);
         this.clients.delete(serverName);
         this.connectedConfigKeys.delete(serverName);
       }
@@ -2237,7 +2230,7 @@ export class McpClientManager {
       async ([name, client]) => {
         try {
           client.clearOAuthState?.();
-          await client.disconnect();
+          await this.disconnectDirectClient(name, client);
         } catch (error) {
           debugLogger.error(
             `Error stopping client '${name}': ${redactMcpServerError(name, getErrorMessage(error))}`,
@@ -2294,7 +2287,7 @@ export class McpClientManager {
     if (client) {
       try {
         client.clearOAuthState?.();
-        await client.disconnect();
+        await this.disconnectDirectClient(serverName, client);
       } catch (error) {
         debugLogger.error(
           `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
@@ -2901,7 +2894,7 @@ export class McpClientManager {
             );
           }
           try {
-            await client.disconnect();
+            await this.disconnectDirectClient(serverName, client);
           } catch (err) {
             debugLogger.debug(
               `Forced disconnect of timed-out server '${serverName}' threw: ${redactMcpServerError(serverName, getErrorMessage(err))}`,
@@ -3045,6 +3038,43 @@ export class McpClientManager {
     });
   }
 
+  private createDirectClient(
+    name: string,
+    config: MCPServerConfig,
+  ): { client: McpClient; reservedWorkspaceSlot: boolean } {
+    const sdk = isSdkMcpServerConfig(config);
+    const client = new McpClient(
+      name,
+      config,
+      this.toolRegistry,
+      this.cliConfig.getPromptRegistry(),
+      this.cliConfig.getWorkspaceContext(),
+      this.cliConfig.getDebugMode(),
+      sdk ? this.sendSdkMcpMessage : undefined,
+    );
+    // A runtime SDK can return through discovery after its slot was released.
+    const reservedWorkspaceSlot =
+      sdk &&
+      (this.pool?.trackSdkClient(
+        name,
+        client,
+        Boolean(this.cliConfig.getRuntimeMcpServers?.()[name]),
+      ) ??
+        false);
+    return { client, reservedWorkspaceSlot };
+  }
+
+  private async disconnectDirectClient(
+    name: string,
+    client: McpClient,
+  ): Promise<void> {
+    try {
+      await client.disconnect();
+    } finally {
+      this.pool?.untrackSdkClient(name, client);
+    }
+  }
+
   /**
    * Purge a server's entries from all three registries (tools + prompts +
    * resources). Every teardown path must clean all three atomically — a missed
@@ -3072,7 +3102,7 @@ export class McpClientManager {
     if (client) {
       try {
         client.clearOAuthState?.();
-        await client.disconnect();
+        await this.disconnectDirectClient(serverName, client);
       } catch (error) {
         debugLogger.error(
           `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
@@ -3161,6 +3191,7 @@ export class McpClientManager {
     }
 
     let client = this.clients.get(serverName);
+    let reservedWorkspaceSlot = false;
     // track whether THIS call
     // reserved the slot + created the client, so the zombie-leak
     // cleanup on `connect()` failure (below) only fires for
@@ -3257,19 +3288,15 @@ export class McpClientManager {
         // the upward crossing happened during reservation.
       }
 
-      const sdkCallback = isSdkMcpServerConfig(serverConfig)
-        ? this.sendSdkMcpMessage
-        : undefined;
-
-      client = new McpClient(
-        serverName,
-        serverConfig,
-        this.toolRegistry,
-        this.cliConfig.getPromptRegistry(),
-        this.cliConfig.getWorkspaceContext(),
-        this.cliConfig.getDebugMode(),
-        sdkCallback,
-      );
+      try {
+        ({ client, reservedWorkspaceSlot } = this.createDirectClient(
+          serverName,
+          serverConfig,
+        ));
+      } catch (error) {
+        if (weReservedSlot) this.releaseSlotName(serverName);
+        throw error;
+      }
       this.clients.set(serverName, client);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
@@ -3379,13 +3406,13 @@ export class McpClientManager {
         // `await client.disconnect()` closes that transport
         // before dropping the reference — mirrors the R7 #3 +
         // R8 #1 fixes in the discovery-side catch blocks.
-        if (weReservedSlot) {
+        if (weReservedSlot || reservedWorkspaceSlot) {
           try {
-            await client.disconnect();
+            await this.disconnectDirectClient(serverName, client);
           } catch {
             // best-effort transport cleanup
           }
-          this.releaseSlotName(serverName);
+          if (weReservedSlot) this.releaseSlotName(serverName);
           this.clients.delete(serverName);
           this.eventEmitter?.emit('mcp-client-update', this.clients);
         }
@@ -3679,6 +3706,7 @@ export class McpClientManager {
       // the new entry being spawned. Releasing + not re-reserving would
       // leave the running server unaccounted in the budget.
     }
+    if (existingClient) this.pool?.untrackSdkClient(name, existingClient, true);
 
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
@@ -3696,18 +3724,7 @@ export class McpClientManager {
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
-        const sdkCallback = isSdkMcpServerConfig(config)
-          ? this.sendSdkMcpMessage
-          : undefined;
-        const client = new McpClient(
-          name,
-          config,
-          this.toolRegistry,
-          this.cliConfig.getPromptRegistry(),
-          this.cliConfig.getWorkspaceContext(),
-          this.cliConfig.getDebugMode(),
-          sdkCallback,
-        );
+        const { client } = this.createDirectClient(name, config);
         this.clients.set(name, client);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
@@ -3723,7 +3740,7 @@ export class McpClientManager {
     } catch (err) {
       if (pool && signal.aborted) {
         // Keep the runtime config, as for a connected server: enable needs it.
-        pool.cleanupCancelledAcquire(
+        pool.cleanupUnusedName(
           name,
           !this.cliConfig.getRuntimeMcpServers?.()[name] ||
             this.cliConfig.isMcpServerDisabled(name),
@@ -3744,9 +3761,9 @@ export class McpClientManager {
       }
       // Spawn failed — roll back Config overlay + budget reservation
       this.cliConfig.removeRuntimeMcpServer(name);
-      if (budget) {
+      if (pool && budget) {
         budget.release(name);
-      } else if (this.budgetMode !== 'off') {
+      } else if (!budget && this.budgetMode !== 'off') {
         this.releaseSlotName(name);
       }
       // Clean up any partial state (including tools/prompts/resources from a
@@ -3757,11 +3774,12 @@ export class McpClientManager {
       const failedClient = this.clients.get(name);
       if (failedClient) {
         try {
-          await failedClient.disconnect();
+          await this.disconnectDirectClient(name, failedClient);
         } catch {
           /* best effort */
         }
       }
+      if (!pool) this.pool?.cleanupUnusedName(name, false);
       this.clients.delete(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
@@ -3806,6 +3824,9 @@ export class McpClientManager {
     // Check whether this name is a runtime entry
     // Config.removeRuntimeMcpServer returns true only if the entry was
     // in the runtime map.
+    const config = this.cliConfig.getRuntimeMcpServers?.()[name];
+    const sdkPool =
+      config && isSdkMcpServerConfig(config) ? this.pool : undefined;
     const wasRuntime = this.cliConfig.removeRuntimeMcpServer(name);
     if (!wasRuntime) {
       return { name, skipped: true, reason: 'not_present' };
@@ -3834,7 +3855,7 @@ export class McpClientManager {
     const client = this.clients.get(name);
     if (client) {
       try {
-        await client.disconnect();
+        await this.disconnectDirectClient(name, client);
       } catch {
         /* best effort */
       }
@@ -3847,7 +3868,8 @@ export class McpClientManager {
     // Cleanup: tool registry, prompts, resources, status, health check,
     // diagnostics (mirrors removeServer)
     this.purgeServerRegistries(name);
-    removeMCPServerStatus(name);
+    if (sdkPool) sdkPool.cleanupUnusedName(name, true);
+    else removeMCPServerStatus(name);
     this.stopHealthCheck(name);
     this.consecutiveFailures.delete(name);
     this.isReconnecting.delete(name);
@@ -3856,9 +3878,9 @@ export class McpClientManager {
 
     // Release budget slot
     const budget = this.pool?.getBudget();
-    if (budget) {
+    if (budget && !sdkPool) {
       budget.release(name);
-    } else if (this.budgetMode !== 'off') {
+    } else if (!budget && this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }
 

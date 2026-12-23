@@ -44,6 +44,7 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
       getServerCapabilities: () => ({ tools: {} }),
       getInstructions: vi.fn(),
       listTools: async () => ({ tools: [{ name: 'ping' }] }),
+      request: async () => ({ contents: [] }),
     };
   }),
 }));
@@ -64,9 +65,11 @@ const isConnected = () =>
   getMCPServerStatus('srv') === MCPServerStatus.CONNECTED;
 
 /** Holds the next connection attempt until the returned function is called. */
-function holdNextConnect(): () => void {
-  let finish!: () => void;
-  const held = new Promise<void>((resolve) => (finish = resolve));
+function holdNextConnect(): (error?: Error) => void {
+  let finish!: (error?: Error) => void;
+  const held = new Promise<void>((resolve, reject) => {
+    finish = (error) => (error ? reject(error) : resolve());
+  });
   connect.mockImplementationOnce(() => held);
   return finish;
 }
@@ -105,7 +108,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
   function openSession(sessionId = 'a', servers = {}) {
     const config = makeFakeConfig({ mcpServers: servers, sessionId });
     config.setMcpTransportPool(pool);
-    const registry = new ToolRegistry(config);
+    const registry = new ToolRegistry(config, undefined, vi.fn());
     const prompts = new PromptRegistry();
     const resources = new ResourceRegistry();
     Object.assign(config, {
@@ -401,22 +404,96 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
   it('releases the reservation when a disabled pending add fails', async () => {
     const session = openSession();
     const server = stdio('target');
-    let failConnect!: (error: Error) => void;
-    connect.mockImplementationOnce(
-      () => new Promise<void>((_, reject) => (failConnect = reject)),
-    );
+    const finish = holdNextConnect();
     const add = session.add(server);
     add.catch(() => undefined);
     await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
 
     await session.registry.disableMcpServer('srv');
-    failConnect(new Error('connection failed'));
+    finish(new Error('connection failed'));
     await expect(add).rejects.toThrow(/cancelled/);
 
     expect(session.server()).toEqual(server);
     expect(session.hasTool()).toBe(false);
     expect(budget.getReservedSlots()).toEqual([]);
   });
+
+  it.each(['connects', 'fails'])(
+    'keeps the SDK reservation when a cancelled stdio connection %s',
+    async (outcome) => {
+      const session = openSession();
+      const finish = holdNextConnect();
+      const add = session.add(stdio('old'));
+      add.catch(() => undefined);
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+
+      const sdk: MCPServerConfig = { type: 'sdk' };
+      await session.add(sdk);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+
+      finish(outcome === 'fails' ? new Error('connection failed') : undefined);
+      await expect(add).rejects.toThrow(/cancelled/);
+      await vi.waitFor(() =>
+        expect(pool.getSnapshot().byName['srv']).toBeUndefined(),
+      );
+
+      expect(session.server()).toEqual(sdk);
+      expect(session.hasTool()).toBe(true);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      expect(isConnected()).toBe(true);
+
+      await session.remove();
+      expect(budget.getReservedSlots()).toEqual([]);
+    },
+  );
+
+  it('keeps the reservation until the last same-name SDK is gone', async () => {
+    const a = openSession();
+    const b = openSession('b');
+    const sdk: MCPServerConfig = { type: 'sdk' };
+    await a.add(sdk);
+    await b.add(sdk);
+
+    await a.remove();
+    expect(b.hasTool()).toBe(true);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    expect(isConnected()).toBe(true);
+
+    await b.manager.stop();
+    expect(budget.getReservedSlots()).toEqual([]);
+    expect(openConnections()).toBe(0);
+  });
+
+  it.each(['discovery', 'resource read'])(
+    'reserves the workspace slot again when %s reconnects an SDK',
+    async (action) => {
+      const a = openSession();
+      const b = openSession('b');
+      const sdk: MCPServerConfig = { type: 'sdk' };
+      await a.add(sdk);
+      await b.add(sdk);
+
+      await a.registry.disableMcpServer('srv');
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await b.manager.stop();
+      expect(budget.getReservedSlots()).toEqual([]);
+
+      a.config.setExcludedMcpServers([]);
+      if (action === 'discovery') {
+        await a.registry.discoverToolsForServer('srv');
+      } else {
+        await expect(
+          a.manager.readResource('srv', 'test://sdk'),
+        ).resolves.toEqual({ contents: [] });
+      }
+      expect(a.hasTool()).toBe(true);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await a.registry.disableMcpServer('srv');
+      expect(a.server()).toEqual(sdk);
+      expect(budget.getReservedSlots()).toEqual([]);
+      await a.remove();
+    },
+  );
 
   it('clears status when the only HTTP add is disabled', async () => {
     const session = openSession();
