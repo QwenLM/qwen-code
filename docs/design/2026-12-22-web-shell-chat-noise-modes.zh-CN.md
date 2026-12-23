@@ -92,13 +92,13 @@
 - 独立模块目录：`packages/web-shell/client/chat-noise-mode/`（零 daemon 运行时依赖）。
 - 存储键：`window.localStorage` 中的 `qwen-code-web-shell-chat-noise-mode`（默认 `'show-all'`；非法值或存储异常均安全回退为 `'show-all'`，存储不可用时提供会话内内存回退）。当 `setItem` 写入失败但读取仍正常时，同页读者优先使用本次内存覆盖值，直到持久化成功或收到有效的跨标签页 `storage` 更新。
 - 同步机制：同标签页通过模块订阅集合 + `CustomEvent` 即时同步；跨标签页通过 `storage` 事件同步。
-- 设置入口：注册为浏览器本地设置 `builtin:chat-noise-mode`，位于 **Settings → UI** 分类紧随屏宽（`chatWidth`）之后，通过 `ChatNoiseModeSettingsRow`（`React.forwardRef`，复用共享 `SettingsRow` + `Badge` + `Select` 原语与 `useWebShellPortalRoot()`）渲染，支持设置内检索（`settings-search.ts`），并在独立文案模块 `chat-noise-mode-messages.ts`（配 `.transcript-stub.ts`）中补齐 Web Shell 全部 5 语（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+- 设置入口：注册为浏览器本地设置 `builtin:chat-noise-mode`，位于 **Settings → UI** 分类紧随屏宽（`chatWidth`）之后，通过 `ChatNoiseModeSettingsRow`（`React.forwardRef`，复用共享 `SettingsRow` + `Badge` + `Select` 原语与 `useWebShellPortalRoot()`）渲染，支持设置内检索（`settings-search.ts`），并在独立文案模块 `chat-noise-mode-messages.ts`（配 `.transcript-stub.ts`）中补齐 Web Shell 全部 6 语（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）。
 
 ## 验收标准
 
 - 单元测试覆盖：
   - 纯过滤函数 4 种模式、混合工具组/并行代理按项过滤、运行中/失败/待审批/提问/错误豁免（含嵌套 `subTools`、已折叠回合与 MCP App/Generated UI 卡片）、紧凑模式折叠思考的重关联与独立思考行、`zen` 中间旁白隐藏、中途插话前已完成回复保留、`hide-all` 与 `zen` 轻量运行态提示、紧凑模式流式思考过滤、并行子代理嵌套调用定位、共享记录旁白定位、折叠思考定位以及定位临时展开逻辑。
   - 持久化读写、非法值回退、存储异常回退（含 `setItem` 失败后读取旧值的覆盖一致性）、跨标签页同步。
-  - `ChatNoiseModeSettingsRow` 渲染、`forwardRef`、切换持久化、Settings 面板集成与搜索命中、5 语 i18n 一致性与 transcript stub 检查。
+  - `ChatNoiseModeSettingsRow` 渲染、`forwardRef`、切换持久化、Settings 面板集成与搜索命中、6 语 i18n 一致性与 transcript stub 检查。
   - `MessageList` DOM 集成测试：模式切换、运行态提示、以及 `scrollToMessage` 自动临时展开被隐藏工具与中间旁白。
 - 完成 `packages/web-shell` 构建（含 managed-host 与 transcript）、typecheck、lint/format、`ts-file-size-ratchet` 与全部相关单测验证。

@@ -25,6 +25,7 @@ import { ChatNoiseModeSettingsRow } from './ChatNoiseModeSettingsRow';
 import {
   CHAT_NOISE_MODE_MESSAGES_AR,
   CHAT_NOISE_MODE_MESSAGES_EN,
+  CHAT_NOISE_MODE_MESSAGES_JA,
   CHAT_NOISE_MODE_MESSAGES_RU,
   CHAT_NOISE_MODE_MESSAGES_ZH,
   CHAT_NOISE_MODE_MESSAGES_ZH_TW,
@@ -191,9 +192,10 @@ describe('chat-noise-mode i18n parity & transcript stubs', () => {
     ['zh-TW', CHAT_NOISE_MODE_MESSAGES_ZH_TW],
     ['ru', CHAT_NOISE_MODE_MESSAGES_RU],
     ['ar', CHAT_NOISE_MODE_MESSAGES_AR],
+    ['ja', CHAT_NOISE_MODE_MESSAGES_JA],
   ];
 
-  it('defines matching non-empty keys across all 5 languages', () => {
+  it('defines matching non-empty keys across all 6 languages', () => {
     const expectedKeys = Object.keys(CHAT_NOISE_MODE_MESSAGES_EN).sort();
     expect(expectedKeys.length).toBeGreaterThan(0);
     for (const [, catalog] of catalogs) {
@@ -217,6 +219,7 @@ describe('chat-noise-mode i18n parity & transcript stubs', () => {
     expect(messagesTranscriptStub.CHAT_NOISE_MODE_MESSAGES_ZH_TW).toEqual({});
     expect(messagesTranscriptStub.CHAT_NOISE_MODE_MESSAGES_RU).toEqual({});
     expect(messagesTranscriptStub.CHAT_NOISE_MODE_MESSAGES_AR).toEqual({});
+    expect(messagesTranscriptStub.CHAT_NOISE_MODE_MESSAGES_JA).toEqual({});
 
     const stubFilter = filterTranscriptStub.useChatNoiseModeFilter();
     expect(stubFilter.mode).toBe('show-all');

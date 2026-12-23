@@ -92,13 +92,13 @@ In Web Shell, mid-turn user steers arrive as `source === 'mid_turn_message_injec
 - Module directory: `packages/web-shell/client/chat-noise-mode/` (zero daemon runtime dependencies).
 - Storage key: `qwen-code-web-shell-chat-noise-mode` in `window.localStorage` (default `'show-all'`; invalid values or unavailable storage fall back safely to `'show-all'` with in-memory fallback when storage throws). When `setItem` fails while reads still succeed, same-page readers use the in-memory override until persistence succeeds or a valid cross-tab `storage` update arrives.
 - Synchronization: same-tab updates propagate immediately via listeners + `CustomEvent`; cross-tab updates sync via the `storage` event.
-- Settings UI: registered as browser-local setting `builtin:chat-noise-mode` under **Settings → UI** right after `Chat width`, rendered via `ChatNoiseModeSettingsRow` (`React.forwardRef`, shared `SettingsRow` + `Badge` + `Select` primitive with `useWebShellPortalRoot()`), searchable in `settings-search.ts`, and localized across all 5 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) via `chat-noise-mode-messages.ts` (+ `.transcript-stub.ts`).
+- Settings UI: registered as browser-local setting `builtin:chat-noise-mode` under **Settings → UI** right after `Chat width`, rendered via `ChatNoiseModeSettingsRow` (`React.forwardRef`, shared `SettingsRow` + `Badge` + `Select` primitive with `useWebShellPortalRoot()`), searchable in `settings-search.ts`, and localized across all 6 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`) via `chat-noise-mode-messages.ts` (+ `.transcript-stub.ts`).
 
 ## Verification Criteria
 
 - Unit tests cover:
   - Pure filter logic across all 4 modes, partial tool-group/parallel-agent filtering, running/failed/approval/question/error exemptions (including nested `subTools`, collapsed turns, and MCP App/Generated UI cards), compact folded-thought re-association and standalone thinking rows, `zen` intermediate narration hiding, mid-turn steer reply retention, lightweight live processing indicator in `hide-all` and `zen`, compact streaming thought filtering, nested parallel sub-agent locate, shared-record narration locate, folded-thought locate, and temporary locate reveals.
   - Persistence read/write, invalid value fallback, storage exception fallback (including stale-read override after failed `setItem`), and cross-tab sync.
-  - `ChatNoiseModeSettingsRow` rendering, `forwardRef`, switching persistence, Settings UI integration & search discoverability, and 5-language i18n parity + transcript stub checks.
+  - `ChatNoiseModeSettingsRow` rendering, `forwardRef`, switching persistence, Settings UI integration & search discoverability, and 6-language i18n parity + transcript stub checks.
   - `MessageList` DOM integration tests for mode switching, live indicator, and `scrollToMessage` temporarily revealing hidden tool calls and intermediate messages.
 - `packages/web-shell` builds (standard, managed-host, transcript), typecheck, lint/format, `ts-file-size-ratchet`, and all related unit tests pass.

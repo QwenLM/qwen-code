@@ -57,3 +57,13 @@ export const CHAT_NOISE_MODE_MESSAGES_AR: Record<string, MessageEntry> = {
   'settings.option.ui.chatNoiseMode.hideAll': 'إخفاء الكل',
   'settings.option.ui.chatNoiseMode.zen': 'زن',
 };
+
+export const CHAT_NOISE_MODE_MESSAGES_JA: Record<string, MessageEntry> = {
+  'settings.label.ui.chatNoiseMode': 'チャット内のツール呼び出し',
+  'settings.description.ui.chatNoiseMode':
+    '会話内の通常のツール呼び出しをフィルタします。承認、質問、エラーは常に表示されます。',
+  'settings.option.ui.chatNoiseMode.showAll': 'すべて表示',
+  'settings.option.ui.chatNoiseMode.hideSuccessful': '成功したものを非表示',
+  'settings.option.ui.chatNoiseMode.hideAll': 'すべて非表示',
+  'settings.option.ui.chatNoiseMode.zen': 'Zen',
+};

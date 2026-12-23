@@ -9,3 +9,4 @@ export const CHAT_NOISE_MODE_MESSAGES_ZH = {};
 export const CHAT_NOISE_MODE_MESSAGES_ZH_TW = {};
 export const CHAT_NOISE_MODE_MESSAGES_RU = {};
 export const CHAT_NOISE_MODE_MESSAGES_AR = {};
+export const CHAT_NOISE_MODE_MESSAGES_JA = {};
