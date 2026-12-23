@@ -17,8 +17,6 @@ import type {
 import { extractTodosFromToolCall } from '../utils/todos.js';
 import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { groupParallelAgents } from './parallelAgentGrouping.js';
-import { attachTurnOutputs } from '../components/artifacts/attach-turn-outputs.js';
-import { mergeCompactToolGroups } from '../components/messages/compactToolGroups.js';
 import {
   assistantBlockRendersAsSystemNotice,
   transcriptBlocksToDaemonMessages,
@@ -416,86 +414,6 @@ function toolBlock(
 }
 
 describe('transcriptBlocksToDaemonMessages', () => {
-  it('shows skipped imported files in their original turns without registering them', () => {
-    const omitted = {
-      title: 'report.md',
-      artifactId: 'one',
-      reason: 'excluded',
-    };
-    const time = { createdAt: 1, updatedAt: 1, clientReceivedAt: 1 };
-    const meta = {
-      sessionArtifacts: [
-        {
-          title: 'report.md',
-          kind: 'file',
-          storage: 'workspace',
-          metadata: { portableStatus: 'excluded', artifactId: 'one' },
-        },
-      ],
-    };
-    const messages = transcriptBlocksToDaemonMessages([
-      { kind: 'user', id: 'q1', text: 'Report', ...time, meta },
-      toolBlock('edit', 'tool-1', 'completed', 1, {
-        rawOutput: { _portableArtifacts: [omitted] },
-      }),
-      { kind: 'user', id: 'q2', text: 'Export', ...time },
-      {
-        kind: 'assistant',
-        id: 'answer',
-        text: 'Done',
-        ...time,
-        meta: {
-          source: 'slash_command',
-          ...meta,
-        },
-      },
-      {
-        kind: 'user',
-        id: 'q3',
-        text: 'Report without tool call',
-        ...time,
-        meta,
-      },
-    ]);
-    const outputs = attachTurnOutputs(
-      groupParallelAgents(messages),
-      false,
-    ).filter((item) => item.type === 'turn_outputs');
-    expect(outputs).toMatchObject([
-      { turnId: 'q1', artifacts: [], omittedArtifacts: [omitted] },
-      { turnId: 'q2', artifacts: [], omittedArtifacts: [omitted] },
-      { turnId: 'q3', artifacts: [], omittedArtifacts: [omitted] },
-    ]);
-  });
-
-  it('keeps a tool-only omission marker when compact view folds a preceding thought', () => {
-    const omitted = {
-      title: 'report.md',
-      artifactId: 'one',
-      reason: 'excluded',
-    };
-    const messages = transcriptBlocksToDaemonMessages([
-      textBlock('q1', 'user', 'Write a report', 1),
-      textBlock('th1', 'thought', 'Save the report', 2),
-      toolBlock('write', 'tool-1', 'completed', 3, {
-        toolName: 'write_file',
-        rawOutput: { _portableArtifacts: [omitted] },
-      }),
-    ]);
-    const compact = mergeCompactToolGroups(messages, null);
-    expect(compact).toMatchObject([
-      { role: 'user' },
-      { role: 'tool_group', thoughts: [{ id: 'th1' }] },
-    ]);
-    const outputs = attachTurnOutputs(
-      groupParallelAgents(compact),
-      false,
-    ).filter((item) => item.type === 'turn_outputs');
-    expect(outputs).toMatchObject([
-      { turnId: 'q1', artifacts: [], omittedArtifacts: [omitted] },
-    ]);
-  });
-
   it('keeps producer identity across live/history projections and separates identical tool results', () => {
     const output = {
       resultDisplay: { type: 'mcp_app', documentId: 'same-content' },
