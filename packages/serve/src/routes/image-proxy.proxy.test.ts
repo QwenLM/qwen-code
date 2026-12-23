@@ -516,4 +516,115 @@ describe('GET /image-proxy proxy environment handling', () => {
       releaseRest();
     }
   });
+
+  it('keeps concurrent cached responses alive across repeated dispose calls until the last stream finishes', async () => {
+    const scheduled = new Map<
+      string,
+      { promise: Promise<void>; markStarted: () => void }
+    >();
+    const upstreamPort = await listen(
+      createServer(async (req, res) => {
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          'content-length': PNG.length,
+        });
+        const gate = scheduled.get(req.url ?? '');
+        if (!gate) {
+          res.end(PNG);
+          return;
+        }
+        scheduled.delete(req.url ?? '');
+        res.write(PNG.subarray(0, 4));
+        gate.markStarted();
+        await gate.promise;
+        res.end(PNG.subarray(4));
+      }),
+    );
+    const arm = (path: string) => {
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      scheduled.set(path, { promise, markStarted });
+      return { started, release };
+    };
+    const gateA = arm('/first.png');
+    const gateB = arm('/second.png');
+    const tunnel = await startTunnelingProxy(upstreamPort);
+    const app = express();
+    const dispose = registerImageProxyRoutes(app, {
+      maxBytes: 1024,
+      timeoutMs: 5000,
+      env: { http_proxy: `http://127.0.0.1:${tunnel.port}` },
+    });
+    openDisposers.push(dispose);
+    const port = await listen(createServer(app));
+    const base = `http://127.0.0.1:${port}`;
+    const readAll = async (
+      reader: ReadableStreamDefaultReader<Uint8Array>,
+      firstValue: Uint8Array,
+    ) => {
+      const chunks = [Buffer.from(firstValue)];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+      }
+      return Buffer.concat(chunks);
+    };
+
+    const responseA = clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('http://img.example/first.png')}`,
+    );
+    const responseB = clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('http://img.example/second.png')}`,
+    );
+    try {
+      await Promise.all([gateA.started, gateB.started]);
+      const [resA, resB] = await Promise.all([responseA, responseB]);
+      expect(resA.status).toBe(200);
+      expect(resB.status).toBe(200);
+      const readerA = resA.body!.getReader();
+      const readerB = resB.body!.getReader();
+      const [firstA, firstB] = await Promise.all([
+        readerA.read(),
+        readerB.read(),
+      ]);
+      expect(Buffer.from(firstA.value!)).toEqual(PNG.subarray(0, 4));
+      expect(Buffer.from(firstB.value!)).toEqual(PNG.subarray(0, 4));
+      expect(tunnel.openSockets()).toBeGreaterThanOrEqual(1);
+
+      let firstDisposed = false;
+      let secondDisposed = false;
+      const disposeA = dispose().then(() => {
+        firstDisposed = true;
+      });
+      const disposeB = dispose().then(() => {
+        secondDisposed = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(firstDisposed).toBe(false);
+      expect(secondDisposed).toBe(false);
+
+      gateA.release();
+      expect(await readAll(readerA, firstA.value!)).toEqual(PNG);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(firstDisposed).toBe(false);
+      expect(secondDisposed).toBe(false);
+
+      gateB.release();
+      expect(await readAll(readerB, firstB.value!)).toEqual(PNG);
+      await Promise.all([disposeA, disposeB]);
+      expect(firstDisposed).toBe(true);
+      expect(secondDisposed).toBe(true);
+      await vi.waitFor(() => expect(tunnel.openSockets()).toBe(0));
+    } finally {
+      gateA.release();
+      gateB.release();
+    }
+  });
 });
