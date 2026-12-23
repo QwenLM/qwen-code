@@ -404,7 +404,7 @@ async function setupExecution(
       await fn(async (candidate, reserve, assertCurrent) => {
         archiveCalls.push(candidate);
         if (!reserve()) return undefined;
-        assertCurrent();
+        await assertCurrent('verify_after_close');
         archiveSeq += 1;
         const audit = {
           actionId: candidate.actionId,
@@ -1108,7 +1108,21 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     const policy = ctx.settings.policies[0]!;
     policy.eventKinds = ['pr_attention', 'pr_ready_to_merge'];
     policy.allowedActions = [...policy.allowedActions, 'archive_session'];
-    await ctx.runCreate(ac.signal);
+    const createdSession = await ctx.runCreate(ac.signal);
+    const createdRow = ctx.f.sessions.find(
+      (session) => session.sessionId === createdSession,
+    );
+    expect(createdRow).toBeTruthy();
+    for (const session of ctx.f.sessions)
+      if (session.sessionId !== createdSession) session.prs = [];
+    createdRow!.prs = [
+      {
+        url: gh(42),
+        number: 42,
+        source: 'create',
+        state: 'merged',
+      },
+    ];
     await ctx.runStep(
       ac.signal,
       planReply({
