@@ -308,6 +308,66 @@ describe('migrateSessionWorkflowArtifacts', () => {
     ).toBe(false);
   });
 
+  it('rewrites a moved checkpoint scriptPath when an older snapshot also owns the run', async () => {
+    // A resume reuses the runId with a later startTime, so a settled snapshot
+    // from the first attempt coexists with a dead checkpoint from the second,
+    // and claimOne copies that checkpoint's scriptPath into the snapshot it
+    // writes. Both moved files must therefore name the target inline script.
+    const runId = 'wf_00000000000000f1';
+    const sourceInline = writeInlineScript(
+      sourceStorage,
+      runId,
+      'export default async () => "resumed";\n',
+    );
+    writeJournalFile(sourceStorage, runId, '{"attempt":2}\n');
+    writeSnapshotFile(
+      sourceStorage,
+      makeSnapshot(runId, {
+        parentSessionId: SESSION_A,
+        scriptPath: sourceInline,
+      }),
+    );
+    writeCheckpointFile(
+      sourceStorage,
+      makeCheckpoint(runId, SESSION_A, {
+        pid: 424_242,
+        scriptPath: sourceInline,
+        startTime: 1_700_000_005_000,
+      }),
+    );
+
+    await migrateSessionWorkflowArtifacts(
+      sourceStorage,
+      targetStorage,
+      [SESSION_A],
+      { isProcessRunning: () => false },
+    );
+
+    const targetInline = targetStorage.getInlineWorkflowScriptPath(runId);
+    expect(existsSync(sourceInline)).toBe(false);
+    expect(existsSync(sourceStorage.getWorkflowRunJournalPath(runId))).toBe(
+      false,
+    );
+    expect(
+      (
+        JSON.parse(
+          readFileSync(targetStorage.getWorkflowRunSnapshotPath(runId), 'utf8'),
+        ) as WorkflowSnapshot
+      ).scriptPath,
+    ).toBe(targetInline);
+    const movedCheckpoint = JSON.parse(
+      readFileSync(
+        path.join(
+          path.dirname(targetStorage.getWorkflowRunJournalPath(runId)),
+          'checkpoint.json',
+        ),
+        'utf8',
+      ),
+    ) as WorkflowCheckpoint;
+    expect(movedCheckpoint.startTime).toBe(1_700_000_005_000);
+    expect(movedCheckpoint.scriptPath).toBe(targetInline);
+  });
+
   it('refuses to overwrite an existing destination snapshot and refuses symlinked workflow roots', async () => {
     const runId = 'wf_00000000000000e1';
     writeSnapshotFile(

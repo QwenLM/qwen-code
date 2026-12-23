@@ -455,7 +455,7 @@ export async function migrateSessionWorkflowArtifacts(
           movedRunDir = true;
         }
 
-        if (hasSnapshot && owned.snapshot !== undefined) {
+        if (owned.snapshot !== undefined) {
           if (hasInlineScript && owned.snapshot.scriptPath === sourceInline) {
             const tempPath = path.join(
               targetRunsDir,
@@ -482,7 +482,6 @@ export async function migrateSessionWorkflowArtifacts(
         }
 
         if (
-          !hasSnapshot &&
           movedRunDir &&
           hasInlineScript &&
           checkpointForRewrite !== undefined &&
