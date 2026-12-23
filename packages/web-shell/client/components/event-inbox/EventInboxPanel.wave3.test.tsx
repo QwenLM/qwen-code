@@ -593,6 +593,12 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     ]);
   });
 
+  it('hides Open session when the case workspace is an untrusted primary', async () => {
+    await expectBetaOpenSessionHidden([
+      { id: 'beta', cwd: '/repo/beta', primary: true, trusted: false },
+    ]);
+  });
+
   it('opens a cross-workspace trusted handler session when the panel is unlocked', async () => {
     const onOpenSession = vi.fn();
     mocks.outerConnection.capabilities = {
@@ -706,4 +712,116 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
       screen.getByRole('button', { name: /Verified Done PR/ }),
     ).toBeTruthy();
   });
+
+  it.each([
+    [
+      'awaiting_user receipt_unknown',
+      'awaiting_user',
+      [
+        [10_000, 'dispatching', 'intent'],
+        [20_000, 'awaiting_user', 'receipt_unknown'],
+      ],
+    ],
+    [
+      'cancelled intent',
+      'cancelled',
+      [
+        [10_000, 'dispatching', 'intent'],
+        [20_000, 'cancelled', 'cancel'],
+      ],
+    ],
+  ] as const)(
+    'updates card to dispatch_failed and clears progress uncertainty after recheck (%s)',
+    async (_name, caseState, rawHistory) => {
+      const id = `dispatch-${caseState}`;
+      const initial = makeCase(id, {
+        state: caseState,
+        sessionId: 'source-session',
+        title: `Dispatch Failed ${caseState} Case`,
+        attempts: 1,
+      });
+      const decisionId = initial.decision?.id;
+      const baseHistory: DaemonInboxCaseDetail['history'] = rawHistory.map(
+        ([at, state, reason]) => ({ at, state, reason, decisionId }),
+      );
+      const initialDetail: DaemonInboxCaseDetail = {
+        case: initial,
+        history: baseHistory,
+      };
+      const updatedDetail: DaemonInboxCaseDetail = {
+        case: {
+          ...initial,
+          revision: initial.revision + 1,
+          updatedAt: 130_000,
+        },
+        history: [
+          ...baseHistory,
+          {
+            at: 130_000,
+            state: caseState,
+            reason: 'dispatch_failed',
+            decisionId,
+          },
+        ],
+      };
+      mockClient.listInboxCases.mockImplementation(
+        async ({ state }: { state?: string }) =>
+          caseState === 'awaiting_user'
+            ? state === 'awaiting_user'
+              ? { items: [initial] }
+              : { items: [] }
+            : state === 'awaiting_user'
+              ? { items: [] }
+              : { items: [initial] },
+      );
+      mockClient.getInboxCase
+        .mockResolvedValueOnce(initialDetail)
+        .mockResolvedValueOnce(updatedDetail);
+
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name:
+            caseState === 'awaiting_user' ? 'Needs my decision' : 'Completed',
+        }),
+      );
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: new RegExp(initial.title),
+        }),
+      );
+      const card = await screen.findByTestId('inbox-case-outcome-card');
+      expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+      const progressBefore = card.nextElementSibling as HTMLElement;
+      expect(progressBefore.querySelector('strong')?.textContent).toMatch(
+        /Delivery uncertain/,
+      );
+
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Re-check status' }),
+      );
+      await waitFor(() =>
+        expect(
+          screen
+            .getByTestId('inbox-case-outcome-card')
+            .getAttribute('data-outcome-kind'),
+        ).toBe('dispatch_failed'),
+      );
+      const updatedCard = screen.getByTestId('inbox-case-outcome-card');
+      const progressAfter = updatedCard.nextElementSibling as HTMLElement;
+      expect(progressAfter.querySelector('strong')?.textContent).toBe(
+        caseState === 'awaiting_user' ? 'Needs decision' : 'Cancelled',
+      );
+      fireEvent.click(within(progressAfter).getByText('History'));
+      expect(progressAfter.querySelectorAll('details li')).toHaveLength(3);
+      expect(progressAfter.textContent).toContain('dispatch_failed');
+    },
+  );
 });

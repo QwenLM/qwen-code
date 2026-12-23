@@ -65,6 +65,7 @@ export function InboxCaseProgress({
         'receipt_unknown',
         'receipt',
         'not_delivered',
+        'dispatch_failed',
         'bound',
         'late_receipt',
       ].includes(entry.reason)
