@@ -1719,7 +1719,10 @@
 .stageInlineStatus {
   flex: none;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1805,7 +1808,10 @@
   align-items: center;
   gap: 3px;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -1921,7 +1927,10 @@ button.logCard:hover {
   margin-inline-start: auto;
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -1935,7 +1944,10 @@ button.logCard:hover {
   border-radius: 999px;
   background: color-mix(in srgb, var(--status-idle-bg) 75%, transparent);
   color: var(--status-idle-fg);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
@@ -2162,7 +2174,10 @@ button.logCard:hover {
   gap: 6px;
   padding-inline-start: 2px;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -2189,7 +2204,10 @@ button.logCard:hover {
   align-items: center;
   gap: 8px 14px;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .graphLegend span {
@@ -2232,7 +2250,10 @@ button.logCard:hover {
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
-  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   white-space: nowrap;
 }
