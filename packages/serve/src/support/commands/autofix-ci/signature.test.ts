@@ -21,9 +21,8 @@ import {
   stripAutofixCiMarkers,
 } from './signature.js';
 type GuardrailInput = Parameters<typeof evaluateDiffGuardrails>[0];
-const guardrails = (
-  input: Partial<GuardrailInput> & Pick<GuardrailInput, 'files'>,
-) =>
+type GuardrailPatch = Partial<GuardrailInput> & Pick<GuardrailInput, 'files'>;
+const guardrails = (input: GuardrailPatch) =>
   evaluateDiffGuardrails({
     additions: 1,
     deletions: 0,
@@ -49,10 +48,11 @@ describe('autofix-ci signature & guardrails', () => {
         'FAIL src/math.test.ts > adds numbers\nAssertionError: expected 3 to be 4',
       ),
     ).toEqual({ isInfra: false, matchedPatterns: [] });
-    const custom = classifyInfraFailure('Custom transient outage XYZ-99', [
-      '[invalid-regex',
-      'XYZ-99',
-    ]);
+    const patterns = ['[invalid-regex', 'XYZ-99'];
+    const custom = classifyInfraFailure(
+      'Custom transient outage XYZ-99',
+      patterns,
+    );
     expect(custom.isInfra).toBe(true);
     expect(custom.matchedPatterns).toContain('custom:XYZ-99');
   });
@@ -243,11 +243,12 @@ describe('autofix-ci signature & guardrails', () => {
       ['+const opts = { skip: true };', ['js_ts_test_skip']],
       ['+opts.skip = 1;', ['js_ts_test_skip']],
       [
-        '+test("x", { skip: false }, () => {})\n+const map = { [key]: value };\n+const map2 = { [Symbol.iterator]: () => rows[Symbol.iterator]() };\n+expect(fn()).toEqual({ [entry.id]: entry.value });\n+const m = { [0]: 1 };\n+expect(x).toEqual({ [k]: /abc/ });\n+function run({ skip } = {}) { return skip; }\n+const fn = ({ skip }) => skip;\n+test("x", { skip: false && (a || b) }, () => {})\n+test("x", { skip: false as Array<boolean> }, () => {})',
+        '+test("x", { skip: false }, () => {})\n+const map = { [key]: value };\n+const map2 = { [Symbol.iterator]: () => rows[Symbol.iterator]() };\n+expect(fn()).toEqual({ [entry.id]: entry.value });\n+const m = { [0]: 1 };\n+expect(x).toEqual({ [k]: /abc/ });\n+function run({ skip } = {}) { return skip; }\n+const fn = ({ skip }) => skip;\n+test("x", { skip: false && (a || b) }, () => {})\n+test("x", { skip: false as Array<boolean> }, () => {})\n+test("x", { skip: false as const }, () => {})\n+opts.skip = false;\n+test("x", { skip: false && cond }, () => {})\n+test("x", { skip: 0 as const }, () => {})\n+test("x", { skip: false! }, () => {})',
         [],
       ],
       ['+const { skip } = test;\n+skip("a");', ['js_ts_test_skip']],
       ['+const { todo } = test;\n+todo("a");', ['js_ts_test_skip']],
+      ['+const { skip } = ctx;', ['js_ts_test_skip']],
       ['+const skipTest = (it as any).skip;', ['js_ts_test_skip']],
       ['+test("x", { skipIf: cond }, () => {})', ['js_ts_test_skip']],
       ['+t["skip"]("x");', ['js_ts_test_skip']],
@@ -269,15 +270,10 @@ describe('autofix-ci signature & guardrails', () => {
       ['+const opts = { todo };', ['js_ts_test_skip']],
       ['+const opts = { skipped: true };', []],
       ['+test("x", { reason: skip }, () => {})', []],
-      ['+test("x", { skip: false as const }, () => {})', []],
-      ['+test("x", { skip: 0 as const }, () => {})', []],
-      ['+test("x", { skip: false! }, () => {})', []],
       ['+test("x", { skip: false satisfies boolean }, () => {})', []],
       ['+test("x", { skip: 0! }, () => {})', []],
       ['+test("x", { todo: false as const }, () => {})', []],
       ['+opts.skip = false || flag;', ['js_ts_test_skip']],
-      ['+opts.skip = false;', []],
-      ['+test("x", { skip: false && cond }, () => {})', []],
       ["+test('x',{skip:false as any||flag})", ['js_ts_test_skip']],
       ['+let skip = true;', ['js_ts_test_skip']],
       ['+skip = true;', ['js_ts_test_skip']],
@@ -308,6 +304,9 @@ describe('autofix-ci signature & guardrails', () => {
       `+const opts = {\n+  a: 1,\n+  skip,\n+};\n+test("x", opts, () => {});`,
       `+test("a", (t) => {\n+  t\n+  .skip.each([1])("x");\n+});`,
       `+test("a", (t) => {\n+  t\n+  [\n+  "skip"\n+  ]\n+  ("x");\n+});`,
+      ...`+test("a", (t) => {\n+  t\n+  .skip\n+  .each([1])("x");\n+});@@CASE@@+test("a", (t) => {\n+  t\n+  .skip\n+  ("x");\n+});@@CASE@@+test("a", (t) => {\n+  t\n+  .skip\n+  \`x\`;\n+});@@CASE@@diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n const opts =\n {\n+  skip,\n };\n test("x", opts, () => {});@@CASE@@diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n function mk() {\n   return {\n+    skip,\n   };\n }\n test("x", mk(), () => {});@@CASE@@diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n const opts = flag ? {\n+  skip,\n } : {};\n test("x", opts, () => {});`.split(
+        '@@CASE@@',
+      ),
     ]) {
       expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }
@@ -329,6 +328,9 @@ describe('autofix-ci signature & guardrails', () => {
       `  ("x");|test("a", (t) => {\n  t.skip\n  ("x");\n});\n|3|js_ts_test_skip`,
       `  const vals = rows.skip(1);|test("a", () => {\n  const vals = rows.skip(1);\n});\n|2|`,
       `  skip("x");|test("a", (t) => {\n  t\n  .\n  skip("x");\n});\n|4|js_ts_test_skip`,
+      ...`  skip,|const opts = {\n  skip,\n};\ntest("x", opts, () => {});\n|2|js_ts_test_skip@@CASE@@  .each([1])("x");|test("a", (t) => {\n  t\n  .skip\n  .each([1])("x");\n});\n|4|js_ts_test_skip@@CASE@@  skip,|const opts =\n{\n  skip,\n};\ntest("x", opts, () => {});\n|3|js_ts_test_skip@@CASE@@  skip,|function run({\n  skip,\n} = {}) {\n  return skip;\n}\n|2|`.split(
+        '@@CASE@@',
+      ),
     ];
     for (const row of sourceCases) {
       const [line, source, lineNo, expected] = row.split('|');
