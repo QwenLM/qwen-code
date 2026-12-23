@@ -370,6 +370,52 @@ describe('SpreadsheetPreview UX upgrades', () => {
     expect(next.serialized).not.toMatch(/SECRET|PENDING|unknown|42/);
   });
 
+  it.each([
+    [0, 2, 'ArrowLeft'],
+    [1, 2, 'ArrowLeft'],
+    [2, 1, 'ArrowUp'],
+    [2, 0, 'ArrowUp'],
+  ] as const)(
+    'moves from (%i, %i) into a covered cell with %s',
+    async (row, col, key) => {
+      await renderWithSheet({
+        name: 'Figures',
+        columns: 3,
+        truncated: false,
+        merges: [{ top: 0, left: 0, bottom: 1, right: 1 }],
+        rows: [
+          [{ text: 'Total', style: {} }, null, null],
+          [null, null, null],
+          [null, null, null],
+        ],
+      });
+      const cell = (r: number, c: number) =>
+        container.querySelector<HTMLTableCellElement>(
+          `tr[data-index="${r}"] td[data-col="${c}"]`,
+        )!;
+      const from = cell(row, col);
+      act(() => {
+        from.focus();
+        from.click();
+      });
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        from.dispatchEvent(event);
+      });
+      expect(document.activeElement).toBe(cell(0, 0));
+      expect(event.defaultPrevented).toBe(true);
+      expect(cell(0, 0).dataset.selected).toBe('true');
+      expect(
+        container.querySelector('[data-web-shell-spreadsheet-inspector]')
+          ?.textContent,
+      ).toContain('A1:B2');
+    },
+  );
+
   it('displays selected formula, computed value, merged range, copy actions and detail dialog', async () => {
     await renderWithSheet({
       name: 'Formulas',
