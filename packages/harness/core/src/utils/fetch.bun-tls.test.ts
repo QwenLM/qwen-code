@@ -6,9 +6,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { Downloader } from './downloader.js';
 import {
   _resetBunRuntimeCacheForTesting,
   clearGlobalProxy,
+  fetchWithTimeout,
   proxiedFetch,
   setGlobalProxy,
   withFetchTimeouts,
@@ -20,8 +25,10 @@ vi.mock('./certificate-store.js', () => ({
 
 describe('Bun native fetch TLS', () => {
   const nativeFetch = vi.fn<typeof fetch>();
+  let tmpDir: string;
 
   beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bun-tls-test-'));
     vi.stubGlobal('Bun', {});
     _resetBunRuntimeCacheForTesting();
     vi.stubEnv('NO_PROXY', '');
@@ -34,6 +41,7 @@ describe('Bun native fetch TLS', () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     _resetBunRuntimeCacheForTesting();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('forwards resolved CA authorities into Bun native direct and proxied fetch', async () => {
@@ -92,6 +100,37 @@ describe('Bun native fetch TLS', () => {
         method: 'POST',
         timeout: false,
         signal: expect.any(AbortSignal),
+        tls: { ca: ['bundled-ca', 'system-ca'] },
+      }),
+    );
+  });
+
+  it('forwards resolved CA authorities through fetchWithTimeout on Bun', async () => {
+    await fetchWithTimeout('https://example.com/helper', 5_000, {
+      method: 'GET',
+    });
+
+    expect(nativeFetch).toHaveBeenLastCalledWith(
+      'https://example.com/helper',
+      expect.objectContaining({
+        tls: { ca: ['bundled-ca', 'system-ca'] },
+      }),
+    );
+  });
+
+  it('forwards resolved CA authorities through a re-routed caller outside fetch.ts', async () => {
+    nativeFetch.mockResolvedValueOnce(
+      new Response('hello', { headers: { 'content-length': '5' } }),
+    );
+
+    await new Downloader().download(
+      'https://example.com/file',
+      path.join(tmpDir, 'download.bin'),
+    );
+
+    expect(nativeFetch).toHaveBeenLastCalledWith(
+      'https://example.com/file',
+      expect.objectContaining({
         tls: { ca: ['bundled-ca', 'system-ca'] },
       }),
     );

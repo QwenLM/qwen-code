@@ -744,7 +744,7 @@ export async function fetchWithTimeout(
   }
 
   try {
-    const response = await fetch(url, {
+    const response = await proxiedFetch(url, {
       ...options,
       signal: controller.signal,
     });
