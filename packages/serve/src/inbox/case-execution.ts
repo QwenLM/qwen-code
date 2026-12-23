@@ -509,7 +509,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             );
             if (audit?.status === 'failed') {
               check(key);
-              store.notDelivered(id, key);
+              store.notDeliveredInternal(id, key);
               return;
             }
             check(
@@ -622,9 +622,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             action !== 'archive_session' &&
             isRestrictedNotDeliveredError(error)
           ) {
-            store.notDelivered(id, key);
+            store.notDeliveredInternal(id, key);
           } else if (key && !attempted && action !== 'archive_session')
-            store.notDelivered(id, key);
+            store.notDeliveredInternal(id, key);
           else if (key && store.get(id).case.state === 'dispatching')
             store.uncertain(id, key);
           else if (!key) hold(c, 'admission_blocked');
@@ -657,7 +657,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       )
         return;
       if (audit?.status === 'failed') {
-        if (!intent.receipt) store.notDelivered(id, key);
+        if (!intent.receipt) store.notDeliveredInternal(id, key);
         return;
       }
       if (!intent.receipt && audit)

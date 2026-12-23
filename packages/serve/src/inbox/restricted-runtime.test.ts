@@ -756,6 +756,24 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(await f.admission.lookup(f.workspaceId, op.key)).toBeUndefined();
   });
 
+  it('removes a claim when post-claim validation fails before spawning', async () => {
+    const connectImpl = vi.fn();
+    const f = await createRuntimeFixture({ connectImpl });
+    const op = f.makeOp();
+    op.assertCurrent = vi.fn(() => {
+      throw new Error('PR evidence changed');
+    });
+    await expect(f.admission.admit(op)).rejects.toBeInstanceOf(
+      RestrictedNotDeliveredError,
+    );
+    expect(connectImpl).not.toHaveBeenCalled();
+    expect(f.runtime.activeCount()).toBe(0);
+    expect(existsSync(join(f.stateDir, 'restricted-admission', op.key))).toBe(
+      false,
+    );
+    expect(await f.admission.lookup(f.workspaceId, op.key)).toBeUndefined();
+  });
+
   it('releases an uncommitted claim when authorization is revoked during a pre-spawn handshake', async () => {
     const f = await createRuntimeFixture({
       connectImpl: connectRestrictedThread,

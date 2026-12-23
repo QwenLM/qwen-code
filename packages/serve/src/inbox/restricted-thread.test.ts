@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -48,7 +49,7 @@ const bundle = resolve('../../dist/cli.js');
 async function fixture(
   bridgeOverrides: Partial<Parameters<typeof createAcpSessionBridge>[0]> = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'v2c-unit-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'v2c-unit-')));
   const cwd = join(root, 'project');
   const stateDir = join(root, 'state');
   mkdirSync(cwd, { recursive: true });

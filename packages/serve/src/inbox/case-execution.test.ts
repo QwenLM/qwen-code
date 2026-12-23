@@ -755,6 +755,44 @@ it('releases the intent when restricted admission reports definite non-delivery'
   ).not.toThrow();
 });
 
+it('releases a confirmed non-delivered creation intent after workspace revocation', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  let visible = true;
+  const store = createInboxCaseStore({
+    file: join(f.base, 'cases.json'),
+    settingsRevision: () => f.view.revision,
+    visible: () => visible,
+    canRedirect: () => false,
+  });
+  f.deps.store = store;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockImplementationOnce(async () => {
+    visible = false;
+    f.view.workspaceIds = [];
+    f.settings.workspaceIds = [];
+    throw new RestrictedNotDeliveredError(new Error('workspace revoked'));
+  });
+  const row = f.hooks().work()[0]!;
+  await f.hooks().execute(row, 1, sig(), () => true);
+  expect(visible).toBe(false);
+  expect(() => store.get(f.id)).toThrow();
+  visible = true;
+  f.view.workspaceIds = [f.rt.workspaceId, 'visible'];
+  f.settings.workspaceIds = [f.rt.workspaceId];
+  expect(store.get(f.id).case.state).toBe('awaiting_user');
+  expect(store.journal(f.id).intents).toEqual([]);
+  expect(store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.open().scheduling()].map((c) => c.id)).not.toContain(f.id);
+});
+
 it('serializes concurrent duplicates and recovers an uncertain admission by exact key after restart', async () => {
   const f = await fixture();
   await f.decide();
