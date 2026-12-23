@@ -43,6 +43,7 @@ export type {
 export type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
+  DaemonModelRouteHealthBaseline,
   DaemonModelRouteHealthError,
   DaemonModelRouteHealthMetrics,
   DaemonModelRouteHealthSource,
