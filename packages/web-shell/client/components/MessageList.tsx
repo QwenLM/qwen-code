@@ -4258,6 +4258,7 @@ export const MessageList = memo(
     const isSessionTimelineVisible = useChatNavigationVisible(
       containerRef,
       !hideSessionTimeline,
+      'timeline',
     );
     const [automaticallyExpandedAgentKeys, setAutomaticallyExpandedAgentKeys] =
       useState<ReadonlySet<string>>(() => new Set());
