@@ -195,6 +195,7 @@ describe('MCP Events with the SDK client', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => true,
+      serverConfigId: () => server.url,
       eventsClient: (name) =>
         name === serverName ? client.getEvents() : undefined,
       onServerStatus: (listener) => {

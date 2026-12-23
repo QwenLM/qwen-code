@@ -55,6 +55,7 @@ export interface EventSubscriptionsHost {
   outputFile(id: string): string;
   /** False when the server was removed from the session or disabled. */
   hasServer(server: string): boolean;
+  serverConfigId(server: string): string | undefined;
   /** The Events client of the server's current connection. */
   eventsClient(server: string): McpEventsConnection | undefined;
   /**
@@ -69,6 +70,7 @@ export interface EventSubscriptionsHost {
 interface Subscription {
   id: string;
   request: SubscribeRequest;
+  serverConfigId: string | undefined;
   abort: AbortController;
   stream: EventSubscription;
   cursor: string | null;
@@ -102,11 +104,11 @@ export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
   private pending = new AbortController();
   private readStart = 0;
-  // A stopped task owns its last batch until it is read or the registry
-  // drops the task (including on a session reset).
-  private readonly completed = new WeakMap<
+  // A finished task owns its last batch while its server is still valid
+  // and the task stays in the registry.
+  private completed = new WeakMap<
     MonitorTask,
-    Pick<Subscription, 'request' | 'unread' | 'gap'>
+    Pick<Subscription, 'request' | 'serverConfigId' | 'unread' | 'gap'>
   >();
 
   constructor(private readonly host: EventSubscriptionsHost) {}
@@ -121,6 +123,7 @@ export class McpEventSubscriptions {
     const state: Omit<Subscription, 'stream'> = {
       id,
       request,
+      serverConfigId: this.host.serverConfigId(request.server),
       abort: new AbortController(),
       cursor: null,
       unread: [],
@@ -421,7 +424,7 @@ export class McpEventSubscriptions {
     const rotated = [...tasks.slice(start), ...tasks.slice(0, start)];
     const entries = rotated.map((task) => {
       const active = this.subscriptions.get(task.monitorId);
-      return { task, active, subscription: active ?? this.completed.get(task) };
+      return { task, active, subscription: active ?? this.getCompleted(task) };
     });
     let remaining = entries.reduce(
       (total, { subscription }) => total + (subscription?.unread.length ?? 0),
@@ -481,6 +484,31 @@ export class McpEventSubscriptions {
     for (const subscription of [...this.subscriptions.values()]) {
       this.end(subscription, reason);
     }
+    this.completed = new WeakMap();
+  }
+
+  discardInvalidCompleted(): void {
+    for (const task of this.host.monitors.getAll()) {
+      this.getCompleted(task);
+    }
+  }
+
+  private getCompleted(task: MonitorTask) {
+    const completed = this.completed.get(task);
+    if (!completed) return undefined;
+
+    const { server, connectionId } = completed.request;
+    if (this.host.serverConfigId(server) === completed.serverConfigId) {
+      const currentConnection = this.host.eventsClient(server);
+      if (
+        !currentConnection ||
+        currentConnection.connectionId === connectionId
+      ) {
+        return completed;
+      }
+    }
+    this.completed.delete(task);
+    return undefined;
   }
 
   /** Ends a running subscription with a final notification. */
@@ -500,11 +528,13 @@ export class McpEventSubscriptions {
     const task = this.host.monitors.get(subscription.id);
     if (
       task &&
+      subscription.serverConfigId !== undefined &&
       (task.status === 'completed' || subscription.keepUnread) &&
       subscription.unread.length
     ) {
-      const { request, unread, gap } = subscription;
-      this.completed.set(task, { request, unread, gap });
+      const { request, serverConfigId, unread, gap } = subscription;
+      this.completed.set(task, { request, serverConfigId, unread, gap });
+      this.getCompleted(task);
     }
     clearInterval(subscription.noticeTimer);
     clearTimeout(subscription.deadline);

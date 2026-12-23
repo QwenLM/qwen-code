@@ -127,6 +127,7 @@ describe('McpEventSubscriptions', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => configured,
+      serverConfigId: () => (configured ? 'tracker-config' : undefined),
       eventsClient: (server) =>
         server === 'tracker' && attached
           ? {
@@ -642,6 +643,33 @@ describe('McpEventSubscriptions', () => {
       error: 'The subscription reached its deadline.',
     });
     expect(streams[0].cancel).toHaveBeenCalled();
+  });
+
+  it('clears unread events from finished subscriptions on stopAll()', async () => {
+    const id = await subscriptions.subscribe(
+      request({ timeoutMs: 5000 }),
+      never,
+    );
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    subscriptions.stopAll('The session switched to YOLO mode.');
+
+    expect(monitors.get(id)?.error).toBe(
+      'The subscription reached its deadline.',
+    );
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
+  });
+
+  it('keeps unread events after the finished subscription loses its connection', async () => {
+    await subscriptions.subscribe(request({ timeoutMs: 5000 }), never);
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    attached = false;
+    subscriptions.discardInvalidCompleted();
+
+    expect(subscriptions.read().groups[0]?.events[0]?.eventId).toBe('e1');
   });
 
   it('stops at the notice limit and delivers the last event exactly once', async () => {

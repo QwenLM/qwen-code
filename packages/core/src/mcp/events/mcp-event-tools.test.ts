@@ -14,6 +14,7 @@ import {
   EXCLUDED_TOOLS_FOR_TEAMMATES,
 } from '../../agents/runtime/subagent-plan-tool-policy.js';
 import type { Config } from '../../config/config.js';
+import type { MCPServerConfig } from '../../config/mcp-server-config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
 import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
@@ -90,9 +91,14 @@ function fakeEvents() {
   };
 }
 
+const trackerConfig = { command: 'tracker' };
+
 function fakeConfig(clients: Map<string, McpEventsConnection>) {
   let mode = ApprovalMode.DEFAULT;
+  let tracker: MCPServerConfig | undefined = trackerConfig;
+  let trackerDisabled = false;
   const listeners: Array<(mode: ApprovalMode) => void> = [];
+  const serverConfigListeners: Array<() => void> = [];
   const monitors = new MonitorRegistry();
   const config = {
     getMonitorRegistry: () => monitors,
@@ -104,8 +110,9 @@ function fakeConfig(clients: Map<string, McpEventsConnection>) {
     getTruncateToolOutputThreshold: () =>
       DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
     getTruncateToolOutputLines: () => DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
-    getMcpServers: () => ({ tracker: {}, legacy: {} }),
-    isMcpServerDisabled: () => false,
+    getMcpServers: () => ({ ...(tracker ? { tracker } : {}), legacy: {} }),
+    isMcpServerDisabled: (name: string) =>
+      name === 'tracker' && trackerDisabled,
     getToolRegistry: () =>
       ({
         getMcpClientManager: () => ({ getEventsClients: () => clients }),
@@ -115,6 +122,9 @@ function fakeConfig(clients: Map<string, McpEventsConnection>) {
       listeners.push(listener);
       return () => {};
     },
+    onMcpServerConfigChange: (listener: () => void) => {
+      serverConfigListeners.push(listener);
+    },
   } as unknown as Config;
   return {
     config,
@@ -122,6 +132,11 @@ function fakeConfig(clients: Map<string, McpEventsConnection>) {
     setMode: (next: ApprovalMode) => {
       mode = next;
       for (const listener of listeners) listener(next);
+    },
+    configureTracker: (next: MCPServerConfig | undefined, disabled = false) => {
+      tracker = next;
+      trackerDisabled = disabled;
+      for (const listener of serverConfigListeners) listener();
     },
   };
 }
@@ -406,6 +421,30 @@ describe('MCP event tools', () => {
   });
 
   describe('mcp_events read', () => {
+    it.each([
+      { name: 'disabled', server: trackerConfig, disabled: true },
+      { name: 'removed', server: undefined, disabled: false },
+      { name: 'changed', server: { command: 'new-tracker' }, disabled: false },
+    ])(
+      'clears a finished batch when its server is $name',
+      async ({ server, disabled }) => {
+        await (await approved()).execute(never);
+        const [task] = session.monitors.getAll();
+        tracker.push('sample event');
+        await vi.waitFor(() => expect(task.eventCount).toBe(1));
+        await tracker.stream.cancel();
+        await vi.waitFor(() => expect(task.status).toBe('failed'));
+
+        session.configureTracker(server, disabled);
+        session.configureTracker(trackerConfig);
+
+        const result = await new McpEventsTool(session.config)
+          .build({ action: 'read' })
+          .execute(never);
+        expect(result.llmContent).toBe('No unread events.');
+      },
+    );
+
     it('uses space left on a page for smaller events from other subscriptions', async () => {
       await (await approved()).execute(never);
       const other = fakeEvents();
