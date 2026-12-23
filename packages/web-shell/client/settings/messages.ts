@@ -533,6 +533,9 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     '固定チャンネルを選択するか、確定した親モデルを継承します。明示的な選択が優先されます。',
   'settings.label.compactionModel': '圧縮モデル',
+  'settings.label.videoModel': '動画モデル',
+  'settings.description.videoModel':
+    '専用のプロトコルと API キーを設定した動画生成モデルを選択してください。',
   'settings.label.imageModel': '画像モデル',
   'settings.label.voiceModel': '音声モデル',
   'settings.description.advisorModel':
@@ -701,6 +704,11 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.models.providerWarningsTitle': 'プロバイダー設定の警告',
   'settings.models.editConfiguration': '設定を編集',
   'settings.models.displayName': '表示名',
+  'settings.models.media': 'マルチメディア',
+  'settings.models.addRole': (v) => `${v?.role ?? ''}を追加`,
+  'settings.models.saveAndUse': '保存して使用',
+  'settings.models.chooseSaved':
+    '保存しました。使用するモデルを一覧から選択してください。',
   'settings.models.wireApi': 'ワイヤー API',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
   'settings.models.wireApi.responses': 'Responses API',
@@ -719,6 +727,10 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.models.scope': 'スコープ',
   'settings.models.invalidBaseUrl':
     '認証情報、クエリパラメーター、フラグメントを含まない http(s) URL を入力してください。',
+  'settings.models.envKeyTooLong': '環境変数名は 128 文字以内にしてください。',
+  'settings.models.savedReference': '保存済みのキー参照を維持',
+  'settings.models.workspaceEndpoint':
+    'このワークスペースエンドポイントでは、リージョンの前にワークスペース ID が必要です。',
   'settings.models.invalidEnvKey':
     '環境変数名は英字またはアンダースコアで始めてください (A-Z、0-9、_)。',
   'settings.models.invalidVoiceWireApi':
