@@ -20,6 +20,15 @@ const disabled: InboxDecisionSnapshot = { ...unavailable, refresh: () => {} };
 const WAKE_REFRESH_INTERVAL_MS = 30_000;
 const stores = new WeakMap<DaemonClient, Map<string, DecisionStore>>();
 
+function isUnsupported(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
+
 async function readCases(client: DaemonClient, signal: AbortSignal) {
   if (
     typeof client.getInboxAgentStatus !== 'function' ||
@@ -61,7 +70,9 @@ class DecisionStore {
     this.request = request;
     const { signal } = request;
     void readCases(this.client, signal)
-      .catch(() => ({ ...unavailable, failed: true }))
+      .catch((error) =>
+        isUnsupported(error) ? unavailable : { ...unavailable, failed: true },
+      )
       .then((result) => {
         if (signal.aborted) return;
         if (this.request === request) this.request = undefined;

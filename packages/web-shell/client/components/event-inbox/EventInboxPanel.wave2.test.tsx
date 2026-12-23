@@ -388,8 +388,12 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
   it('refreshes a reused decision snapshot on revisit so new cases reach the briefing while the sidebar stays mounted', async () => {
     const c1 = makeCase('reuse-1', { title: 'Initial Reused Case' });
     const c2 = makeCase('reuse-2', {
-      title: 'Arrived While Away',
+      title: 'Arrived Before Visit',
       updatedAt: 5_000,
+    });
+    const c3 = makeCase('reuse-3', {
+      title: 'Arrived After Visit',
+      updatedAt: 6_000,
     });
     mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
 
@@ -403,28 +407,48 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
     await waitFor(() => expect(sidebar.result.current.available).toBe(true));
     expect(mockClient.listInboxCases).toHaveBeenCalledTimes(1);
 
+    // B arrives before the first visit while the sidebar snapshot is stale.
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
     const first = render(
       <I18nProvider language="en">
         <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
       </I18nProvider>,
     );
     expect(
-      await screen.findByRole('button', { name: /Initial Reused Case/ }),
+      await screen.findByRole('button', { name: /Arrived Before Visit/ }),
     ).toBeTruthy();
+    await waitFor(() => {
+      const raw = window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY);
+      expect(raw).toBeTruthy();
+      const keys = JSON.parse(raw!).entries[0].seenCaseKeys as string[];
+      expect(keys).toHaveLength(2);
+    });
     expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
-    expect(
-      window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(
-        mockClient.listInboxCases.mock.calls.length,
-      ).toBeGreaterThanOrEqual(2),
-    );
     await act(async () => {});
     const callsBeforeRevisit = mockClient.listInboxCases.mock.calls.length;
     first.unmount();
 
-    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    let second: ReturnType<typeof render> | undefined;
+    await act(async () => {
+      second = render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      await screen.findByRole('button', { name: /Initial Reused Case/ }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
+        callsBeforeRevisit + 1,
+      ),
+    );
+    await act(async () => {});
+    expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
+    second!.unmount();
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2, c3] });
     await act(async () => {
       render(
         <I18nProvider language="en">
@@ -436,17 +460,21 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       name: 'Inbox briefing',
     });
     expect(briefingRegion.textContent).toContain('1 new decision');
-    expect(mockClient.listInboxCases).toHaveBeenCalledTimes(
-      callsBeforeRevisit + 1,
+    fireEvent.click(
+      within(briefingRegion).getByRole('button', {
+        name: /1 new decision/,
+      }),
     );
     expect(
       await within(briefingRegion).findByRole('button', {
-        name: /1 new decision/,
+        name: /Arrived After Visit/,
       }),
     ).toBeTruthy();
     expect(
-      await screen.findByRole('button', { name: /Arrived While Away/ }),
-    ).toBeTruthy();
+      within(briefingRegion).queryByRole('button', {
+        name: /Arrived Before Visit/,
+      }),
+    ).toBeNull();
     sidebar.unmount();
   });
 
@@ -478,6 +506,11 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       expect(
         mockClient.listInboxCases.mock.calls.length,
       ).toBeGreaterThanOrEqual(2),
+    );
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
+      ).toBeTruthy(),
     );
     await act(async () => {});
     first.unmount();
@@ -553,6 +586,11 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
         mockClient.listInboxCases.mock.calls.length,
       ).toBeGreaterThanOrEqual(2),
     );
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
+      ).toBeTruthy(),
+    );
     await act(async () => {});
     first.unmount();
 
@@ -624,5 +662,103 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       callsBeforeReopen + 1,
     );
     sidebar.unmount();
+  });
+
+  it('shows snapshot failure and retry in the raw event view when the list fails before the agent initializes', async () => {
+    const c1 = makeCase('raw-1', { title: 'Raw Base Case' });
+    const c2 = makeCase('raw-2', {
+      title: 'Raw Recovered Case',
+      updatedAt: 5_000,
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1] });
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+
+    const first = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Raw Base Case/ }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY),
+      ).toBeTruthy(),
+    );
+    await act(async () => {});
+    first.unmount();
+
+    const agentDeferred = Promise.withResolvers<{
+      models: Array<{ id: string; label: string }>;
+      defaultModelId?: string;
+      messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+    }>();
+    mockClient.getInboxAgent.mockReturnValueOnce(agentDeferred.promise);
+    mockClient.listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await waitFor(() => expect(sidebar.result.current.failed).toBe(true));
+    await act(async () =>
+      agentDeferred.resolve({
+        models: [{ id: 'local', label: 'Local Model' }],
+        defaultModelId: 'local',
+        messages: [],
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('Inbox is clear')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(retry).toBeTruthy();
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    fireEvent.pointerDown(retry);
+    fireEvent.click(retry);
+    expect(
+      await screen.findByRole('button', { name: /Raw Recovered Case/ }),
+    ).toBeTruthy();
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    expect(briefingRegion.textContent).toContain('1 new decision');
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    sidebar.unmount();
+  });
+
+  it('keeps the normal raw event fallback when the inbox assistant is unsupported', async () => {
+    mockClient.getInboxAgent.mockRejectedValue(new Error('no agent route'));
+    mockClient.listInboxCases.mockRejectedValue(
+      Object.assign(new Error('not found'), { status: 404 }),
+    );
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(await screen.findByText('Inbox is clear')).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
   });
 });
