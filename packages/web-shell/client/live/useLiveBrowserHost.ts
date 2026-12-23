@@ -14,7 +14,7 @@ import {
   type RefObject,
 } from 'react';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
-import type { DaemonLiveStatus } from '@qwen-code/sdk';
+import type { DaemonLiveMuteUpdate, DaemonLiveStatus } from '@qwen-code/sdk';
 import {
   describeMicError,
   floatToPcm16,
@@ -135,6 +135,7 @@ export interface UseLiveBrowserHostResult {
   /** Must run inside a user gesture: it asks for the microphone. */
   connect: (options?: { takeover?: boolean }) => void;
   disconnect: () => void;
+  muteLocally: (update: DaemonLiveMuteUpdate) => void;
   /** What the model can see, and when it last looked. */
   screenShare: LiveScreenShareState;
   /** Must run inside a user gesture: it asks which screen to share. */
@@ -173,6 +174,7 @@ interface HostResources {
   worklet?: AudioWorkletNode;
   sink?: GainNode;
   player?: PcmPlayer;
+  pendingMute?: DaemonLiveMuteUpdate;
 }
 
 function closeReasonFor(
@@ -430,6 +432,28 @@ export function useLiveBrowserHost({
     end(generationRef.current, 'idle');
   }, [end]);
 
+  const muteLocally = useCallback((update: DaemonLiveMuteUpdate) => {
+    const resources = resourcesRef.current;
+    const status = statusRef.current;
+    if (!status) return;
+    // A mute takes effect before the next audio callback. Unmute waits for
+    // the ordered host.state, even when the preceding HTTP mute failed.
+    const pending = (resources.pendingMute ??= {});
+    if (update.inputMuted === false) delete pending.inputMuted;
+    if (update.outputMuted === false) delete pending.outputMuted;
+    if (!update.inputMuted && !update.outputMuted) return;
+    if (update.inputMuted) {
+      pending.inputMuted = true;
+      inputLevelRef.current = SILENT_INPUT;
+    }
+    if (update.outputMuted) {
+      pending.outputMuted = true;
+      resources.player?.setMuted(true);
+    }
+    statusRef.current = { ...status, ...pending };
+    onStatusRef.current?.(statusRef.current);
+  }, []);
+
   const connect = useCallback(
     (options: { takeover?: boolean } = {}) => {
       if (phaseRef.current === 'connecting' || phaseRef.current === 'connected')
@@ -649,33 +673,51 @@ export function useLiveBrowserHost({
             case 'host.welcome':
             case 'host.state': {
               const status = message['status'] as DaemonLiveStatus | undefined;
-              if (typeof message['epoch'] === 'number') {
-                if (message['epoch'] !== epochRef.current) {
-                  if (
-                    statusRef.current &&
-                    (STREAMING_STATES.has(statusRef.current.state) ||
-                      statusRef.current.state === 'starting')
-                  ) {
-                    stopSharingScreen();
-                  } else {
-                    stopScreenFeed();
-                  }
-                }
+              const previous = statusRef.current?.state;
+              const hadCall =
+                previous &&
+                (previous === 'starting' ||
+                  previous === 'stopping' ||
+                  STREAMING_STATES.has(previous));
+              if (
+                hadCall &&
+                status &&
+                (status.state === 'idle' ||
+                  status.state === 'error' ||
+                  status.state === 'unavailable')
+              ) {
+                end(generation, 'idle');
+                onStatusRef.current?.({
+                  ...status,
+                  host: undefined,
+                  available: false,
+                  blocker:
+                    status.state === 'idle'
+                      ? 'host_disconnected'
+                      : status.blocker,
+                });
+                return;
+              }
+              if (
+                typeof message['epoch'] === 'number' &&
+                message['epoch'] !== epochRef.current
+              ) {
+                if (hadCall) stopSharingScreen();
+                else stopScreenFeed();
                 epochRef.current = message['epoch'];
               }
               if (status) {
+                if (status.state === 'stopping') stopSharingScreen();
                 if (!STREAMING_STATES.has(status.state)) stopScreenFeed();
-                if (
-                  statusRef.current &&
-                  (STREAMING_STATES.has(statusRef.current.state) ||
-                    statusRef.current.state === 'starting') &&
-                  !STREAMING_STATES.has(status.state) &&
-                  status.state !== 'starting'
-                )
-                  stopSharingScreen();
-                statusRef.current = status;
-                player.setMuted(status.outputMuted === true);
-                onStatusRef.current?.(status);
+                const pending = resourcesRef.current.pendingMute;
+                if (pending) {
+                  if (status.inputMuted) delete pending.inputMuted;
+                  if (status.outputMuted) delete pending.outputMuted;
+                }
+                const effective = pending ? { ...status, ...pending } : status;
+                statusRef.current = effective;
+                player.setMuted(effective.outputMuted === true);
+                onStatusRef.current?.(effective);
               }
               if (message['type'] === 'host.welcome') {
                 feedSupportedRef.current = message['screenFeedV1'] === true;
@@ -944,6 +986,7 @@ export function useLiveBrowserHost({
     inputLevel: inputLevelRef,
     connect,
     disconnect,
+    muteLocally,
     screenShare,
     startSharingScreen,
     stopSharingScreen,

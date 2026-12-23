@@ -6461,6 +6461,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.liveSetup.undoRemoveKey': '撤銷移除',
   'settings.liveSetup.cancel': '取消',
   'settings.liveSetup.confirm': '啟用並安裝',
+  'live.providerConfig': '請先在 Live 設定中檢查模型和 API 金鑰，再開始通話。',
   'live.refresh': '重新整理狀態',
   'live.startOrResume': '開始或繼續',
   'live.newConversation': '新建對話',

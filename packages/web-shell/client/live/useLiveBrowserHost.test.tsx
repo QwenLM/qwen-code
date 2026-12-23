@@ -906,6 +906,75 @@ describe('useLiveBrowserHost', () => {
     expect(ws.audio()).toHaveLength(1);
   });
 
+  it('blocks input and clears playback before mute confirmation, including stale pushes', async () => {
+    await render();
+    const ws = await connected();
+    const push = (muted: boolean) =>
+      ws.receive({
+        type: 'host.state',
+        epoch: 1,
+        status: status('speaking', { inputMuted: muted, outputMuted: muted }),
+      });
+    act(() => push(false));
+    speak();
+    ws.receiveAudio(1, [1]);
+    expect(ws.audio()).toHaveLength(1);
+    expect(MockAudioContext.sources).toHaveLength(1);
+
+    act(() => host!.muteLocally({ inputMuted: true, outputMuted: true }));
+    expect(MockAudioContext.sources[0]?.stop).toHaveBeenCalledOnce();
+    for (const muted of [false, true]) {
+      act(() => push(muted));
+      speak();
+      ws.receiveAudio(1, [1]);
+      expect(ws.audio()).toHaveLength(1);
+      expect(MockAudioContext.sources).toHaveLength(1);
+      expect(host!.inputLevel.current.level).toBe(0);
+    }
+    act(() => host!.muteLocally({ inputMuted: false, outputMuted: false }));
+    speak();
+    expect(ws.audio()).toHaveLength(1);
+    act(() => push(false));
+    speak();
+    ws.receiveAudio(1, [1]);
+    expect(ws.audio()).toHaveLength(2);
+    expect(MockAudioContext.sources).toHaveLength(2);
+  });
+
+  it.each(['idle', 'error', 'unavailable'])(
+    'releases a call ending in %s without waiting for socket close',
+    async (state) => {
+      await render();
+      const ws = await connected();
+      expect(track.stop).not.toHaveBeenCalled();
+      act(() =>
+        ws.receive({
+          type: 'host.state',
+          epoch: 1,
+          status: status('listening'),
+        }),
+      );
+      await act(async () => host!.startSharingScreen());
+      act(() =>
+        ws.receive({
+          type: 'host.state',
+          epoch: 1,
+          status: status('stopping'),
+        }),
+      );
+      act(() =>
+        ws.receive({ type: 'host.state', epoch: 2, status: status(state) }),
+      );
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(shareHandle.stop).toHaveBeenCalledOnce();
+      expect(ws.closedWith).toBe(1000);
+      expect(host!.phase).toBe('idle');
+      expect(onStatus).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state }),
+      );
+    },
+  );
+
   it('measures the microphone before the call starts, so it can be checked', async () => {
     await render();
     const ws = await connected();

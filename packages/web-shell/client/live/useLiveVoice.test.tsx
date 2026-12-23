@@ -60,6 +60,7 @@ vi.mock('./useLiveBrowserHost', () => ({
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
     };
   },
 }));
@@ -313,6 +314,68 @@ describe('useLiveVoice', () => {
       await Promise.all([first, second]);
     });
 
+    act(() => root.unmount());
+  });
+
+  it('lets stop supersede a pending mute and ignores its late reply', async () => {
+    const idle = { v: 1, state: 'idle', shortcut: '', available: true };
+    const active = { ...idle, state: 'listening' };
+    mocks.liveStatus.mockResolvedValue(active);
+    let finishMute!: (value: unknown) => void;
+    mocks.client.setLiveMute.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishMute = resolve;
+      }),
+    );
+    mocks.client.stopLive.mockResolvedValueOnce(idle);
+    const root = createRoot(document.createElement('div'));
+    let live!: UseLiveVoiceResult;
+    function Harness() {
+      live = useLiveVoice();
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = live.setMute({ inputMuted: true });
+    });
+    await act(async () => live.stop());
+    expect(mocks.client.stopLive).toHaveBeenCalledOnce();
+    await act(async () => {
+      finishMute({ ...active, inputMuted: true });
+      await pending;
+    });
+    expect(live.status?.state).toBe('idle');
+    expect(live.mutating).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it('clears a stopped call when the host has already disconnected', async () => {
+    mocks.liveStatus.mockResolvedValue({
+      v: 1,
+      state: 'listening',
+      callId: 'owned',
+      available: true,
+      shortcut: '',
+    });
+    const root = createRoot(document.createElement('div'));
+    function Harness() {
+      useLiveVoice();
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    const client = mocks.client as unknown as DaemonClient;
+    expect(getLivePresence(client)?.callId).toBe('owned');
+    act(() =>
+      browserHostMock.onStatus?.({
+        v: 1,
+        state: 'unavailable',
+        blocker: 'host_disconnected',
+        available: false,
+        shortcut: '',
+      }),
+    );
+    expect(getLivePresence(client)).toBeUndefined();
     act(() => root.unmount());
   });
 

@@ -157,6 +157,7 @@ export const LiveVoiceButton = forwardRef<
   const autoStartPending = useRef(false);
   const autoConnectRequested = useRef(false);
   const reconnectOwnHost = useRef(false);
+  const requestedStart = useRef(false);
   const dialogOpen = open ?? internalOpen;
   const statusActive = isActive(status);
   const mode: LiveHostMode = !status?.host
@@ -224,11 +225,14 @@ export const LiveVoiceButton = forwardRef<
     portalVariant,
     statusActive,
   ]);
+  const providerBlocked = status?.blocker === 'provider_config';
   const canBeginOnOpen =
-    !statusActive && (browserSupported || status?.available === true);
+    !providerBlocked &&
+    !statusActive &&
+    (browserSupported || status?.available === true);
   const connectBrowserHostIfNeeded = useCallback(
     (requireIdlePhase: boolean) => {
-      if (!browserSupported) return;
+      if (!browserSupported || providerBlocked) return;
       if (requireIdlePhase && browserHost.phase !== 'idle') return;
       if (
         mode !== 'none' &&
@@ -240,7 +244,7 @@ export const LiveVoiceButton = forwardRef<
       reconnectOwnHost.current = false;
       browserHost.connect();
     },
-    [browserHost, browserSupported, mode],
+    [browserHost, browserSupported, mode, providerBlocked],
   );
   const beginOpenAndConnect = useCallback(
     (withStartingState: boolean) => {
@@ -262,16 +266,34 @@ export const LiveVoiceButton = forwardRef<
     }),
     [beginOpenAndConnect, supported],
   );
+  const { phase, closeReason, disconnect } = browserHost;
   useEffect(() => {
+    const blocked = providerBlocked || !supported;
+    const failedStart = requestedStart.current && !mutating && !statusActive;
+    if (blocked || failedStart) {
+      autoStartPending.current = false;
+      if (phase === 'connected' || phase === 'connecting') disconnect();
+    }
     if (
-      status?.state === 'listening' ||
-      status?.state === 'thinking' ||
-      status?.state === 'speaking' ||
-      status?.state === 'error'
+      blocked ||
+      failedStart ||
+      closeReason ||
+      status?.state === 'error' ||
+      (statusActive && status?.state !== 'starting')
     ) {
+      requestedStart.current = false;
       setStarting(false);
     }
-  }, [status?.state]);
+  }, [
+    status?.state,
+    statusActive,
+    phase,
+    closeReason,
+    disconnect,
+    mutating,
+    providerBlocked,
+    supported,
+  ]);
   useEffect(() => {
     if (dialogOpen && supported) void refresh();
   }, [dialogOpen, supported, refresh]);
@@ -284,7 +306,8 @@ export const LiveVoiceButton = forwardRef<
     }
     if (!wasDialogOpen.current) {
       wasDialogOpen.current = true;
-      autoStartPending.current = !statusActive || reconnectOwnHost.current;
+      autoStartPending.current =
+        !providerBlocked && (!statusActive || reconnectOwnHost.current);
       if (open !== undefined && canBeginOnOpen) {
         setStarting(true);
         begin();
@@ -302,6 +325,7 @@ export const LiveVoiceButton = forwardRef<
     connectBrowserHostIfNeeded,
     browserHost.phase,
     statusActive,
+    providerBlocked,
   ]);
   useEffect(() => {
     if (
@@ -319,6 +343,8 @@ export const LiveVoiceButton = forwardRef<
     }
     autoStartPending.current = false;
     reconnectOwnHost.current = false;
+    requestedStart.current = true;
+    setStarting(true);
     void start('new');
   }, [
     dialogOpen,
@@ -351,7 +377,10 @@ export const LiveVoiceButton = forwardRef<
         !browserHost.closeReason));
   // Offer this page as the audio endpoint whenever no native Host is attached.
   const canUseBrowser =
-    browserSupported && mode !== 'native' && mode !== 'self';
+    browserSupported &&
+    !providerBlocked &&
+    mode !== 'native' &&
+    mode !== 'self';
   const browserForm = browserSupported && mode !== 'native';
   // "Qwen Live Host is not connected" is the daemon's wording for the native
   // app. Here the missing Host is this very tab, one click away.
@@ -359,8 +388,15 @@ export const LiveVoiceButton = forwardRef<
     browserForm &&
     (status?.blocker === 'host_missing' ||
       status?.blocker === 'host_disconnected');
+  const canCancel =
+    connecting ||
+    (starting && !active) ||
+    (status?.state === 'starting' &&
+      (mode === 'self' || requestedStart.current));
   const changeOpen = (nextOpen: boolean) => {
-    if (!nextOpen && starting && !active) {
+    if (!nextOpen && canCancel) {
+      if (requestedStart.current) void stop();
+      requestedStart.current = false;
       browserHost.disconnect();
       cancelPending();
     }
@@ -395,7 +431,9 @@ export const LiveVoiceButton = forwardRef<
                       data-web-shell-collapsed-live-trigger=""
                       data-active="true"
                       data-state={status?.state ?? 'unavailable'}
-                      data-available={status?.available === true}
+                      data-available={
+                        status?.available || hostMissingInBrowserForm
+                      }
                       data-dropping={inputDropping ? 'true' : undefined}
                     >
                       <span
@@ -447,7 +485,9 @@ export const LiveVoiceButton = forwardRef<
                     data-web-shell-collapsed-live-trigger=""
                     data-active="false"
                     data-state={status?.state ?? 'unavailable'}
-                    data-available={status?.available === true}
+                    data-available={
+                      status?.available || hostMissingInBrowserForm
+                    }
                     data-closed-reason={browserHost.closeReason}
                   >
                     <LiveIcon />
@@ -486,7 +526,7 @@ export const LiveVoiceButton = forwardRef<
                 data-web-shell-live-inline-trigger=""
                 data-active={active}
                 data-state={status?.state ?? 'unavailable'}
-                data-available={status?.available === true}
+                data-available={status?.available || hostMissingInBrowserForm}
               >
                 <LiveIcon />
               </button>
@@ -533,6 +573,15 @@ export const LiveVoiceButton = forwardRef<
           >
             <span className={styles.liveStateOrb} aria-hidden="true" />
             <span>{t('live.state.starting')}</span>
+            {canCancel && (
+              <Button
+                variant="outline"
+                data-live-cancel
+                onClick={() => changeOpen(false)}
+              >
+                {t('settings.liveSetup.cancel')}
+              </Button>
+            )}
           </div>
         ) : (
           <>
@@ -579,7 +628,9 @@ export const LiveVoiceButton = forwardRef<
               </div>
             ) : null}
 
-            {status?.message && !hostMissingInBrowserForm ? (
+            {providerBlocked ? (
+              <p className={styles.error}>{t('live.providerConfig')}</p>
+            ) : status?.message && !hostMissingInBrowserForm ? (
               <p className={styles.error}>{status.message}</p>
             ) : null}
             {browserHost.closeReason ? (
@@ -713,7 +764,7 @@ export const LiveVoiceButton = forwardRef<
                 <>
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={mutating}
                     className={styles.roundControl}
                     size="icon"
                     aria-label={t(
@@ -743,7 +794,7 @@ export const LiveVoiceButton = forwardRef<
                   </Button>
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={mutating}
                     className={styles.roundControl}
                     size="icon"
                     aria-label={t(
@@ -780,12 +831,13 @@ export const LiveVoiceButton = forwardRef<
                     aria-label={t('live.stop')}
                     title={t('live.stop')}
                     data-live-hangup
-                    disabled={busy}
+                    disabled={status?.state === 'stopping'}
                     onClick={() => {
-                      if (mode === 'self') reconnectOwnHost.current = true;
-                      void stop().finally(() => {
-                        if (mode === 'self') browserHost.disconnect();
-                      });
+                      if (mode === 'self') {
+                        reconnectOwnHost.current = true;
+                        browserHost.disconnect();
+                      }
+                      void stop();
                       changeOpen(false);
                     }}
                   >
@@ -795,7 +847,7 @@ export const LiveVoiceButton = forwardRef<
                 </>
               ) : null}
             </div>
-            {!status?.available && !browserSupported ? (
+            {providerBlocked || (!status?.available && !browserSupported) ? (
               <Button
                 variant="outline"
                 disabled={busy}

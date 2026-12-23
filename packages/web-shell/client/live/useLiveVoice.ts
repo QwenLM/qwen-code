@@ -26,6 +26,8 @@ const LIVE_NATIVE_FEATURE = 'realtime_voice';
 const LIVE_BROWSER_FEATURE = 'realtime_voice_web';
 const POLL_INTERVAL_MS = 1_000;
 
+type LiveAction = 'start' | 'mute' | 'stop';
+
 export interface UseLiveVoiceResult {
   /** Either kind of Host is available on this daemon. */
   supported: boolean;
@@ -77,7 +79,7 @@ export function useLiveVoice(): UseLiveVoiceResult {
   const pollGenerationRef = useRef(0);
   const contextRef = useRef({ client: workspace.client, supported });
   const requestRef = useRef<Promise<void> | undefined>(undefined);
-  const mutationRef = useRef<number | undefined>(undefined);
+  const mutationRef = useRef<LiveAction | undefined>(undefined);
   const discoveredSessionRef = useRef<
     | {
         client: typeof workspace.client;
@@ -118,14 +120,15 @@ export function useLiveVoice(): UseLiveVoiceResult {
         }
       } catch (error) {
         if (mountedRef.current && pollGenerationRef.current === generation) {
-          setStatus(
-            unavailableStatus(
-              isDaemonUnavailableError(error)
-                ? translateRef.current('daemon.connection.unavailable')
-                : error instanceof Error
-                  ? error.message
-                  : String(error),
-            ),
+          const message = isDaemonUnavailableError(error)
+            ? translateRef.current('daemon.connection.unavailable')
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          setStatus((previous) =>
+            previous?.callId
+              ? { ...previous, message }
+              : unavailableStatus(message),
           );
         }
       } finally {
@@ -189,20 +192,29 @@ export function useLiveVoice(): UseLiveVoiceResult {
   }, [availability, refresh, supported, workspace.client]);
 
   const mutate = useCallback(
-    async (operation: () => Promise<DaemonLiveStatus>): Promise<void> => {
-      if (mutationRef.current !== undefined) return;
-      generationRef.current += 1;
-      const mutationGeneration = generationRef.current;
-      mutationRef.current = mutationGeneration;
+    async (
+      action: LiveAction,
+      operation: () => Promise<DaemonLiveStatus>,
+    ): Promise<void> => {
+      if (
+        mutationRef.current &&
+        (action !== 'stop' || mutationRef.current === 'stop')
+      )
+        return;
+      const mutationGeneration = ++generationRef.current;
+      mutationRef.current = action;
       // A poll answered now predates the mutation's own outcome.
       pollGenerationRef.current += 1;
       setLoading(false);
       setMutating(true);
       try {
-        const next = await operation();
+        const result = operation();
+        const pollGeneration = pollGenerationRef.current;
+        const next = await result;
         if (
           mountedRef.current &&
-          generationRef.current === mutationGeneration
+          generationRef.current === mutationGeneration &&
+          pollGenerationRef.current === pollGeneration
         ) {
           setStatus(next);
         }
@@ -211,18 +223,19 @@ export function useLiveVoice(): UseLiveVoiceResult {
           mountedRef.current &&
           generationRef.current === mutationGeneration
         ) {
-          setStatus(
-            unavailableStatus(
-              isDaemonUnavailableError(error)
-                ? translateRef.current('daemon.connection.unavailable')
-                : error instanceof Error
-                  ? error.message
-                  : String(error),
-            ),
+          const message = isDaemonUnavailableError(error)
+            ? translateRef.current('daemon.connection.unavailable')
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          setStatus((previous) =>
+            action === 'mute' && previous
+              ? { ...previous, message }
+              : unavailableStatus(message),
           );
         }
       } finally {
-        if (mutationRef.current === mutationGeneration) {
+        if (generationRef.current === mutationGeneration) {
           mutationRef.current = undefined;
           if (mountedRef.current) setMutating(false);
         }
@@ -233,16 +246,11 @@ export function useLiveVoice(): UseLiveVoiceResult {
 
   const start = useCallback(
     async (mode: 'resume' | 'new' = 'resume') =>
-      mutate(() => workspace.client.startLive(mode)),
+      mutate('start', () => workspace.client.startLive(mode)),
     [mutate, workspace.client],
   );
   const stop = useCallback(
-    async () => mutate(() => workspace.client.stopLive()),
-    [mutate, workspace.client],
-  );
-  const setMute = useCallback(
-    async (update: DaemonLiveMuteUpdate) =>
-      mutate(() => workspace.client.setLiveMute(update)),
+    async () => mutate('stop', () => workspace.client.stopLive()),
     [mutate, workspace.client],
   );
 
@@ -270,12 +278,11 @@ export function useLiveVoice(): UseLiveVoiceResult {
         coordinator: status.coordinator,
       });
     } else if (
+      getLivePresence(workspace.client)?.state !== 'connecting' ||
       status.state === 'error' ||
       (status.state === 'unavailable' &&
         status.blocker !== 'host_missing' &&
-        status.blocker !== 'host_disconnected') ||
-      (status.state === 'idle' &&
-        getLivePresence(workspace.client)?.state !== 'connecting')
+        status.blocker !== 'host_disconnected')
     ) {
       setLivePresence(workspace.client, undefined);
     }
@@ -309,9 +316,8 @@ export function useLiveVoice(): UseLiveVoiceResult {
     // A poll already in flight was answered before this push, so it is older
     // however late it lands. Bumping the poll generation makes it a no-op
     // instead of letting it overwrite the fresher status for up to a poll
-    // interval. The mutation identity is untouched: the daemon pushes
-    // host.state before the mutation's HTTP response finishes, and the push
-    // must not discard that mutation's own result or error.
+    // interval. A newer push also beats an HTTP success (e.g. a call ending
+    // before start returns), but must not suppress a mutation failure.
     pollGenerationRef.current += 1;
     setLoading(false);
     setStatus(next);
@@ -323,6 +329,16 @@ export function useLiveVoice(): UseLiveVoiceResult {
     token: workspace.token,
     onStatus: pushStatus,
   });
+
+  const { muteLocally } = browserHost;
+  const setMute = useCallback(
+    async (update: DaemonLiveMuteUpdate) =>
+      mutate('mute', () => {
+        muteLocally(update);
+        return workspace.client.setLiveMute(update);
+      }),
+    [mutate, muteLocally, workspace.client],
+  );
 
   useEffect(() => {
     if (

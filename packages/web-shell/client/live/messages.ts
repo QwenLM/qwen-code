@@ -139,6 +139,8 @@ export const LIVE_MESSAGES_EN: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'Undo removal',
   'settings.liveSetup.cancel': 'Cancel',
   'settings.liveSetup.confirm': 'Enable and install',
+  'live.providerConfig':
+    'Check the model and API key in Live settings before starting a call.',
   'live.refresh': 'Refresh status',
   'live.startOrResume': 'Start or resume',
   'live.newConversation': 'New conversation',
@@ -298,6 +300,8 @@ export const LIVE_MESSAGES_JA: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': '削除を元に戻す',
   'settings.liveSetup.cancel': 'キャンセル',
   'settings.liveSetup.confirm': '有効化してインストール',
+  'live.providerConfig':
+    '通話を開始する前に、Live の設定でモデルと API キーを確認してください。',
   'live.refresh': 'ステータスを更新',
   'live.startOrResume': '開始または再開',
   'live.newConversation': '新しい会話',
@@ -446,6 +450,7 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': '撤销移除',
   'settings.liveSetup.cancel': '取消',
   'settings.liveSetup.confirm': '启用并安装',
+  'live.providerConfig': '请先在 Live 设置中检查模型和 API 密钥，再开始通话。',
   'live.refresh': '刷新状态',
   'live.startOrResume': '开始或继续',
   'live.newConversation': '新建对话',
@@ -607,6 +612,8 @@ export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'Отменить удаление',
   'settings.liveSetup.cancel': 'Отмена',
   'settings.liveSetup.confirm': 'Включить и установить',
+  'live.providerConfig':
+    'Перед звонком проверьте модель и ключ API в настройках Live.',
   'live.refresh': 'Обновить статус',
   'live.startOrResume': 'Начать или продолжить',
   'live.newConversation': 'Новый разговор',
@@ -764,6 +771,8 @@ export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'تراجع عن الإزالة',
   'settings.liveSetup.cancel': 'إلغاء',
   'settings.liveSetup.confirm': 'تفعيل وتثبيت',
+  'live.providerConfig':
+    'تحقق من النموذج ومفتاح API في إعدادات Live قبل بدء المكالمة.',
   'live.refresh': 'تحديث الحالة',
   'live.startOrResume': 'بدء أو استئناف',
   'live.newConversation': 'محادثة جديدة',

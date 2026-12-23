@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
       screenShare: {
         supported: false,
         sharing: false,
@@ -344,6 +345,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
       screenShare: {
         supported: false,
         sharing: false,
@@ -418,6 +420,74 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.stop).toHaveBeenCalledOnce();
     expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
     expect(document.querySelector('[data-web-shell-live-dialog]')).toBeNull();
+  });
+
+  it('does not label a connectable browser as broken or open the microphone with invalid configuration', () => {
+    const trigger = mount().querySelector('button')!;
+    expect(trigger.dataset.available).not.toBe('false');
+    mocks.result.status = {
+      ...mocks.result.status!,
+      blocker: 'provider_config',
+      message: 'Invalid provider',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    click(trigger);
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    expect(mocks.result.begin).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
+    expect(document.body.textContent).toContain('live.providerConfig');
+  });
+
+  it('cancels a local start on dismiss but not a remote start', () => {
+    openDialog();
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    const rerender = () =>
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    rerender();
+    expect(mocks.result.start).toHaveBeenCalledOnce();
+    mocks.result.status = { ...mocks.result.status, state: 'starting' };
+    rerender();
+    click(buttonNamed('settings.liveSetup.cancel'));
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = { ...mocks.result.status, host: { kind: 'native' } };
+    rerender();
+    click(mounted.at(-1)!.container.querySelector('button')!);
+    click(document.querySelector('[data-slot="dialog-close"]')!);
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+  });
+
+  it('keeps controls available during refresh and releases media before a pending stop settles', async () => {
+    let finishStop!: () => void;
+    mocks.result.stop.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishStop = resolve)),
+    );
+    mocks.result.loading = true;
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'listening',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    openDialog();
+    expect(buttonNamed('live.muteInput').disabled).toBe(false);
+    expect(buttonNamed('live.muteOutput').disabled).toBe(false);
+    mocks.result.mutating = true;
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    act(() => buttonNamed('live.stop').click());
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    await act(async () => finishStop());
   });
 
   it('waits for the old browser microphone to close before a quick restart', async () => {
