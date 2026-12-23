@@ -4437,12 +4437,9 @@ export class HostedWorkspaceToolTurn {
     const authority = this.session.authority;
     const header = authority.sessionHeader;
     const assistant = authority
-      .eventsInSequenceRange(1, authority.committedSequence)
-      .find(
-        (event) =>
-          event.kind === 'message.committed' &&
-          event.payload['messageId'] === batch.messageId,
-      );
+      .eventOutline(authority.committedSequence)
+      .filter((event) => event.kind === 'message.committed')
+      .find((event) => event.payload['messageId'] === batch.messageId);
     if (!assistant) throw new Error('Original assistant batch is not durable.');
     await publishHostedBatchResources({
       requests: batch.requests,
@@ -4524,7 +4521,10 @@ export class HostedWorkspaceToolTurn {
       const activation = this.session.activation;
       const planRevision =
         authority
-          .eventsInSequenceRange(1, authority.committedSequence)
+          .eventsInSequenceRange(
+            assistant.sequence,
+            authority.committedSequence,
+          )
           .filter(
             (event) =>
               event.kind === 'hosted.batch.planned' &&
@@ -7753,13 +7753,7 @@ export class HostedWorkspaceToolTurn {
       );
     }
     const authority = this.session.authority;
-    let receipt = authority
-      .eventsInSequenceRange(1, authority.committedSequence)
-      .find(
-        (event) =>
-          event.kind === 'tool.receipt' &&
-          event.payload['executionCallId'] === executionCallId,
-      );
+    let receipt = authority.committedReceipt(executionCallId);
     if (receipt === undefined) {
       const existing = this.monitors!.record(executionCallId);
       if (existing === undefined || existing.startReceiptRef === null) {
@@ -7848,13 +7842,11 @@ export class HostedWorkspaceToolTurn {
       };
       if (!this.messageFitsInline('tool_result', converted, model))
         throw new Error('Monitor watch result cannot be recorded.');
-      const originalIntent = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.intent' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      const originalIntent = authority.findLastEvent(
+        (event) =>
+          event.kind === 'tool.intent' &&
+          event.payload['executionCallId'] === executionCallId,
+      );
       if (!originalIntent)
         throw new Error('Original Monitor watch intent is missing.');
       messageId = shellHistoryId(executionCallId);
@@ -7901,13 +7893,7 @@ export class HostedWorkspaceToolTurn {
         }),
         { class: 'trusted_entry' },
       );
-      receipt = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.receipt' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      receipt = authority.committedReceipt(executionCallId);
     }
     if (!receipt)
       throw new Error('Original Monitor watch receipt disappeared.');
@@ -9600,13 +9586,7 @@ export class HostedWorkspaceToolTurn {
       );
     }
     const authority = this.session.authority;
-    let receipt = authority
-      .eventsInSequenceRange(1, authority.committedSequence)
-      .find(
-        (event) =>
-          event.kind === 'tool.receipt' &&
-          event.payload['executionCallId'] === executionCallId,
-      );
+    let receipt = authority.committedReceipt(executionCallId);
     if (receipt === undefined) {
       // Attach the physical start to the record before history is written —
       // replay-tolerant: a retry after a crash between attach and journal
@@ -9682,13 +9662,11 @@ export class HostedWorkspaceToolTurn {
       };
       if (!this.messageFitsInline('tool_result', converted, model))
         throw new Error('Background Shell result cannot be recorded.');
-      const originalIntent = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.intent' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      const originalIntent = authority.findLastEvent(
+        (event) =>
+          event.kind === 'tool.intent' &&
+          event.payload['executionCallId'] === executionCallId,
+      );
       if (!originalIntent)
         throw new Error('Original background Shell intent is missing.');
       messageId = shellHistoryId(executionCallId);
@@ -9735,13 +9713,7 @@ export class HostedWorkspaceToolTurn {
         }),
         { class: 'trusted_entry' },
       );
-      receipt = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.receipt' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      receipt = authority.committedReceipt(executionCallId);
     }
     if (!receipt)
       throw new Error('Original background Shell receipt disappeared.');
@@ -9809,13 +9781,7 @@ export class HostedWorkspaceToolTurn {
       if (closed['state'] !== 'NOT_STARTED')
         throw new Error('Original Shell was not proven unstarted.');
       const authority = this.session.authority;
-      let receipt = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.receipt' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      let receipt = authority.committedReceipt(executionCallId);
       let ref: ManagedSessionDurableRef;
       let converted: Part[];
       let messageId: string;
@@ -9867,13 +9833,11 @@ export class HostedWorkspaceToolTurn {
         };
         if (!this.messageFitsInline('tool_result', converted, model))
           throw new Error('Unstarted Shell result cannot be recorded.');
-        const originalIntent = authority
-          .eventsInSequenceRange(1, authority.committedSequence)
-          .find(
-            (event) =>
-              event.kind === 'tool.intent' &&
-              event.payload['executionCallId'] === executionCallId,
-          );
+        const originalIntent = authority.findLastEvent(
+          (event) =>
+            event.kind === 'tool.intent' &&
+            event.payload['executionCallId'] === executionCallId,
+        );
         if (!originalIntent)
           throw new Error('Original Shell intent is missing.');
         messageId = shellHistoryId(executionCallId);
@@ -9920,13 +9884,7 @@ export class HostedWorkspaceToolTurn {
           }),
           { class: 'trusted_entry' },
         );
-        receipt = authority
-          .eventsInSequenceRange(1, authority.committedSequence)
-          .find(
-            (event) =>
-              event.kind === 'tool.receipt' &&
-              event.payload['executionCallId'] === executionCallId,
-          );
+        receipt = authority.committedReceipt(executionCallId);
       }
       if (!receipt)
         throw new Error('Original unstarted Shell receipt disappeared.');
@@ -9951,13 +9909,7 @@ export class HostedWorkspaceToolTurn {
     const decision =
       envelope.capture?.captureStatus === 'complete' ? 'committed' : 'blocked';
     const authority = this.session.authority;
-    let receipt = authority
-      .eventsInSequenceRange(1, authority.committedSequence)
-      .find(
-        (event) =>
-          event.kind === 'tool.receipt' &&
-          event.payload['executionCallId'] === executionCallId,
-      );
+    let receipt = authority.committedReceipt(executionCallId);
     let ref!: ManagedSessionDurableRef;
     let converted: Part[];
     let messageId: string;
@@ -10038,13 +9990,11 @@ export class HostedWorkspaceToolTurn {
       }
       if (!this.messageFitsInline('tool_result', converted, model))
         throw new Error('Original Shell history exceeds the Session limit.');
-      const originalIntent = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.intent' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      const originalIntent = authority.findLastEvent(
+        (event) =>
+          event.kind === 'tool.intent' &&
+          event.payload['executionCallId'] === executionCallId,
+      );
       if (!originalIntent) throw new Error('Original Shell intent is missing.');
       messageId = shellHistoryId(executionCallId);
       timestamp = new Date(originalIntent.occurredAt).toISOString();
@@ -10098,13 +10048,7 @@ export class HostedWorkspaceToolTurn {
         }),
         { class: 'trusted_entry' },
       );
-      receipt = authority
-        .eventsInSequenceRange(1, authority.committedSequence)
-        .find(
-          (event) =>
-            event.kind === 'tool.receipt' &&
-            event.payload['executionCallId'] === executionCallId,
-        );
+      receipt = authority.committedReceipt(executionCallId);
     }
     if (!receipt) throw new Error('Original Shell receipt disappeared.');
     await this.recordToolMeasurements(executionCallId, ref);

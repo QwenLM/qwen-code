@@ -36,12 +36,14 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
-// While no Turn slot is free, or claim loads take every cold-open slot, the
-// control plane learns of the next one only from a poll, so a full Harness
-// polls this often.
+// While no Turn slot is free, or claim loads and delivered opens take every
+// cold-open slot, the control plane learns of the next one only from a poll, so
+// a full Harness polls this often.
 const FULL_WAIT_MILLIS = 250;
 // The control plane delivers a Turn start only into a reported free slot.
 const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
+// A Session create or load, which takes a cold-open slot.
+const SESSION_OPEN = /^\/session(?:\/[^/?]+\/load)?$/u;
 // How long a Session-free answer may take to post, even while stopping.
 const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -258,6 +260,8 @@ export function startHostedHarnessWorkPoll(options: {
   const inFlightRequests = new Set<Promise<void>>();
   // The Session of each delivered prompt not yet answered, by request.
   const delivering = new Map<string, string>();
+  // Delivered Session creates and loads not yet answered, by request.
+  const opening = new Set<string>();
   // Whether the last reply with claims carried a placement-only one, whose
   // create can arrive only through a poll.
   let awaitingCreate = false;
@@ -594,7 +598,8 @@ export function startHostedHarnessWorkPoll(options: {
     let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
-      const loadsFillSlots = freeSlots <= 0 && loading.size > 0;
+      const opensFillSlots =
+        freeSlots <= 0 && (loading.size > 0 || opening.size > 0);
       const preparationSlots =
         unanswered.size > 0 ? 0 : (options.preparationSlots?.() ?? 0);
       // A claim's load takes a cold-open slot, so without one even a
@@ -620,7 +625,7 @@ export function startHostedHarnessWorkPoll(options: {
       // than waiting out a 20-second idle long poll.
       const waitMillis = !pollConfirmed
         ? 0
-        : turnSlots === 0 || loadsFillSlots
+        : turnSlots === 0 || opensFillSlots
           ? FULL_WAIT_MILLIS
           : WAIT_MILLIS;
       const outcome = await poll(
@@ -684,10 +689,13 @@ export function startHostedHarnessWorkPoll(options: {
           TURN_START.test(request.path)
         )
           delivering.set(request.requestId, request.sessionId);
+        if (request.method === 'POST' && SESSION_OPEN.test(request.path))
+          opening.add(request.requestId);
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);
           delivering.delete(request.requestId);
+          opening.delete(request.requestId);
         });
         inFlightRequests.add(answered);
         if (request.sessionId === null) unanswered.add(answered);

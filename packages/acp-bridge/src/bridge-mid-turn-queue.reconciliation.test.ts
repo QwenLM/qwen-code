@@ -279,7 +279,11 @@ describe('createAcpSessionBridge — mid-turn message queue (surface and bounds)
         { clientId: attached.clientId },
         'client-mid-1',
       ),
-    ).toEqual({ accepted: true, messageId: 'client-mid-1' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'client-mid-1',
+      duplicate: true,
+    });
 
     const snapshot = bridge.getMidTurnMessages(session.sessionId);
     expect(snapshot.messages).toEqual([
@@ -464,7 +468,11 @@ describe('createAcpSessionBridge — mid-turn message queue (surface and bounds)
         'media-snap',
         { content: [image, resource] },
       ),
-    ).toEqual({ accepted: true, messageId: 'media-snap' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'media-snap',
+      duplicate: true,
+    });
 
     expect(
       bridge.getMidTurnMessages(session.sessionId, {

@@ -8,6 +8,7 @@ import type {
   ManagedSessionEvent,
   ManagedSessionJsonValue,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedSessionEventOutline } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-event-log.js';
 
 // H3 of #12827: which accepted inputs are still owed a consumer. An input
 // is consumed exactly when some turn settles under its same turnId — the
@@ -30,31 +31,32 @@ export interface PendingSessionInput {
 }
 
 /**
- * The inputs the Session still owes a consumer, oldest first. A turn
- * settled under an accepted input's turnId consumes exactly that id;
+ * The accepted inputs the Session still owes a consumer, oldest first. A
+ * turn settled under an accepted input's turnId consumes exactly that id;
  * nothing else does.
  */
+export function unconsumedInputs<
+  E extends ManagedSessionEvent | ManagedSessionEventOutline,
+>(events: readonly E[]): Array<E & { kind: 'input.accepted' }> {
+  const settled = new Set<unknown>();
+  for (const event of events) {
+    if (event.kind === 'turn.settled') settled.add(event.payload['turnId']);
+  }
+  return events.filter(
+    (event): event is E & { kind: 'input.accepted' } =>
+      event.kind === 'input.accepted' && !settled.has(event.payload['turnId']),
+  );
+}
+
+/** The same inputs with what the wake pump needs to run one. */
 export function pendingSessionInputs(
   events: readonly ManagedSessionEvent[],
 ): PendingSessionInput[] {
-  const settled = new Set<string>();
-  for (const event of events) {
-    if (event.kind === 'turn.settled') {
-      const turnId = event.payload['turnId'];
-      if (typeof turnId === 'string') settled.add(turnId);
-    }
-  }
-  const pending: PendingSessionInput[] = [];
-  for (const event of events) {
-    if (event.kind !== 'input.accepted') continue;
-    const inputId = event.payload['inputId'];
-    const turnId = event.payload['turnId'];
-    if (typeof inputId !== 'string' || typeof turnId !== 'string') continue;
-    if (settled.has(turnId)) continue;
+  return unconsumedInputs(events).map((event) => {
     const notBefore = event.payload['notBefore'];
-    pending.push({
-      inputId,
-      turnId,
+    return {
+      inputId: event.payload['inputId'] as string,
+      turnId: event.payload['turnId'] as string,
       source:
         typeof event.payload['source'] === 'string'
           ? (event.payload['source'] as string)
@@ -62,7 +64,6 @@ export function pendingSessionInputs(
       sequence: event.sequence,
       contentRef: event.payload['contentRef'],
       notBefore: typeof notBefore === 'number' ? notBefore : null,
-    });
-  }
-  return pending;
+    };
+  });
 }

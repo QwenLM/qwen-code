@@ -667,6 +667,45 @@ describe('getSlashCommandCompletionResult', () => {
     },
   );
 
+  it('localizes /language and /export subcommand trees in Japanese', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'language',
+        description: 'UI 言語を変更',
+        source: 'builtin-command',
+      },
+      {
+        name: 'export',
+        description: 'セッション履歴をエクスポート',
+        source: 'builtin-command',
+      },
+    ];
+    const langTree = getSlashCommandCompletionResult(
+      '/language ',
+      10,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(langTree?.items.map((item) => item.label)).toEqual(['ui', 'output']);
+    expect(langTree?.items[0]?.detail).toBe('UI 言語を設定');
+    expect(
+      getSlashCommandArgumentHint('/language output', commands, 'ja'),
+    ).toBe('<言語>');
+
+    const uiLangTree = getSlashCommandCompletionResult(
+      '/language ui ',
+      13,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ja');
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ar');
+  });
+
   it('localizes /language and /export subcommand trees in Arabic', () => {
     const commands: CommandInfo[] = [
       {

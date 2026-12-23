@@ -32,6 +32,10 @@ const AOT_INTEGRITY = new Map([
     'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
   ],
   [
+    'linux-arm64',
+    '2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==',
+  ],
+  [
     'darwin-arm64',
     '4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==',
   ],
@@ -254,7 +258,7 @@ async function main() {
       target !== process.platform + '-' + process.arch
     ) {
       fail(
-        '--bun-aot requires --runtime bun on native linux-x64 or darwin-arm64 without a managed server',
+        '--bun-aot requires --runtime bun on native linux-x64, linux-arm64, or darwin-arm64 without a managed server',
       );
     }
     if (
@@ -512,9 +516,9 @@ Options:
                           Temporary OpenTUI preview: "bun" installs the Bun
                           binary at the bundled runtime path so the OpenTUI
                           renderer (needs bun:ffi) works standalone.
-  --bun-aot               Compile on native Linux x64 or macOS arm64 with
-                          --runtime bun and the matching npm pack tarball
-                          for @oven/bun-{linux-x64,darwin-aarch64}@1.5.0.
+  --bun-aot               Compile on native Linux x64, Linux arm64, or macOS
+                          arm64 with --runtime bun and the matching npm pack
+                          tarball for @oven/bun-{linux-x64,linux-aarch64,darwin-aarch64}@1.5.0.
   --node-archive PATH     Downloaded runtime archive.
   --managed-server-jar PATH
                           Include the matching Managed server Spring Boot JAR.
@@ -1603,6 +1607,7 @@ function fail(message) {
 }
 
 export {
+  AOT_INTEGRITY,
   OPENTUI_COMMON_ASSETS,
   TARGET_CLIPBOARD_PACKAGE,
   // Exported so a test can hold the target map and the manifest's pins

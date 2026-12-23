@@ -38,6 +38,7 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import { DEFAULT_MANAGED_WORKER_CONTAINER_PORT } from './managed-runtime-worker-options.js';
+import { resolveManagedExtensionPassthroughEnv } from './managed-extension-environment.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
@@ -110,7 +111,8 @@ export interface ManagedRuntimeExternalStorageOption {
   readonly registrationRevision: number;
 }
 
-export interface ManagedRuntimeAttestationWorkerOptions {
+export interface ManagedRuntimeAttestationWorkerOptions
+  extends ManagedRuntimeWorkerRuntimeOptions {
   readonly disableShell?: boolean;
   readonly externalStorage?: ManagedRuntimeExternalStorageOption;
 }
@@ -425,6 +427,10 @@ async function readBootDocument(input: Readable): Promise<Buffer> {
   }
 }
 
+export interface ManagedRuntimeWorkerRuntimeOptions {
+  readonly passthroughEnv?: readonly string[];
+}
+
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedCsiFileBoot,
   capturePublisher?: ManagedShellCapturePublisher,
@@ -465,6 +471,10 @@ export async function startManagedRuntimeAttestationWorker(
   sshRuntime?: ManagedSshRuntime,
   options?: ManagedRuntimeAttestationWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle> {
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    options?.passthroughEnv,
+    undefined,
+  );
   const containerMode = containerPort !== undefined;
   const disableShell = options?.disableShell === true;
   const externalStorageOption =
@@ -716,7 +726,12 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
-        disableShell,
+        passthroughEnv || disableShell
+          ? {
+              ...(passthroughEnv ? { passthroughEnv } : {}),
+              ...(disableShell ? { disableShell } : {}),
+            }
+          : undefined,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -1098,7 +1113,10 @@ export async function readManagedRuntimeContainerBoot(
 export async function runManagedRuntimeAttestationWorker(
   containerBootPath?: string,
   containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
-  options?: { readonly standby?: boolean },
+  options?: {
+    readonly standby?: boolean;
+    readonly passthroughEnv?: readonly string[];
+  },
 ): Promise<void> {
   // A Managed session's host starts its worker over an IPC channel, with the
   // loader vars that only boot this process; the commands it runs must not
@@ -1110,6 +1128,10 @@ export async function runManagedRuntimeAttestationWorker(
       'Managed Runtime worker',
     );
   }
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    options?.passthroughEnv,
+    process.env['QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV'],
+  );
   const standby = options?.standby === true;
   if (standby && containerBootPath !== undefined) {
     throw new Error(INVALID_BOOT_MESSAGE);
@@ -1192,6 +1214,8 @@ export async function runManagedRuntimeAttestationWorker(
         })
       : undefined,
     containerBootPath === undefined ? undefined : containerPort,
+    undefined,
+    passthroughEnv ? { passthroughEnv } : undefined,
   ).catch((error: unknown) => {
     if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
     throw error;

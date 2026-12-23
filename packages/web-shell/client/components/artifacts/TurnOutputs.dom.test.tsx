@@ -112,6 +112,39 @@ afterEach(() => {
 });
 
 describe('TurnOutputs artifact downloads', () => {
+  it('keeps a history-only file card inert when the workspace has a matching file name', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-1"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[]}
+            omittedArtifacts={[
+              { title: 'report.md', artifactId: 'report', reason: 'excluded' },
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={vi.fn()}
+            onOpenArtifact={vi.fn()}
+            onDownloadArtifact={vi.fn()}
+            onOpenScheduledTask={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(
+      container.querySelector('[aria-disabled=true]')?.textContent,
+    ).toContain('report.md');
+    expect(container.textContent).toContain('File not included');
+    expect(container.querySelector('a, button, [role=button]')).toBeNull();
+    expect(stat).not.toHaveBeenCalled();
+    expect(readFileBytes).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
   it('shows Download for available and changed workspace artifact kinds', () => {
     const kinds = [
       'file',
