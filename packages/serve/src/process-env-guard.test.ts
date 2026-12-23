@@ -45,16 +45,6 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/serve/src/inbox/conversation-model.ts',
-    {
-      reason:
-        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
-      accesses: {
-        'key:CLI_VERSION': 1,
-      },
-    },
-  ],
-  [
     'packages/serve/src/memory-import.ts',
     {
       reason:
