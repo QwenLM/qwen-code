@@ -28,7 +28,10 @@ import {
 } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
-import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
+import {
+  isRestrictedNotDeliveredError,
+  RestrictedNotDeliveredError,
+} from './restricted-delivery.js';
 import { matchesInboxIsolation } from './session-lifecycle.js';
 
 type Admission = NonNullable<InboxExecutionDeps['restricted']>;
@@ -212,8 +215,16 @@ export function createInboxRestrictedAdmission({
       writeFileSync(path, JSON.stringify(claim), options);
       syncDirectory(dir);
       const sourceId = randomUUID();
-      guard();
       let created: Awaited<ReturnType<typeof createThread>>;
+      try {
+        guard();
+      } catch (error) {
+        unlinkSync(path);
+        syncDirectory(dir);
+        throw isRestrictedNotDeliveredError(error)
+          ? error
+          : new RestrictedNotDeliveredError(error);
+      }
       try {
         created = await createThread({
           runtime,
