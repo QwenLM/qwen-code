@@ -1255,6 +1255,8 @@ function upsertToolBlock(
     retainedIndex !== undefined ? state.blocks[retainedIndex] : undefined;
   const bytesBefore = retainedBefore ? estimateBlockBytes(retainedBefore) : 0;
   const existing = getWritableBlockById(state, existingId);
+  const completedAt =
+    event.status === 'completed' ? event.serverTimestamp : undefined;
   if (existing?.kind === 'tool') {
     const promptId = event.backgroundTurn?.turnId ?? event.promptId;
     if (existing.promptId === undefined && promptId !== undefined) {
@@ -1262,6 +1264,7 @@ function upsertToolBlock(
     }
     if (event.startedAt !== undefined) existing.startedAt = event.startedAt;
     if (event.durationMs !== undefined) existing.durationMs = event.durationMs;
+    if (completedAt !== undefined) existing.completedAt ??= completedAt;
     if (event.subagentSessionReady !== undefined) {
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
@@ -1419,6 +1422,7 @@ function upsertToolBlock(
     toolCallId: event.toolCallId,
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
     title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
     ...(event.title !== undefined && event.titleIsMachine !== undefined
       ? { titleIsMachine: event.titleIsMachine }

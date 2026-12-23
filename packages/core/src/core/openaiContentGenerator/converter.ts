@@ -490,11 +490,15 @@ function convertGeminiParameters(
  *
  * Converted `function.parameters` objects are reused across turns via a
  * bounded content-addressed LRU cache (up to 512 distinct schemas, <=16 KiB
- * each) and are deeply frozen (`Object.freeze`) to prevent cross-turn cache
- * pollution without per-turn deep cloning. Callers and providers must copy
- * rather than mutate `tool.function.parameters` in place; the returned tools
- * array and per-tool `{ type, function }` wrapper objects are freshly created
- * on every call.
+ * JSON each). Each cached entry retains the JSON key, its compiled snapshot
+ * tree, and up to 8 mode-partitioned frozen outputs (`{json,gemini}` x
+ * `{auto,openapi_30}` x `{0,1}`), so filling all 512 slots near the 16 KiB
+ * cap retains roughly ~31 MB with one mode and ~89 MB with all eight (typical
+ * sessions use far less). Cached parameter trees are deeply frozen
+ * (`Object.freeze`) to prevent cross-turn cache pollution without per-turn
+ * deep cloning. Callers and providers must copy rather than mutate
+ * `tool.function.parameters` in place; the returned tools array and per-tool
+ * `{ type, function }` wrapper objects are freshly created on every call.
  */
 export async function convertLlmToolsToOpenAI(
   llmTools: ToolListUnion,
