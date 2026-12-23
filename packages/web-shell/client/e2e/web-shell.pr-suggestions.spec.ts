@@ -567,17 +567,171 @@ test('PR suggestion bar replaces switched drafts, splits multi-issue dropdown, r
     bar.locator('[data-web-shell-pr-suggestion-direct-feedback="success"]'),
   ).toContainText('1 failed CI run');
 
-  // Edit prompt dialog fills custom text once; submitting prevents ghost revival on same PR state.
-  await bar.locator('[data-web-shell-pr-suggestion-more]').click();
+  // Edit prompt dialog restores trigger focus on Escape and composer focus on fill-once.
+  const moreBtn = bar.locator('[data-web-shell-pr-suggestion-more]');
+  await moreBtn.click();
   await page.locator('[data-web-shell-pr-suggestion-edit]').click();
   const editInput = page.locator('[data-web-shell-pr-suggestion-edit-input]');
   await expect(editInput).toBeVisible();
   await expect(editInput).toHaveValue(/%url%/);
+  await expect(editInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(editInput).toHaveCount(0);
+  await expect(moreBtn).toBeFocused();
+  await moreBtn.click();
+  await page.locator('[data-web-shell-pr-suggestion-edit]').click();
+  await expect(editInput).toBeVisible();
   await editInput.fill(`Custom check for ${url}`);
   await page.locator('[data-web-shell-pr-suggestion-fill-once]').click();
   await expect(editInput).toHaveCount(0);
   await expect(editor).toContainText(`Custom check for ${url}`);
-  await editor.press('Enter');
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await expect(bar).toHaveCount(0);
+});
+
+test('stale behind PR bar keeps full number and visible reason on narrow touch viewports with Update branch @smoke', async ({
+  browser,
+}, testInfo) => {
+  const baseURL = String(testInfo.project.use.baseURL);
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    baseURL,
+  });
+  const page = await context.newPage();
+  try {
+    const sessionId = 'pr-suggestions-behind-mobile';
+    const workspaceCwd = '/tmp/pr-suggestions-behind-mobile';
+    const promptId = `${sessionId}########1`;
+    const observedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    const url = 'https://github.com/example/repo/pull/12345';
+    const scenario = createWebShellDaemonScenario({
+      sessionId,
+      workspaceCwd,
+      events: [
+        userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
+        assistantTextEvent('Probe completed', { sessionId, id: 2 }),
+        turnCompleteEvent(promptId, { sessionId, id: 3 }),
+      ],
+      sessions: [
+        {
+          sessionId,
+          workspaceCwd,
+          displayName: 'PR behind mobile',
+          updatedAt: observedAt,
+          clientCount: 1,
+          hasActivePrompt: false,
+          prs: [
+            {
+              number: 12345,
+              url,
+              state: 'open',
+              activity: {
+                observedAt,
+                commentsObservedAt: observedAt,
+                headSha: 'd'.repeat(40),
+                mergeable: 'mergeable',
+                mergeStateStatus: 'behind',
+              },
+            },
+          ],
+        },
+      ],
+      capabilities: {
+        workspaceCwd,
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'workspace_session_metadata',
+          'workspace_qualified_rest_core',
+          'session_pr_refresh',
+          'session_pr_actions',
+        ],
+        workspaces: [
+          {
+            id: 'ws-main',
+            cwd: workspaceCwd,
+            displayName: 'example/repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    });
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.goto(`/session/${sessionId}?lang=en`);
+    await expect(page.getByText('Probe completed').first()).toBeVisible();
+    await daemon.sendEvent(
+      replayCompleteEvent({ sessionId, replayedCount: 3 }),
+    );
+
+    const bar = page.locator('[data-web-shell-pr-suggestion-bar]');
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveAttribute('data-compact', 'true');
+    await expect(bar).toHaveAttribute('data-stale', 'true');
+    await expect(
+      bar.locator('[data-web-shell-pr-suggestion-action="behind"]'),
+    ).toHaveText('Update branch');
+    await expect(
+      bar.locator('[data-web-shell-pr-suggestion-refresh]'),
+    ).toHaveCount(0);
+    const moreBtn = bar.locator('[data-web-shell-pr-suggestion-more]');
+    await moreBtn.click();
+    await expect(
+      page.locator('[data-web-shell-pr-suggestion-menu-refresh]'),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    for (const width of [390, 375, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect
+        .poll(() =>
+          bar.evaluate((el, w) => el.getBoundingClientRect().width <= w, width),
+        )
+        .toBe(true);
+      const metrics = await page.evaluate(() => {
+        const box = (selector: string) => {
+          const el = document.querySelector(selector);
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, width: rect.width };
+        };
+        const number = document.querySelector(
+          '[data-web-shell-pr-suggestion-number]',
+        ) as HTMLElement | null;
+        const reason = document.querySelector(
+          '[data-web-shell-pr-suggestion-reason]',
+        ) as HTMLElement | null;
+        return {
+          summary: box('[data-web-shell-pr-suggestion-summary]'),
+          number: box('[data-web-shell-pr-suggestion-number]'),
+          reason: box('[data-web-shell-pr-suggestion-reason]'),
+          numberClipped: number
+            ? number.scrollWidth > number.clientWidth
+            : true,
+          reasonClipped: reason
+            ? reason.scrollWidth > reason.clientWidth + 1
+            : true,
+          documentOverflow:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+        };
+      });
+      expect(metrics.documentOverflow).toBeLessThanOrEqual(0);
+      expect(metrics.numberClipped).toBe(false);
+      expect(metrics.number!.right).toBeLessThanOrEqual(
+        metrics.summary!.right + 1,
+      );
+      expect(metrics.reason!.width).toBeGreaterThanOrEqual(24);
+      if (width >= 375) {
+        expect(metrics.reasonClipped).toBe(false);
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });

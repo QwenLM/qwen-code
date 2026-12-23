@@ -160,7 +160,7 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
     ['changes', 'review_changes_requested', 'fix:review_changes_requested'],
     ['review', 'unresolved_review_threads', 'fix:unresolved_review_threads'],
   ])(
-    'resolves %s through fix:<event> -> <event> -> fix:default -> default -> builtin',
+    'resolves %s through fix:<event> -> fix:default -> <event> -> default -> builtin',
     (kind, eventKey, roleKey) => {
       const builtIn = `BUILTIN:${kind}`;
       const fromRoleEvent = resolvePrActionPrompt({
@@ -181,7 +181,7 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         rawTemplate: 'ROLE_EVENT:%repo%#%pr%:%event%:%role%',
         prompt: `ROLE_EVENT:QwenLM/qwen-code#123:${eventKey}:fix`,
       });
-      const fromBareEvent = resolvePrActionPrompt({
+      const fromFixDefaultBeforeEvent = resolvePrActionPrompt({
         kind,
         prUrl: PR_URL,
         templates: extractPrActionTemplates({
@@ -191,26 +191,26 @@ describe('resolvePrActionPrompt resolution chains across all 10 PrSuggestionKind
         }),
         builtInPrompt: builtIn,
       });
+      expect(fromFixDefaultBeforeEvent).toMatchObject({
+        source: 'template',
+        matchedKey: 'fix:default',
+        templateKey: roleKey,
+        prompt: 'FIX_DEFAULT',
+      });
+      const fromBareEvent = resolvePrActionPrompt({
+        kind,
+        prUrl: PR_URL,
+        templates: extractPrActionTemplates({
+          [eventKey]: 'BARE_EVENT',
+          default: 'DEFAULT',
+        }),
+        builtInPrompt: builtIn,
+      });
       expect(fromBareEvent).toMatchObject({
         source: 'template',
         matchedKey: eventKey,
         templateKey: roleKey,
         prompt: 'BARE_EVENT',
-      });
-      const fromFixDefault = resolvePrActionPrompt({
-        kind,
-        prUrl: PR_URL,
-        templates: extractPrActionTemplates({
-          'fix:default': 'FIX_DEFAULT',
-          default: 'DEFAULT',
-        }),
-        builtInPrompt: builtIn,
-      });
-      expect(fromFixDefault).toMatchObject({
-        source: 'template',
-        matchedKey: 'fix:default',
-        templateKey: roleKey,
-        prompt: 'FIX_DEFAULT',
       });
       const fromDefault = resolvePrActionPrompt({
         kind,

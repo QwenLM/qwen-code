@@ -22,6 +22,8 @@ export interface PrActionTemplatesMessages {
   readonly tooLongError: string;
   readonly invalidKeyError: string;
   readonly allKeysConfigured: string;
+  readonly modeSwitchWarning: string;
+  readonly modeSwitchConfirm: string;
 }
 
 export const prActionTemplatesMessages: Record<
@@ -44,6 +46,9 @@ export const prActionTemplatesMessages: Record<
     tooLongError: 'Prompt template cannot exceed 2000 characters.',
     invalidKeyError: 'Unrecognized PR event or role key.',
     allKeysConfigured: 'All supported keys are already configured.',
+    modeSwitchWarning:
+      'Adding the first template switches PR watch delivery to template-mapped mode. Events without a matching template will no longer be delivered to role-bound sessions.',
+    modeSwitchConfirm: 'Add and switch',
   },
   'zh-CN': {
     empty: '暂未配置自定义模板，当前使用内置默认提示词。',
@@ -61,6 +66,9 @@ export const prActionTemplatesMessages: Record<
     tooLongError: '提示词模板不能超过 2000 个字符。',
     invalidKeyError: '无法识别的 PR 事件或角色键。',
     allKeysConfigured: '所有支持的键均已配置。',
+    modeSwitchWarning:
+      '新增第一个模板会将 PR 看守投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
+    modeSwitchConfirm: '新增并切换',
   },
   'zh-TW': {
     empty: '尚未設定自訂範本，目前使用內建預設提示詞。',
@@ -78,6 +86,9 @@ export const prActionTemplatesMessages: Record<
     tooLongError: '提示詞範本不可超過 2000 個字元。',
     invalidKeyError: '無法識別的 PR 事件或角色鍵。',
     allKeysConfigured: '所有支援的鍵皆已設定。',
+    modeSwitchWarning:
+      '新增第一個範本會將 PR 看守投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
+    modeSwitchConfirm: '新增並切換',
   },
   ru: {
     empty: 'Пользовательские шаблоны не заданы — используются встроенные.',
@@ -96,6 +107,9 @@ export const prActionTemplatesMessages: Record<
     tooLongError: 'Шаблон промпта не может превышать 2000 символов.',
     invalidKeyError: 'Неизвестный ключ события PR или роли.',
     allKeysConfigured: 'Все поддерживаемые ключи уже настроены.',
+    modeSwitchWarning:
+      'Добавление первого шаблона переключает доставку PR-наблюдения на режим шаблонов. События без подходящего шаблона больше не будут доставляться сессиям с привязанными ролями.',
+    modeSwitchConfirm: 'Добавить и переключить',
   },
   ar: {
     empty: 'لا توجد قوالب مخصصة بعد؛ القوالب الافتراضية المدمجة قيد الاستخدام.',
@@ -113,5 +127,8 @@ export const prActionTemplatesMessages: Record<
     tooLongError: 'لا يمكن أن يتجاوز قالب الموجه 2000 حرف.',
     invalidKeyError: 'مفتاح حدث أو دور PR غير معروف.',
     allKeysConfigured: 'تم تكوين جميع المفاتيح المدعومة بالفعل.',
+    modeSwitchWarning:
+      'تؤدي إضافة القالب الأول إلى تحويل تسليم مراقبة PR إلى وضع القوالب؛ لن تُسلَّم الأحداث التي لا تطابق قالباً إلى الجلسات المرتبطة بالأدوار.',
+    modeSwitchConfirm: 'إضافة وتبديل',
   },
 };

@@ -539,4 +539,91 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
+  it('asks for confirmation before switching PR watch delivery to template-mapped mode', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    const onSaveTemplate = vi.fn(async () => {});
+    const filled: string[] = [];
+    const templateText = 'Check %url% before pushing';
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          onFill={(p) => {
+            filled.push(p);
+            return true;
+          }}
+          onSaveTemplate={onSaveTemplate}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const input = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      )!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(input, templateText);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click(),
+      );
+      expect(onSaveTemplate).not.toHaveBeenCalled();
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-mode-confirm]',
+        )?.textContent,
+      ).toContain(text.bar.saveTemplateModeWarning);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-mode-confirm-cancel]',
+          )!
+          .click(),
+      );
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-mode-confirm]',
+        ),
+      ).toBeNull();
+      expect(onSaveTemplate).not.toHaveBeenCalled();
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-mode-confirm-save]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      expect(onSaveTemplate).toHaveBeenCalledWith(
+        'fix:ci_failure',
+        templateText,
+      );
+      expect(filled.at(-1)).toBe(
+        'Check https://github.com/owner/repo/pull/66 before pushing',
+      );
+    } finally {
+      stage.cleanup();
+    }
+  });
 });

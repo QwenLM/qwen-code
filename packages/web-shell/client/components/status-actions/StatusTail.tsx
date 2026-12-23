@@ -348,6 +348,12 @@ export function useStatusTail(options: Options) {
   const prActionTemplates = settings?.settings.find(
     (s) => s.key === PR_WATCH_ACTIONS_SETTING_KEY,
   )?.values.effective;
+  const prActionTemplatesConfigured =
+    extractPrActionTemplates(
+      prActionTemplateSetting?.values.user ??
+        prActionTemplateSetting?.values.effective ??
+        prActionTemplates,
+    ).size > 0;
 
   const derivedSavePrActionTemplate = useCallback(
     async (templateKey: string, template: string) => {
@@ -422,6 +428,8 @@ export function useStatusTail(options: Options) {
               ? options.prOptions.actionTemplates
               : prActionTemplates,
           onSaveTemplate: effectiveOnSaveTemplate,
+          requiresTemplateModeConfirmation: !prActionTemplatesConfigured,
+          focusEditor: () => editorRef.current?.focus?.(),
         }
       : undefined;
 
@@ -546,7 +554,13 @@ export function useStatusTail(options: Options) {
       readOnly={effectiveReadOnly}
       onRefreshPr={effectiveOnRefreshPr}
       prActions={effectivePrActions}
-      details={effectiveReadOnly ? undefined : quick?.details}
+      details={
+        effectiveReadOnly
+          ? undefined
+          : quick?.bar
+            ? quick.barDetails
+            : quick?.details
+      }
       actions={[]}
       returnFocusEl={trigger}
     />

@@ -211,13 +211,13 @@ const SUGGESTION_TEMPLATE_SPECS: Partial<
     eventClass: 'merge_conflict',
     role: 'fix',
     templateKey: 'fix:merge_conflict',
-    chain: ['fix:merge_conflict', 'merge_conflict', 'fix:default', 'default'],
+    chain: ['fix:merge_conflict', 'fix:default', 'merge_conflict', 'default'],
   },
   ci: {
     eventClass: 'ci_failure',
     role: 'fix',
     templateKey: 'fix:ci_failure',
-    chain: ['fix:ci_failure', 'ci_failure', 'fix:default', 'default'],
+    chain: ['fix:ci_failure', 'fix:default', 'ci_failure', 'default'],
   },
   changes: {
     eventClass: 'review_changes_requested',
@@ -225,8 +225,8 @@ const SUGGESTION_TEMPLATE_SPECS: Partial<
     templateKey: 'fix:review_changes_requested',
     chain: [
       'fix:review_changes_requested',
-      'review_changes_requested',
       'fix:default',
+      'review_changes_requested',
       'default',
     ],
   },
@@ -236,8 +236,8 @@ const SUGGESTION_TEMPLATE_SPECS: Partial<
     templateKey: 'fix:unresolved_review_threads',
     chain: [
       'fix:unresolved_review_threads',
-      'unresolved_review_threads',
       'fix:default',
+      'unresolved_review_threads',
       'default',
     ],
   },

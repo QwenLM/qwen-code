@@ -105,6 +105,8 @@ export interface PrSuggestionBarProps {
     templateKey: string,
     template: string,
   ) => Promise<void> | void;
+  readonly requiresTemplateModeConfirmation?: boolean;
+  readonly onFocusComposer?: () => void;
   readonly onDismiss: () => void;
 }
 
@@ -129,6 +131,8 @@ export function PrSuggestionBar({
   watchLabel,
   watchDisabledReason,
   onSaveTemplate,
+  requiresTemplateModeConfirmation = false,
+  onFocusComposer,
   onDismiss,
 }: PrSuggestionBarProps) {
   const isNarrow = useSyncExternalStore(
@@ -169,6 +173,7 @@ export function PrSuggestionBar({
     useState<PrBarDirectActionResult | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
+  const [modeSwitchConfirm, setModeSwitchConfirm] = useState(false);
   const [edit, setEdit] = useState<
     | {
         readonly stateKey: string;
@@ -192,6 +197,7 @@ export function PrSuggestionBar({
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pendingMenuActionRef = useRef<PendingMenuAction | null>(null);
   const openingEditorRef = useRef(false);
+  const closeFocusRef = useRef<'trigger' | 'composer'>('trigger');
 
   const splitFixActions: PrSuggestionBarAction[] = [];
   if (primaryAction?.kind === 'all' && individualActions) {
@@ -221,6 +227,7 @@ export function PrSuggestionBar({
   const foldWatchInMenu = Boolean(
     isNarrow && effectivePrimaryAction && (hasOpenWatch || hasWatchControl),
   );
+  const foldRefreshInMenu = Boolean(isNarrow && stale && onRefresh);
   const canEditPrimaryPrompt = Boolean(primaryAction?.templateKey);
 
   const hasPromptGroup =
@@ -228,7 +235,9 @@ export function PrSuggestionBar({
     Boolean(deepAction) ||
     isDirectBehindPrimary ||
     foldAnalyzeInMenu;
-  const hasUtilityGroup = Boolean(directRerunCi || canEditPrimaryPrompt);
+  const hasUtilityGroup = Boolean(
+    directRerunCi || canEditPrimaryPrompt || foldRefreshInMenu,
+  );
   const hasMoreMenu = Boolean(
     effectivePrimaryAction &&
       (hasPromptGroup || hasUtilityGroup || foldWatchInMenu),
@@ -274,6 +283,8 @@ export function PrSuggestionBar({
     setConfirmUpdateOpen(false);
     setSavingTemplate(false);
     setSaveError(undefined);
+    setModeSwitchConfirm(false);
+    closeFocusRef.current = 'trigger';
     setEdit(undefined);
   }, [prNumber, reasonSummary, effectiveStateKey]);
 
@@ -494,6 +505,8 @@ export function PrSuggestionBar({
       ? activeEdit.action.renderDraft(activeEdit.text)
       : activeEdit.text;
     if (handleFill({ ...activeEdit.action, prompt: rendered })) {
+      closeFocusRef.current = 'composer';
+      setModeSwitchConfirm(false);
       setEdit(undefined);
       setSaveError(undefined);
     } else {
@@ -501,7 +514,7 @@ export function PrSuggestionBar({
     }
   };
 
-  const handleSaveTemplateAndFill = () => {
+  const saveTemplateAndFill = () => {
     const templateKey = activeEdit?.action.templateKey;
     if (
       !activeEdit ||
@@ -543,6 +556,7 @@ export function PrSuggestionBar({
           ? action.renderDraft(trimmed)
           : trimmed;
         if (handleFill({ ...action, prompt: rendered })) {
+          closeFocusRef.current = 'composer';
           setEdit((current) =>
             current?.stateKey === targetStateKey ? undefined : current,
           );
@@ -569,6 +583,37 @@ export function PrSuggestionBar({
       });
   };
 
+  const handleSaveTemplateAndFill = () => {
+    if (
+      !activeEdit ||
+      !onSaveTemplate ||
+      !activeEdit.action.templateKey ||
+      disabled ||
+      savingTemplateRef.current
+    ) {
+      return;
+    }
+    if (!activeEdit.text.trim()) return;
+    if (
+      countCodePoints(activeEdit.text.trim()) >
+      PR_ACTION_TEMPLATE_MAX_CODE_POINTS
+    ) {
+      setSaveError(text.bar.templateTooLong);
+      return;
+    }
+    if (requiresTemplateModeConfirmation && !modeSwitchConfirm) {
+      setModeSwitchConfirm(true);
+      return;
+    }
+    setModeSwitchConfirm(false);
+    saveTemplateAndFill();
+  };
+
+  const handleConfirmSaveTemplateAndFill = () => {
+    setModeSwitchConfirm(false);
+    saveTemplateAndFill();
+  };
+
   const runPendingMenuAction = (pending: PendingMenuAction): boolean => {
     if (pending.kind === 'fill') {
       if (disabled) return false;
@@ -588,23 +633,27 @@ export function PrSuggestionBar({
 
   const summaryContent = (
     <>
-      <GitPullRequestIcon
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden="true"
-      />
+      {!isNarrow && (
+        <GitPullRequestIcon
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+      )}
       <span
         data-web-shell-pr-suggestion-number=""
         className="shrink-0 font-medium text-foreground"
       >
         #{prNumber}
       </span>
-      <span aria-hidden="true" className="shrink-0 opacity-50">
-        ·
-      </span>
+      {!isNarrow && (
+        <span aria-hidden="true" className="shrink-0 opacity-50">
+          ·
+        </span>
+      )}
       <span data-web-shell-pr-suggestion-reason="" className="min-w-0 truncate">
         {reasonSummary}
       </span>
-      {stale && (
+      {stale && !isNarrow && (
         <ClockIcon className="size-3 shrink-0 opacity-65" aria-hidden="true" />
       )}
     </>
@@ -683,7 +732,7 @@ export function PrSuggestionBar({
             isNarrow ? 'flex-nowrap' : 'flex-wrap',
           )}
         >
-          {stale && onRefresh && (
+          {stale && onRefresh && !foldRefreshInMenu && (
             <Button
               type="button"
               variant="ghost"
@@ -877,6 +926,23 @@ export function PrSuggestionBar({
                   {hasPromptGroup && (hasUtilityGroup || foldWatchInMenu) && (
                     <DropdownMenuSeparator />
                   )}
+                  {foldRefreshInMenu && (
+                    <DropdownMenuItem
+                      disabled={refreshDisabled}
+                      data-web-shell-pr-suggestion-menu-refresh=""
+                      className="pointer-coarse:min-h-[44px]"
+                      onSelect={() => {
+                        pendingMenuActionRef.current = null;
+                        handleRefresh();
+                      }}
+                    >
+                      <RefreshCwIcon
+                        className={cn('size-3.5', refreshing && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                      <span>{refreshLabel}</span>
+                    </DropdownMenuItem>
+                  )}
                   {directRerunCi && (
                     <DropdownMenuItem
                       disabled={disabled || rerunningCi}
@@ -904,6 +970,8 @@ export function PrSuggestionBar({
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
                         openingEditorRef.current = true;
+                        closeFocusRef.current = 'trigger';
+                        setModeSwitchConfirm(false);
                         setSaveError(undefined);
                         setEdit({
                           stateKey: effectiveStateKey,
@@ -1151,12 +1219,15 @@ export function PrSuggestionBar({
           onSaveTemplate && activeEdit?.action.templateKey,
         )}
         saveError={saveError}
+        modeSwitchConfirm={modeSwitchConfirm}
         text={text}
         onOpenChange={(open) => {
           if (!open) {
             saveGenRef.current += 1;
             savingTemplateRef.current = false;
+            closeFocusRef.current = 'trigger';
             setSavingTemplate(false);
+            setModeSwitchConfirm(false);
             setEdit(undefined);
             setSaveError(undefined);
           }
@@ -1164,10 +1235,20 @@ export function PrSuggestionBar({
         onChange={(nextValue) => {
           if (!activeEdit) return;
           setSaveError(undefined);
+          setModeSwitchConfirm(false);
           setEdit({ ...activeEdit, text: nextValue });
         }}
         onFillOnce={handleFillOnce}
         onSaveTemplateAndFill={handleSaveTemplateAndFill}
+        onCancelModeSwitch={() => setModeSwitchConfirm(false)}
+        onConfirmModeSwitch={handleConfirmSaveTemplateAndFill}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = closeFocusRef.current;
+          closeFocusRef.current = 'trigger';
+          if (target === 'composer') onFocusComposer?.();
+          else moreTriggerRef.current?.focus();
+        }}
       />
     </div>
   );

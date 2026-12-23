@@ -11,13 +11,13 @@ import {
   isDerivedFromPrSuggestionFill,
   isTrustedPrSuggestionWorkspace,
   planPrSuggestionFill,
-  PR_SUGGESTION_FILL_STORAGE_KEY,
+  prSuggestionFillStorageKey,
   type PrSuggestionFillEditor,
   type PrSuggestionFillRecord,
 } from './pr-suggestion-fill';
 
 beforeEach(() => {
-  localStorage.removeItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+  localStorage.clear();
 });
 
 const PR_URL = 'https://github.com/org/repo/pull/42';
@@ -248,8 +248,16 @@ describe('createPrSuggestionFillTracker', () => {
     expect(restored.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
     reloaded.syncDraft('  ', { sessionId: 's1', workspaceCwd: '/repo' });
     expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
-    localStorage.setItem(PR_SUGGESTION_FILL_STORAGE_KEY, '{"owner":"x"}');
-    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+    localStorage.setItem(
+      prSuggestionFillStorageKey(analyzeRecord),
+      '{"owner":"x"}',
+    );
+    const invalidReload = createPrSuggestionFillTracker();
+    const invalidEditor = createFakeEditor(analyzeRecord.prompt);
+    expect(invalidReload.fill(invalidEditor.editor, fixCiRecord)).toBe(true);
+    expect(invalidEditor.getText()).toBe(
+      `${analyzeRecord.prompt}\n${fixCiRecord.prompt}`,
+    );
     const submitting = createPrSuggestionFillTracker();
     const fresh = createFakeEditor('');
     expect(submitting.fill(fresh.editor, fixCiRecord)).toBe(true);
@@ -262,6 +270,40 @@ describe('createPrSuggestionFillTracker', () => {
       vi.fn(),
     )!();
     expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+  });
+  it('scopes restored fill attribution to each draft workspace and session', () => {
+    const prUrlB = 'https://github.com/org/repo/pull/43';
+    const recordB: PrSuggestionFillRecord = {
+      owner: JSON.stringify(['/repo', 's2', prUrlB]),
+      key: 'key-2',
+      kind: 'conflict',
+      prompt: `Resolve conflicts for ${prUrlB}`,
+      sessionId: 's2',
+      workspaceCwd: '/repo',
+      prUrl: prUrlB,
+    };
+    const tabA = createPrSuggestionFillTracker();
+    expect(tabA.fill(createFakeEditor('').editor, analyzeRecord)).toBe(true);
+    const tabB = createPrSuggestionFillTracker();
+    expect(tabB.fill(createFakeEditor('').editor, recordB)).toBe(true);
+
+    // Reloading A must still replace A's draft even though B wrote later.
+    const reloadedA = createPrSuggestionFillTracker();
+    const editorA = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
+    expect(reloadedA.fill(editorA.editor, fixCiRecord)).toBe(true);
+    expect(editorA.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+
+    // Clearing A's draft removes only A's attribution; B stays restorable.
+    reloadedA.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    const reloadedB = createPrSuggestionFillTracker();
+    const editorB = createFakeEditor(recordB.prompt);
+    const recordB2 = {
+      ...recordB,
+      kind: 'ci' as const,
+      prompt: 'Fix CI for B',
+    };
+    expect(reloadedB.fill(editorB.editor, recordB2)).toBe(true);
+    expect(editorB.getText()).toBe('Fix CI for B');
   });
   it('replaces via replaceTextRange while preserving user prefix and falls back to mode:replace when unavailable', () => {
     const tracker = createPrSuggestionFillTracker();

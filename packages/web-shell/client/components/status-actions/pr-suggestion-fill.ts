@@ -116,11 +116,19 @@ function isStoredPrSuggestionFillRecord(
   });
 }
 
-function readStoredLastFill(): PrSuggestionFillRecord | null {
+export function prSuggestionFillStorageKey(
+  scope: PrSuggestionFillScope,
+): string {
+  return `${PR_SUGGESTION_FILL_STORAGE_KEY}:${encodeURIComponent(scope.workspaceCwd ?? '')}:${encodeURIComponent(scope.sessionId ?? '')}`;
+}
+
+function readStoredLastFill(
+  scope: PrSuggestionFillScope,
+): PrSuggestionFillRecord | null {
   try {
     const storage = globalThis.localStorage;
     if (!storage || typeof storage.getItem !== 'function') return null;
-    const raw = storage.getItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+    const raw = storage.getItem(prSuggestionFillStorageKey(scope));
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     return isStoredPrSuggestionFillRecord(parsed) ? parsed : null;
@@ -129,18 +137,26 @@ function readStoredLastFill(): PrSuggestionFillRecord | null {
   }
 }
 
-function writeStoredLastFill(record: PrSuggestionFillRecord | null): void {
+function writeStoredLastFill(
+  record: PrSuggestionFillRecord | null,
+  scope?: PrSuggestionFillScope,
+): void {
   try {
     const storage = globalThis.localStorage;
     if (!storage) return;
+    const targetScope = record
+      ? { sessionId: record.sessionId, workspaceCwd: record.workspaceCwd }
+      : scope;
+    if (!targetScope) return;
+    const key = prSuggestionFillStorageKey(targetScope);
     if (record) {
       if (typeof storage.setItem === 'function') {
-        storage.setItem(PR_SUGGESTION_FILL_STORAGE_KEY, JSON.stringify(record));
+        storage.setItem(key, JSON.stringify(record));
       }
       return;
     }
     if (typeof storage.removeItem === 'function') {
-      storage.removeItem(PR_SUGGESTION_FILL_STORAGE_KEY);
+      storage.removeItem(key);
     }
   } catch {
     // Ignore unavailable or restricted storage.
@@ -300,7 +316,7 @@ export function createPrSuggestionFillHost(
 }
 
 export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
-  let lastFill: PrSuggestionFillRecord | null = readStoredLastFill();
+  let lastFill: PrSuggestionFillRecord | null = null;
   const handledListeners = new Set<
     (target: PrSuggestionHandledTarget) => void
   >();
@@ -310,7 +326,11 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
     fill(editor, record, expand) {
       if (!editor || editor.isShellMode()) return false;
       const draft = editor.getText();
-      const plan = planPrSuggestionFill(draft, false, lastFill, record);
+      const scopedLastFill =
+        lastFill && matchesPrFillScope(lastFill, record)
+          ? lastFill
+          : readStoredLastFill(record);
+      const plan = planPrSuggestionFill(draft, false, scopedLastFill, record);
       if (plan.kind === 'reject') return false;
       expand?.();
       if (plan.kind === 'focus') {
@@ -333,41 +353,44 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
     },
 
     syncDraft(text, scopeOrSessionId, workspaceCwd) {
-      if (!lastFill) return;
+      if (text.trim() !== '') return;
       const scope: PrSuggestionFillScope =
         scopeOrSessionId !== null && typeof scopeOrSessionId === 'object'
           ? scopeOrSessionId
           : { sessionId: scopeOrSessionId, workspaceCwd };
-      if (!matchesPrFillScope(lastFill, scope)) return;
-      if (text.trim() === '') {
+      writeStoredLastFill(null, scope);
+      if (lastFill && matchesPrFillScope(lastFill, scope)) {
         lastFill = null;
-        writeStoredLastFill(null);
       }
     },
 
     prepareSubmit(submittedText, scope, draftText) {
       if (draftText === null) return undefined;
-      if (!lastFill) return undefined;
-      if (!matchesPrFillScope(lastFill, scope)) return undefined;
-      if (!isDerivedFromPrSuggestionFill(submittedText, lastFill)) {
+      const record =
+        lastFill && matchesPrFillScope(lastFill, scope)
+          ? lastFill
+          : readStoredLastFill(scope);
+      if (!record || !matchesPrFillScope(record, scope)) return undefined;
+      if (!isDerivedFromPrSuggestionFill(submittedText, record)) {
         return undefined;
       }
       const target: PrSuggestionHandledTarget = {
-        owner: lastFill.owner,
-        key: lastFill.key,
-        kind: lastFill.kind,
+        owner: record.owner,
+        key: record.key,
+        kind: record.kind,
       };
       let committed = false;
       return () => {
         if (committed) return;
         committed = true;
+        writeStoredLastFill(null, record);
         if (
           lastFill &&
+          matchesPrFillScope(lastFill, scope) &&
           lastFill.owner === target.owner &&
           lastFill.key === target.key
         ) {
           lastFill = null;
-          writeStoredLastFill(null);
         }
         if (handledListeners.size > 0) {
           for (const listener of handledListeners) {

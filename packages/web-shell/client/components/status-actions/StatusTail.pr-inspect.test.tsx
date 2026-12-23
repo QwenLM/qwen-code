@@ -69,6 +69,7 @@ const makeSummary = (pr: DaemonSessionPrInfo): DaemonSessionSummary => ({
 
 function StatusTailProbe({
   pr,
+  prs,
   portalRoot,
   language = 'en',
   contextOpener,
@@ -76,8 +77,10 @@ function StatusTailProbe({
   onRefreshPr,
   prActions,
   prHost,
+  submit = vi.fn(() => true),
 }: {
   pr: DaemonSessionPrInfo;
+  prs?: DaemonSessionPrInfo[];
   portalRoot: HTMLElement;
   language?: WebShellLanguage;
   contextOpener?: PrLinkOpener;
@@ -87,12 +90,13 @@ function StatusTailProbe({
   ) => Promise<DaemonSessionPrInfo | void>;
   prActions?: SessionPrActionHandlers;
   prHost?: StatusTailPrHost;
+  submit?: (prompt: string, onAccepted?: () => void) => boolean;
 }) {
   const { leadingTail, prBar } = useStatusTail({
     language,
     workspaceCwd: '/repo',
     connection: { sessionId: 's1', workspaceCwd: '/repo' },
-    summary: makeSummary(pr),
+    summary: { ...makeSummary(pr), ...(prs ? { prs } : {}) },
     primary: true,
     idle: true,
     showTasks: false,
@@ -111,7 +115,7 @@ function StatusTailProbe({
     prOptions: {
       watch: null,
       fill: vi.fn(() => true),
-      submit: vi.fn(() => true),
+      submit,
       clear: vi.fn(),
     },
   });
@@ -323,6 +327,105 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       assertActionableSheet(fallbackDialog);
     } finally {
       if (activeRoot) act(() => activeRoot!.unmount());
+      host.remove();
+      portalRoot.remove();
+    }
+  });
+  it('pairs fallback sheet details with the visible suggestion bar PR after an earlier PR was dismissed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    const { host, portalRoot, root } = createStage();
+    const pr11Passing = makePr({
+      number: 11,
+      url: 'https://github.com/test/repo/pull/11',
+      activity: {
+        observedAt: BASE_ISO,
+        commentsObservedAt: BASE_ISO,
+        headSha: '1'.repeat(40),
+        checks: 'passing',
+      },
+    });
+    const pr11Failing = {
+      ...pr11Passing,
+      activity: {
+        ...pr11Passing.activity!,
+        checks: 'failing' as const,
+        failingChecks: ['Unit'],
+      },
+    };
+    const pr12Failing = makePr({
+      number: 12,
+      url: 'https://github.com/test/repo/pull/12',
+      activity: {
+        observedAt: BASE_ISO,
+        commentsObservedAt: BASE_ISO,
+        headSha: '2'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['Lint'],
+      },
+    });
+    const submit = vi.fn(() => true);
+    try {
+      act(() =>
+        root.render(
+          <StatusTailProbe
+            pr={pr11Passing}
+            prs={[pr11Passing, pr12Failing]}
+            portalRoot={portalRoot}
+            openPrLink={null}
+            submit={submit}
+          />,
+        ),
+      );
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('12');
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-dismiss]',
+          )!
+          .click(),
+      );
+      act(() =>
+        root.render(
+          <StatusTailProbe
+            pr={pr11Failing}
+            prs={[pr11Failing, pr12Failing]}
+            portalRoot={portalRoot}
+            openPrLink={null}
+            submit={submit}
+          />,
+        ),
+      );
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('11');
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-summary]',
+          )!
+          .click(),
+      );
+      const dialog = portalRoot.querySelector('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+      const chip = dialog.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      )!;
+      expect(chip.textContent).toContain('PR #11:');
+      expect(chip.textContent).not.toContain('PR #12:');
+      act(() => chip.click());
+      expect(submit).toHaveBeenCalledWith(
+        expect.stringContaining('https://github.com/test/repo/pull/11'),
+        expect.any(Function),
+      );
+    } finally {
+      act(() => root.unmount());
       host.remove();
       portalRoot.remove();
     }

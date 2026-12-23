@@ -835,6 +835,8 @@ export function SettingsPageRowItem({
             value={resolveValue(setting, scope)}
             disabled={disabled || !isSettingWritableInScope(setting, scope)}
             onCommit={(next) => onSetValue(setting.key, next)}
+            onUnset={canUnset ? () => onUnsetValue(setting.key) : undefined}
+            modeSwitchConfirmationRequired={!scopeHasValue(setting, scope)}
           />
         </div>
       </div>

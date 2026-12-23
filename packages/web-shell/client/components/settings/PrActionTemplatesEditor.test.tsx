@@ -123,6 +123,84 @@ describe('PrActionTemplatesEditor in SettingsMessage', () => {
       {},
     );
   });
+  it('restores unconfigured state when removing the last template and confirms the first template mode switch', async () => {
+    const setValue = vi.fn().mockResolvedValue({
+      key: PR_WATCH_ACTIONS_SETTING_KEY,
+      scope: 'user' as const,
+      requiresRestart: false,
+    });
+    const unsetValue = vi.fn().mockResolvedValue({
+      key: PR_WATCH_ACTIONS_SETTING_KEY,
+      scope: 'user' as const,
+      requiresRestart: false,
+    });
+    const container = renderPanel(
+      {
+        settings: [prActionsSetting({ 'fix:ci_failure': 'Old CI prompt' })],
+        setValue,
+        unsetValue,
+      },
+      { initialScope: 'user', initialCategory: 'Advanced' },
+    );
+    const removeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-pr-action-template-remove="fix:ci_failure"]',
+    )!;
+    act(() => removeBtn.click());
+    await act(async () => {
+      removeBtn.click();
+      await Promise.resolve();
+    });
+    expect(unsetValue).toHaveBeenCalledWith(
+      'user',
+      PR_WATCH_ACTIONS_SETTING_KEY,
+    );
+    expect(setValue).not.toHaveBeenCalled();
+
+    const firstSetValue = vi.fn().mockResolvedValue({
+      key: PR_WATCH_ACTIONS_SETTING_KEY,
+      scope: 'user' as const,
+      requiresRestart: false,
+    });
+    const firstContainer = renderPanel(
+      {
+        settings: [prActionsSetting(undefined)],
+        setValue: firstSetValue,
+        unsetValue,
+      },
+      { initialScope: 'user', initialCategory: 'Advanced' },
+    );
+    act(() =>
+      firstContainer
+        .querySelector<HTMLButtonElement>('[data-pr-action-template-add]')!
+        .click(),
+    );
+    const newInput = firstContainer.querySelector<HTMLTextAreaElement>(
+      '[data-pr-action-template-new-input]',
+    )!;
+    act(() => setTextareaValue(newInput, 'Fix CI for %repo% #%pr%'));
+    act(() =>
+      firstContainer
+        .querySelector<HTMLButtonElement>('[data-pr-action-template-new-save]')!
+        .click(),
+    );
+    expect(firstSetValue).not.toHaveBeenCalled();
+    expect(
+      firstContainer.querySelector('[data-pr-action-template-mode-confirm]'),
+    ).not.toBeNull();
+    await act(async () => {
+      firstContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-pr-action-template-new-confirm]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(firstSetValue).toHaveBeenCalledWith(
+      'user',
+      PR_WATCH_ACTIONS_SETTING_KEY,
+      { default: 'Fix CI for %repo% #%pr%' },
+    );
+  });
 });
 
 describe('PrActionTemplatesEditor standalone behavior', () => {

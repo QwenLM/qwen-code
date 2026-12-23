@@ -89,6 +89,8 @@ export interface PrMessages {
     savingTemplate: string;
     saveTemplateFailed: string;
     templateTooLong: string;
+    saveTemplateModeWarning: string;
+    saveTemplateModeConfirm: string;
   };
 }
 
@@ -211,6 +213,9 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       saveTemplateFailed:
         'Could not save the default template. Your draft is still here.',
       templateTooLong: 'Template exceeds the 2000-character limit.',
+      saveTemplateModeWarning:
+        'Saving a template switches PR watch delivery to template-mapped mode. Events without a matching template will no longer be delivered to role-bound sessions.',
+      saveTemplateModeConfirm: 'Save and switch',
     },
   },
   'zh-CN': {
@@ -316,6 +321,9 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       savingTemplate: '正在保存…',
       saveTemplateFailed: '保存默认模板失败，当前草稿已保留。',
       templateTooLong: '模板超过 2000 字符上限。',
+      saveTemplateModeWarning:
+        '保存模板会将 PR 看守投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
+      saveTemplateModeConfirm: '保存并切换',
     },
   },
   'zh-TW': {
@@ -421,6 +429,9 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       savingTemplate: '正在儲存…',
       saveTemplateFailed: '儲存預設範本失敗，目前草稿已保留。',
       templateTooLong: '範本超過 2000 字元上限。',
+      saveTemplateModeWarning:
+        '儲存範本會將 PR 看守投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
+      saveTemplateModeConfirm: '儲存並切換',
     },
   },
   ru: {
@@ -534,6 +545,9 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       saveTemplateFailed:
         'Не удалось сохранить шаблон по умолчанию. Черновик сохранён.',
       templateTooLong: 'Шаблон превышает ограничение в 2000 символов.',
+      saveTemplateModeWarning:
+        'Сохранение шаблона переключает доставку PR-наблюдения на режим шаблонов. События без подходящего шаблона больше не будут доставляться сессиям с привязанными ролями.',
+      saveTemplateModeConfirm: 'Сохранить и переключить',
     },
   },
   ar: {
@@ -643,6 +657,9 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       savingTemplate: 'جارٍ الحفظ…',
       saveTemplateFailed: 'تعذّر حفظ القالب الافتراضي. لا تزال مسودتك محفوظة.',
       templateTooLong: 'يتجاوز القالب حد 2000 حرف.',
+      saveTemplateModeWarning:
+        'سيؤدي حفظ القالب إلى تحويل تسليم مراقبة PR إلى وضع القوالب؛ لن تُسلَّم الأحداث التي لا تطابق قالباً إلى الجلسات المرتبطة بالأدوار.',
+      saveTemplateModeConfirm: 'حفظ وتبديل',
     },
   },
 };

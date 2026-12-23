@@ -68,12 +68,16 @@ export interface PrActionTemplatesEditorProps {
   readonly onCommit: (
     next: Record<string, string>,
   ) => Promise<boolean> | boolean;
+  readonly onUnset?: () => void | Promise<boolean | void>;
+  readonly modeSwitchConfirmationRequired?: boolean;
 }
 
 export function PrActionTemplatesEditor({
   value,
   disabled = false,
   onCommit,
+  onUnset,
+  modeSwitchConfirmationRequired = false,
 }: PrActionTemplatesEditorProps) {
   const { language } = useI18n();
   const messages = prActionTemplatesMessages[language];
@@ -95,6 +99,7 @@ export function PrActionTemplatesEditor({
   const [confirmingRemoveKey, setConfirmingRemoveKey] = useState<string | null>(
     null,
   );
+  const [confirmingModeSwitch, setConfirmingModeSwitch] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
@@ -134,6 +139,7 @@ export function PrActionTemplatesEditor({
     targetKey: string,
     updates: ReadonlyArray<readonly [string, string | undefined]>,
     onSuccess?: () => void,
+    options?: { readonly unset?: boolean },
   ): Promise<void> {
     if (disabled || busyRef.current) return;
     busyRef.current = true;
@@ -141,7 +147,10 @@ export function PrActionTemplatesEditor({
     setLocalError(null);
     try {
       const next = serializePrActionTemplates(templates, updates);
-      const ok = await Promise.resolve(onCommit(next));
+      const ok =
+        options?.unset && onUnset
+          ? (await Promise.resolve(onUnset())) !== false
+          : await Promise.resolve(onCommit(next));
       if (ok && mountedRef.current) {
         onSuccess?.();
       }
@@ -184,9 +193,14 @@ export function PrActionTemplatesEditor({
       return;
     }
     setConfirmingRemoveKey(null);
-    void commitUpdate(key, [[key, undefined]], () => {
-      dirtyKeysRef.current.delete(key);
-    });
+    void commitUpdate(
+      key,
+      [[key, undefined]],
+      () => {
+        dirtyKeysRef.current.delete(key);
+      },
+      { unset: templates.size === 1 && Boolean(onUnset) },
+    );
   }
 
   function handleAddNew() {
@@ -203,9 +217,18 @@ export function PrActionTemplatesEditor({
       setLocalError(messages.tooLongError);
       return;
     }
+    if (
+      templates.size === 0 &&
+      modeSwitchConfirmationRequired &&
+      !confirmingModeSwitch
+    ) {
+      setConfirmingModeSwitch(true);
+      return;
+    }
     void commitUpdate('__new__', [[newKey, newDraft.trim()]], () => {
       setAdding(false);
       setNewDraft('');
+      setConfirmingModeSwitch(false);
     });
   }
 
@@ -339,6 +362,7 @@ export function PrActionTemplatesEditor({
               disabled={disabled || isBusy || availableKeys.length === 0}
               onValueChange={(next) => {
                 setLocalError(null);
+                setConfirmingModeSwitch(false);
                 setNewKey(next);
               }}
             >
@@ -372,6 +396,7 @@ export function PrActionTemplatesEditor({
             value={newDraft}
             onChange={(event) => {
               setLocalError(null);
+              setConfirmingModeSwitch(false);
               setNewDraft(event.target.value);
             }}
           />
@@ -393,6 +418,10 @@ export function PrActionTemplatesEditor({
                 variant="ghost"
                 disabled={isBusy}
                 onClick={() => {
+                  if (confirmingModeSwitch) {
+                    setConfirmingModeSwitch(false);
+                    return;
+                  }
                   setAdding(false);
                   setNewDraft('');
                   setLocalError(null);
@@ -400,24 +429,47 @@ export function PrActionTemplatesEditor({
               >
                 {messages.cancel}
               </Button>
-              <Button
-                type="button"
-                size="xs"
-                data-pr-action-template-new-save=""
-                disabled={
-                  disabled ||
-                  isBusy ||
-                  !newKey ||
-                  !newDraft.trim() ||
-                  countCodePoints(newDraft.trim()) >
-                    PR_ACTION_TEMPLATE_MAX_CODE_POINTS
-                }
-                onClick={handleAddNew}
-              >
-                {busyKey === '__new__' ? messages.saving : messages.save}
-              </Button>
+              {confirmingModeSwitch ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  data-pr-action-template-new-confirm=""
+                  disabled={disabled || isBusy}
+                  onClick={handleAddNew}
+                >
+                  {busyKey === '__new__'
+                    ? messages.saving
+                    : messages.modeSwitchConfirm}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="xs"
+                  data-pr-action-template-new-save=""
+                  disabled={
+                    disabled ||
+                    isBusy ||
+                    !newKey ||
+                    !newDraft.trim() ||
+                    countCodePoints(newDraft.trim()) >
+                      PR_ACTION_TEMPLATE_MAX_CODE_POINTS
+                  }
+                  onClick={handleAddNew}
+                >
+                  {busyKey === '__new__' ? messages.saving : messages.save}
+                </Button>
+              )}
             </div>
           </div>
+          {confirmingModeSwitch && (
+            <p
+              role="alert"
+              data-pr-action-template-mode-confirm=""
+              className="text-xs text-muted-foreground"
+            >
+              {messages.modeSwitchWarning}
+            </p>
+          )}
         </div>
       ) : (
         <div className="flex items-center gap-2">
@@ -429,6 +481,7 @@ export function PrActionTemplatesEditor({
             disabled={disabled || isBusy || availableKeys.length === 0}
             onClick={() => {
               setLocalError(null);
+              setConfirmingModeSwitch(false);
               setConfirmingRemoveKey(null);
               setAdding(true);
             }}

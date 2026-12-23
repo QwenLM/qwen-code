@@ -97,6 +97,8 @@ export interface PrSuggestionOptions {
     templateKey: string,
     template: string,
   ) => Promise<void> | void;
+  requiresTemplateModeConfirmation?: boolean;
+  focusEditor?: () => void;
   fill: (prompt: string) => boolean;
   fillRecord?: (record: PrSuggestionFillRecord) => boolean;
   submit: EditorHandle['selectFollowupChip'];
@@ -214,6 +216,7 @@ interface PrSuggestionBarResult {
 interface PrSuggestionComputation {
   barResult?: PrSuggestionBarResult;
   detailsResult?: ReactNode;
+  barDetailsResult?: ReactNode;
   suppressedPrNumbers: Set<number>;
 }
 
@@ -257,6 +260,7 @@ function computePrSuggestions({
   const prs = openableSessionPrs(session.prs ?? []).reverse();
   let barResult: PrSuggestionBarResult | undefined;
   let detailsResult: ReactNode | undefined;
+  let barDetailsResult: ReactNode | undefined;
   const suppressedPrNumbers = new Set<number>();
 
   for (const pr of prs) {
@@ -446,13 +450,13 @@ function computePrSuggestions({
     const barActions: PrSuggestionBarAction[] =
       activeKinds.map(resolveBarAction);
 
-    if (needDetails) {
+    if (needDetails || needBar) {
       const detailActions = barActions.map(({ kind, prompt }) => ({
         kind,
         label: `PR #${target.number}: ${text.labels[kind]}`,
         prompt,
       }));
-      detailsResult = (
+      const renderDetails = () => (
         <FollowupSuggestions
           key={owner + key}
           disabled={options.preparing}
@@ -469,6 +473,8 @@ function computePrSuggestions({
           }}
         />
       );
+      if (needDetails) detailsResult = renderDetails();
+      if (needBar) barDetailsResult = renderDetails();
     }
 
     if (needBar) {
@@ -641,6 +647,10 @@ function computePrSuggestions({
             }
             watchDisabledReason={resumeUnavailableReason}
             onSaveTemplate={readOnly ? undefined : options.onSaveTemplate}
+            requiresTemplateModeConfirmation={
+              options.requiresTemplateModeConfirmation
+            }
+            onFocusComposer={options.focusEditor}
             onDismiss={() => {
               setWatchErrors((previous) => {
                 if (!previous.has(owner)) return previous;
@@ -663,7 +673,7 @@ function computePrSuggestions({
     }
   }
 
-  return { barResult, detailsResult, suppressedPrNumbers };
+  return { barResult, detailsResult, barDetailsResult, suppressedPrNumbers };
 }
 
 export function usePrSuggestions(
@@ -790,5 +800,6 @@ export function usePrSuggestions(
     staleAt: computation.barResult?.staleAt,
     bar: computation.barResult?.element,
     details: computation.detailsResult,
+    barDetails: computation.barDetailsResult,
   };
 }
