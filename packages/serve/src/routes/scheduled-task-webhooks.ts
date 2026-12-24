@@ -58,6 +58,7 @@ import {
   listScheduledTaskWebhookDeliveryRecords,
   loadScheduledTaskLatestDeliveries,
   redactAndTruncatePayloadPreview,
+  reconcileScheduledTaskWebhooks,
   rotateScheduledTaskWebhookRecordSecret,
   scheduledTaskWebhookIdentity,
   toWebhookConfigView,
@@ -142,6 +143,9 @@ export function registerScheduledTaskWebhookManagementRoutes(
   ): RequestHandler =>
     withTarget(async (req, res, target) => {
       try {
+        await runWithScheduledTaskTarget(target, () =>
+          reconcileScheduledTaskWebhooks(target.workspaceCwd),
+        );
         await handler(req, res, target);
       } catch (error) {
         if (error instanceof ScheduledTaskWebhookStoreError) {

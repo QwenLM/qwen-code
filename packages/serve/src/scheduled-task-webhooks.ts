@@ -14,9 +14,13 @@ import {
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Request } from 'express';
-import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  getCronFilePath,
+  readCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { SCHEDULED_TASK_RUN_INSTRUCTION } from './support/runtime/scheduled-task-run.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import {
   SCHEDULED_TASK_WEBHOOK_MAX_CONDITIONS,
   SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
@@ -44,8 +48,11 @@ export const WEBHOOK_RATE_LIMIT_WINDOW_MS = 60_000;
 export const WEBHOOK_RATE_LIMIT_MAX_PER_WINDOW = 10;
 export const WEBHOOK_MAX_CONCURRENT_RUNS_PER_TASK = 2;
 
-const WEBHOOKS_FILE_NAME = 'scheduled-task-webhooks.json';
-const DELIVERIES_FILE_NAME = 'scheduled-task-webhook-deliveries.json';
+export const SCHEDULED_TASK_WEBHOOKS_FILE_NAME = 'scheduled-task-webhooks.json';
+export const SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME =
+  'scheduled-task-webhook-deliveries.json';
+const WEBHOOKS_FILE_NAME = SCHEDULED_TASK_WEBHOOKS_FILE_NAME;
+const DELIVERIES_FILE_NAME = SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME;
 const MAX_PAYLOAD_REDACTION_DEPTH = 16;
 const MAX_GUARD_KEYS = 4096;
 
@@ -755,6 +762,160 @@ export async function deleteScheduledTaskWebhookRecord(
     }
     return removed;
   });
+}
+
+export async function cascadeDeleteScheduledTaskWebhookRecord(
+  workspaceCwd: string,
+  taskId: string,
+  sessionId: string | null,
+  options: { webhookIds?: readonly string[] } = {},
+): Promise<boolean> {
+  const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
+  const deliveriesPath =
+    getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
+  return withFileLock(configPath, async () => {
+    const records = await readWebhooksFile(workspaceCwd);
+    const idFilter = options.webhookIds
+      ? new Set(options.webhookIds)
+      : undefined;
+    const matched = records.filter(
+      (entry) =>
+        entry.taskId === taskId &&
+        entry.sessionId === sessionId &&
+        (!idFilter || idFilter.has(entry.webhookId)),
+    );
+    if (matched.length === 0) return false;
+    const matchedSet = new Set(matched);
+    const nextRecords = records.filter((entry) => !matchedSet.has(entry));
+    const remainingForOwner = nextRecords.some(
+      (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
+    );
+    try {
+      const byTask = await readDeliveriesFile(workspaceCwd);
+      const keys = new Set(
+        matched.map((entry) => webhookDeliveryStorageKey(entry)),
+      );
+      if (!remainingForOwner) {
+        keys.add(webhookOwnerStorageKey(taskId, sessionId));
+      }
+      let changed = false;
+      for (const key of Object.keys(byTask)) {
+        if (keys.has(key)) {
+          delete byTask[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await writePrivateJsonAtomic(deliveriesPath, {
+          version: 1,
+          byTask,
+        } satisfies StoredDeliveriesFile);
+      }
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: scheduled task webhook delivery cleanup deferred for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    await writePrivateJsonAtomic(configPath, {
+      version: 1,
+      webhooks: nextRecords,
+    } satisfies StoredWebhooksFile);
+    return true;
+  });
+}
+
+async function pruneOrphanScheduledTaskWebhookDeliveries(
+  workspaceCwd: string,
+): Promise<void> {
+  const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
+  const deliveriesPath =
+    getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
+  try {
+    await withFileLock(configPath, async () => {
+      const records = await readWebhooksFile(workspaceCwd);
+      const validKeys = new Set(
+        records.map((record) => webhookDeliveryStorageKey(record)),
+      );
+      const byTask = await readDeliveriesFile(workspaceCwd);
+      let changed = false;
+      for (const key of Object.keys(byTask)) {
+        if (!validKeys.has(key)) {
+          delete byTask[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await writePrivateJsonAtomic(deliveriesPath, {
+          version: 1,
+          byTask,
+        } satisfies StoredDeliveriesFile);
+      }
+    });
+  } catch {
+    // Corrupt or unreadable delivery stores are surfaced by their dedicated
+    // endpoints; reconciliation retries after the store is fixed.
+  }
+}
+
+export async function reconcileScheduledTaskWebhooks(
+  workspaceCwd: string,
+): Promise<void> {
+  let tasks;
+  try {
+    tasks = await readCronTasks(workspaceCwd);
+  } catch {
+    return;
+  }
+  const liveOwners = new Set(
+    tasks.map((task) =>
+      webhookOwnerStorageKey(task.id, task.sessionId ?? null),
+    ),
+  );
+  let records;
+  try {
+    records = await readWebhooksFile(workspaceCwd);
+  } catch {
+    return;
+  }
+  const orphanRecords = records.filter(
+    (record) =>
+      !liveOwners.has(webhookOwnerStorageKey(record.taskId, record.sessionId)),
+  );
+  for (const orphan of orphanRecords) {
+    try {
+      await withScheduledTaskWebhookTaskLock(
+        workspaceCwd,
+        orphan.taskId,
+        async () => {
+          const freshTasks = await readCronTasks(workspaceCwd);
+          const ownerKey = webhookOwnerStorageKey(
+            orphan.taskId,
+            orphan.sessionId,
+          );
+          if (
+            freshTasks.some(
+              (task) =>
+                webhookOwnerStorageKey(task.id, task.sessionId ?? null) ===
+                ownerKey,
+            )
+          ) {
+            return;
+          }
+          await cascadeDeleteScheduledTaskWebhookRecord(
+            workspaceCwd,
+            orphan.taskId,
+            orphan.sessionId,
+            { webhookIds: [orphan.webhookId] },
+          );
+        },
+      );
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: failed to reconcile orphaned scheduled task webhook ${orphan.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  await pruneOrphanScheduledTaskWebhookDeliveries(workspaceCwd);
 }
 
 export function scheduledTaskWebhookIdentity(

@@ -225,6 +225,7 @@ import {
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
 import { mountScheduledTaskWebhookTriggerRoutes } from './server-scheduled-task-webhooks.js';
+import { reconcileScheduledTaskWebhooks } from './scheduled-task-webhooks.js';
 import { registerChannelNotifyRoutes } from './routes/channel-notify.js';
 import {
   registerGoalsRoutes,
@@ -4886,8 +4887,10 @@ export function createServeApp(
           boundWorkspace: runtime.workspaceCwd,
           getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
           loadTimeoutMs: scheduledTaskRestoreTimeoutMs,
-          onTasksRead: (tasks) =>
-            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+          onTasksRead: (tasks) => {
+            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+            return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+          },
           onError: (sessionId, err) => {
             process.stderr.write(
               `qwen serve: failed to rehydrate scheduled-task session ${sessionId}: ${
@@ -4942,8 +4945,10 @@ export function createServeApp(
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
         getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
-        onTasksRead: (tasks) =>
-          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+        onTasksRead: (tasks) => {
+          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+          return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+        },
       });
       retentions.set(
         runtime.workspaceCwd,

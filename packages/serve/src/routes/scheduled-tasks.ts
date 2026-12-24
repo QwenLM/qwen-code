@@ -88,10 +88,11 @@ import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-auth
 import {
   ScheduledTaskWebhookStoreError,
   buildWebhookTriggerPath,
-  deleteScheduledTaskWebhookRecord,
+  cascadeDeleteScheduledTaskWebhookRecord,
   findScheduledTaskWebhooksByTaskId,
   loadScheduledTaskLatestDeliveries,
   loadScheduledTaskWebhooks,
+  reconcileScheduledTaskWebhooks,
   toWebhookSummary,
   webhookDeliveryStorageKey,
   webhookOwnerStorageKey,
@@ -1155,6 +1156,9 @@ function registerScheduledTaskCrudRoutes(
     base,
     withTarget(async (req, res, target) => {
       try {
+        await runWithScheduledTaskTarget(target, () =>
+          reconcileScheduledTaskWebhooks(target.workspaceCwd),
+        );
         const tasks = await runWithScheduledTaskTarget(target, () =>
           readCronTasks(target.workspaceCwd),
         );
@@ -2312,6 +2316,20 @@ function registerScheduledTaskCrudRoutes(
       let ambiguousId = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
+      let webhookSnapshot: Array<{
+        taskId: string;
+        sessionId: string | null;
+        webhookId: string;
+      }> = [];
+      try {
+        webhookSnapshot = await runWithScheduledTaskTarget(target, () =>
+          loadScheduledTaskWebhooks(workspaceCwd),
+        );
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: DELETE ${base}/${id} failed to snapshot webhook records: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       try {
         await runWithScheduledTaskTarget(target, async () => {
           try {
@@ -2410,11 +2428,21 @@ function registerScheduledTaskCrudRoutes(
           id,
         );
       }
+      const removedWebhookIds = webhookSnapshot
+        .filter(
+          (record) =>
+            record.taskId === id &&
+            record.sessionId === (boundSessionId ?? null),
+        )
+        .map((record) => record.webhookId);
       await runWithScheduledTaskTarget(target, () =>
-        deleteScheduledTaskWebhookRecord(
+        cascadeDeleteScheduledTaskWebhookRecord(
           workspaceCwd,
           id,
           boundSessionId ?? null,
+          removedWebhookIds.length > 0
+            ? { webhookIds: removedWebhookIds }
+            : undefined,
         ),
       ).catch((error) => {
         writeStderrLine(
@@ -2671,7 +2699,7 @@ function registerScheduledTaskCrudRoutes(
       }
       if (!updated.recurring) {
         await runWithScheduledTaskTarget(target, () =>
-          deleteScheduledTaskWebhookRecord(
+          cascadeDeleteScheduledTaskWebhookRecord(
             workspaceCwd,
             updated!.id,
             updated!.sessionId ?? null,
