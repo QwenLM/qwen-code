@@ -15,7 +15,6 @@
 }
 
 .leftColumn {
-  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 320px;
@@ -505,12 +504,10 @@
 }
 
 .undoToastRegion {
-  position: absolute;
-  inset-inline: 12px;
-  bottom: max(14px, env(safe-area-inset-bottom, 0px));
-  z-index: 30;
   display: flex;
   justify-content: center;
+  flex-shrink: 0;
+  padding: 6px 12px;
   pointer-events: none;
 }
 

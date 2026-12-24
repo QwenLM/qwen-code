@@ -116,6 +116,22 @@ const fixCard = (page: Page) =>
     .locator('[data-testid="event-inbox-card"]')
     .filter({ hasText: 'Fix flaky parser' });
 
+async function openInbox(
+  page: Page,
+  baseURL: string,
+  width: number,
+  height: number,
+) {
+  await page.setViewportSize({ width, height });
+  await installMockDaemon(page, createScenario(), { baseURL });
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto('/event-inbox?lang=en');
+  await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(3);
+}
+
 test('undo toast stays clickable with composer controls across wide and narrow layouts @smoke', async ({
   page,
 }, testInfo) => {
@@ -281,4 +297,99 @@ test('undo toast stays clickable with composer controls across wide and narrow l
   await expect(page.getByTestId('event-inbox-side-title')).toContainText(
     'Fix flaky parser',
   );
+});
+
+test('undo toast dedicated row keeps short-viewport Done controls clickable @smoke', async ({
+  page,
+}, testInfo) => {
+  await openInbox(page, String(testInfo.project.use.baseURL), 390, 844);
+  await fixCard(page).click();
+  const narrowOverlay = page.getByTestId('event-inbox-narrow-overlay');
+  await expect(narrowOverlay).toBeVisible();
+  await page.getByTestId('event-inbox-done-and-next').click();
+  const undoToast = page.getByTestId('event-inbox-undo-toast');
+  await expect(undoToast).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(2);
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'PR #20433 CI triage',
+  );
+
+  // Shrink the viewport while the toast is visible: the dedicated row must keep
+  // both the action bar and the Undo control hit-testable.
+  await page.setViewportSize({ width: 390, height: 320 });
+  await page.waitForTimeout(150);
+  await expect(undoToast).toBeVisible();
+  const toastBox = await undoToast.boundingBox();
+  expect(toastBox).not.toBeNull();
+  expect(toastBox!.y).toBeGreaterThanOrEqual(0);
+  expect(toastBox!.y + toastBox!.height).toBeLessThanOrEqual(320);
+
+  const doneNext = page.getByTestId('event-inbox-done-and-next');
+  const done = page.getByTestId('event-inbox-side-ack');
+  await expect(doneNext).toBeVisible();
+  await expect(done).toBeVisible();
+  const doneNextPoint = await expectElementAtPoint(page, doneNext);
+  const donePoint = await expectElementAtPoint(page, done);
+  await expectElementAtPoint(page, page.getByTestId('event-inbox-undo'));
+  expect(overlaps(toastBox!, (await centerPoint(doneNext)).box)).toBe(false);
+  expect(overlaps(toastBox!, (await centerPoint(done)).box)).toBe(false);
+
+  // The footer stays reachable through the narrow body scroller without moving
+  // the toast row or action bar.
+  const sidePane = page.getByTestId('event-inbox-side-pane');
+  const modelButton = sidePane.locator('[data-web-shell-model-button]').first();
+  const addButton = sidePane.getByTestId('composer-add-menu-trigger').first();
+  await modelButton.scrollIntoViewIfNeeded();
+  await expectElementAtPoint(page, modelButton);
+  await addButton.scrollIntoViewIfNeeded();
+  await expectElementAtPoint(page, addButton);
+  await expect(undoToast).toBeVisible();
+
+  // A real click on Done acknowledges the current item instead of triggering Undo.
+  await page.mouse.click(donePoint.x, donePoint.y);
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'PR #20433 CI triage',
+  );
+  expect(doneNextPoint).toBeTruthy();
+});
+
+test('undo toast dedicated row stays clear of Done & Next with an expanded composer @smoke', async ({
+  page,
+}, testInfo) => {
+  await openInbox(page, String(testInfo.project.use.baseURL), 568, 320);
+  await fixCard(page).click();
+  const sidePane = page.getByTestId('event-inbox-side-pane');
+  await expect(sidePane).toBeVisible();
+  await expect(page.getByTestId('event-inbox-narrow-overlay')).toBeVisible();
+
+  await page.getByTestId('event-inbox-done-and-next').click();
+  const undoToast = page.getByTestId('event-inbox-undo-toast');
+  await expect(undoToast).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(2);
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'PR #20433 CI triage',
+  );
+
+  const editor = sidePane
+    .locator('.cm-content, [contenteditable="true"], textarea')
+    .first();
+  await editor.fill('line one\nline two\nline three\nline four');
+  const editorText = await editor.evaluate((el) =>
+    el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? ''),
+  );
+  expect(editorText).toContain('line four');
+
+  await expect(undoToast).toBeVisible();
+  const doneNext = page.getByTestId('event-inbox-done-and-next');
+  const done = page.getByTestId('event-inbox-side-ack');
+  await expect(doneNext).toBeVisible();
+  await expect(done).toBeVisible();
+  const toastBox = await undoToast.boundingBox();
+  expect(toastBox).not.toBeNull();
+  const doneNextPoint = await expectElementAtPoint(page, doneNext);
+  await expectElementAtPoint(page, done);
+  await expectElementAtPoint(page, page.getByTestId('event-inbox-undo'));
+  expect(overlaps(toastBox!, (await centerPoint(doneNext)).box)).toBe(false);
+  expect(doneNextPoint).toBeTruthy();
 });

@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   reloadScoped: vi.fn(),
   reloadOther: vi.fn(),
   refreshWorkspace: vi.fn(),
+  viewportWidth: 1280,
   outerConnection: {
     status: 'connected' as const,
     sessionId: 'outer-sess',
@@ -181,7 +182,7 @@ class MockResizeObserver {
         {
           target,
           contentRect: {
-            width: 1280,
+            width: mocks.viewportWidth,
             height: 800,
           } as DOMRectReadOnly,
           borderBoxSize: [],
@@ -251,6 +252,7 @@ beforeEach(() => {
   mocks.reloadScoped.mockClear();
   mocks.reloadOther.mockClear();
   mocks.refreshWorkspace.mockClear();
+  mocks.viewportWidth = 1280;
   mockClient.listInboxCases.mockResolvedValue({ items: [] });
   mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'off' });
   mockClient.getInboxAgentSettings.mockResolvedValue({
@@ -539,9 +541,99 @@ describe('EventInboxPanel unified undo toast', () => {
     );
     expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
   });
+
+  it('does not extend the five-second undo window when leaving the narrow overlay', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00.000Z'));
+    mocks.viewportWidth = 390;
+    mocks.scopedSessions = [
+      makeSummary({
+        sessionId: 'sess-1',
+        displayName: 'First Error',
+        updatedAt: '2026-12-22T09:50:00.000Z',
+      }),
+      makeSummary({
+        sessionId: 'sess-2',
+        displayName: 'Second Error',
+        updatedAt: '2026-12-22T09:40:00.000Z',
+      }),
+    ];
+
+    renderPanel();
+    expect(
+      screen.getByTestId('event-inbox-workbench').getAttribute('data-layout'),
+    ).toBe('narrow');
+    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    expect(screen.getByTestId('event-inbox-narrow-overlay')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-done-and-next'));
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Second Error',
+    );
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-side-back'));
+    expect(screen.queryByTestId('event-inbox-narrow-overlay')).toBeNull();
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ' });
+    expect(Object.keys(readInboxAckMap())).toHaveLength(1);
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+  });
 });
 
+function toastEntry(id: number, onUndo: () => void) {
+  return {
+    id,
+    message: 'Marked done',
+    onUndo,
+    expiresAt: Date.now() + INBOX_UNDO_TOAST_DURATION_MS,
+  };
+}
+
 describe('InboxUndoToast keyboard guards', () => {
+  it('schedules only the remaining deadline after remounting', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    const onUndo = vi.fn();
+    const onDismiss = vi.fn();
+    const entry = {
+      id: 9,
+      message: 'Marked done',
+      onUndo,
+      expiresAt: baseNow + INBOX_UNDO_TOAST_DURATION_MS,
+    };
+    const first = render(
+      <I18nProvider language="en">
+        <InboxUndoToast entry={entry} onDismiss={onDismiss} />
+      </I18nProvider>,
+    );
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    first.unmount();
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast entry={entry} onDismiss={onDismiss} />
+      </I18nProvider>,
+    );
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(onDismiss).toHaveBeenCalledWith(9);
+  });
+
   it('blocks Z inside terminal, dialog, menu, and listbox targets while allowing plain targets', () => {
     const onUndo = vi.fn();
     const onDismiss = vi.fn();
@@ -550,10 +642,7 @@ describe('InboxUndoToast keyboard guards', () => {
     try {
       render(
         <I18nProvider language="en">
-          <InboxUndoToast
-            entry={{ id: 1, message: 'Marked done', onUndo }}
-            onDismiss={onDismiss}
-          />
+          <InboxUndoToast entry={toastEntry(1, onUndo)} onDismiss={onDismiss} />
         </I18nProvider>,
       );
 
@@ -600,7 +689,7 @@ describe('InboxUndoToast keyboard guards', () => {
         <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portalHost}>
             <InboxUndoToast
-              entry={{ id: 2, message: 'Marked done', onUndo }}
+              entry={toastEntry(2, onUndo)}
               onDismiss={onDismiss}
             />
           </WebShellPortalRootContext.Provider>
@@ -627,10 +716,7 @@ describe('InboxUndoToast keyboard guards', () => {
     const onDismiss = vi.fn();
     render(
       <I18nProvider language="en">
-        <InboxUndoToast
-          entry={{ id: 3, message: 'Marked done', onUndo }}
-          onDismiss={onDismiss}
-        />
+        <InboxUndoToast entry={toastEntry(3, onUndo)} onDismiss={onDismiss} />
       </I18nProvider>,
     );
 
@@ -649,10 +735,7 @@ describe('InboxUndoToast keyboard guards', () => {
     const onUndo = vi.fn();
     render(
       <I18nProvider language="en">
-        <InboxUndoToast
-          entry={{ id: 4, message: 'Marked done', onUndo }}
-          onDismiss={vi.fn()}
-        />
+        <InboxUndoToast entry={toastEntry(4, onUndo)} onDismiss={vi.fn()} />
       </I18nProvider>,
     );
 
@@ -670,10 +753,7 @@ describe('InboxUndoToast keyboard guards', () => {
   it('exposes status semantics and accessible action names', () => {
     render(
       <I18nProvider language="en">
-        <InboxUndoToast
-          entry={{ id: 5, message: 'Marked done', onUndo: vi.fn() }}
-          onDismiss={vi.fn()}
-        />
+        <InboxUndoToast entry={toastEntry(5, vi.fn())} onDismiss={vi.fn()} />
       </I18nProvider>,
     );
 
@@ -690,7 +770,7 @@ describe('InboxUndoToast keyboard guards', () => {
 });
 
 describe('EventInboxPanel module CSS', () => {
-  it('anchors the list column and keeps coarse-pointer undo toast targets at 44px', () => {
+  it('renders the undo toast in a dedicated flow row and keeps coarse-pointer targets at 44px', () => {
     const css = readFileSync(
       resolve(
         process.cwd(),
@@ -698,7 +778,8 @@ describe('EventInboxPanel module CSS', () => {
       ),
       'utf8',
     );
-    expect(css).toMatch(/\.leftColumn\s*\{[^}]*position:\s*relative/);
+    expect(css).toMatch(/\.undoToastRegion\s*\{[^}]*flex-shrink:\s*0/);
+    expect(css).not.toMatch(/\.undoToastRegion\s*\{[^}]*position:\s*absolute/);
     const coarse = css.slice(css.indexOf('@media (pointer: coarse)'));
     expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-height:\s*44px/);
     expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-width:\s*44px/);

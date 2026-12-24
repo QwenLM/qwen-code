@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Undo2Icon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
@@ -21,13 +21,13 @@ export interface InboxUndoToastEntry {
   id: number;
   message: string;
   onUndo: () => void;
+  expiresAt: number;
 }
 
 export interface InboxUndoToastProps {
   entry: InboxUndoToastEntry | null;
   enabled?: boolean;
   onDismiss: (id: number) => void;
-  regionStyle?: CSSProperties;
 }
 
 function isUndoBlockedByTarget(
@@ -41,7 +41,6 @@ export function InboxUndoToast({
   entry,
   enabled = true,
   onDismiss,
-  regionStyle,
 }: InboxUndoToastProps) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
@@ -57,10 +56,12 @@ export function InboxUndoToast({
 
   useEffect(() => {
     if (!entry) return;
-    const timer = window.setTimeout(
-      () => onDismiss(entry.id),
-      INBOX_UNDO_TOAST_DURATION_MS,
-    );
+    const remaining = entry.expiresAt - Date.now();
+    if (remaining <= 0) {
+      onDismiss(entry.id);
+      return;
+    }
+    const timer = window.setTimeout(() => onDismiss(entry.id), remaining);
     return () => window.clearTimeout(timer);
   }, [entry, onDismiss]);
 
@@ -84,10 +85,10 @@ export function InboxUndoToast({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [enabled, entry, portalRoot, runUndo]);
 
-  if (!entry || !enabled) return null;
+  if (!entry || !enabled || entry.expiresAt <= Date.now()) return null;
 
   return (
-    <div className={styles.undoToastRegion} style={regionStyle}>
+    <div className={styles.undoToastRegion}>
       <div
         className={styles.undoToast}
         role="status"

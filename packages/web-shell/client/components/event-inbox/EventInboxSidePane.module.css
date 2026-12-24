@@ -160,6 +160,10 @@
   overflow: hidden;
 }
 
+.bodyNarrow {
+  overflow-y: auto;
+}
+
 .fallbackCard {
   margin: auto;
   max-width: 480px;

@@ -84,6 +84,7 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   actionCapabilities?: EventInboxSessionActionCapabilities;
   actionBusy: boolean;
   actionError: string | null;
+  banner?: ReactNode;
   sideSessionHost?: EventInboxSideSessionHost;
   onSelectEventId: (eventId: string) => void;
   onDoneAndNext: (item: EventInboxItem) => void;
@@ -115,6 +116,7 @@ export function EventInboxSidePane({
   actionCapabilities,
   actionBusy,
   actionError,
+  banner,
   sideSessionHost,
   onSelectEventId,
   onDoneAndNext,
@@ -706,7 +708,10 @@ export function EventInboxSidePane({
         ) : null}
       </header>
 
-      <div className={styles.body}>{renderEmbeddedBody()}</div>
+      {banner}
+      <div className={`${styles.body} ${narrow ? styles.bodyNarrow : ''}`}>
+        {renderEmbeddedBody()}
+      </div>
     </section>
   );
 }
