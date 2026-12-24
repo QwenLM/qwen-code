@@ -27,6 +27,7 @@ import type {
   DaemonWorktreeInfo,
 } from '@qwen-code/sdk/daemon';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
+import { cloneEnvironment } from '../workspace-git-clone.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { readRuntimeWorktreeRootForRoute } from './worktree-root.js';
 
@@ -113,14 +114,6 @@ export interface StagedWorktreeMoveEntry {
   readonly staged: StagedWorktreeMove;
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    LC_ALL: 'C',
-  };
-}
-
 async function runGitText(
   cwd: string,
   args: readonly string[],
@@ -131,7 +124,7 @@ async function runGitText(
     {
       cwd,
       encoding: 'utf8',
-      env: gitEnv(),
+      env: cloneEnvironment(),
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -148,7 +141,7 @@ async function runGitBuffer(
     {
       cwd,
       encoding: 'buffer',
-      env: gitEnv(),
+      env: cloneEnvironment(),
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -163,7 +156,7 @@ async function runGitWithStdin(
   await new Promise<void>((resolve, reject) => {
     const child = spawn('git', [...GIT_NO_EXEC_CONFIG, ...args], {
       cwd,
-      env: gitEnv(),
+      env: cloneEnvironment(),
       stdio: ['pipe', 'ignore', 'pipe'],
     });
     let stderr = '';
