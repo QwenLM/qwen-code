@@ -131,6 +131,23 @@ describe('session sources', () => {
     });
   });
 
+  it('preserves joiners in local workspace paths across reloads', async () => {
+    const { service, restart } = fixture();
+    const locators = ['👩‍💻', '👩💻'].map((name) => ({
+      type: 'session',
+      scope: 'local',
+      workspaceCwd: path.resolve(name),
+      sessionId: 'one',
+    }));
+    for (const locator of locators) {
+      await service.upsert({ title: 'Review', locator });
+    }
+    const { sources } = await restart().list();
+    expect(sources.map((source) => source.locator)).toEqual(
+      expect.arrayContaining(locators),
+    );
+  });
+
   it('distinguishes sessions and targets and skips unmapped sessions on fork', async () => {
     const { service } = fixture();
     const locators = [

@@ -124,14 +124,12 @@ function sessionLocator(raw: Record<string, unknown>): SessionSourceLocator {
   switch (raw['scope']) {
     case 'local': {
       object(raw, [...keys, 'workspaceCwd']);
-      const workspaceCwd = text(
-        raw['workspaceCwd'],
-        'workspaceCwd',
-        4096,
-        false,
-        false,
-      );
+      const workspaceCwd = raw['workspaceCwd'];
+      // Join controls can distinguish two directory names on disk.
       if (
+        typeof workspaceCwd !== 'string' ||
+        workspaceCwd.length > 4096 ||
+        /(?!\p{Join_Control})[\p{Cc}\p{Cf}]/u.test(workspaceCwd) ||
         !path.isAbsolute(workspaceCwd) ||
         path.normalize(workspaceCwd) !== workspaceCwd
       ) {
