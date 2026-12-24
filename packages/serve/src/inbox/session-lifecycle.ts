@@ -160,6 +160,7 @@ const MAX_RESTRICTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
 async function hasConsistentRestrictedTranscriptSource(
   service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
   sessionId: string,
+  expectedCwd: string,
   expectedSourceId: string,
 ): Promise<boolean> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -195,10 +196,19 @@ async function hasConsistentRestrictedTranscriptSource(
         return false;
       }
       const row = record as {
+        sessionId?: unknown;
+        cwd?: unknown;
         type?: unknown;
         subtype?: unknown;
         systemPayload?: unknown;
       };
+      if (
+        row.sessionId !== sessionId ||
+        row.cwd !== expectedCwd ||
+        row.subtype === 'parent_session'
+      ) {
+        return false;
+      }
       if (row.type !== 'system' || row.subtype !== 'session_source') {
         continue;
       }
@@ -294,6 +304,7 @@ export async function matchesColdRestrictedCreate(
     !(await hasConsistentRestrictedTranscriptSource(
       service,
       sessionId,
+      runtime.workspaceCwd,
       expectedSourceId,
     ))
   ) {

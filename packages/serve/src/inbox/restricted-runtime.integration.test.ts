@@ -156,7 +156,7 @@ describe('restart reconciliation and default daemon-agent integration', () => {
     );
   });
 
-  it('rejects a cold create whose transcript has a conflicting later source but allows matching duplicates', async () => {
+  it('rejects cold creates with conflicting sources, mismatched transcript identity, or late parent records', async () => {
     const admitted = async () => {
       const fixture = await createReconcileFixture();
       await fixture.f.admission.admit({
@@ -180,42 +180,69 @@ describe('restart reconciliation and default daemon-agent integration', () => {
       };
       return { ...fixture, transcript, sourceId: first.systemPayload.sourceId };
     };
-    const sourceLine = (
+    const recordLine = (
       fixture: Awaited<ReturnType<typeof admitted>>,
-      sourceId: string,
+      fields: {
+        sessionId?: string;
+        cwd?: string;
+        sourceId?: string;
+        subtype?: string;
+        systemPayload?: unknown;
+      } = {},
     ) =>
       JSON.stringify({
-        sessionId: fixture.sessionId,
-        cwd: fixture.f.ws,
+        sessionId: fields.sessionId ?? fixture.sessionId,
+        cwd: fields.cwd ?? fixture.f.ws,
         type: 'system',
-        subtype: 'session_source',
-        systemPayload: { sourceType: 'inbox-agent', sourceId },
+        subtype: fields.subtype ?? 'session_source',
+        systemPayload: fields.systemPayload ?? {
+          sourceType: 'inbox-agent',
+          sourceId: fields.sourceId ?? fixture.sourceId,
+        },
       }) + '\n';
+    const reject = async (fixture: Awaited<ReturnType<typeof admitted>>) => {
+      await expect(
+        fixture.execution.reconcile(fixture.caseId),
+      ).rejects.toThrow();
+      expect(fixture.store.get(fixture.caseId).case.state).toBe(
+        'awaiting_user',
+      );
+      expect(fixture.store.get(fixture.caseId).case.sessionId).toBeUndefined();
+    };
 
     const duplicate = await admitted();
     await writeFile(
       duplicate.transcript,
-      (await readFile(duplicate.transcript, 'utf8')) +
-        sourceLine(duplicate, duplicate.sourceId),
+      (await readFile(duplicate.transcript, 'utf8')) + recordLine(duplicate),
     );
     await duplicate.execution.reconcile(duplicate.caseId);
     expect(duplicate.store.get(duplicate.caseId).case.state).toBe('pending');
 
-    const conflicting = await admitted();
+    for (const fields of [
+      { sourceId: randomUUID() },
+      { sessionId: randomUUID() },
+      { cwd: join(duplicate.f.ws, 'elsewhere') },
+    ]) {
+      const fixture = await admitted();
+      await writeFile(
+        fixture.transcript,
+        (await readFile(fixture.transcript, 'utf8')) +
+          recordLine(fixture, fields),
+      );
+      await reject(fixture);
+    }
+
+    const lateParent = await admitted();
     await writeFile(
-      conflicting.transcript,
-      (await readFile(conflicting.transcript, 'utf8')) +
-        sourceLine(conflicting, randomUUID()),
+      lateParent.transcript,
+      (await readFile(lateParent.transcript, 'utf8')) +
+        recordLine(lateParent).repeat(9) +
+        recordLine(lateParent, {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: randomUUID() },
+        }),
     );
-    await expect(
-      conflicting.execution.reconcile(conflicting.caseId),
-    ).rejects.toThrow();
-    expect(conflicting.store.get(conflicting.caseId).case.state).toBe(
-      'awaiting_user',
-    );
-    expect(
-      conflicting.store.get(conflicting.caseId).case.sessionId,
-    ).toBeUndefined();
+    await reject(lateParent);
   });
 
   it('holds dangling in_flight claim, foreign owner, ambiguous owner, or tampered cold transcript conservatively in awaiting_user', async () => {
