@@ -679,7 +679,11 @@ function scanCaseJournal(
           .slice(lastDecisionIndex + 1)
           .some(
             (entry) =>
-              entry.reason === 'evidence' || entry.reason === 'review_required',
+              entry.reason === 'evidence' ||
+              entry.reason === 'review_required' ||
+              entry.reason === 'human_review' ||
+              entry.reason === 'pr_ready_to_merge' ||
+              entry.reason === 'pr_merged_cleanup',
           )
       ) {
         continue;
