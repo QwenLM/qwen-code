@@ -520,7 +520,7 @@ describe('groupAllPolicy session-scope warning (no forcing)', () => {
   it('emits NO warning for groupAllPolicy=all when sessionScope is the CLI-filled default (thread)', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const { plugin } = await import('./index.js');
-    // Simulate parseChannelConfig (packages/cli/src/commands/channel/
+    // Simulate parseChannelConfig (packages/serve/src/support/commands/channel/
     // config-utils.ts): when the config omits sessionScope, the plugin's
     // defaultSessionScope becomes the effective scope before construction.
     const ch = makeChannel({

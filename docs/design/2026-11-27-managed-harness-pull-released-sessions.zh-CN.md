@@ -162,7 +162,7 @@
 
 预留在获取 writer 之前就过期的认领不会再等第二次。在 P1.1 中，认领者的 placement 是 `ACTIVE`，不在闸门范围内。在 P1.2 中，需求早于认领，因此已经超过兜底时长。无论哪种情况，发现认领者不可达的推送路径都会立即接管，所走的正是放行 poller 的同一个 CAS（§5）。预留有效期间，这次接管以 `harness_owner_still_live` 被拒绝，而 `HarnessCoordinator` 已经把它当作池等待。
 
-`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。
+`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。Action 应答与 Turn 一样，在同一次投递尝试内继续等待，直到有 poller 认领该 Session 或该 Action 到期。
 
 认领之后，各推送路径的下一次尝试会看到属于认领者的 `ACTIVE` placement。推送放置的 owner 像现在一样经 HTTP 调用。pull-held 的 owner 经持有者通道调用（§7）。认领者自己的 load 尚未结束时到达的调用，会在同一套 attachment 规则（#17521）下收敛到同一个驻留实例；正是这套规则让现在的决定投递 load 与派发 load 收敛。
 

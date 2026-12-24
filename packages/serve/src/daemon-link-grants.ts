@@ -24,7 +24,8 @@ import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 /**
  * A secret this daemon's operator issued to another daemon, so that daemon
- * can start sub-sessions here. Only the secret's hash is stored.
+ * can start sub-sessions or transfer sessions, depending on the store.
+ * Only the secret's hash is stored.
  */
 export interface DaemonLinkGrant {
   id: string;
@@ -48,8 +49,24 @@ const LOCK_STALE_MS = 10_000;
 // Refresh is asynchronous, and lock mtimes can have one-second precision.
 const LOCK_HOLD_LIMIT_MS = LOCK_STALE_MS - 2_000;
 
+type GrantDaemon = Pick<
+  DaemonDiscoveryRecord,
+  'port' | 'hostname' | 'primaryWorkspace'
+>;
+
+// Keep transfer grants out of the file read by older sub-session peers.
+export function sessionTransferGrantsPath(
+  daemon: GrantDaemon,
+  discoveryDir = resolveDaemonDiscoveryDir(),
+): string {
+  return daemonLinkGrantsPath(
+    daemon,
+    path.join(discoveryDir, 'session-transfers'),
+  );
+}
+
 export function daemonLinkGrantsPath(
-  daemon: Pick<DaemonDiscoveryRecord, 'port' | 'hostname' | 'primaryWorkspace'>,
+  daemon: GrantDaemon,
   discoveryDir = resolveDaemonDiscoveryDir(),
 ): string {
   const binding = createHash('sha256')

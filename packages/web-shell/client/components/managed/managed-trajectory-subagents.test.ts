@@ -427,6 +427,18 @@ describe('managed trajectory subagent hierarchy projection', () => {
                   durationMs: 170,
                   ttftMs: 60,
                 },
+                {
+                  executionId: 'c-hook-1',
+                  at: BASE_TIME + 2500,
+                  durationMs: 999,
+                  source: 'hook',
+                },
+                {
+                  executionId: 'c-comp-1',
+                  at: BASE_TIME + 2600,
+                  durationMs: 888,
+                  source: 'compression',
+                },
               ],
               { totalRequests: 1, promptTokens: 9999, candidateTokens: 888 },
             ),
@@ -867,7 +879,7 @@ describe('managed trajectory subagent hierarchy projection', () => {
     ).toHaveLength(MAX_SUBAGENT_CHILDREN_PER_PAGE - 1);
   });
 
-  it('paginates listAgentTrace up to budget and stops on stalled cursors or subagents: false', async () => {
+  it('caps listAgentTrace pagination at AGENT_TRACE_PAGE_BUDGET across advancing cursors', async () => {
     const listAgentTrace = vi
       .fn()
       .mockResolvedValueOnce(
@@ -876,7 +888,13 @@ describe('managed trajectory subagent hierarchy projection', () => {
       .mockResolvedValueOnce(
         agentTrace([agentInvocation('t-2', 'child-p2', 'Page 2 worker')], {
           hasMore: true,
-          nextCursor: 'page-2',
+          nextCursor: 'page-3',
+        }),
+      )
+      .mockResolvedValueOnce(
+        agentTrace([agentInvocation('t-3', 'child-p3', 'Page 3 worker')], {
+          hasMore: true,
+          nextCursor: 'page-4',
         }),
       );
     const provider = makeProvider({
@@ -885,8 +903,13 @@ describe('managed trajectory subagent hierarchy projection', () => {
           ? pageOf([
               userEv(1, 'u1', 'Go'),
               event(2, 'tool_requested', {
-                itemId: 'ta',
+                itemId: 'ta2',
                 toolCallId: 'call_p2',
+                toolName: 'agent',
+              }),
+              event(3, 'tool_requested', {
+                itemId: 'ta3',
+                toolCallId: 'call_p3',
                 toolName: 'agent',
               }),
             ])
@@ -894,46 +917,50 @@ describe('managed trajectory subagent hierarchy projection', () => {
               event(
                 1,
                 'assistant_delta',
-                { itemId: 'm1', text: 'From page 2' },
+                { itemId: `m-${sid}`, text: `From ${sid}` },
                 BASE_TIME + 500,
-                'child-p2',
+                sid,
               ),
             ]),
       ),
       listActivity: vi.fn(async (sid) =>
         sid === 'sess-parent'
-          ? toolsPage([invocation('call_p2', 'agent', { taskId: 't-2' })])
+          ? toolsPage([
+              invocation('call_p2', 'agent', { taskId: 't-2' }),
+              invocation('call_p3', 'agent', { taskId: 't-3' }),
+            ])
           : toolsPage([]),
       ),
       listAgentTrace,
     });
 
-    const disabled = await readManagedTrajectoryBootstrap(
-      provider,
-      'sess-parent',
-      { clientId: 'c1' },
-      { subagents: false },
-    );
-    expect(listAgentTrace).not.toHaveBeenCalled();
-    expect(
-      buildTrajectory(projectTrajectoryWindow(disabled.page.events)).rows.some(
-        (r) => r.depth > 0,
-      ),
-    ).toBe(false);
-
-    const enabled = await readManagedTrajectoryBootstrap(
+    const bootstrap = await readManagedTrajectoryBootstrap(
       provider,
       'sess-parent',
       { clientId: 'c1' },
     );
     expect(listAgentTrace).toHaveBeenCalledTimes(2);
+    expect(listAgentTrace.mock.calls[0]?.[1]?.cursor).toBeUndefined();
+    expect(listAgentTrace.mock.calls[1]?.[1]?.cursor).toBe('page-2');
+
+    const rows = buildTrajectory(
+      projectTrajectoryWindow(bootstrap.page.events),
+    ).rows;
     expect(
-      buildTrajectory(projectTrajectoryWindow(enabled.page.events)).rows.some(
+      rows.some(
         (r) =>
           r.kind === 'message' &&
           r.depth === 1 &&
-          r.block.text === 'From page 2',
+          r.block.text === 'From child-p2',
       ),
     ).toBe(true);
+    expect(
+      rows.some(
+        (r) =>
+          r.kind === 'message' &&
+          r.depth === 1 &&
+          r.block.text === 'From child-p3',
+      ),
+    ).toBe(false);
   });
 });

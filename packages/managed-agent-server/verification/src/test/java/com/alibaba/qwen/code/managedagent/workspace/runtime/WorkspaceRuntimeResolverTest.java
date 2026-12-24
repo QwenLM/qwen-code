@@ -53,6 +53,8 @@ class WorkspaceRuntimeResolverTest {
 
     @Test
     void externalScopeUsesRegisteredMountAndAuthorizesSavedSession() {
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
         var resolved = resolver().resolve("session");
         assertThat(resolved.binding()).isEqualTo(binding);
         assertThat(resolved.scope().getTenantId()).isEqualTo("tenant");
@@ -108,6 +110,8 @@ class WorkspaceRuntimeResolverTest {
 
     @Test
     void externalRegistrationCannotResolveAnotherWorkspace() {
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
         when(registrations.find("tenant", "workspace")).thenReturn(Optional.of(registration("other-workspace")));
         refused(() -> resolver().resolve("session"));
         verify(authority).authorizeExternal(session, null);

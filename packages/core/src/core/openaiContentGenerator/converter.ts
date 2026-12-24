@@ -1652,12 +1652,41 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const toolCallOutput = rawChoices.some((rawChoice) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  });
+  const explicitFinishReason =
+    rawChoices.length > 0 &&
+    rawChoices.every((rawChoice) => {
+      const reason = rawChoice.finish_reason;
+      return (
+        typeof reason === 'string' &&
+        reason.trim().length > 0 &&
+        mapOpenAIFinishReasonToLlm(reason) === FinishReason.STOP
+      );
+    });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
+    response.providerCompletion = {
+      explicitFinishReason,
+      toolCallOutput,
+    };
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
@@ -2220,10 +2249,15 @@ export function convertOpenAIChunkToLlm(
       requestContext.pendingThinkingTagCandidate = undefined;
     }
 
+    const ignoreTrailingNamelessOnLength =
+      choice.finish_reason === 'length' &&
+      toolCallWithoutName &&
+      toolCallParser.hasOnlyTrailingNamelessToolCall();
+
     if (
       choice.finish_reason &&
       (toolCallParser.hasInvalidToolCallIndex() ||
-        toolCallWithoutName ||
+        (toolCallWithoutName && !ignoreTrailingNamelessOnLength) ||
         (choice.finish_reason === 'tool_calls' &&
           completedToolCalls.length === 0))
     ) {
