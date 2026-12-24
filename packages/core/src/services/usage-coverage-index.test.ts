@@ -71,6 +71,8 @@ async function expectSameStampCoverageFlip(
       }
       return handle;
     }) as typeof fs.promises.open);
+    vi.spyOn(fs.promises, 'stat').mockImplementation((() =>
+      Promise.resolve(oldStat)) as unknown as typeof fs.promises.stat);
     try {
       expect(await isUsageCoveredAsync(file, oldTarget)).toBe(false);
       expect(await isUsageCoveredAsync(file, newTarget)).toBe(true);
@@ -1009,6 +1011,7 @@ describe('usage-coverage-index', () => {
       releaseClose = resolve;
     });
     let delayed = false;
+    let ledgerOpens = 0;
     const origOpen = fs.promises.open;
     vi.spyOn(fs.promises, 'open').mockImplementation((async (
       p: fs.PathLike,
@@ -1016,14 +1019,17 @@ describe('usage-coverage-index', () => {
       mode?: fs.Mode,
     ) => {
       const handle = await origOpen(p, flags as number, mode);
-      if (path.resolve(String(p)) === path.resolve(file) && !delayed) {
-        delayed = true;
-        const origClose = handle.close.bind(handle);
-        handle.close = async () => {
-          closeReached = true;
-          await closeGate;
-          return origClose();
-        };
+      if (path.resolve(String(p)) === path.resolve(file)) {
+        ledgerOpens++;
+        if (ledgerOpens === 2 && !delayed) {
+          delayed = true;
+          const origClose = handle.close.bind(handle);
+          handle.close = async () => {
+            closeReached = true;
+            await closeGate;
+            return origClose();
+          };
+        }
       }
       return handle;
     }) as typeof fs.promises.open);
@@ -1100,14 +1106,20 @@ describe('usage-coverage-index', () => {
       fs.writeFileSync(file, headLine + newLine);
       if (useAsync) {
         const origOpen = fs.promises.open;
-        vi.spyOn(fs.promises, 'open').mockImplementation(async (p, ...args) => {
-          const handle = await origOpen.call(fs.promises, p, ...args);
+        vi.spyOn(fs.promises, 'open').mockImplementation((async (
+          p: fs.PathLike,
+          flags?: string | number,
+          mode?: fs.Mode,
+        ) => {
+          const handle = await origOpen(p, flags as number, mode);
           if (path.resolve(String(p)) === path.resolve(file)) {
             handle.stat = (async () =>
               oldStat) as unknown as typeof handle.stat;
           }
           return handle;
-        });
+        }) as typeof fs.promises.open);
+        vi.spyOn(fs.promises, 'stat').mockImplementation((() =>
+          Promise.resolve(oldStat)) as unknown as typeof fs.promises.stat);
         try {
           expect(await isUsageCoveredAsync(file, oldTarget)).toBe(false);
           expect(await isUsageCoveredAsync(file, newTarget)).toBe(true);

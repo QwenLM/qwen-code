@@ -980,6 +980,7 @@ function storeFullCacheEntry(
   signature: string,
   outcome: ParsedRangeResult,
   epoch: number,
+  prefixUnverified = false,
 ): void {
   const concurrent = coverageCache.get(key);
   if (
@@ -1005,7 +1006,7 @@ function storeFullCacheEntry(
     lastLineHeadBytes: outcome.lastLineHeadBytes,
     epoch,
     capturedWhileRacy: isWithinRacyMtimeWindow(before),
-    prefixUnverified: false,
+    prefixUnverified,
     committed,
     trailing: outcome.trailing,
     snapshotStamp: signature,
@@ -1056,6 +1057,18 @@ async function verifyPathIdentityAsync(
   try {
     const st = await fs.promises.stat(key, { bigint: true });
     return st.isFile() && st.dev === dev && st.ino === ino;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyPathSignatureAsync(
+  key: string,
+  signature: string,
+): Promise<boolean> {
+  try {
+    const st = await fs.promises.stat(key, { bigint: true });
+    return st.isFile() && fileStamp(st) === signature;
   } catch {
     return false;
   }
@@ -1146,6 +1159,7 @@ interface SettledRange {
   stat: fs.BigIntStats;
   signature: string;
   epoch: number;
+  caughtUp: boolean;
 }
 
 async function settleAppendedGrowthAsync(options: {
@@ -1159,6 +1173,7 @@ async function settleAppendedGrowthAsync(options: {
   identity: { dev: bigint; ino: bigint };
 }): Promise<SettledRange | null> {
   let { outcome, parsedStat, parsedSignature, parsedEpoch } = options;
+  let caughtUp = false;
   for (let round = 0; round <= MAX_SCAN_CATCHUP_ROUNDS; round++) {
     const after = await options.handle.stat({ bigint: true });
     if (
@@ -1179,7 +1194,13 @@ async function settleAppendedGrowthAsync(options: {
     }
     const afterSig = fileStamp(after);
     if (afterSig === parsedSignature) {
-      return { outcome, stat: after, signature: afterSig, epoch: parsedEpoch };
+      return {
+        outcome,
+        stat: after,
+        signature: afterSig,
+        epoch: parsedEpoch,
+        caughtUp,
+      };
     }
     if (after.size <= parsedStat.size) {
       return null;
@@ -1209,6 +1230,7 @@ async function settleAppendedGrowthAsync(options: {
       initialLastLineHeadBytes: outcome.lastLineHeadBytes,
     });
     if (next.truncated) return null;
+    caughtUp = true;
     outcome = next.outcome;
     parsedStat = after;
     parsedSignature = afterSig;
@@ -1358,6 +1380,7 @@ async function loadCoverageViewAsyncUncoalesced(
         settled.signature,
         settled.outcome,
         settled.epoch,
+        settled.caughtUp,
       );
     } else if (generation === cacheGeneration) {
       coverageCache.delete(key);
@@ -1367,6 +1390,8 @@ async function loadCoverageViewAsyncUncoalesced(
       settled.epoch,
       committed,
       settled.outcome.trailing,
+      undefined,
+      settled.caughtUp,
     );
   } catch (error) {
     if (generation === cacheGeneration) {
@@ -1410,8 +1435,15 @@ function loadCoverageViewAsyncShared(
 
 async function loadCoverageViewAsync(
   usagePath: string,
+  allowRetry = true,
 ): Promise<CoverageView | null> {
-  return loadCoverageViewAsyncShared(path.resolve(usagePath));
+  const key = path.resolve(usagePath);
+  const view = await loadCoverageViewAsyncShared(key);
+  if (!view) return null;
+  if (await verifyPathSignatureAsync(key, view.signature)) return view;
+  invalidateCacheIfSignatureMatches(key, view);
+  if (allowRetry) return loadCoverageViewAsync(usagePath, false);
+  return null;
 }
 
 interface SyncCoverageLoadResult {
@@ -1807,7 +1839,7 @@ async function queryCoverageAsync(
       }
       return 'unverified';
     }
-    return 'uncovered';
+    return view.verifySources ? 'unverified' : 'uncovered';
   }
   if (!view.verifySources && match.source.epoch === view.epoch) {
     return 'covered';
@@ -1831,7 +1863,9 @@ function queryCoverageSync(
   const view = loaded.view;
   const match = findMatch(view);
   if (!match || !match.source) {
-    return view.prefixUnverified ? 'unverified' : 'uncovered';
+    return view.prefixUnverified || view.verifySources
+      ? 'unverified'
+      : 'uncovered';
   }
   if (!view.verifySources && match.source.epoch === view.epoch) {
     return 'covered';

@@ -25,6 +25,7 @@ import {
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
+  checkUsageCoverageSync,
   getUsageCoverageIndexStatsForTesting,
   hasAuthoritativeLegacyCoverage,
   isUsageCoveredSync,
@@ -76,6 +77,7 @@ function writeTranscript(
     tokens?: number;
     extraLines?: string[];
     leadingLines?: string[];
+    requestId?: string;
   },
 ): void {
   const startIso = options.startIso ?? '2026-07-01T00:00:00.000Z';
@@ -114,6 +116,7 @@ function writeTranscript(
           cached_content_token_count: 0,
           thoughts_token_count: 0,
           total_token_count: tokens,
+          ...(options.requestId ? { execution_id: options.requestId } : {}),
         },
       },
     }),
@@ -847,6 +850,8 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       }
       return handle;
     }) as typeof fs.promises.open);
+    vi.spyOn(fs.promises, 'stat').mockImplementation((() =>
+      Promise.resolve(oldStat)) as unknown as typeof fs.promises.stat);
 
     const oldPrepared =
       await prepareUsageBeforeTranscriptDeletion(oldTranscript);
@@ -1660,6 +1665,428 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     const deduped = dedupBySessionId([record]);
     expect(deduped).toHaveLength(1);
     expect(deduped[0]?.sessionId).toBe('unverified-only');
+  });
+
+  it('preserves disjoint request-ID usage while deduping overlapping requests', () => {
+    const project = '/salvage/disjoint';
+    const unverified = {
+      ...makeUsageRecord({
+        sessionId: 'sess-disjoint',
+        project,
+        runScoped: false,
+        transcriptRebuild: true,
+        requestExecutionIds: ['request-X'],
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 500,
+            outputTokens: 277,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 777,
+          },
+        },
+      }),
+      salvageUnverified: true,
+    };
+    const disjointRun = makeUsageRecord({
+      sessionId: 'sess-disjoint',
+      project,
+      runScoped: true,
+      requestExecutionIds: ['request-Y'],
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+    });
+    const sumTokens = (records: UsageSummaryRecord[]) =>
+      records.reduce(
+        (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+        0,
+      );
+    const disjoint = dedupBySessionId([unverified, disjointRun]);
+    expect(disjoint).toHaveLength(2);
+    expect(sumTokens(disjoint)).toBe(5_777);
+    const overlapping = dedupBySessionId([
+      unverified,
+      { ...disjointRun, requestExecutionIds: ['request-X'] },
+    ]);
+    expect(sumTokens(overlapping)).toBe(5_000);
+  });
+
+  it('preserves disjoint request-ID salvage when a later run covers the same window', async () => {
+    const project = '/salvage/disjoint-e2e';
+    const sessionId = 'sess-disjoint-e2e';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+      requestId: 'request-X',
+    });
+    fs.writeFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'seed-session',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n',
+    );
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.requestExecutionIds).toEqual(['request-X']);
+    fs.appendFileSync(
+      usagePath,
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: 'other-session-write',
+          project,
+          runScoped: true,
+        }),
+        payload: 'x'.repeat(300),
+      }) + '\n',
+    );
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    fs.appendFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          runScoped: true,
+          startTime: prepared!.record.startTime,
+          timestamp: prepared!.record.timestamp,
+          requestExecutionIds: ['request-Y'],
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 2_500,
+              outputTokens: 2_500,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 5_000,
+            },
+          },
+        }),
+      ) + '\n',
+    );
+    const history = await loadUsageHistory();
+    const forSession = history.filter(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(forSession).toHaveLength(2);
+    const total = forSession.reduce(
+      (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+      0,
+    );
+    expect(total).toBe(5_777);
+  });
+
+  it('preserves legacy cumulative usage when unverified salvage covers a later window', async () => {
+    const project = '/salvage/legacy-earlier';
+    const sessionId = 'sess-legacy-earlier';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    const rebuilt = prepared!.record;
+    const legacyCover = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: rebuilt.startTime,
+      timestamp: rebuilt.timestamp - 1_000,
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+    });
+    const fillerLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: `legacy-filler-${i}`,
+          project,
+          runScoped: true,
+        }),
+        payload: 'x'.repeat(30_000),
+      }),
+    );
+    fs.appendFileSync(
+      usagePath,
+      fillerLines.join('\n') + '\n' + JSON.stringify(legacyCover) + '\n',
+    );
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
+    const live = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    const liveRecord = live.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+  });
+
+  it('salvages when a cold scan prefix is rewritten and appended before a query', async () => {
+    const project = '/salvage/cold-rewrite';
+    const sessionId = 'sess-cold-A';
+    const oldSessionId = 'sess-cold-B';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const headLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'head-cold',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n';
+    const aLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 2_500,
+              outputTokens: 2_500,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 5_000,
+            },
+          },
+        }),
+      ) + '\n';
+    const bLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: oldSessionId,
+          project,
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 2_500,
+              outputTokens: 2_500,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 5_000,
+            },
+          },
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const tailLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'tail-cold', project })) +
+      '\n';
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `cold-pad-${i}`);
+    const fillerLines = Array.from({ length: 4 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `cold-filler-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    const oldContent =
+      headLine + bLine + tailLine + fillerLines.join('\n') + '\n';
+    expect(Buffer.byteLength(oldContent)).toBeGreaterThan(64 * 1024);
+    const extraLine =
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: 'cold-extra',
+          project,
+          runScoped: true,
+        }),
+        payload: 'z'.repeat(200),
+      }) + '\n';
+    const newContent =
+      headLine + aLine + tailLine + fillerLines.join('\n') + '\n' + extraLine;
+    fs.writeFileSync(usagePath, oldContent);
+
+    let rewrote = false;
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        let wrapped = false;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (!wrapped) {
+            wrapped = true;
+            if (!rewrote) {
+              rewrote = true;
+              fs.writeFileSync(usagePath, newContent);
+            }
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(rewrote).toBe(true);
+    expect(prepared).toBeNull();
+    fs.rmSync(transcriptPath, { force: true });
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
+  });
+
+  it('preserves usage when a same-stamp middle rewrite adds a session queried first', async () => {
+    const project = '/salvage/same-stamp-new-first';
+    const sessionId = 'sess-stamp-A';
+    const oldSessionId = 'sess-stamp-B';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const models5000 = {
+      'qwen-max': {
+        requests: 1,
+        inputTokens: 2_500,
+        outputTokens: 2_500,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 5_000,
+      },
+    };
+    const headLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'head-stamp',
+          project,
+        }),
+      ) + '\n';
+    const aLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          models: models5000,
+        }),
+      ) + '\n';
+    const bLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: oldSessionId,
+          project,
+          models: models5000,
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const tailLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'tail-stamp', project })) +
+      '\n';
+    fs.writeFileSync(usagePath, headLine + bLine + tailLine);
+    expect(
+      await hasAuthoritativeLegacyCoverage(usagePath, 'head-stamp', project),
+    ).toBe(true);
+    const oldStat = fs.statSync(usagePath, { bigint: true });
+    fs.writeFileSync(usagePath, headLine + aLine + tailLine);
+    const later = new Date(Date.now() + 10_000);
+    fs.utimesSync(usagePath, later, later);
+
+    const origOpen = fs.promises.open;
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        handle.stat = (async () => oldStat) as unknown as typeof handle.stat;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+    const statPromiseSpy = vi
+      .spyOn(fs.promises, 'stat')
+      .mockImplementation((() =>
+        Promise.resolve(oldStat)) as unknown as typeof fs.promises.stat);
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+    const statSpy = vi.spyOn(fs, 'statSync').mockReturnValue(oldStat);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(checkUsageCoverageSync(usagePath, prepared!.record)).toBe(
+      'unverified',
+    );
+    openSpy.mockRestore();
+    statPromiseSpy.mockRestore();
+    fstatSpy.mockRestore();
+    statSpy.mockRestore();
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(false);
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
   });
 
   it('commitUsageBeforeTranscriptDeletion advances the coverage cache for the next sync check', () => {

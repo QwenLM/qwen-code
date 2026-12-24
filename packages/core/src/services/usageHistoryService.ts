@@ -3672,16 +3672,24 @@ export function dedupBySessionId(
   for (const rawGroup of groups.values()) {
     const group = rawGroup.filter((record) => {
       if (record.salvageUnverified !== true) return true;
-      return !rawGroup.some(
-        (other) =>
-          other !== record &&
-          other.salvageUnverified !== true &&
-          other.transcriptSupplement !== true &&
+      return !rawGroup.some((other) => {
+        if (
+          other === record ||
+          other.salvageUnverified === true ||
+          other.transcriptSupplement === true
+        ) {
+          return false;
+        }
+        const legacyAuthoritative =
+          other.runScoped !== true && other.transcriptRebuild !== true;
+        const coversWindow =
           Number.isFinite(other.startTime) &&
           Number.isFinite(other.timestamp) &&
           other.startTime <= record.startTime &&
-          other.timestamp >= record.timestamp,
-      );
+          other.timestamp >= record.timestamp;
+        if (!legacyAuthoritative && !coversWindow) return false;
+        return requestIdsOverlap(other, record) !== false;
+      });
     });
     if (group.length === 0) continue;
     const runs = group.filter((r) => r.runScoped === true);
