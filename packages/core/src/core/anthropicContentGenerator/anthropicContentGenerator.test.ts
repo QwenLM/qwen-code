@@ -715,6 +715,13 @@ describe('AnthropicContentGenerator', () => {
       ['claude-fable-5-1', true],
       ['bedrock/claude-fable-5.1', true],
       ['vertex_ai/claude-opus-5.5', true],
+      ['claude-sonnet-5-4', false],
+      ['claude-sonnet-5-5', true],
+      ['claude-sonnet-5-6', true],
+      ['claude-haiku-5-4', false],
+      ['claude-haiku-5-5', true],
+      ['claude-haiku-5-6', true],
+      ['claude-mythos-5-5', false],
       ['claude-fable-5', false],
       ['claude-opus-5-1', false],
     ])('sets block binding for %s: %s', async (model, expected) => {
@@ -723,7 +730,9 @@ describe('AnthropicContentGenerator', () => {
         contents: 'Hi',
       });
       const thinking = req.thinking as { block_binding?: unknown } | undefined;
-      expect(Boolean(thinking?.block_binding)).toBe(expected);
+      expect(thinking?.block_binding).toEqual(
+        expected ? { prefix_mismatch_behavior: 'drop_block' } : undefined,
+      );
       expect(headers['anthropic-beta']?.includes(BINDING_BETA) ?? false).toBe(
         expected,
       );

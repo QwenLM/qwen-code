@@ -988,7 +988,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       !this.blockBindingUnsupported &&
       thinking?.type === 'adaptive' &&
       modelVersion?.major === 5 &&
-      ((modelVersion.family === 'opus' && modelVersion.minor >= 5) ||
+      (((modelVersion.family === 'opus' ||
+        modelVersion.family === 'sonnet' ||
+        modelVersion.family === 'haiku') &&
+        modelVersion.minor >= 5) ||
         (modelVersion.family === 'fable' && modelVersion.minor >= 1))
     ) {
       // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
