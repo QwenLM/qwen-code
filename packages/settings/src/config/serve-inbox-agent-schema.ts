@@ -36,6 +36,7 @@ export const INBOX_AGENT_PR_SIGNALS = [
 ] as const;
 export const INBOX_AGENT_PLAYBOOK_IDS = [
   'maintain_pr',
+  'diagnose_pr_readonly',
   'resolve_pr_conflict',
   'investigate_pr_ci',
   'address_pr_review',

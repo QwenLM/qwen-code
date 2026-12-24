@@ -6,15 +6,23 @@
 
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
-import { inspectCaseResult, type InboxPrSnapshot } from './case-result.js';
+import {
+  inspectCaseResult,
+  verifiedReviewReadyAllowed,
+  type InboxPrSnapshot,
+} from './case-result.js';
 import type { InboxCase } from './case-store.js';
 import type { InboxPrEvidence } from './cluster.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxEvent } from './events.js';
 import type { InboxFact } from './policy.js';
-import { readInboxPullRequest } from './pr-evidence-github.js';
+import {
+  readInboxPullRequest,
+  readInboxPullRequestState,
+} from './pr-evidence-github.js';
 import { inspectPrSources } from './pr-evidence-runtime.js';
-import { computePrEventId } from './runtime-adapter.js';
+import { RESTRICTED_READONLY_PLAYBOOK_ID } from './readonly-diagnosis.js';
+import { computePrEventId, inspectInboxPrRuntime } from './runtime-adapter.js';
 
 type Dependencies = Pick<
   InboxExecutionDeps,
@@ -36,6 +44,7 @@ type Dependencies = Pick<
         turnId: string;
         promptId: string;
         terminal: 'completed';
+        ceiling?: 'deny-all-tools' | 'read-only-workspace';
       }
     | undefined;
 };
@@ -82,6 +91,33 @@ export function createInboxPrEvidence(deps: Dependencies) {
       return rt;
     }
     return undefined;
+  }
+  function archiveReviewAllowed(c: InboxCase) {
+    let verified = false;
+    try {
+      verified = !!store.journal(c.id).verified;
+    } catch {
+      return false;
+    }
+    return verifiedReviewReadyAllowed(c, verified);
+  }
+  function prIdentity(c: InboxCase) {
+    try {
+      const parsed = JSON.parse(c.correlationKey) as unknown;
+      if (!Array.isArray(parsed) || parsed.length !== 4) return;
+      const [workspaceId, kind, repository, number] = parsed;
+      if (
+        workspaceId !== c.workspaceId ||
+        kind !== 'pr' ||
+        typeof repository !== 'string' ||
+        !Number.isSafeInteger(number) ||
+        number <= 0
+      )
+        return;
+      return { repository, number: number as number };
+    } catch {
+      return;
+    }
   }
   function observation(event: InboxEvent) {
     const { workspaceId, sessionId, id, version } = event;
@@ -152,13 +188,17 @@ export function createInboxPrEvidence(deps: Dependencies) {
     )
       return;
     const rows = [];
+    const resultPhase = c.state === 'running' || c.state === 'verifying';
+    const allowReady = resultPhase || archiveReviewAllowed(c);
     for (const ref of refs) {
       const found = events.filter((e) => e.id === ref.id);
       const event = found[0];
       if (
         found.length !== 1 ||
         !event ||
-        event.kind !== 'pr_attention' ||
+        (event.kind !== 'pr_attention' &&
+          !(allowReady && event.kind === 'pr_ready_to_merge') &&
+          !(resultPhase && event.kind === 'pr_merged_cleanup')) ||
         event.workspaceId !== c.workspaceId ||
         event.version !== ref.version
       )
@@ -172,8 +212,8 @@ export function createInboxPrEvidence(deps: Dependencies) {
           row.source.repository,
           row.source.pr,
         ]) !== c.correlationKey ||
-        !row.pr.activity?.headSha ||
-        !row.fact.prSignals?.length
+        (event.kind !== 'pr_merged_cleanup' && !row.pr.activity?.headSha) ||
+        (event.kind === 'pr_attention' && !row.fact.prSignals?.length)
       )
         return;
       rows.push(row);
@@ -242,16 +282,10 @@ export function createInboxPrEvidence(deps: Dependencies) {
       store.get(id).case.revision !== c.revision
     )
       return false;
-    const rows = bindings(c);
-    if (!rows) return false;
-    const {
-      source: { repository, pr: number },
-      sessionId: developer,
-      pr,
-    } = rows[0]!;
     const journal = store.journal(id);
     const last = journal.intents.at(-1);
-    const tracking = c.state === 'running' || c.state === 'verifying';
+    const resultPhase = c.state === 'running' || c.state === 'verifying';
+    const tracking = resultPhase;
     const receipt = tracking ? last?.receipt : undefined;
     if (
       tracking &&
@@ -278,13 +312,125 @@ export function createInboxPrEvidence(deps: Dependencies) {
         proof.sessionId === sessionId &&
         proof.turnId === receipt.turnId &&
         proof.terminal === 'completed' &&
-        proof.promptId.trim()
+        proof.promptId.trim() &&
+        (last.playbookId !== RESTRICTED_READONLY_PLAYBOOK_ID ||
+          proof.ceiling === 'read-only-workspace')
       )
         return proof.promptId;
       return undefined;
     };
     const promptId = completedPrompt();
     if (tracking && !promptId) return false;
+    const targets = journal.intents.flatMap((i) => i.threads ?? []);
+    const refs = c.eventRefs;
+    const events = inbox.current();
+    const refsGone =
+      refs.length > 0 &&
+      refs.every((ref) => !events.some((event) => event.id === ref.id));
+    if (resultPhase && receipt && promptId && refsGone && last && sessionId) {
+      const identity = prIdentity(c);
+      if (!identity) return false;
+      const stage = phase(c);
+      const key = JSON.stringify([
+        c.correlationKey,
+        stage,
+        true,
+        receipt.turnId,
+        refs.map((r) => [r.id, r.version]),
+      ]);
+      if ((nextRead.get(key) ?? 0) > Date.now()) return false;
+      const start = Date.now();
+      if (nextRead.size >= 60) return false;
+      nextRead.set(key, start + 300000);
+      const remote = await readInboxPullRequestState(
+        rt,
+        identity.repository,
+        identity.number,
+        signal,
+      );
+      if (remote?.state !== 'CLOSED') return false;
+      const turnId = receipt.turnId;
+      if (!turnId) return false;
+      const owner = await inspectInboxPrRuntime(
+        deps.registry,
+        [workspaceId],
+        workspaceId,
+        { url: remote.url, number: remote.number },
+        undefined,
+        deps.collectPrWatches,
+      );
+      if (!owner || owner.runtime !== rt || !owner.developer) return false;
+      const view = await inspectPrSources(
+        deps,
+        rt,
+        { url: remote.url, number: remote.number },
+        owner.developer,
+        sessionId,
+        { turnId, promptId },
+      );
+      if (!view || view.runtime !== rt) return false;
+      const snapshot: InboxPrSnapshot = {
+        workspaceId,
+        repository: identity.repository,
+        number: identity.number,
+        head: remote.head,
+        checksHead: remote.head,
+        checks: 'pending',
+        conflict: false,
+        behind: false,
+        changesRequested: false,
+        threads: [...new Set(targets)].map((id) => ({
+          id,
+          resolved: false,
+        })),
+        complete: true,
+        coveredRefs: c.eventRefs,
+        facts: [],
+        closed: true,
+      };
+      const refsJson = JSON.stringify(refs);
+      const closedCurrent = () => {
+        if (
+          signal.aborted ||
+          runtime(workspaceId) !== rt ||
+          service.current().revision !== revision
+        )
+          return false;
+        const live = store.get(id).case;
+        if (
+          phase(live) !== stage ||
+          live.sessionId !== sessionId ||
+          live.correlationKey !== c.correlationKey ||
+          JSON.stringify(live.eventRefs) !== refsJson ||
+          !['running', 'verifying'].includes(live.state) ||
+          store.journal(id).intents.at(-1)?.receipt?.id !== receipt.id
+        )
+          return false;
+        return completedPrompt() === promptId && view.current();
+      };
+      samples.set(id, {
+        expires: start + 30000,
+        phase: stage,
+        snapshot,
+        receipt,
+        current: () =>
+          Date.now() >= start && Date.now() - start < 30000 && closedCurrent(),
+        targetCurrent: () => false,
+      });
+      return true;
+    }
+    const rows = bindings(c);
+    if (!rows) return false;
+    const {
+      source: { repository, pr: number },
+      sessionId: developer,
+      pr,
+    } = rows[0]!;
+    const archiveReview = archiveReviewAllowed(c);
+    const mergedMode =
+      resultPhase &&
+      rows.length > 0 &&
+      rows.every((r) => r.fact.event.kind === 'pr_merged_cleanup');
     const created =
       !!sessionId &&
       journal.intents.some(
@@ -298,6 +444,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
       stage,
       created ? sessionId : undefined,
       receipt?.turnId,
+      c.eventRefs.map((r) => [r.id, r.version]),
     ]);
     if ((nextRead.get(key) ?? 0) > Date.now()) return false;
     const view = await inspectPrSources(
@@ -320,14 +467,15 @@ export function createInboxPrEvidence(deps: Dependencies) {
         matches.some(
           (p) =>
             p.state === 'closed' ||
-            p.state === 'merged' ||
+            (p.state === 'merged' && !mergedMode) ||
             (p.activity?.headSha &&
-              p.activity.headSha !== row.pr.activity?.headSha),
+              row.pr.activity?.headSha &&
+              p.activity.headSha !== row.pr.activity.headSha),
         )
       )
         return false;
     }
-    const refs = JSON.stringify(c.eventRefs);
+    const refsJson = JSON.stringify(c.eventRefs);
     const current = () => {
       if (
         signal.aborted ||
@@ -340,7 +488,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
         phase(live) !== stage ||
         live.sessionId !== sessionId ||
         live.correlationKey !== c.correlationKey ||
-        JSON.stringify(live.eventRefs) !== refs
+        JSON.stringify(live.eventRefs) !== refsJson
       )
         return false;
       if (
@@ -356,23 +504,45 @@ export function createInboxPrEvidence(deps: Dependencies) {
     const start = Date.now();
     if (nextRead.size >= 60 || (nextRead.get(key) ?? 0) > start) return false;
     nextRead.set(key, start + 300000);
-    const remote = await readInboxPullRequest(rt, repository, number, signal);
-    if (!remote || remote.head !== pr.activity?.headSha || !current())
+    const mergedHead = mergedMode
+      ? (rows[0]!.pr.activity?.headSha ?? last?.head ?? '')
+      : undefined;
+    const base = mergedMode
+      ? {
+          workspaceId,
+          repository,
+          number,
+          head: mergedHead!,
+          checksHead: mergedHead!,
+          checks: 'pending' as const,
+          conflict: false,
+          behind: false,
+          changesRequested: false,
+          threads: [...new Set(targets)].map((id) => ({
+            id,
+            resolved: false,
+          })),
+          complete: true,
+        }
+      : await readInboxPullRequest(rt, repository, number, signal);
+    if (
+      !base ||
+      (!mergedMode && base.head !== pr.activity?.headSha) ||
+      !current()
+    )
       return false;
     const facts = rows.map(({ fact }) => ({
       ...fact,
       evidence: { ...fact.evidence!, state: 'idle' as const, watching: false },
     }));
     const snapshot = {
-      ...remote,
+      ...base,
       facts,
       coveredRefs: facts.map(({ event: { id, version } }) => ({ id, version })),
     };
-    const inspected = inspectCaseResult(
-      c,
-      snapshot,
-      journal.intents.flatMap((i) => i.threads ?? []),
-    );
+    const inspected = inspectCaseResult(c, snapshot, targets, {
+      allowReady: archiveReview,
+    });
     if (!inspected?.current) return false;
     samples.set(id, {
       expires: start + 30000,
