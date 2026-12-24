@@ -508,8 +508,11 @@ export class SkillManager {
     this.parseErrors.clear();
     let discoveryHasErrors = false;
     let discoveryHasReadErrors = false;
-    const onDiscoveryError = (error?: unknown) => {
+    const onDiscoveryError = (error?: unknown, filePath?: string) => {
       discoveryHasErrors = true;
+      if (filePath && error instanceof SkillError) {
+        this.parseErrors.set(filePath, error);
+      }
       if (
         !(
           error instanceof SkillError &&
@@ -1152,7 +1155,7 @@ export class SkillManager {
    */
   private async listSkillsAtLevel(
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     reuseDiscovery = false,
   ): Promise<SkillConfig[]> {
     if (this.config.getBareMode()) {
@@ -1314,7 +1317,7 @@ export class SkillManager {
   async loadSkillsFromDir(
     baseDir: string,
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
@@ -1406,7 +1409,7 @@ export class SkillManager {
             return await this.parseSkillFileInternal(skillManifest, level);
           } catch (error) {
             if (!(isNodeError(error) && error.code === 'ENOENT')) {
-              onDiscoveryError?.(error);
+              onDiscoveryError?.(error, skillManifest);
             }
             if (error instanceof SkillError) {
               debugLogger.error(
@@ -1443,7 +1446,7 @@ export class SkillManager {
 
   private async tryLoadBundledSkillsFromManifest(
     baseDir: string,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[] | null> {
     const manifestPath = path.join(baseDir, BUNDLED_SKILLS_MANIFEST_FILENAME);
@@ -1470,7 +1473,7 @@ export class SkillManager {
       );
       const skillError = new SkillError(err.message, err.code);
       this.parseErrors.set(absFilePath, skillError);
-      onDiscoveryError?.(skillError);
+      onDiscoveryError?.(skillError, absFilePath);
     }
 
     const onBodyError = (filePath: string, error: SkillError) => {
@@ -1521,7 +1524,7 @@ export class SkillManager {
       }
       if (probe.outcome === 'error') {
         this.parseErrors.set(skillManifest, probe.skillError);
-        onDiscoveryError?.(probe.skillError);
+        onDiscoveryError?.(probe.skillError, skillManifest);
         debugLogger.error(
           `Failed to access bundled skill at ${skillManifest}: ${probe.skillError.message}`,
         );

@@ -379,6 +379,94 @@ it('does not coalesce onto or publish a scan invalidated while in flight', async
   expect(scan).toHaveBeenCalledTimes(2);
   expect(thirdResult[0]?.name).toBe('fresh-two');
 });
+it('does not invalidate an in-flight scan when a different directory changes', async () => {
+  const other = path.join(root, 'other-skills');
+  fs.mkdirSync(other);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const scan = vi.fn<Parameters<typeof discoverWorkspaceSkills>[3]>(
+    async (observe) => {
+      calls += 1;
+      await observe(path.join(dir, 'one', 'SKILL.md'));
+      if (calls === 1) await gate;
+      return [
+        {
+          name: 'one',
+          description: 'first',
+          level: 'project' as const,
+          filePath: path.join(dir, 'one', 'SKILL.md'),
+          body: 'hello',
+        },
+      ];
+    },
+  );
+  const key = `scoped:${dir}`;
+  const first = discoverWorkspaceSkills(key, dir, true, scan, vi.fn());
+  invalidateWorkspaceSkillDir(other);
+  release();
+  await first;
+  expect(scan).toHaveBeenCalledTimes(1);
+  await discoverWorkspaceSkills(key, dir, true, scan, vi.fn());
+  expect(scan).toHaveBeenCalledTimes(1);
+});
+it('propagates shared scan parse diagnostics to waiting managers', async () => {
+  const broken = path.join(dir, 'broken');
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, 'SKILL.md'), 'bad');
+  const mk = () => {
+    const config = makeFakeConfig({
+      cwd: root,
+      targetDir: root,
+      disabledSkillLevels: ['bundled', 'extension', 'user'],
+    });
+    return { config, manager: new SkillManager(config) };
+  };
+  const a = mk();
+  const b = mk();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const enteredGate = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const original = a.manager.loadSkillsFromDir.bind(a.manager);
+  vi.spyOn(a.manager, 'loadSkillsFromDir').mockImplementation(
+    async (...args) => {
+      if (args[0] === dir) {
+        entered();
+        await gate;
+      }
+      return original(...args);
+    },
+  );
+  const spyB = vi.spyOn(b.manager, 'loadSkillsFromDir');
+  const run = (x: typeof a) =>
+    sessionIdContext.run(x.config.getSessionId(), () =>
+      x.manager.listSkills({ level: 'project' }),
+    );
+  const first = run(a);
+  await enteredGate;
+  const second = run(b);
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  await Promise.all([first, second]);
+  expect(spyB.mock.calls.filter(([d]) => d === dir)).toHaveLength(0);
+  expect(a.manager.hasDiscoveryErrors()).toBe(true);
+  expect(b.manager.hasDiscoveryErrors()).toBe(true);
+  const errorsA = a.manager.getParseErrors();
+  const errorsB = b.manager.getParseErrors();
+  const brokenPath = path.join(broken, 'SKILL.md');
+  expect(errorsA.get(brokenPath)).toBeDefined();
+  expect(errorsB.get(brokenPath)?.message).toBe(
+    errorsA.get(brokenPath)?.message,
+  );
+  expect(errorsB.get(brokenPath)?.code).toBe(errorsA.get(brokenPath)?.code);
+});
 it('shares user-level skill discovery across different worktree cwds while isolating project skills', async () => {
   const userHome = path.join(root, 'global-qwen');
   const prevQwenHome = process.env['QWEN_HOME'];

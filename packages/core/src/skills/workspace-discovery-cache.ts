@@ -21,7 +21,7 @@ interface Snapshot {
 
 interface InFlightScanResult {
   skills: SkillConfig[];
-  errors: unknown[];
+  errors: Array<{ error?: unknown; filePath?: string }>;
   stampsStable: boolean;
 }
 
@@ -32,7 +32,12 @@ interface InFlightScanEntry {
 
 const snapshots = new Map<string, Snapshot>();
 const inFlightScans = new Map<string, InFlightScanEntry>();
-let invalidationEpoch = 0;
+const dirInvalidationEpochs = new Map<string, number>();
+let cacheClearEpoch = 0;
+
+function dirInvalidationEpoch(dirKey: string): number {
+  return dirInvalidationEpochs.get(dirKey) ?? 0;
+}
 
 function canonicalDirKey(dir: string): string {
   const resolved = path.resolve(dir);
@@ -74,9 +79,9 @@ export async function discoverWorkspaceSkills(
   reuse: boolean,
   scan: (
     observe: (file: string) => Promise<void>,
-    report: (error?: unknown) => void,
+    report: (error?: unknown, filePath?: string) => void,
   ) => Promise<SkillConfig[]>,
-  onError: (error?: unknown) => void,
+  onError: (error?: unknown, filePath?: string) => void,
 ): Promise<SkillConfig[]> {
   if (reuse) {
     while (true) {
@@ -101,8 +106,9 @@ export async function discoverWorkspaceSkills(
         // fresh scan instead of handing its stale result out.
         continue;
       }
-      for (const error of result.errors) {
-        onError(error);
+      for (const { error, filePath } of result.errors) {
+        if (filePath === undefined) onError(error);
+        else onError(error, filePath);
       }
       return copySkills(result.skills);
     }
@@ -112,10 +118,11 @@ export async function discoverWorkspaceSkills(
   snapshots.delete(key);
 
   const dirKey = canonicalDirKey(dir);
-  const startEpoch = invalidationEpoch;
+  const startDirEpoch = dirInvalidationEpoch(dirKey);
+  const startClearEpoch = cacheClearEpoch;
   const runScan = async (): Promise<InFlightScanResult> => {
     const stamps = new Map<string, string>();
-    const errors: unknown[] = [];
+    const errors: Array<{ error?: unknown; filePath?: string }> = [];
     let failed = false;
     const observe = async (file: string) => {
       const value = await stamp(file);
@@ -123,15 +130,17 @@ export async function discoverWorkspaceSkills(
       else stamps.set(file, value);
     };
     await observe(dir);
-    const skills = await scan(observe, (error) => {
+    const skills = await scan(observe, (error, filePath) => {
       failed = true;
-      errors.push(error);
+      errors.push({ error, filePath });
     });
     // Only publish a complete scan bracketed by matching metadata and no
     // intervening watcher invalidation, including absent manifests inside
     // already existing skill directories.
     const stampsStable =
-      (await unchanged(stamps)) && invalidationEpoch === startEpoch;
+      (await unchanged(stamps)) &&
+      cacheClearEpoch === startClearEpoch &&
+      dirInvalidationEpoch(dirKey) === startDirEpoch;
     if (!failed && stampsStable) {
       snapshots.set(key, {
         dirKey,
@@ -151,8 +160,9 @@ export async function discoverWorkspaceSkills(
 
   if (!reuse) {
     const result = await runScan();
-    for (const error of result.errors) {
-      onError(error);
+    for (const { error, filePath } of result.errors) {
+      if (filePath === undefined) onError(error);
+      else onError(error, filePath);
     }
     return result.skills;
   }
@@ -162,8 +172,9 @@ export async function discoverWorkspaceSkills(
   inFlightScans.set(key, entry);
   try {
     const result = await promise;
-    for (const error of result.errors) {
-      onError(error);
+    for (const { error, filePath } of result.errors) {
+      if (filePath === undefined) onError(error);
+      else onError(error, filePath);
     }
     return result.skills;
   } finally {
@@ -174,8 +185,11 @@ export async function discoverWorkspaceSkills(
 }
 
 export function invalidateWorkspaceSkillDir(dir: string): void {
-  invalidationEpoch += 1;
   const targetDirKey = canonicalDirKey(dir);
+  dirInvalidationEpochs.set(
+    targetDirKey,
+    dirInvalidationEpoch(targetDirKey) + 1,
+  );
   for (const [key, snapshot] of snapshots) {
     if (snapshot.dirKey === targetDirKey) {
       snapshots.delete(key);
@@ -189,7 +203,8 @@ export function invalidateWorkspaceSkillDir(dir: string): void {
 }
 
 export function clearWorkspaceSkillDiscoveryCacheForTesting(): void {
-  invalidationEpoch += 1;
+  cacheClearEpoch += 1;
+  dirInvalidationEpochs.clear();
   snapshots.clear();
   inFlightScans.clear();
 }
