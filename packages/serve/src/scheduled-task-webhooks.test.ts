@@ -318,12 +318,15 @@ describe('scheduled-task-webhooks core utilities', () => {
     const urlPreview = redactAndTruncatePayloadPreview(
       {
         url: 'https://alice:url-s3cret@example.com/hook',
+        link: 'https://ghp_url-token@github.com/org/repo.git',
         plain: 'https://example.com:8443/hook',
       },
       '',
     );
     expect(urlPreview).not.toContain('url-s3cret');
+    expect(urlPreview).not.toContain('ghp_url-token');
     expect(urlPreview).toContain('https://alice:[REDACTED]@example.com/hook');
+    expect(urlPreview).toContain('https://[REDACTED]@github.com/org/repo.git');
     expect(urlPreview).toContain('https://example.com:8443/hook');
 
     const rawPreview = redactAndTruncatePayloadPreview(

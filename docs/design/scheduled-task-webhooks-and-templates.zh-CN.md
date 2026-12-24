@@ -76,7 +76,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
   - 字段路径拒绝 `__proto__`、`constructor`、`prototype`，深度上限 8 层，严格通过 `Object.hasOwn` 访问属性。
 - **脱敏与 Prompt Injection 隔离**：
   - 请求头仅白名单保留非敏感元信息（`content-type`、`user-agent`、`x-github-event`、`x-github-delivery`、`x-qwen-event`、`x-event-type`），鉴权与 Cookie 头一律丢弃。
-  - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）、内联凭据串及 URL userinfo 凭据（`scheme://user:password@host`）为 `[REDACTED]`，再按码点安全截断至 512 字符。
+  - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）、内联凭据串及 URL userinfo 凭据（`scheme://user:password@host` 与仅 token 形式 `scheme://token@host`）为 `[REDACTED]`，再按码点安全截断至 512 字符。
   - 派发给模型的 Prompt 将脱敏后的事件元数据与载荷预览包裹在 `<external_webhook_payload untrusted="true">...</external_webhook_payload>` 隔离块内（转义闭合标签），明确声明为不可信外部数据。
 
 ### 5.3 任务执行派发

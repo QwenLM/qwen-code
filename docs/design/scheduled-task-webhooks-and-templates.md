@@ -76,7 +76,7 @@ Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools f
   - Field paths reject `__proto__`, `constructor`, and `prototype` segments, cap depth at 8, and traverse objects strictly via `Object.hasOwn`.
 - **Redaction & prompt-injection isolation**:
   - Only allowlisted non-sensitive headers (`content-type`, `user-agent`, `x-github-event`, `x-github-delivery`, `x-qwen-event`, `x-event-type`) are recorded.
-  - Sensitive JSON keys (`secret`, `token`, `password`, `api_key`, `authorization`, `credential`, `cookie`, `signature`, etc.), inline bearer/token strings, and URL userinfo credentials (`scheme://user:password@host`) are replaced with `[REDACTED]`, then code-point-safely truncated to 512 characters.
+  - Sensitive JSON keys (`secret`, `token`, `password`, `api_key`, `authorization`, `credential`, `cookie`, `signature`, etc.), inline bearer/token strings, and URL userinfo credentials (`scheme://user:password@host` and token-only `scheme://token@host`) are replaced with `[REDACTED]`, then code-point-safely truncated to 512 characters.
   - Triggered prompts wrap the redacted event metadata and payload preview inside `<external_webhook_payload untrusted="true">...</external_webhook_payload>` (escaping closing tags) with an explicit instruction to treat it strictly as untrusted data.
 
 ### 5.3 Execution Dispatch
