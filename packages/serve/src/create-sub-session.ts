@@ -3030,11 +3030,16 @@ export function createSubSessionLauncher(
         promptAdmission = new Promise<void>((resolve) => {
           markPromptAdmitted = resolve;
         });
+        // A queued follow-up can still lose approval, or dispatch after
+        // the caller's first-turn wait has timed out.
+        if (reusing && info.completion === 'first-turn') {
+          onPromptDispatched = () => registerSource(sessionId);
+        }
         const onPromptAdmitted = () => {
           if (promptAdmitted) return;
           promptAdmitted = true;
           markPromptAdmitted();
-          if (!dispatch) registerSource(sessionId);
+          if (!onPromptDispatched) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
         const scheduled = isScheduledTaskRunSource(info);

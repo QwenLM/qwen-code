@@ -12,9 +12,72 @@ import {
   makeFakeBridge,
 } from './__tests__/create-sub-session-fakes.js';
 import { createSubSessionLauncher } from './create-sub-session.js';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 describe('sub-session sources', () => {
   const WS = '/tmp/ws';
+  const followUp = {
+    callerSessionId: 'caller',
+    sessionId: 'kid',
+    completion: 'first-turn',
+    prompt: 'review',
+  } as const;
+
+  it('skips the source when a queued first-turn follow-up loses approval', async () => {
+    const fake = makeFakeBridge({
+      restoredCallerParents: { kid: 'someone-else' },
+      resumable: ['kid'],
+      approvalModes: { kid: 'default', caller: 'default' },
+      beforeQueuedDispatch: async () => {
+        fake.changeApprovalMode('caller', 'yolo');
+      },
+      blockAfterEvents: true,
+    });
+    const coordinator = new SessionArchiveCoordinator();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => coordinator,
+    });
+    try {
+      await expect(launcher.launch(followUp)).rejects.toThrow(
+        'approval mode changed',
+      );
+      expect(fake.prompts).toEqual([]);
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+    } finally {
+      await launcher.stop();
+    }
+  });
+
+  it('registers a queued follow-up dispatched after the first-turn wait expires', async () => {
+    let release!: () => void;
+    const queue = new Promise<void>((resolve) => (release = resolve));
+    const fake = makeFakeBridge({
+      restoredCallerParents: { kid: 'caller' },
+      resumable: ['kid'],
+      approvalModes: { kid: 'default', caller: 'default' },
+      beforeQueuedDispatch: () => queue,
+      blockAfterEvents: true,
+    });
+    const coordinator = new SessionArchiveCoordinator();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => coordinator,
+      firstTurnTimeoutMs: 10,
+    });
+    try {
+      expect((await launcher.launch(followUp)).stopReason).toBe('timeout');
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expectLocalSource(fake, WS, 'kid'));
+      expect(fake.prompts).toHaveLength(1);
+    } finally {
+      release();
+      await launcher.stop();
+    }
+  });
 
   it('registers a fresh first turn after dispatch and before the reply', async () => {
     let dispatch!: () => void;
