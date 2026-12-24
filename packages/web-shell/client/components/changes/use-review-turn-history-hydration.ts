@@ -37,7 +37,10 @@ export function useReviewTurnHistoryHydration({
   const inFlightRef = useRef(
     new Map<
       string,
-      Promise<Awaited<ReturnType<typeof loadReviewHistoryChanges>>>
+      {
+        owner: { isCurrent: () => boolean };
+        request: Promise<Awaited<ReturnType<typeof loadReviewHistoryChanges>>>;
+      }
     >(),
   );
   return useCallback(
@@ -78,8 +81,14 @@ export function useReviewTurnHistoryHydration({
         tab.sourceToolCallIds ?? [],
         tab.workspaceCwd ?? null,
       ]);
-      let request = inFlightRef.current.get(requestKey);
-      if (!request) {
+      const inFlight = inFlightRef.current.get(requestKey);
+      let request: Promise<
+        Awaited<ReturnType<typeof loadReviewHistoryChanges>>
+      >;
+      if (inFlight?.owner.isCurrent()) {
+        request = inFlight.request;
+      } else {
+        if (inFlight) inFlightRef.current.delete(requestKey);
         request = loadReviewHistoryChanges({
           client,
           sourceSessionId: tab.sourceSessionId,
@@ -93,9 +102,10 @@ export function useReviewTurnHistoryHydration({
           isCurrent: () => owner.isCurrent(),
           maxPages,
         });
-        inFlightRef.current.set(requestKey, request);
+        const entry = { owner, request };
+        inFlightRef.current.set(requestKey, entry);
         const clearInFlight = () => {
-          if (inFlightRef.current.get(requestKey) === request) {
+          if (inFlightRef.current.get(requestKey) === entry) {
             inFlightRef.current.delete(requestKey);
           }
         };

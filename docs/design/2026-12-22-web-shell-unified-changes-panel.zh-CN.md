@@ -122,14 +122,13 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
     `initialScope: 'uncommitted'`，与可能并存的旧 `review` 页签去重合并，并将
     `activeTabId: 'change_overview'` 重映射为 `'review'`。
   - `initialScope: 'uncommitted'` 或 `'turn'` 的已保存 `review` 页签在内存找不到
-    轮次编辑时保留 `sourceTurnId` / `sourceToolCallIds`：立即显示 `Uncommitted`，
-    并在后台按标识加载历史 Turn（同一页签/轮次合并进行中请求，临时失败可在重新
-    选择页签后重试）；历史加载成功时自动选中 `Turn`，失效轮次回退到可用
-    `Uncommitted`；仅启用 `changeOverview` 的宿主不依赖 Turn 恢复成功即可打开
-    Git 视图。
-  - 旧版未写 `initialScope` 的活动 `review` 页签保持 `Turn`，不再继承未激活的
-    `change_overview` 页签的 `uncommitted` 范围；活动页签为 `change_overview` 时，
-    失效的待恢复 Turn 会并入可用的 Git 页签并在后台补加载历史。
+    轮次编辑时保留 `sourceTurnId` / `sourceToolCallIds` 与 `selectedPath`：立即显示
+    `Uncommitted`，并在后台按标识加载历史 Turn。进行中请求只在发起 owner 仍有效
+    时合并，切换会话后会重新请求；临时失败保留重试状态，历史返回后展开保存的
+    文件。仅启用 `changeOverview` 的宿主不依赖 Turn 恢复成功即可打开 Git 视图。
+  - 旧版未写 `initialScope` 的 `review` 页签在准备阶段保留“未指定”信息，由去重
+    按活动页签确定默认范围：活动 `review` 默认 `Turn`；活动 `change_overview`
+    在历史加载完成后仍保持 `Uncommitted`（恢复出的 `Turn` 仍可手动切换）。
 - 在新建会话空白页（尚无 `sessionId`）打开统一 `review` 页签后，首条消息创建
   会话时，reconciliation effect 自动把 `sourceSessionId` 写入该页签，使其无需
   重开即可加载 worktree 与绑定 PR 范围。
@@ -156,6 +155,7 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` 与 `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
+  - `packages/web-shell/client/components/changes/use-review-turn-history-hydration.test.tsx`
   - `packages/web-shell/client/App.test.tsx`、`App.changes-restore.test.tsx`、`App.changes-entry.test.tsx` 与 `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` 与 `packages/web-shell/client/styles/secondary-typography.test.ts`
 - 构建、typecheck、lint、文件行数棘轮（`scripts/ts-file-size-ratchet.mjs`）与目录

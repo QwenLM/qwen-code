@@ -149,17 +149,18 @@ Fallback and chrome rules:
     tab with `initialScope: 'uncommitted'`, deduplicated with any stored
     `review` tab, and `activeTabId: 'change_overview'` is remapped to `'review'`.
   - A stored `review` tab with `initialScope: 'uncommitted'` or `'turn'` keeps
-    its `sourceTurnId` / `sourceToolCallIds` when turn edits are missing from
-    memory: `Uncommitted` renders immediately and the original turn history
-    loads in the background (coalescing in-flight reads per tab/turn and
-    retrying after transient failures); when the selected turn history loads,
-    `Turn` becomes selected and stale turns fall back to `Uncommitted`. Hosts
-    that only enable `changeOverview` restore `Uncommitted` without depending
-    on Turn restoration.
-  - A legacy active `review` tab without `initialScope` stays on `Turn` instead
-    of inheriting an inactive `change_overview` tab's `uncommitted` scope; under
-    active `change_overview`, a stale pending turn merges into the usable Git
-    tab and loads its history in the background.
+    its `sourceTurnId` / `sourceToolCallIds` and `selectedPath` when turn edits
+    are missing from memory: `Uncommitted` renders immediately and the original
+    turn history loads in the background. In-flight reads coalesce only while
+    the initiating owner stays current (switching sessions starts a fresh
+    request); transient failures retain retry state, and loaded history expands
+    the saved file. Hosts that only enable `changeOverview` restore
+    `Uncommitted` without depending on Turn restoration.
+  - A legacy `review` tab without `initialScope` keeps that unspecified state
+    through preparation; deduplication resolves the default by active tab. An
+    active legacy `review` defaults to `Turn`, while active `change_overview`
+    stays on `Uncommitted` even after Turn history finishes loading (the
+    recovered Turn remains manually selectable).
 - When a unified `review` tab is opened on the empty new-task page (without a
   session id) and the first prompt creates a session, the reconciliation effect
   stamps `sourceSessionId` onto the tab so worktree and bound PR scopes load
@@ -190,6 +191,7 @@ Fallback and chrome rules:
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` & `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
+  - `packages/web-shell/client/components/changes/use-review-turn-history-hydration.test.tsx`
   - `packages/web-shell/client/App.test.tsx`, `App.changes-restore.test.tsx`, `App.changes-entry.test.tsx` & `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` & `packages/web-shell/client/styles/secondary-typography.test.ts`
 - Build, typecheck, lint, ratchet (`scripts/ts-file-size-ratchet.mjs`), and

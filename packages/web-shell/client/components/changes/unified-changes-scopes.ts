@@ -126,6 +126,7 @@ export interface RestorableChangesTabLike {
   sourceToolCallIds?: readonly string[];
   sourceSessionId?: string;
   needsTurnHistory?: boolean;
+  selectedPath?: string;
 }
 
 export interface BuildUnifiedChangesTabInput<
@@ -176,6 +177,7 @@ export interface RestoreUncommittedChangesTabInput<TChange> {
   workspaceCwd?: string;
   workspaceId?: string;
   sessionId?: string;
+  selectedPath?: string;
   latestReviewChanges: readonly TChange[];
 }
 
@@ -188,7 +190,8 @@ export interface RestoredReviewChangesTab<TChange> {
   sourceSessionId?: string;
   sourceTurnId?: string;
   sourceToolCallIds?: readonly string[];
-  initialScope: 'turn' | 'uncommitted';
+  initialScope?: 'turn' | 'uncommitted';
+  selectedPath?: string;
   changes?: readonly TChange[];
   unfilteredChanges?: readonly TChange[];
   needsTurnHistory?: boolean;
@@ -262,6 +265,7 @@ export function prepareRestoredReviewTab<
       workspaceCwd,
       workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
       sessionId,
+      selectedPath: tab.selectedPath,
     };
     return preserveTurnIdentity && reviewEnabled
       ? restoreUncommittedChangesPreservingTurn<TChange>({
@@ -297,10 +301,10 @@ export function prepareRestoredReviewTab<
             workspaceCwd,
             workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
             sessionId,
+            selectedPath: tab.selectedPath,
             sourceTurnId: tab.sourceTurnId,
             sourceToolCallIds: tab.sourceToolCallIds,
-            initialScope:
-              normalizedScope === 'uncommitted' ? 'uncommitted' : 'turn',
+            initialScope: normalizedScope,
           })
         : restoreUncommittedChangesTab<TChange>({
             id: tab.id,
@@ -308,6 +312,7 @@ export function prepareRestoredReviewTab<
             workspaceCwd,
             workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
             sessionId,
+            selectedPath: tab.selectedPath,
             latestReviewChanges,
           });
   }
@@ -320,6 +325,7 @@ export function restoreUncommittedChangesTab<TChange>({
   workspaceCwd,
   workspaceId,
   sessionId,
+  selectedPath,
   latestReviewChanges,
 }: RestoreUncommittedChangesTabInput<TChange>):
   | RestoredReviewChangesTab<TChange>
@@ -332,6 +338,7 @@ export function restoreUncommittedChangesTab<TChange>({
     workspaceCwd,
     ...(workspaceId ? { workspaceId } : {}),
     ...(sessionId ? { sourceSessionId: sessionId } : {}),
+    ...(selectedPath ? { selectedPath } : {}),
     initialScope: 'uncommitted' as const,
     ...(latestReviewChanges.length > 0
       ? {
@@ -354,7 +361,7 @@ export type RestoreUncommittedWithTurnInput<TChange> = Omit<
 export function restoreUncommittedChangesPreservingTurn<TChange>({
   sourceTurnId,
   sourceToolCallIds,
-  initialScope = 'uncommitted',
+  initialScope,
   ...input
 }: RestoreUncommittedWithTurnInput<TChange>):
   | RestoredReviewChangesTab<TChange>
@@ -364,9 +371,10 @@ export function restoreUncommittedChangesPreservingTurn<TChange>({
     latestReviewChanges: [],
   });
   if (!base) return undefined;
+  const { initialScope: _baseScope, ...rest } = base;
   return {
-    ...base,
-    initialScope,
+    ...rest,
+    ...(initialScope ? { initialScope } : {}),
     ...(sourceTurnId ? { sourceTurnId } : {}),
     ...(sourceToolCallIds?.length ? { sourceToolCallIds } : {}),
     changes: [],
@@ -396,11 +404,17 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
     }
     if (reviewIndex === -1) {
       reviewIndex = result.length;
-      result.push(
-        activeTabId === 'change_overview' && tab.initialScope === undefined
-          ? { ...tab, initialScope: 'uncommitted' }
-          : tab,
+      const hasTurn = Boolean(
+        tab.sourceTurnId || tab.sourceToolCallIds?.length,
       );
+      const defaultScope =
+        tab.initialScope ??
+        (activeTabId === 'change_overview'
+          ? 'uncommitted'
+          : activeTabId === 'review' && hasTurn
+            ? 'turn'
+            : undefined);
+      result.push(defaultScope ? { ...tab, initialScope: defaultScope } : tab);
       continue;
     }
     const existing = result[reviewIndex]!;
@@ -431,11 +445,12 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
       activeTabId === 'change_overview'
         ? !hasTurnIdentity
           ? 'uncommitted'
-          : (base.initialScope ?? existing.initialScope ?? tab.initialScope)
+          : (base.initialScope ??
+            existing.initialScope ??
+            tab.initialScope ??
+            'uncommitted')
         : (base.initialScope ??
-          (baseHasTurn
-            ? undefined
-            : (existing.initialScope ?? tab.initialScope)));
+          (baseHasTurn ? 'turn' : (existing.initialScope ?? tab.initialScope)));
     const otherHasTurn = Boolean(
       other.sourceTurnId || other.sourceToolCallIds?.length,
     );
@@ -455,6 +470,9 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
               : {}),
             ...(other.sourceSessionId
               ? { sourceSessionId: other.sourceSessionId }
+              : {}),
+            ...(other.selectedPath && !base.selectedPath
+              ? { selectedPath: other.selectedPath }
               : {}),
             changes: [],
             unfilteredChanges: [],

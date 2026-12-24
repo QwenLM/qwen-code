@@ -877,4 +877,173 @@ describe('App unified Changes restore', () => {
       expect(container.textContent).toContain('src/old.ts');
     });
   });
+
+  it.each([
+    [
+      'review-first',
+      (
+        reviewTab: Record<string, unknown>,
+        overviewTab: Record<string, unknown>,
+      ) => [reviewTab, overviewTab],
+    ],
+    [
+      'overview-first',
+      (
+        reviewTab: Record<string, unknown>,
+        overviewTab: Record<string, unknown>,
+      ) => [overviewTab, reviewTab],
+    ],
+  ])(
+    'keeps Uncommitted selected when history loads for a legacy active Git overview (%s)',
+    async (orderName, buildTabs) => {
+      void orderName;
+      setupWorkspaceGitDiff();
+      testState.messages = [];
+      const resolvers: Array<(value: unknown) => void> = [];
+      mockWorkspace.client.getSessionTranscriptPage.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      const reviewTab = {
+        id: 'review',
+        kind: 'review',
+        title: 'Old review',
+        sourceSessionId: 'session-1',
+        sourceTurnId: 'old-turn',
+        sourceToolCallIds: ['write-old'],
+        workspaceCwd: '/tmp/project',
+        workspaceId: 'primary',
+      };
+      const overviewTab = {
+        id: 'change_overview',
+        kind: 'change_overview',
+        title: 'Change overview',
+        workspaceCwd: '/tmp/project',
+        workspaceId: 'primary',
+        sessionId: 'session-1',
+      };
+      window.localStorage.setItem(
+        'qwen-code-web-shell-right-panel-state',
+        JSON.stringify({
+          '/tmp/project\0session-1': {
+            open: true,
+            activeTabId: 'change_overview',
+            tabs: buildTabs(reviewTab, overviewTab),
+          },
+        }),
+      );
+
+      const { container } = renderApp({
+        rightPanel: { items: ['review', 'changeOverview'] },
+      });
+      await vi.waitFor(async () => {
+        await flush();
+        expect(resolvers).toHaveLength(1);
+        const uncommitted = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+        ).find((tab) => tab.textContent?.includes('Uncommitted'));
+        expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+      });
+
+      await act(async () => {
+        resolvers[0]!(
+          transcriptPage('session-1', {
+            toolCallId: 'write-old',
+            path: 'src/old.ts',
+            content: 'export const old = true;\n',
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      let turnTab: HTMLButtonElement | undefined;
+      await vi.waitFor(async () => {
+        await flush();
+        const scopeTabs = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+        );
+        turnTab = scopeTabs.find((tab) => tab.textContent?.includes('Turn'));
+        expect(turnTab).toBeDefined();
+        const selectedTexts = scopeTabs
+          .filter((tab) => tab.getAttribute('aria-selected') === 'true')
+          .map((tab) => tab.textContent ?? '');
+        expect(selectedTexts.some((text) => text.includes('Uncommitted'))).toBe(
+          true,
+        );
+        expect(selectedTexts.some((text) => text.includes('Turn'))).toBe(false);
+      });
+
+      act(() => {
+        turnTab!.click();
+      });
+      await vi.waitFor(async () => {
+        await flush();
+        expect(container.textContent).toContain('src/old.ts');
+      });
+    },
+  );
+
+  it('preserves selectedPath and expands the file when restoring Turn history', async () => {
+    setupWorkspaceGitDiff();
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue(
+      transcriptPage('session-1', {
+        toolCallId: 'write-app',
+        path: 'src/app.ts',
+        content: 'export const app = true;\n',
+      }),
+    );
+    testState.messages = [];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'old-turn',
+              sourceToolCallIds: ['write-app'],
+              initialScope: 'turn',
+              selectedPath: 'src/app.ts',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      const expanded = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+      ).find(
+        (button) =>
+          button.getAttribute('aria-expanded') === 'true' &&
+          button.getAttribute('aria-label')?.endsWith('src/app.ts'),
+      );
+      expect(expanded).toBeDefined();
+      const raw = window.localStorage.getItem(
+        'qwen-code-web-shell-right-panel-state',
+      );
+      const state = JSON.parse(raw ?? '{}') as Record<
+        string,
+        { tabs?: Array<{ id?: string; selectedPath?: string }> }
+      >;
+      const saved = state['/tmp/project\0session-1']?.tabs?.find(
+        (tab) => tab.id === 'review',
+      );
+      expect(saved?.selectedPath).toBe('src/app.ts');
+    });
+  });
 });

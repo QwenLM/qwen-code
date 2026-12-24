@@ -295,8 +295,10 @@ describe('persisted Changes tab migration and deduplication', () => {
     );
     expect(activeReview.activeTabId).toBe('review');
     expect(activeReview.tabs).toHaveLength(1);
-    expect(activeReview.tabs[0]).toMatchObject({ sourceTurnId: 'turn-1' });
-    expect(activeReview.tabs[0].initialScope).toBeUndefined();
+    expect(activeReview.tabs[0]).toMatchObject({
+      sourceTurnId: 'turn-1',
+      initialScope: 'turn',
+    });
 
     const activeReviewReverse = dedupeRestoredChangesTabs(
       [legacyReview, migratedOverview],
@@ -305,8 +307,76 @@ describe('persisted Changes tab migration and deduplication', () => {
     expect(activeReviewReverse.tabs).toHaveLength(1);
     expect(activeReviewReverse.tabs[0]).toMatchObject({
       sourceTurnId: 'turn-1',
+      initialScope: 'turn',
     });
-    expect(activeReviewReverse.tabs[0].initialScope).toBeUndefined();
+  });
+
+  it('preserves legacy unspecified scope and selectedPath while loading history', () => {
+    const prepared = prepareRestoredReviewTab({
+      tab: {
+        id: 'review',
+        kind: 'review',
+        title: 'Old review',
+        workspaceCwd: '/repo',
+        workspaceId: 'ws-1',
+        sourceSessionId: 's1',
+        sourceTurnId: 'turn-1',
+        sourceToolCallIds: ['tc-old'],
+        selectedPath: 'src/app.ts',
+      },
+      changeOverviewEnabled: true,
+      reviewEnabled: true,
+      fallbackWorkspaceCwd: '/repo',
+      resolveWorkspaceId: () => 'ws-1',
+      sessionId: 's1',
+      latestReviewChanges: [{ toolCallId: 'tc-new', path: 'src/edited.ts' }],
+    });
+    expect(prepared.handled).toBe(false);
+    expect(prepared.uncommittedFallback).toMatchObject({
+      kind: 'review',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-old'],
+      selectedPath: 'src/app.ts',
+      changes: [],
+      unfilteredChanges: [],
+      needsTurnHistory: true,
+    });
+    expect(prepared.uncommittedFallback?.initialScope).toBeUndefined();
+
+    const legacyFallback = {
+      id: 'review',
+      kind: 'review',
+      title: 'Old review',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-old'],
+      selectedPath: 'src/app.ts',
+      changes: [],
+      unfilteredChanges: [],
+      needsTurnHistory: true,
+    };
+    const overview = {
+      id: 'review',
+      kind: 'review',
+      title: '',
+      initialScope: 'uncommitted' as const,
+      workspaceCwd: '/repo',
+    };
+    for (const tabs of [
+      [legacyFallback, overview],
+      [overview, legacyFallback],
+    ]) {
+      const result = dedupeRestoredChangesTabs(tabs, 'change_overview');
+      expect(result.tabs[0]).toMatchObject({
+        kind: 'review',
+        initialScope: 'uncommitted',
+        sourceTurnId: 'turn-1',
+        sourceToolCallIds: ['tc-old'],
+        selectedPath: 'src/app.ts',
+        changes: [],
+        unfilteredChanges: [],
+        needsTurnHistory: true,
+      });
+    }
   });
 
   it('keeps a usable Git review tab when a stale pending turn merges under active change_overview', () => {
