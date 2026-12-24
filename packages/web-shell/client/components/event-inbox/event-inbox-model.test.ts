@@ -716,7 +716,6 @@ describe('event-inbox-model', () => {
     expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
     expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
   });
-
   it('ranks pr_ready_to_merge ahead of pr_merged_cleanup in both reconcileEventInbox and compareEventInboxItems', () => {
     const cards: SessionCard[] = [
       makeCard({
@@ -743,7 +742,6 @@ describe('event-inbox-model', () => {
         },
       }),
     ];
-
     const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
       cards,
       ackMap: {},
@@ -756,7 +754,6 @@ describe('event-inbox-model', () => {
     ]);
     expect(inbox[0]?.severity).toBe('p1');
     expect(inbox[1]?.severity).toBe('p2');
-
     // KIND_RANK alone also keeps pr_ready_to_merge ahead even under equal severity.
     const sameSevReady = { ...inbox[0]!, severity: 'p2' as const };
     const sameSevMerged = { ...inbox[1]!, severity: 'p2' as const };

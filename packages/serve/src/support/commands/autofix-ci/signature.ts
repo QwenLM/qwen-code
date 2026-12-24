@@ -1570,7 +1570,7 @@ function lineSuppliesOptionBindingBefore(
     const nameStart = m.index + m[0].length - name.length;
     const before = line.slice(0, nameStart);
     const after = line.slice(m.index + m[0].length);
-    if (/^\s*(?:\?\.\s*(?!\()|[.])/.test(after)) continue;
+    if (/^\s*(?:\.|\?\.\s*(?!\()|\[)/.test(after)) continue;
     if (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) continue;
     return true;
   }
