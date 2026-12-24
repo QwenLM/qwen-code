@@ -8,6 +8,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { Readable } from 'node:stream';
 import { lstat, readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import {
+  readSessionTitleSidecar,
+  sessionTitleSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import { z } from 'zod';
 import yazl from 'yazl';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
@@ -103,12 +108,37 @@ export async function exportHistory(
   return (await prepareSessionBundle(ctx, sessionId, stage)).stream;
 }
 
+export function readMoveTitle(
+  transcript: string,
+  code: 'source_changed' | 'target_changed' = 'source_changed',
+) {
+  const file = sessionTitleSidecarPath(
+    dirname(transcript),
+    basename(transcript, '.jsonl'),
+  );
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return;
+  const title = info.isFile() && readSessionTitleSidecar(file);
+  check(title, code, 'Could not verify the session title.', 409);
+  if (title.source === 'prompt') return;
+  const payload = { customTitle: title.displayName, titleSource: title.source };
+  return { payload, version: sha(JSON.stringify(payload)) };
+}
+
+export function moveTitleMatches(transcript: string, version?: string) {
+  try {
+    return readMoveTitle(transcript)?.version === version;
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareSessionBundle(
   ctx: PortableContext,
   sessionId: string,
   stage?: string,
   transferTime?: Date,
-  includeBookmarks = false,
+  move = false,
 ) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -164,7 +194,8 @@ export async function prepareSessionBundle(
     await assertNoWriter();
   }
   const path = service.getSessionTranscriptPath(sessionId);
-  const bookmarks = includeBookmarks ? readPortableBookmarks(path) : undefined;
+  const bookmarks = move ? readPortableBookmarks(path) : undefined;
+  const title = move ? readMoveTitle(path) : undefined;
   const before = await lstat(path);
   check(
     before.isFile() && before.size <= bundleLimits.maxSessionHistoryBytes,
@@ -175,7 +206,12 @@ export async function prepareSessionBundle(
   const text = new TextDecoder('utf-8', { fatal: true }).decode(
     await readFile(path),
   );
-  const source = preparePortableSession(text, sessionId);
+  const source = preparePortableSession(
+    text,
+    sessionId,
+    undefined,
+    title?.payload,
+  );
   let history = source;
   if (policy) {
     try {
@@ -279,9 +315,11 @@ export async function prepareSessionBundle(
       409,
     );
     check(
-      !bookmarks || bookmarksMatchVersion(path, bookmarks.version),
+      !move ||
+        (bookmarksMatchVersion(path, bookmarks?.version) &&
+          moveTitleMatches(path, title?.version)),
       'source_changed',
-      'Session bookmarks changed while exporting.',
+      'Session title or bookmarks changed while exporting.',
       409,
     );
     assertCurrent();
@@ -327,5 +365,6 @@ export async function prepareSessionBundle(
     assertUnchanged,
     sourceVersion: transferTime ? sha(text) : undefined,
     bookmarkVersion: bookmarks?.version,
+    titleVersion: title?.version,
   };
 }

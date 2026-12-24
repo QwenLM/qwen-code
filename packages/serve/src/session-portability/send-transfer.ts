@@ -110,6 +110,7 @@ async function prepare(
     origins,
     sourceVersion,
     bookmarkVersion,
+    titleVersion,
     assertUnchanged,
   } = await prepareSessionBundle(
     ctx,
@@ -141,6 +142,7 @@ async function prepare(
       directory,
       version,
       bookmarkVersion,
+      titleVersion,
       link: linkVersion(input.linkName),
       files: origins,
       requiresRecoveryBundle: true,
@@ -315,6 +317,7 @@ export async function sendTransfer(
             previous.move?.directory === record.move?.directory &&
             previous.move?.version === record.move?.version &&
             previous.move?.bookmarkVersion === record.move?.bookmarkVersion &&
+            previous.move?.titleVersion === record.move?.titleVersion &&
             previous.move?.link === record.move?.link &&
             previous.move?.files.every(
               (f, i) => f.version === record.move?.files[i]?.version,

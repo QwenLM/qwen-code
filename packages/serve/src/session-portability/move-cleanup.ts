@@ -12,6 +12,7 @@ import {
   withTransferCleanup,
 } from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
 import { releaseArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   canMoveIdleSession,
@@ -19,6 +20,7 @@ import {
 } from '../persisted-session-archive.js';
 import { readRestartRecoveryDetails } from '../restart-recovery-scan.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   sessionMoveIds,
@@ -28,6 +30,7 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import {
   check,
   directoryIdentity,
+  moveTitleMatches,
   PortabilityError,
   sha,
   type PortableContext,
@@ -49,6 +52,7 @@ export interface MoveSource {
   directory: string;
   version: string;
   bookmarkVersion?: string;
+  titleVersion?: string;
   link: string;
   files: TransferFile[];
   recoveryIdentity?: string;
@@ -80,7 +84,27 @@ function rethrowPrBindingsError(error: unknown): never {
   throw error;
 }
 
-async function assertRestartRecoverySettled(ledgerPath: string) {
+async function assertLocalStateCleared(
+  service: SessionService,
+  sessionId: string,
+) {
+  const organized = await new SessionOrganizationService(
+    service.getProjectRoot(),
+  ).hasStoredSessionOrganization(sessionId, { ignoreCleared: true });
+  check(
+    organized !== undefined,
+    'source_changed',
+    'Could not verify the source session organization.',
+    409,
+  );
+  check(
+    !organized,
+    'session_organization_unsupported',
+    'Clear the pin, group and color before moving this session.',
+    409,
+  );
+
+  const ledgerPath = service.getPromptLedgerPath(sessionId);
   const version = fileVersion(ledgerPath);
   const recovery = await readRestartRecoveryDetails(ledgerPath, undefined, {
     requireReadable: true,
@@ -97,6 +121,7 @@ async function assertRestartRecoverySettled(ledgerPath: string) {
     'Resolve or dismiss the interrupted work before moving this session.',
     409,
   );
+  return version;
 }
 
 export function moveRecoveryBundlePath(journal: string) {
@@ -148,7 +173,7 @@ export async function assertMovable(
     'Wait until the session has finished its last turn.',
     409,
   );
-  await assertRestartRecoverySettled(service.getPromptLedgerPath(id));
+  await assertLocalStateCleared(service, id);
   const snapshot = await service.readPersistedSessionGoal(id);
   check(
     snapshot && snapshot !== 'conflict',
@@ -206,11 +231,16 @@ export async function finishMove(
       409,
     );
   };
+  const metadataUnchanged = (allowMissing = false) =>
+    (moveTitleMatches(transcript, move.titleVersion) ||
+      (allowMissing && moveTitleMatches(transcript))) &&
+    (bookmarksMatchVersion(transcript, move.bookmarkVersion) ||
+      (allowMissing && bookmarksMatchVersion(transcript, undefined)));
   const assertSource = () => {
     assertAccess();
     unchanged(
       fileVersion(transcript) === move.version &&
-        bookmarksMatchVersion(transcript, move.bookmarkVersion) &&
+        metadataUnchanged() &&
         move.files.every(matchesTransferFile),
     );
     check(
@@ -378,6 +408,7 @@ export async function finishMove(
       verifiedBundleVersion = bundleVersion;
     const resume = move.phase === 'committed';
     if (remove || resume) {
+      let ledgerVersion: string | undefined;
       if (remove) {
         assertSource();
         unchanged(
@@ -395,6 +426,15 @@ export async function finishMove(
             resume ? assertSourceAbsent : assertSource,
             {
               resume,
+              assertMetadataUnchanged: () => {
+                assertAccess();
+                assertSourceAbsent();
+                // A prior attempt may have removed only some of the sidecars.
+                unchanged(
+                  metadataUnchanged(resume) &&
+                    fileVersion(ledgerPath) === ledgerVersion,
+                );
+              },
               commit: async (assertOwned, syncDirectory, saveUsage) => {
                 if (!resume) {
                   unchanged(!lstatSync(recovery, { throwIfNoEntry: false }));
@@ -403,16 +443,16 @@ export async function finishMove(
                   try {
                     await syncDirectory();
                     await assertTarget();
-                    await assertRestartRecoverySettled(ledgerPath);
+                    ledgerVersion = await assertLocalStateCleared(
+                      service,
+                      sessionId,
+                    );
                     assertOwned();
                     assertSourceAbsent();
                     unchanged(
                       version &&
                         fileVersion(recovery) === version &&
-                        bookmarksMatchVersion(
-                          transcript,
-                          move.bookmarkVersion,
-                        ) &&
+                        metadataUnchanged() &&
                         move.files.every(matchesTransferFile) &&
                         (!(
                           move.requiresRecoveryBundle || move.bookmarkVersion
@@ -426,7 +466,11 @@ export async function finishMove(
                     throw error;
                   }
                 } else {
-                  await assertRestartRecoverySettled(ledgerPath);
+                  unchanged(metadataUnchanged(true));
+                  ledgerVersion = await assertLocalStateCleared(
+                    service,
+                    sessionId,
+                  );
                 }
                 await discardRecovery(assertOwned, syncDirectory);
               },
@@ -546,6 +590,7 @@ export async function finishMove(
       error instanceof PortabilityError &&
       (error.code === 'session_goal_unsupported' ||
         error.code === 'session_pr_bindings_unsupported' ||
+        error.code === 'session_organization_unsupported' ||
         error.code === 'session_recovery_pending')
     )
       throw error;

@@ -49,6 +49,7 @@ import {
 import {
   check,
   PortabilityError,
+  readMoveTitle,
   sha,
   type PortableContext,
 } from './bundle.js';
@@ -379,8 +380,8 @@ export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
           stat.ino === record.candidate.ino)) &&
       (await service.getSessionLocation(sessionId)) === 'active' &&
       (await fileDigest(file)) === record.historyDigest &&
-      (!record.candidate?.bookmark ||
-        bookmarksMatchVersion(file, record.candidate.bookmark.version)),
+      ((!record.transfer && !record.candidate?.bookmark) ||
+        bookmarksMatchVersion(file, record.candidate?.bookmark?.version)),
     'target_changed',
     'The destination session changed.',
     409,
@@ -393,6 +394,19 @@ export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
     'invalid_session',
     'Session history cannot be restored.',
   );
+  if (record.transfer) {
+    // Resuming the imported session can recreate its title sidecar.
+    const title = readMoveTitle(file, 'target_changed')?.payload;
+    const { customTitle, titleSource } = projection.runtime.recording;
+    check(
+      !title ||
+        (title.customTitle === customTitle?.trim() &&
+          title.titleSource === (titleSource ?? 'manual')),
+      'target_changed',
+      'The destination title changed.',
+      409,
+    );
+  }
   if (record.created?.length) {
     const restored = record.state.artifacts.filter(
       (a) => a.status === 'restored',

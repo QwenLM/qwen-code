@@ -29,6 +29,7 @@ export interface TransferTranscriptRemoval {
     syncSourceDirectory: () => Promise<void>,
     saveUsage: () => void,
   ) => Promise<void>;
+  assertMetadataUnchanged?: () => void;
   resume?: boolean;
 }
 
@@ -58,11 +59,7 @@ export function runTransferredSessionRemoval(params: {
     parent: SessionTranscriptParentIdentity,
     transfer: TransferTranscriptRemoval,
   ) => Promise<boolean>;
-  cleanup: (
-    options: RemoveSessionOptions,
-    propagateOrganizationFailure: boolean,
-    transferred: boolean,
-  ) => Promise<void>;
+  cleanup: (options: RemoveSessionOptions) => void;
 }): Promise<boolean> {
   const { service, root, sessionId, assertCurrent, transfer, remove, cleanup } =
     params;
@@ -90,7 +87,8 @@ export function runTransferredSessionRemoval(params: {
         } else if (!(await remove(options, 'active', parent, transfer))) {
           return false;
         }
-        await cleanup(options, true, true);
+        transfer.assertMetadataUnchanged?.();
+        cleanup(options);
         return true;
       }),
     { allowMissing: transfer.resume },

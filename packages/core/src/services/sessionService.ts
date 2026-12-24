@@ -5007,7 +5007,8 @@ export class SessionService {
       assertCurrent,
       transfer,
       remove: this.removeSessionTranscripts.bind(this, sessionId),
-      cleanup: this.cleanupRemovedSessionStateInternal.bind(this, sessionId),
+      cleanup: (options) =>
+        this.cleanupRemovedSessionFiles(sessionId, options, true),
     });
   }
 
@@ -5400,15 +5401,12 @@ export class SessionService {
     sessionId: string,
     options: RemoveSessionOptions,
     propagateOrganizationFailure: boolean,
-    transferred = false,
   ): Promise<void> {
-    this.cleanupRemovedSessionFiles(sessionId, options, transferred);
+    this.cleanupRemovedSessionFiles(sessionId, options);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
-    if (!transferred) {
-      await this.archiveMeta.del(sessionId, assertCleanupOwned);
-      assertCleanupOwned?.();
-    }
+    await this.archiveMeta.del(sessionId, assertCleanupOwned);
+    assertCleanupOwned?.();
     await this.removeSessionOrganization(
       sessionId,
       assertCleanupOwned,

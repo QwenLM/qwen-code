@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -29,6 +30,12 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { GoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   addSessionBookmark,
@@ -67,7 +74,11 @@ import { operationsDir } from './import-session.js';
 import { readBundle } from './input.js';
 import { moveRecoveryBundlePath } from './move-cleanup.js';
 import { registerTransferReceiver } from './receive-transfer.js';
-import { getTransferStatus, sendTransfer } from './send-transfer.js';
+import {
+  getTransferStatus,
+  sendTransfer,
+  type TransferRecord,
+} from './send-transfer.js';
 import * as transferClient from './transfer-client.js';
 
 const sessionId = randomUUID();
@@ -533,6 +544,229 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it('keeps a title between two long messages', async () => {
+    const { move, transcript, source, target } = await setupMove(false);
+    const [user, reply] = history(sessionId, source.workspaceCwd, 'prompt')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    const text = 'x'.repeat(70 * 1024);
+    user.message.parts = [{ text }];
+    reply.message.parts = [{ text }];
+    const rename = {
+      ...user,
+      type: 'system',
+      subtype: 'custom_title',
+      message: undefined,
+      uuid: 'name',
+      parentUuid: user.uuid,
+      systemPayload: { customTitle: 'Long session', titleSource: 'manual' },
+    };
+    reply.parentUuid = rename.uuid;
+    await writeFile(
+      transcript,
+      [user, rename, reply].map((record) => JSON.stringify(record)).join('\n') +
+        '\n',
+    );
+    writeSessionTitleSidecar(
+      sessionTitleSidecarPath(path.dirname(transcript), sessionId),
+      'Long session',
+      'manual',
+    );
+    expect((await move().expect(200)).body.status).toBe('completed');
+    expect(
+      createWorkspaceRuntimeSessionService(target).getSessionTitle(sessionId),
+    ).toBe('Long session');
+  });
+
+  it.each(['manual', 'auto'] as const)(
+    'preserves a %s title in the destination and recovery package across a retry',
+    async (kind) => {
+      const { transcript, move, target, recoveryFile, traffic } =
+        await setupMove(true, 'before-upload');
+      const name = '调查报告 · 第二版';
+      const file = sessionTitleSidecarPath(path.dirname(transcript), sessionId);
+      expect(writeSessionTitleSidecar(file, name, kind)).toBe(true);
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+      expect((await move().expect(200)).body.status).toBe('completed');
+      const service = createWorkspaceRuntimeSessionService(target);
+      expect(service.getSessionTitle(sessionId)).toBe(name);
+      const bundle = await readBundle(recoveryFile, 'recovery.zip');
+      expect(bundle.manifest?.title).toBe(name);
+      expect(bundle.history).toContain('"titleSource":"' + kind + '"');
+      expect(traffic.uploads).toBe(2);
+      expect(existsSync(file)).toBe(false);
+    },
+  );
+
+  it.each(['manual', 'auto'] as const)(
+    'accepts a receiver rebuilding the same %s display title after a lost reply',
+    async (kind) => {
+      const { move, transcript, targetHistory, traffic } = await setupMove(
+        false,
+        'after-commit',
+      );
+      const name = 'Original title';
+      const label = (file: string) =>
+        sessionTitleSidecarPath(path.dirname(file), sessionId);
+      expect(writeSessionTitleSidecar(label(transcript), name, kind)).toBe(
+        true,
+      );
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+      expect(writeSessionTitleSidecar(label(targetHistory), name, kind)).toBe(
+        true,
+      );
+      expect((await move().expect(200)).body.status).toBe('completed');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it.each(['sender', 'receiver'] as const)(
+    'stops cleanup after the %s title changes while awaiting confirmation',
+    async (side) => {
+      const { move, transcript, targetHistory, traffic, checkSource } =
+        await setupMove(false, 'after-commit');
+      await move().expect(200);
+      const file = sessionTitleSidecarPath(
+        path.dirname(side === 'sender' ? transcript : targetHistory),
+        sessionId,
+      );
+      expect(writeSessionTitleSidecar(file, 'Later edit', 'manual')).toBe(true);
+      expect((await move().expect(200)).body.status).toBe(
+        side === 'sender' ? 'source_changed' : 'target_changed',
+      );
+      expect(traffic.uploads).toBe(1);
+      expect(await readFile(file, 'utf8')).toContain('Later edit');
+      await checkSource();
+    },
+  );
+
+  it.each(['title', 'ledger', 'organization'] as const)(
+    'does not erase unreadable %s data',
+    async (kind) => {
+      const { move, source, transcript, traffic, checkSource } =
+        await setupMove(false);
+      const file = {
+        title: sessionTitleSidecarPath(path.dirname(transcript), sessionId),
+        ledger:
+          createWorkspaceRuntimeSessionService(source).getPromptLedgerPath(
+            sessionId,
+          ),
+        organization: new SessionOrganizationService(
+          source.workspaceCwd,
+        ).getStorePath(),
+      }[kind];
+      await writeFile(file, '{"torn":');
+      await move().expect(409);
+      expect(traffic.uploads).toBe(0);
+      await checkSource();
+      expect(await readFile(file, 'utf8')).toBe('{"torn":');
+    },
+  );
+
+  it('keeps an unreadable recovery timestamp from hiding unfinished work', async () => {
+    const { move, source, traffic, checkSource } = await setupMove(false);
+    const file =
+      createWorkspaceRuntimeSessionService(source).getPromptLedgerPath(
+        sessionId,
+      );
+    const ledger =
+      [
+        { v: 1, promptId: 'pending', state: 'in_flight', at: Date.now() },
+        {
+          v: 1,
+          promptId: 'pending',
+          terminal: 'completed',
+          at: 8640000000000001,
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join('\n') + '\n';
+    await writeFile(file, ledger);
+    expect((await move().expect(409)).body.code).toBe('source_changed');
+    expect(traffic.uploads).toBe(0);
+    expect(await readFile(file, 'utf8')).toBe(ledger);
+    await checkSource();
+  });
+
+  it('checks for interrupted work before the usual recovery scan window', async () => {
+    const { move, source, traffic, checkSource } = await setupMove(false);
+    const file =
+      createWorkspaceRuntimeSessionService(source).getPromptLedgerPath(
+        sessionId,
+      );
+    const at = Date.now();
+    const lines = [
+      { v: 1, promptId: 'unfinished', state: 'in_flight', at },
+      ...Array.from({ length: 1000 }, (_, i) => ({
+        v: 1,
+        promptId: 'cancelled-' + i,
+        terminal: 'cancelled',
+        at,
+      })),
+    ];
+    await writeFile(
+      file,
+      lines.map((entry) => JSON.stringify(entry)).join('\n') + '\n',
+    );
+    expect((await move().expect(409)).body.code).toBe(
+      'session_recovery_pending',
+    );
+    expect(traffic.uploads).toBe(0);
+    await checkSource();
+  });
+
+  it.each(['pinned', 'color', 'group'] as const)(
+    'keeps a %s session in the original workspace until cleared',
+    async (kind) => {
+      const { move, source, traffic, checkSource } = await setupMove(
+        false,
+        'after-commit',
+      );
+      const organization = new SessionOrganizationService(source.workspaceCwd);
+      const group = await organization.createGroup({
+        name: 'Analysis',
+        color: 'green',
+      });
+      const entry =
+        kind === 'pinned'
+          ? { isPinned: true }
+          : kind === 'group'
+            ? { groupId: group.id }
+            : { color: 'red' as const };
+      await organization.updateSessionOrganization(sessionId, entry);
+      expect((await move().expect(409)).body.code).toBe(
+        'session_organization_unsupported',
+      );
+      expect(traffic.uploads).toBe(0);
+      const clear = () =>
+        organization.updateSessionOrganization(sessionId, {
+          groupId: null,
+          color: null,
+          isPinned: false,
+        });
+      await clear();
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+      await organization.updateSessionOrganization(sessionId, entry);
+      expect((await move().expect(409)).body.code).toBe(
+        'session_organization_unsupported',
+      );
+      expect(
+        (await organization.readSnapshot()).sessions.get(sessionId),
+      ).toMatchObject(entry);
+      await checkSource();
+      await clear();
+      expect((await move().expect(200)).body.status).toBe('completed');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
   it.each(['before upload', 'after confirmation'] as const)(
     'preserves a restart-recovery record written %s',
     async (when) => {
@@ -572,6 +806,72 @@ describe('cross-daemon moves', () => {
 
       appendPromptLedgerRecoveryDismissed(ledger);
       expect((await move().expect(200)).body.status).toBe('completed');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it.each(['title', 'bookmark', 'ledger', 'none'] as const)(
+    'resumes after a committed move without deleting later edits (%s)',
+    async (kind) => {
+      const { move, transcript, source, traffic, targetHistory } =
+        await setupMove(false);
+      const remove = SessionService.prototype.removeTransferredSession;
+      const interruption = vi
+        .spyOn(SessionService.prototype, 'removeTransferredSession')
+        .mockImplementationOnce(function (
+          this: SessionService,
+          id,
+          check,
+          transfer,
+        ) {
+          return remove.call(this, id, check, {
+            ...transfer,
+            commit: async (...args) => {
+              await transfer!.commit!(...args);
+              throw new Error('Interrupted before cleaning up sidecars');
+            },
+          });
+        });
+      try {
+        expect((await move().expect(200)).body.status).toBe('cleanup_pending');
+      } finally {
+        interruption.mockRestore();
+      }
+      expect(existsSync(transcript)).toBe(false);
+      expect(existsSync(targetHistory)).toBe(true);
+      const service = createWorkspaceRuntimeSessionService(source);
+      const title = sessionTitleSidecarPath(
+        path.dirname(transcript),
+        sessionId,
+      );
+      const bookmarks = sessionBookmarksSidecarPathForTranscript(transcript);
+      const ledger = service.getPromptLedgerPath(sessionId);
+      if (kind === 'title')
+        writeSessionTitleSidecar(title, 'New name', 'manual');
+      if (kind === 'bookmark')
+        addSessionBookmark(bookmarks, sessionId + '########1');
+      if (kind === 'ledger')
+        appendPromptLedgerRecord(ledger, {
+          v: 1,
+          promptId: 'resumed',
+          state: 'in_flight',
+          tailUuid: 'assistant',
+          at: Date.now(),
+        });
+      if (kind === 'none') {
+        expect((await move().expect(200)).body.status).toBe('completed');
+      } else {
+        const file = { title, bookmark: bookmarks, ledger }[kind];
+        const contents = await readFile(file);
+        if (kind === 'ledger') {
+          expect((await move().expect(409)).body.code).toBe(
+            'session_recovery_pending',
+          );
+        } else {
+          expect((await move().expect(200)).body.status).toBe('source_changed');
+        }
+        expect(await readFile(file)).toEqual(contents);
+      }
       expect(traffic.uploads).toBe(1);
     },
   );
@@ -654,9 +954,9 @@ describe('cross-daemon moves', () => {
     },
   );
 
-  it('preserves a paused Goal and lets the session move after it is cleared', async () => {
-    const { move, source, transcript, targetHistory, traffic } =
-      await setupMove(false);
+  async function pausedSession(disconnect?: 'after-commit') {
+    const fixture = await setupMove(false, disconnect);
+    const { source, transcript } = fixture;
     const service = createWorkspaceRuntimeSessionService(source);
     const original = await readFile(transcript, 'utf8');
     const paused: GoalStateRecordPayloadV2 = {
@@ -695,6 +995,56 @@ describe('cross-daemon moves', () => {
       goal: { status: 'paused' },
     });
 
+    return { ...fixture, service, record, withPausedGoal };
+  }
+
+  it('restores a parked session with a paused Goal on retry without uploading again', async () => {
+    const { move, status, traffic, transcript, recoveryFile, withPausedGoal } =
+      await pausedSession('after-commit');
+    // Reproduce a move accepted by an older sender that did not check the Goal.
+    const oldSender = vi
+      .spyOn(SessionService.prototype, 'readPersistedSessionGoal')
+      .mockResolvedValueOnce({ v: 2, goal: null, activity: 'idle' });
+    try {
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+    } finally {
+      oldSender.mockRestore();
+    }
+    expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+    const base = path.basename(recoveryFile, '.recovery.zip');
+    const journal = path.join(path.dirname(recoveryFile), base + '.json');
+    const saved: TransferRecord = JSON.parse(await readFile(journal, 'utf8'));
+    const info = await lstat(transcript, { bigint: true });
+    saved.move!.phase = 'staged';
+    saved.move!.recoveryIdentity = [info.dev, info.ino, info.birthtimeNs].join(
+      ':',
+    );
+    await writeFile(journal, JSON.stringify(saved));
+    const parked = path.join(
+      path.dirname(transcript),
+      '.transfer-' + base + '.jsonl',
+    );
+    await rename(transcript, parked);
+    expect((await move().expect(409)).body.code).toBe(
+      'session_goal_unsupported',
+    );
+    expect(await readFile(transcript, 'utf8')).toBe(withPausedGoal);
+    expect(existsSync(parked)).toBe(false);
+    expect(traffic.uploads).toBe(1);
+  });
+
+  it('preserves a paused Goal and lets the session move after it is cleared', async () => {
+    const {
+      move,
+      transcript,
+      traffic,
+      targetHistory,
+      service,
+      withPausedGoal,
+      record,
+    } = await pausedSession();
     expect((await move().expect(409)).body.code).toBe(
       'session_goal_unsupported',
     );
@@ -828,21 +1178,27 @@ describe('cross-daemon moves', () => {
     await checkSource();
   });
 
-  it('keeps a bookmark added at the source after the receipt was lost', async () => {
-    const { move, transcript, checkSource } = await setupMove(
-      false,
-      'after-commit',
-    );
-    await move().expect(200);
-    const bookmarkFile = sessionBookmarksSidecarPathForTranscript(transcript);
-    const turnId = sessionId + '########1';
-    addSessionBookmark(bookmarkFile, turnId);
-    expect((await move().expect(200)).body.status).toBe('source_changed');
-    expect(readSessionBookmarksSidecar(bookmarkFile)).toMatchObject([
-      { turnId },
-    ]);
-    await checkSource();
-  });
+  it.each(['sender', 'receiver'] as const)(
+    'keeps a bookmark added at the %s after the receipt was lost',
+    async (side) => {
+      const { move, transcript, targetHistory, checkSource, traffic } =
+        await setupMove(false, 'after-commit');
+      await move().expect(200);
+      const bookmarkFile = sessionBookmarksSidecarPathForTranscript(
+        side === 'sender' ? transcript : targetHistory,
+      );
+      const turnId = sessionId + '########1';
+      addSessionBookmark(bookmarkFile, turnId);
+      expect((await move().expect(200)).body.status).toBe(
+        side === 'sender' ? 'source_changed' : 'target_changed',
+      );
+      expect(readSessionBookmarksSidecar(bookmarkFile)).toMatchObject([
+        { turnId },
+      ]);
+      expect(traffic.uploads).toBe(1);
+      await checkSource();
+    },
+  );
 
   it('rechecks the receiver after waiting for source maintenance', async () => {
     const { move, source, traffic, targetHistory, checkSource } =

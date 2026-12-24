@@ -291,14 +291,23 @@ export class SessionOrganizationService {
   /** Returns undefined when the store cannot establish whether a session was organized. */
   async hasStoredSessionOrganization(
     sessionId: string,
+    { ignoreCleared = false } = {},
   ): Promise<boolean | undefined> {
     try {
       const store = await this.readStoreDocument();
       if (!isPlainRecord(store['sessions'])) return undefined;
       const id = sessionId.toLowerCase();
-      return Object.keys(store['sessions']).some(
-        (key) => key.toLowerCase() === id,
-      );
+      return Object.entries(store['sessions']).some(([key, entry]) => {
+        if (key.toLowerCase() !== id) return false;
+        // Clearing the last assignment leaves an empty row with an updatedAt.
+        return (
+          !ignoreCleared ||
+          !isPlainRecord(entry) ||
+          entry['pinnedAt'] != null ||
+          entry['groupId'] != null ||
+          entry['color'] != null
+        );
+      });
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? false

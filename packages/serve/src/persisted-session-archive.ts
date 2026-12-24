@@ -78,19 +78,28 @@ export async function hasCompletedReply(
       if (!line.trim()) continue;
       const record = JSON.parse(line) as ChatRecord;
       if (record.sessionId !== id) return false;
-      if (record.type !== 'system') last = record;
+      if (record.type !== 'system' || (service && record.subtype === 'rewind'))
+        last = record;
     }
-    const parts = last?.message?.parts;
+    // Rewind leaves discarded turns on disk. The restore reader follows
+    // the active branch and verifies Goal permits and explicit tool-loop ends.
+    const rewound = last?.type === 'system';
+    const projection =
+      service && (rewound || last?.type === 'tool_result')
+        ? await service.readRestoreProjection(id, { replay: { kind: 'none' } })
+        : undefined;
+    const runtime = projection?.runtime;
+    if (
+      rewound &&
+      (!runtime?.sourceReadComplete || runtime.historyGaps?.length)
+    )
+      return false;
+    const message = rewound ? runtime?.apiHistory.at(-1) : last?.message;
+    const parts = message?.parts;
     if (!Array.isArray(parts)) return false;
-    if (last?.type === 'tool_result' && service) {
-      // The native reader verifies the Goal permit or explicit tool-loop end.
-      const projection = await service.readRestoreProjection(id, {
-        replay: { kind: 'none' },
-      });
-      const runtime = projection?.runtime;
-      const completed = runtime?.completedToolCallIds;
+    if (runtime && (last?.type === 'tool_result' || message?.role === 'user')) {
+      const completed = runtime.completedToolCallIds;
       return (
-        !!runtime &&
         parts.some((part) =>
           completed?.includes(part.functionResponse?.id ?? ''),
         ) &&
@@ -98,7 +107,7 @@ export async function hasCompletedReply(
       );
     }
     return (
-      last?.type === 'assistant' &&
+      (rewound ? message?.role === 'model' : last?.type === 'assistant') &&
       parts.some((part) => part.text && !part.thought) &&
       !parts.some((part) => part.functionCall)
     );

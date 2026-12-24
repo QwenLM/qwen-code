@@ -4608,7 +4608,7 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 }
 ```
 
-3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender verifies the destination directory and session storage before uploading again. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
+3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender checks the identities of the destination workspace directory and its transfer journal directory before uploading again. The active chats directory can be recreated within that workspace before receipt. After delivery the receiver verifies the published transcript, bookmarks and restored files on every confirmation. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
 
 | Status                               | Meaning                                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -4618,17 +4618,29 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 | `source_changed` or `target_changed` | Review both copies. Automatic cleanup has stopped.                                           |
 | `failed`                             | The receiver rejected the transfer. Check the destination before starting another operation. |
 
-Both move modes carry saved turn bookmarks. History-only moves retain every source file. With files selected the destination must restore every eligible file. The sender can release its reference to a verified managed webpage snapshot. Shared snapshots remain available to other sessions. Workspace files stay on disk because registration does not prove exclusive ownership.
+Both modes move the active conversation after any rewind, the display title and saved turn bookmarks. A rename in the transcript takes precedence over a separately stored manual or automatic title. Labels derived from the first prompt can be rebuilt. A later change to the original title or bookmarks or to the delivered copy stops automatic cleanup.
+
+History-only moves retain every source file. With files selected the destination must restore every eligible file. The sender can release its reference to a verified managed webpage snapshot. Shared snapshots remain available to other sessions. Workspace files stay on disk because registration does not prove exclusive ownership.
 
 The sender rejects moves with an unfinished Goal (`409 session_goal_unsupported`). Finish or clear the Goal before moving the session.
 
 The sender rejects moves with PR bindings (`409 session_pr_bindings_unsupported`). Remove the bindings before moving the session. The sender checks again before source cleanup when retrying after a receipt.
 
-The sender checks for pending restart recovery before upload and before removing the source. Resolve or dismiss the interrupted work before retrying a move rejected with `409 session_recovery_pending`.
+A pin, group or color belongs to the source workspace. Clear those assignments before moving the session (`409 session_organization_unsupported`). Moving a session never edits the shared workspace organization store.
+
+The sender checks for pending restart recovery before upload and before removing the source. Resolve or dismiss the interrupted work before retrying a move rejected with `409 session_recovery_pending`. A move requires a complete, readable prompt ledger when one exists. A malformed ledger or one larger than 16 MiB stops the move without deleting the ledger.
+
+After confirmation the sender clears the active session's local caches, follow-up suggestions, settled prompt ledger and runtime status. Usage accounting remains local. The move leaves file-history backups, video tasks, worktree data and archived-session files alone.
 
 The sender parks the original transcript during its final destination check. If the check fails, the sender restores the original transcript. After a sender restart, repeating the move reconciles the parked transcript. A replacement session with the same ID keeps its data.
 
-The sender keeps the verified upload ZIP in its runtime directory under `session-portability/`. Find the operation's JSON journal by `item.operationId` and use the file with the same basename and the `.recovery.zip` extension. To recover the copy, pass that ZIP to `POST /workspaces/:workspace/session-imports` or the SDK `importSessions` method with `idPolicy: "preserve"` and the desired `includeArtifacts` setting. The target workspace must have the original session ID available.
+#### Recovering a moved session
+
+The sender saves the upload ZIP under `session-portability/` in its runtime directory before sending it. Find the JSON journal by `item.operationId` and use the file with the same basename and the `.recovery.zip` extension. A rejected transfer can also leave a ZIP. Each ZIP can use up to 512 MiB and contains the exported history and any included files.
+
+To restore a copy, use `POST /workspaces/:workspace/session-imports` or the SDK `importSessions` method with `idPolicy: "preserve"` and the desired `includeArtifacts` setting. Use this direct import for packages with bookmarks because Web Shell preview does not support `session_bookmarks_v1`. The original session ID must be free. When restoring workspace files, choose a workspace with unoccupied destination paths. Even identical files left in the source workspace can cause `file_already_exists`.
+
+Recovery ZIPs have no automatic expiry. Keep the ZIP while confirmation, cleanup or recovery is pending. After verifying that the destination can reopen the completed session and its selected files, or that the original is intact after a failed transfer you have abandoned, you can delete that operation's ZIP. Keep the JSON journal so retries still recognize the operation.
 
 ### `POST /session/:id/move`
 

@@ -24,6 +24,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
+const MAX_MOVE_LEDGER_BYTES = 16 * 1024 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 
@@ -452,7 +453,10 @@ export async function readRestartRecoveryDetails(
   let entries: PromptLedgerEntry[];
   try {
     entries = await readPromptLedgerEntriesAsync(ledgerPath, {
-      tailBytes: LEDGER_TAIL_BYTES,
+      // A move deletes the ledger. A partial or tolerant UI scan cannot authorize it.
+      ...(requireReadable
+        ? { strict: true, maxBytes: MAX_MOVE_LEDGER_BYTES }
+        : { tailBytes: LEDGER_TAIL_BYTES }),
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
@@ -467,6 +471,11 @@ export async function readRestartRecoveryDetails(
       awaitingUserInput: false,
     };
   }
+  if (
+    requireReadable &&
+    entries.some((entry) => !isTimestampInDateRange(entry.at))
+  )
+    throw new Error('Invalid prompt ledger timestamp.');
   return evaluateRestartRecoveryEntries(entries);
 }
 
