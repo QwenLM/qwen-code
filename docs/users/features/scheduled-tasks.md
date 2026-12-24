@@ -24,7 +24,7 @@ Selecting a Channel that has a configured destination automatically uses it. For
 
 For other Channels, pick a recent contact or enter a destination type and ID. Check the Channel name, type, and raw ID before selecting a contact. If an ID has leading or trailing whitespace, the form shows the original value and offers **Remove surrounding whitespace**. The configured Channel must support sending to that destination.
 
-Delivery is off by default. A successful scheduled run sends the same final reply to each saved destination. If delivery to one destination fails, Qwen Code still attempts the others. The task's result reflects the agent run. The task card lists the saved destinations.
+Delivery is off by default. A successful scheduled run sends the same final reply to each saved destination. If the run is still waiting for background work when its first turn ends, that reply is sent right away. If the run writes another reply, its last one follows as a second message once the work has finished, so a run sends at most two. If delivery to one destination fails, Qwen Code still attempts the others. The task's result reflects the agent run. The task card lists the saved destinations.
 
 To turn off delivery, remove all destinations. In the single-destination selector, choose **Delivery off**. Editing other fields preserves saved destinations, including destinations no longer found in recent contacts. Loading failures or missing Channels also preserve them. Changing the workspace while creating a task resets the draft destinations. An existing task belongs to its original workspace.
 
