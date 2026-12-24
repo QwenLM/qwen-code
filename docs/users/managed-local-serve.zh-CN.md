@@ -62,8 +62,8 @@ macOS 的 JAVA_HOME 通常以 `Contents/Home` 结尾。Java 缺失或版本不�
 JAR 前提示安装/配置错误，Qwen 不会下载 Java。带 Java 版始终使用自己的 Java，payload
 损坏时不会回退本机 Java。
 
-也可使用完整 `qwen-code-managed-local-<platform>-<arch>.tar.gz`，解压后运行
-`./qwen-code/bin/qwen serve --managed --open`。
+也可使用完整 `qwen-code-managed-local-<target>.tar.gz` 压缩包（仅原生
+macOS/Linux），解压后运行 `./qwen-code/bin/qwen serve --managed --open`。
 
 前门 daemon 默认监听 `127.0.0.1:4170`。可以用 `--port 0` 选择空闲端口，或指定固定端口。
 保持终端打开；Ctrl+C 会关闭普通 daemon、Java 服务和 Harness。运维部署可以自行使用
@@ -190,6 +190,25 @@ Managed UI 中等待批准。
 
 重启后继续已有 Session 时，可能需要等待原 SQL writer 租约到期（默认 60 秒）。
 保留原数据目录，等待后重试；重启进程不会清除所有权。
+
+### 在 Web Shell 中一键更新
+
+在受支持的托管 npm 或标准 standalone CLI 安装形态下，双轨（`qwen serve --managed`）
+与纯本地（`qwen serve --managed --managed-only`）均支持直接在 Web Shell 界面检查、
+准备并一键原地重启更新（双轨使用侧栏更新按钮与「服务状态」弹窗中的更新行；`--managed-only`
+使用纯 Managed 侧栏底部的更新按钮与「本地服务状态」弹窗中的更新行）：
+
+- 点击侧栏**更新**按钮后，启动器会依次优雅停止前门、托管通道、Hosted Harness 与 Java
+  控制面，释放数据目录锁，随后通过 `execve` 原地替换为新版本进程（保留 PID、监听端口、
+  Bearer Token、可选的 `--save-token` 持久化令牌文件与 MySQL 凭据，并自动剥离
+  `--open`、`--reset-local-storage` 等一次性启动参数）。
+- 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR
+  （若新版尚未发布或离线则回退复用兼容本地缓存），执行 H2 升级前备份与 Flyway 迁移，
+  前门重新就绪后 Web Shell 自动刷新到新版本。
+- 同置完整发行包（`qwen-code-managed-local-<target>.tar.gz`，仅原生 macOS/Linux，内置 JRE/Runtime）、显式
+  设置了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 的实例以及依赖预装 JRE 的已安装运行时仍会提示有新版本可用，但仅展示手动更新
+  说明，不会自动覆盖内置 runtime（请先安装 Java 21 或预装匹配的新版运行时再更新，以免服务因缺少系统 Java 21 无法启动）。
+- 外部部署网关 `--managed-web-config` 绝不暴露本地更新接口或按钮。
 
 ### 使用 `qwen daemon` 管理后台生命周期
 
@@ -460,5 +479,5 @@ CLI 从 OSS/GitHub 下载，不从 Maven Central 下载，也不要求用户单�
 可执行服务 JAR 包含其 Java 依赖。精确匹配 CLI release 的 runtime 产物必须已存在，
 首次下载才能成功。本 PR 的本地验证不会发布这些产物，也不会绕过生产发行环境。
 
-所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)与[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)，
+所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)、[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)与[Web Shell 一键更新设计文档](../design/2026-12-22-managed-local-web-update.zh-CN.md)，
 面向运维的 MySQL 部署见 [Java 服务参考](../../packages/managed-agent-server/README.md)。
