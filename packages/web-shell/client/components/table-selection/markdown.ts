@@ -35,10 +35,17 @@ function contentRevision(
     mix(text);
   };
   const rowOrder = new Map(table.rows.map((row, index) => [row, index]));
-  for (const header of table.headers) mixText(header.text);
+  for (const header of table.headers) {
+    mixText(header.text);
+    mix('\0');
+  }
   for (const row of rows) {
     mixText(String(rowOrder.get(row) ?? -1));
-    for (const cell of row.cells) mixText(cell.text);
+    mix('\0');
+    for (const cell of row.cells) {
+      mixText(cell.text);
+      mix('\0');
+    }
     mix('\0');
   }
   return `${table.columnCount}:${rows.length}:${table.rows.length}:${first >>> 0}:${second >>> 0}`;
