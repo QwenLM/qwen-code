@@ -14,6 +14,7 @@
  * Abstracts all permission logic from the session manager to keep it clean.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type { AgentApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import type { TeammateApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import type { WorkflowApproval } from '@qwen-code/qwen-code-core/agents/workflow-run-registry.js';
@@ -347,7 +348,7 @@ export class PermissionController extends BaseController {
     event: AgentApprovalRequestEvent,
   ): Promise<void> {
     await this.askHostForAgent(
-      { ...event, toolName: event.name, toolInput: event.args },
+      event,
       event.callId,
       this.context.sdkCanUseToolTimeoutMs ?? DEFAULT_CAN_USE_TOOL_TIMEOUT_MS,
       this.getTurnRequestAbortSignal(),
@@ -355,18 +356,17 @@ export class PermissionController extends BaseController {
   }
 
   private async askHostForAgent(
-    event: Pick<
-      TeammateApprovalRequestEvent,
-      'toolName' | 'toolInput' | 'confirmationDetails' | 'respond'
-    >,
+    event: TeammateApprovalRequestEvent | AgentApprovalRequestEvent,
     toolUseId: string,
     timeoutMs: number | undefined,
     signal: AbortSignal,
   ): Promise<void> {
+    const isForegroundSubagent = 'subagentId' in event;
+    const toolName = isForegroundSubagent ? event.name : event.toolName;
     try {
       if (signal.aborted) {
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: `The host approval request for "${event.toolName}" was aborted.`,
+          cancelMessage: `The host approval request for "${toolName}" was aborted.`,
         });
         return;
       }
@@ -376,18 +376,21 @@ export class PermissionController extends BaseController {
         // Should not happen under the current wiring; cancel
         // safely rather than silently auto-proceeding.
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: this.getInteractionUnavailableMessage(event.toolName),
+          cancelMessage: this.getInteractionUnavailableMessage(toolName),
         });
         return;
       }
 
-      // Stream-json mode: ask SDK for permission.
+      // Compare against the JSON input the host sees, including omitted fields.
+      const input = isForegroundSubagent
+        ? (JSON.parse(JSON.stringify(event.args)) as Record<string, unknown>)
+        : event.toolInput;
       const response = await this.sendControlRequest(
         {
           subtype: 'can_use_tool',
-          tool_name: event.toolName,
+          tool_name: toolName,
           tool_use_id: toolUseId,
-          input: event.toolInput,
+          input,
           permission_suggestions: buildPermissionSuggestions(
             event.confirmationDetails,
           ),
@@ -399,7 +402,7 @@ export class PermissionController extends BaseController {
 
       if (response.subtype !== 'success') {
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: this.getInteractionUnavailableMessage(event.toolName),
+          cancelMessage: this.getInteractionUnavailableMessage(toolName),
         });
         return;
       }
@@ -408,21 +411,28 @@ export class PermissionController extends BaseController {
       const behavior = String(payload['behavior'] || '').toLowerCase();
 
       if (behavior === 'allow') {
-        // Forward `updatedInput` (the SDK's sanitised tool args)
-        // to the agent's scheduler so a host that approves a
-        // command-with-stripped-flag, or a write-with-rewritten-
-        // path, actually runs the sanitised version. Without
-        // this, the agent runs the original (un-sanitised)
-        // args and the host's policy is silently bypassed. The
-        // leader's same-process path mutates `request.args`
-        // directly; an agent can't be reached that way so the
-        // payload carries the override instead. For
-        // `ask_user_question` this same payload also carries the
-        // user's answers, mirroring the leader path.
+        const updatedInput = payload['updatedInput'];
         const respondPayload = this.buildAllowConfirmationPayload(
-          event.toolName,
-          payload['updatedInput'],
+          toolName,
+          updatedInput,
         );
+        // The foreground scheduler reuses its existing invocation. User
+        // answers are confirmation data and can be applied without rebuilding it.
+        if (
+          isForegroundSubagent &&
+          updatedInput !== undefined &&
+          !isDeepStrictEqual(
+            updatedInput,
+            respondPayload?.answers
+              ? { ...input, answers: respondPayload.answers }
+              : input,
+          )
+        ) {
+          await event.respond(ToolConfirmationOutcome.Cancel, {
+            cancelMessage: `The host changed the input for "${toolName}". Foreground subagents cannot apply approval-time input changes.`,
+          });
+          return;
+        }
         await event.respond(
           ToolConfirmationOutcome.ProceedOnce,
           respondPayload,
@@ -452,7 +462,7 @@ export class PermissionController extends BaseController {
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: `The host approval request for "${event.toolName}" failed: ${errorMessage}`,
+          cancelMessage: `The host approval request for "${toolName}" failed: ${errorMessage}`,
         });
       } catch (cancelError) {
         this.debugLogger.error(

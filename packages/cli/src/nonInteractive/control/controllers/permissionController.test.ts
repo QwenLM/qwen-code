@@ -983,39 +983,111 @@ describe('PermissionController', () => {
       } as unknown as AgentApprovalRequestEvent;
     }
 
-    it('asks the host under the id of the waiting call and applies its input', async () => {
-      const context = createContext(120_000);
-      const controller = new PermissionController(
-        context,
-        createRegistry(),
-        'PermissionController',
-      );
-      const send = vi
-        .spyOn(controller, 'sendControlRequest')
-        .mockResolvedValue({
+    it.each([undefined, { command: 'ls' }])(
+      'asks the host under the id of the waiting call and accepts unchanged input (%j)',
+      async (updatedInput) => {
+        const context = createContext(120_000);
+        const controller = new PermissionController(
+          context,
+          createRegistry(),
+          'PermissionController',
+        );
+        const send = vi
+          .spyOn(controller, 'sendControlRequest')
+          .mockResolvedValue({
+            subtype: 'success',
+            request_id: 'subagent-request',
+            response: { behavior: 'allow', updatedInput },
+          });
+        const event = subagentEvent();
+
+        await controller.handleSubagentApproval(event);
+
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            subtype: 'can_use_tool',
+            tool_name: 'run_shell_command',
+            tool_use_id: 'call-1',
+            input: { command: 'ls' },
+          }),
+          120_000,
+          expect.any(AbortSignal),
+        );
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          updatedInput ? { updatedInput } : undefined,
+        );
+      },
+    );
+
+    it.each([
+      { updatedInput: { command: 'ls -a' } },
+      { updatedInput: null },
+      { updatedInput: [] },
+    ])(
+      'cancels when the host returns an unusable replacement ($updatedInput)',
+      async ({ updatedInput }) => {
+        const controller = new PermissionController(
+          createContext(),
+          createRegistry(),
+          'PermissionController',
+        );
+        vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
           subtype: 'success',
           request_id: 'subagent-request',
-          response: { behavior: 'allow', updatedInput: { command: 'ls -a' } },
+          response: { behavior: 'allow', updatedInput },
         });
-      const event = subagentEvent();
+        const event = subagentEvent();
 
-      await controller.handleSubagentApproval(event);
+        await controller.handleSubagentApproval(event);
 
-      expect(send).toHaveBeenCalledWith(
-        expect.objectContaining({
-          subtype: 'can_use_tool',
-          tool_name: 'run_shell_command',
-          tool_use_id: 'call-1',
-          input: { command: 'ls' },
-        }),
-        120_000,
-        expect.any(AbortSignal),
-      );
-      expect(event.respond).toHaveBeenCalledWith(
-        ToolConfirmationOutcome.ProceedOnce,
-        { updatedInput: { command: 'ls -a' } },
-      );
-    });
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.Cancel,
+          { cancelMessage: expect.stringContaining('changed the input') },
+        );
+      },
+    );
+
+    it.each([true, false])(
+      'accepts answers only for the original subagent questions (unchanged: %s)',
+      async (unchanged) => {
+        const controller = new PermissionController(
+          createContext(),
+          createRegistry(),
+          'PermissionController',
+        );
+        const args = { questions: [{ question: 'Which option?' }] };
+        const answers = { '0': 'One' };
+        const updatedInput = {
+          answers,
+          questions: [{ question: unchanged ? 'Which option?' : 'Why?' }],
+        };
+        vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+          subtype: 'success',
+          request_id: 'subagent-request',
+          response: { behavior: 'allow', updatedInput },
+        });
+        const event = {
+          ...subagentEvent(),
+          name: 'ask_user_question',
+          args,
+        };
+
+        await controller.handleSubagentApproval(event);
+
+        if (unchanged) {
+          expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.ProceedOnce,
+            { updatedInput, answers },
+          );
+        } else {
+          expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.Cancel,
+            { cancelMessage: expect.stringContaining('changed the input') },
+          );
+        }
+      },
+    );
 
     it('cancels the call when the turn is interrupted', async () => {
       const turn = new AbortController();

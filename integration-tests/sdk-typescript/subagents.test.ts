@@ -252,7 +252,11 @@ describe('Subagents (E2E)', () => {
     > = {
       'NESTED-TASK': [[shell('touch nested')]],
       'OUTER-TASK': [
-        [shell('touch allowed'), shell('touch declined')],
+        [
+          shell('touch allowed'),
+          shell('touch declined'),
+          shell('touch original'),
+        ],
         [agent('NESTED-TASK')],
       ],
       'MAIN-TASK': [[agent('OUTER-TASK')]],
@@ -281,6 +285,12 @@ describe('Subagents (E2E)', () => {
         permissionMode: 'default',
         canUseTool: async (_toolName, input) => {
           asked.push(input['command'] ?? input['prompt']);
+          if (input['command'] === 'touch original') {
+            return {
+              behavior: 'allow',
+              updatedInput: { ...input, command: 'touch replacement' },
+            };
+          }
           return input['command'] === 'touch declined'
             ? { behavior: 'deny', message: 'Not this one.' }
             : { behavior: 'allow', updatedInput: input };
@@ -298,10 +308,13 @@ describe('Subagents (E2E)', () => {
         'touch allowed',
         'touch declined',
         'touch nested',
+        'touch original',
       ]);
       expect(helper.fileExists('allowed')).toBe(true);
       expect(helper.fileExists('nested')).toBe(true);
       expect(helper.fileExists('declined')).toBe(false);
+      expect(helper.fileExists('original')).toBe(false);
+      expect(helper.fileExists('replacement')).toBe(false);
     } finally {
       await q.close();
     }
