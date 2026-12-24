@@ -105,14 +105,23 @@ function normalizeSessionId(sessionId: string | undefined): string | undefined {
 
 function latestDeliveryByDecision(
   history: readonly HistoryEntry[],
+  fromIndex = 0,
 ): Map<string, HistoryEntry> {
   const byDecision = new Map<string, HistoryEntry>();
-  for (const entry of history) {
-    if (DELIVERY_REASONS.has(entry.reason)) {
+  for (let i = fromIndex; i < history.length; i += 1) {
+    const entry = history[i];
+    if (entry && DELIVERY_REASONS.has(entry.reason)) {
       byDecision.set(entry.decisionId ?? NO_DECISION_KEY, entry);
     }
   }
   return byDecision;
+}
+
+function latestRetryIndex(history: readonly HistoryEntry[]): number {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (history[i]?.reason === 'retry') return i;
+  }
+  return -1;
 }
 
 function resolveRelevantDelivery(
@@ -307,7 +316,10 @@ export function classifyInboxCaseOutcome(
   );
   const lastEntry = entries.at(-1);
 
-  const unresolvedUnknown = hasUnresolvedReceiptUnknown(deliveryByDecision);
+  const unresolvedByDecision = decisionId
+    ? deliveryByDecision
+    : latestDeliveryByDecision(entries, latestRetryIndex(entries) + 1);
+  const unresolvedUnknown = hasUnresolvedReceiptUnknown(unresolvedByDecision);
   const cancelledWithUnresolvedIntent =
     item.state === 'cancelled' && currentDelivery?.reason === 'intent';
 

@@ -1119,4 +1119,165 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
     expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
   });
+
+  it('hides a stale delivery-uncertain card when recheck sees pending retry after receipt_unknown', async () => {
+    const initial = makeCase('receipt-retry', {
+      state: 'awaiting_user',
+      sessionId: 'source-session',
+      title: 'Receipt Unknown Retried Case',
+      attempts: 1,
+    });
+    const decisionId = initial.decision?.id;
+    const initialDetail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId,
+        },
+      ],
+    };
+    const pendingDetail: DaemonInboxCaseDetail = {
+      case: {
+        ...initial,
+        state: 'pending',
+        revision: initial.revision + 1,
+        updatedAt: 130_000,
+        decision: undefined,
+      },
+      history: [
+        ...initialDetail.history,
+        { at: 130_000, state: 'pending', reason: 'retry', decisionId },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.decideInboxCase.mockReset();
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(initialDetail)
+      .mockResolvedValueOnce(pendingDetail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: /Receipt Unknown Retried Case/,
+      }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
+    );
+    const historySummary = screen.getByText('History');
+    const progress = historySummary.closest('details')?.parentElement;
+    expect(progress?.querySelector('strong')?.textContent).toBe('Pending');
+    fireEvent.click(historySummary);
+    expect(progress?.querySelectorAll('details li')).toHaveLength(3);
+    expect(progress?.textContent).toContain(
+      'Delivery uncertain. Check the session before taking action.',
+    );
+    expect(progress?.textContent).toContain('retry');
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it('drops a recheck response when the workspace is no longer visible', async () => {
+    mocks.outerConnection.capabilities = {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'beta', cwd: '/repo/beta', trusted: true },
+      ],
+      features: ['session_live_state'],
+    };
+    const initial = makeCase('hidden-ws', {
+      workspaceId: 'beta',
+      state: 'awaiting_user',
+      sessionId: 'source-session',
+      title: 'Hidden Workspace Recheck',
+      attempts: 1,
+    });
+    const decisionId = initial.decision?.id;
+    const initialDetail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId,
+        },
+      ],
+    };
+    const failedDetail: DaemonInboxCaseDetail = {
+      case: { ...initial, revision: initial.revision + 1, updatedAt: 130_000 },
+      history: [
+        ...initialDetail.history,
+        {
+          at: 130_000,
+          state: 'awaiting_user',
+          reason: 'dispatch_failed',
+          decisionId,
+        },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.decideInboxCase.mockReset();
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(initialDetail)
+      .mockResolvedValueOnce(failedDetail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Hidden Workspace Recheck/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(mockClient.getInboxCase).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(
+        (
+          within(card).getByRole('button', {
+            name: 'Re-check status',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
 });

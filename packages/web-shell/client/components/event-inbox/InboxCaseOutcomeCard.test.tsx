@@ -178,6 +178,37 @@ describe('InboxCaseOutcomeCard', () => {
     expect(onOpenSession).toHaveBeenCalledWith('ws-alpha', 'worker-1');
   });
 
+  it('omits Open session when no onOpenSession handler is provided', () => {
+    const detail = makeDetail(
+      { state: 'completed', sessionId: 'worker-1', attempts: 1 },
+      [
+        {
+          at: 20_000,
+          state: 'running',
+          reason: 'receipt',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 90_000,
+          state: 'verifying',
+          reason: 'verify',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 135_000,
+          state: 'completed',
+          reason: 'completed',
+          decisionId: baseDecision.id,
+        },
+      ],
+    );
+    renderCard({ detail, onRecheck: vi.fn() });
+    expect(
+      screen.getByRole('button', { name: 'Re-check status' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open session' })).toBeNull();
+  });
+
   it('renders completed_unverified anomaly and omits Open session when handler lacks receipt proof', () => {
     const onOpenSession = vi.fn();
     const detail = makeDetail(

@@ -511,6 +511,22 @@ describe('classifyInboxCaseOutcome', () => {
     expect(retriedFromNotDelivered.kind).toBe('in_progress');
     expect(retriedFromNotDelivered.latestReason).toBe('retry');
 
+    const retriedFromReceiptUnknown = classifyInboxCaseOutcome(
+      makeCase({ state: 'pending', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'receipt_unknown', 30_000),
+        entry('pending', 'retry', 50_000),
+      ],
+    );
+    expect(retriedFromReceiptUnknown).toMatchObject({
+      kind: 'in_progress',
+      severity: 'info',
+      isAnomaly: false,
+      latestReason: 'retry',
+    });
+    expect(retriedFromReceiptUnknown.evidencedSessionId).toBeUndefined();
+
     const cancelledAfterRetry = classifyInboxCaseOutcome(
       makeCase({ state: 'cancelled', decision: undefined, attempts: 1 }),
       [
