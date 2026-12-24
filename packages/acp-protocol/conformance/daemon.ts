@@ -143,15 +143,16 @@ export async function startDaemon(
     ),
   );
 
+  const childExited = (cause: unknown) =>
+    new Error(`the child exited; its stderr ends with:\n${stderr}`, { cause });
+
   /** Adds the child's last words when it died instead of answering. */
   const settled = async <T>(answer: Promise<T>): Promise<T> => {
     try {
       return await answer;
     } catch (cause) {
       if (!connection.signal.aborted) throw cause;
-      throw new Error(`the child exited; its stderr ends with:\n${stderr}`, {
-        cause,
-      });
+      throw childExited(cause);
     }
   };
 
@@ -164,6 +165,9 @@ export async function startDaemon(
       const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
       const deadline = Date.now() + waitMs;
       for (;;) {
+        if (connection.signal.aborted) {
+          throw childExited(connection.signal.reason);
+        }
         const index = received.findIndex(
           (message) =>
             message.kind === kind &&

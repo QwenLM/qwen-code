@@ -55,29 +55,35 @@ export interface FakeModel {
  * An OpenAI-compatible chat completions server. Children differ in how many
  * requests they make beside the conversation, for suggestions, memory or
  * titles, and in when they make them, so the scripted answers cannot go out in
- * request order. A request belongs to a scripted conversation when it offers
- * tools and what it adds after the last answer is the marked prompt or the
- * result of a scripted tool call. The side requests quote the prompt inside a
- * text of their own, or add an instruction after the conversation. They all
- * get `ok`.
+ * request order. When a request offers tools, its newest marked prompt or
+ * scripted tool result after the last answer selects the conversation. Side
+ * requests quote the prompt inside their own text or add an instruction after
+ * the conversation. They all get `ok`.
  */
 export async function startFakeModel(): Promise<FakeModel> {
   const conversations: Conversation[] = [];
 
   const conversationOf = (request: ChatRequest): Conversation | undefined => {
     if (!request.tools?.length) return undefined;
-    const lastAnswer = request.messages.findLastIndex(
-      ({ role }) => role === 'assistant',
-    );
-    const added = request.messages.slice(lastAnswer + 1);
-    return conversations.find(({ marker, toolCallIds }) =>
-      added.some(
-        ({ role, content, tool_call_id }) =>
-          (role === 'user' &&
-            texts(content).some((text) => text.trimEnd().endsWith(marker))) ||
-          (role === 'tool' && toolCallIds.has(tool_call_id ?? '')),
-      ),
-    );
+    for (const message of request.messages.toReversed()) {
+      const { role, content, tool_call_id: toolCallId } = message;
+      if (role === 'assistant') break;
+      if (role === 'tool' && toolCallId) {
+        const conversation = conversations.find(({ toolCallIds }) =>
+          toolCallIds.has(toolCallId),
+        );
+        if (conversation) return conversation;
+      }
+      if (role !== 'user') continue;
+      for (const text of texts(content).reverse()) {
+        const input = text.trimEnd();
+        const conversation = conversations.find(({ marker }) =>
+          input.endsWith(marker),
+        );
+        if (conversation) return conversation;
+      }
+    }
+    return undefined;
   };
 
   const server = http.createServer((req, res) => {
