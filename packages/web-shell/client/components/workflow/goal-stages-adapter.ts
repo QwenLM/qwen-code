@@ -111,27 +111,22 @@ export function shouldAutoResumeGoalAfterConfirmation({
   if (afterGoal.status !== 'blocked' && afterGoal.status !== 'paused') {
     return false;
   }
-  if (!stages.some((stage) => stage.status !== 'completed')) {
-    return false;
-  }
-  if (stages.some((stage) => Boolean(stage.pendingAction?.trim()))) {
-    return false;
-  }
-  return true;
+  return (
+    stages.some((stage) => stage.status !== 'completed') &&
+    !stages.some((stage) => Boolean(stage.pendingAction?.trim()))
+  );
 }
 
-function normalizeExactArtifactRef(value: string): string {
-  return value.trim().replace(/^\.\//, '');
-}
-
-function isFilenameRef(value: string): boolean {
-  return value.length >= 4 && value.includes('.');
-}
+const normalizeRef = (value: string) => value.trim().replace(/^\.\//, '');
+const basenameOf = (value: string) =>
+  value.includes('/') ? value.split('/').at(-1) : undefined;
+const isFilenameRef = (value: string) =>
+  value.length >= 4 && value.includes('.');
 
 function containsFilenameToken(haystack: string, filename: string): boolean {
-  let startIndex = 0;
-  while (startIndex <= haystack.length - filename.length) {
-    const idx = haystack.indexOf(filename, startIndex);
+  let start = 0;
+  while (start <= haystack.length - filename.length) {
+    const idx = haystack.indexOf(filename, start);
     if (idx === -1) return false;
     const before = idx === 0 ? '' : haystack[idx - 1]!;
     const after =
@@ -141,37 +136,22 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
     if (!/[A-Za-z0-9_.-]/.test(before) && !/[A-Za-z0-9_.]/.test(after)) {
       return true;
     }
-    startIndex = idx + 1;
+    start = idx + 1;
   }
   return false;
 }
 
-type UniqueArtifactLookup = Map<string, DaemonSessionArtifact | null>;
+type UniqueArtifactMap = Map<string, DaemonSessionArtifact | null>;
 
-function addUniqueArtifactKey(
-  map: UniqueArtifactLookup,
+function recordUnique(
+  map: UniqueArtifactMap,
   key: string | undefined,
   artifact: DaemonSessionArtifact,
 ): void {
   if (!key) return;
   const existing = map.get(key);
-  if (existing === undefined) {
-    map.set(key, artifact);
-  } else if (existing !== null && existing.id !== artifact.id) {
-    map.set(key, null);
-  }
-}
-
-function resolveUniqueLookup(
-  lookups: readonly [UniqueArtifactLookup, string | undefined][],
-): { artifact?: DaemonSessionArtifact; ambiguous: boolean } {
-  for (const [map, key] of lookups) {
-    if (!key) continue;
-    const hit = map.get(key);
-    if (hit === null) return { ambiguous: true };
-    if (hit !== undefined) return { artifact: hit, ambiguous: false };
-  }
-  return { ambiguous: false };
+  if (existing === undefined) map.set(key, artifact);
+  else if (existing !== null && existing.id !== artifact.id) map.set(key, null);
 }
 
 /**
@@ -185,118 +165,92 @@ export function matchStageArtifacts(
 ): DaemonSessionArtifact[] {
   if (artifactRefs.length === 0 || artifacts.length === 0) return [];
 
-  const byExactId: UniqueArtifactLookup = new Map();
-  const byExactPath: UniqueArtifactLookup = new Map();
-  const byExactLabel: UniqueArtifactLookup = new Map();
-  const byExactBasename: UniqueArtifactLookup = new Map();
-  const byFoldedId: UniqueArtifactLookup = new Map();
-  const byFoldedPath: UniqueArtifactLookup = new Map();
-  const byFoldedLabel: UniqueArtifactLookup = new Map();
-  const byFoldedBasename: UniqueArtifactLookup = new Map();
-  const searchableTexts: Array<{
-    artifact: DaemonSessionArtifact;
-    exactDisplayName: string;
-    exactTitle: string;
-    foldedDisplayName: string;
-    foldedTitle: string;
-  }> = [];
+  // Tiers 0..2: exact id/path/label; 3..5: folded id/path/label;
+  // 6..7: exact/folded workspace basename.
+  const tiers: UniqueArtifactMap[] = Array.from({ length: 8 }, () => new Map());
+  const indexKey = (
+    exactTier: number,
+    foldedTier: number,
+    key: string | undefined,
+    artifact: DaemonSessionArtifact,
+  ) => {
+    if (!key) return;
+    recordUnique(tiers[exactTier]!, key, artifact);
+    recordUnique(tiers[foldedTier]!, key.toLowerCase(), artifact);
+  };
 
-  for (const artifact of artifacts) {
-    const exactId = artifact.id.trim();
-    addUniqueArtifactKey(byExactId, exactId, artifact);
-    addUniqueArtifactKey(byFoldedId, exactId.toLowerCase(), artifact);
-
-    const exactDisplayName = normalizeExactArtifactRef(
-      artifactDisplayName(artifact),
-    );
-    const exactTitle = normalizeExactArtifactRef(artifact.title ?? '');
-    const exactWorkspacePath = normalizeExactArtifactRef(
-      artifact.workspacePath ?? '',
-    );
-    const exactWorkspaceBasename = exactWorkspacePath.includes('/')
-      ? exactWorkspacePath.split('/').at(-1)
-      : undefined;
-
-    addUniqueArtifactKey(byExactPath, exactWorkspacePath, artifact);
-    addUniqueArtifactKey(
-      byFoldedPath,
-      exactWorkspacePath.toLowerCase(),
+  const labels = artifacts.map((artifact) => {
+    const display = normalizeRef(artifactDisplayName(artifact));
+    const title = normalizeRef(artifact.title ?? '');
+    const path = normalizeRef(artifact.workspacePath ?? '');
+    indexKey(0, 3, artifact.id.trim(), artifact);
+    indexKey(1, 4, path, artifact);
+    indexKey(2, 5, display, artifact);
+    indexKey(2, 5, title, artifact);
+    indexKey(6, 7, basenameOf(path), artifact);
+    return {
       artifact,
-    );
-
-    for (const label of [exactDisplayName, exactTitle]) {
-      addUniqueArtifactKey(byExactLabel, label, artifact);
-      addUniqueArtifactKey(byFoldedLabel, label.toLowerCase(), artifact);
-    }
-
-    addUniqueArtifactKey(byExactBasename, exactWorkspaceBasename, artifact);
-    addUniqueArtifactKey(
-      byFoldedBasename,
-      exactWorkspaceBasename?.toLowerCase(),
-      artifact,
-    );
-
-    searchableTexts.push({
-      artifact,
-      exactDisplayName,
-      exactTitle,
-      foldedDisplayName: exactDisplayName.toLowerCase(),
-      foldedTitle: exactTitle.toLowerCase(),
-    });
-  }
+      exact: [display, title],
+      folded: [display.toLowerCase(), title.toLowerCase()],
+    };
+  });
 
   const matched: DaemonSessionArtifact[] = [];
   const seenIds = new Set<string>();
 
   for (const ref of artifactRefs) {
-    const exact = normalizeExactArtifactRef(ref);
+    const exact = normalizeRef(ref);
     if (!exact) continue;
     const folded = exact.toLowerCase();
-    const exactBasename = exact.includes('/')
-      ? exact.split('/').at(-1)
-      : undefined;
-    const foldedBasename = exactBasename?.toLowerCase();
+    const exactBase = basenameOf(exact);
+    const foldedBase = exactBase?.toLowerCase();
 
-    const lookup = resolveUniqueLookup([
-      [byExactId, exact],
-      [byExactPath, exact],
-      [byExactLabel, exact],
-      [byFoldedId, folded],
-      [byFoldedPath, folded],
-      [byFoldedLabel, folded],
-      [byExactBasename, exact],
-      [byExactBasename, exactBasename],
-      [byFoldedBasename, folded],
-      [byFoldedBasename, foldedBasename],
-    ]);
+    let artifact: DaemonSessionArtifact | undefined;
+    let ambiguous = false;
+    const probes: readonly [number, string | undefined][] = [
+      [0, exact],
+      [1, exact],
+      [2, exact],
+      [3, folded],
+      [4, folded],
+      [5, folded],
+      [6, exact],
+      [6, exactBase],
+      [7, folded],
+      [7, foldedBase],
+    ];
+    for (const [tier, key] of probes) {
+      if (!key) continue;
+      const hit = tiers[tier]!.get(key);
+      if (hit === null) {
+        ambiguous = true;
+        break;
+      }
+      if (hit !== undefined) {
+        artifact = hit;
+        break;
+      }
+    }
 
-    let artifact = lookup.artifact;
-    if (!artifact && !lookup.ambiguous) {
-      const exactToken =
-        exactBasename && isFilenameRef(exactBasename)
-          ? exactBasename
+    if (!artifact && !ambiguous) {
+      const token =
+        exactBase && isFilenameRef(exactBase)
+          ? exactBase
           : isFilenameRef(exact)
             ? exact
             : undefined;
-      if (exactToken) {
-        const exactMatches = searchableTexts.filter(
-          (entry) =>
-            containsFilenameToken(entry.exactDisplayName, exactToken) ||
-            containsFilenameToken(entry.exactTitle, exactToken),
-        );
-        if (exactMatches.length === 1) {
-          artifact = exactMatches[0]!.artifact;
-        } else if (exactMatches.length === 0) {
-          const foldedToken = exactToken.toLowerCase();
-          const foldedMatches = searchableTexts.filter(
-            (entry) =>
-              containsFilenameToken(entry.foldedDisplayName, foldedToken) ||
-              containsFilenameToken(entry.foldedTitle, foldedToken),
+      if (token) {
+        const findUnique = (foldedMode: boolean) => {
+          const needle = foldedMode ? token.toLowerCase() : token;
+          return labels.filter((entry) =>
+            (foldedMode ? entry.folded : entry.exact).some((text) =>
+              containsFilenameToken(text, needle),
+            ),
           );
-          if (foldedMatches.length === 1) {
-            artifact = foldedMatches[0]!.artifact;
-          }
-        }
+        };
+        const hits = findUnique(false);
+        const resolved = hits.length > 0 ? hits : findUnique(true);
+        if (resolved.length === 1) artifact = resolved[0]!.artifact;
       }
     }
 
@@ -317,15 +271,11 @@ export function adaptGoalStages(
   const blockedByById = new Map<string, string[]>();
 
   for (const stage of stages) {
-    const list: string[] = [];
-    const seen = new Set<string>();
-    for (const depId of stage.blockedBy) {
-      if (depId === stage.id || !validIds.has(depId) || seen.has(depId)) {
-        continue;
-      }
-      seen.add(depId);
-      list.push(depId);
-    }
+    const list = [
+      ...new Set(
+        stage.blockedBy.filter((id) => id !== stage.id && validIds.has(id)),
+      ),
+    ];
     blockedByById.set(stage.id, list);
   }
 
@@ -361,9 +311,7 @@ export function adaptGoalStages(
       .map((id) => id.trim())
       .filter(Boolean);
     const needsAttention = !goalComplete && pendingAction !== undefined;
-    if (needsAttention) {
-      pendingActionStageIds.add(stage.id);
-    }
+    if (needsAttention) pendingActionStageIds.add(stage.id);
 
     stageDetails.set(stage.id, {
       description: stage.description,

@@ -510,22 +510,16 @@ export function useGoalStagesWorkflow({
           );
         })
         .catch(() => false);
-      if (
-        !pendingAction &&
-        beforeGoal &&
-        beforeGoal.status !== 'blocked' &&
-        canResumeGoal(beforeGoal)
-      ) {
-        const resumePromise = resumePinnedGoal(beforeGoal, owner);
-        void Promise.all([ackPromise, resumePromise]).then(
-          ([ackSucceeded, resumeSucceeded]) => {
+      const settleLocalAck = (actionPromise: Promise<boolean>) => {
+        void Promise.all([ackPromise, actionPromise]).then(
+          ([ackSucceeded, actionSucceeded]) => {
             if (!owner.isCurrent()) return;
             const rollbackToken: LocalGoalStageAckToken = {
               pendingActions:
-                !ackSucceeded && !resumeSucceeded
+                !ackSucceeded && !actionSucceeded
                   ? localAckToken.pendingActions
                   : {},
-              blockedGoalKey: !resumeSucceeded
+              blockedGoalKey: !actionSucceeded
                 ? localAckToken.blockedGoalKey
                 : null,
             };
@@ -537,6 +531,14 @@ export function useGoalStagesWorkflow({
             }
           },
         );
+      };
+      if (
+        !pendingAction &&
+        beforeGoal &&
+        beforeGoal.status !== 'blocked' &&
+        canResumeGoal(beforeGoal)
+      ) {
+        settleLocalAck(resumePinnedGoal(beforeGoal, owner));
         return;
       }
       const prompt = t(
@@ -575,26 +577,7 @@ export function useGoalStagesWorkflow({
           return false;
         });
 
-      void Promise.all([ackPromise, promptPromise]).then(
-        ([ackSucceeded, promptSucceeded]) => {
-          if (!owner.isCurrent()) return;
-          const rollbackToken: LocalGoalStageAckToken = {
-            pendingActions:
-              !ackSucceeded && !promptSucceeded
-                ? localAckToken.pendingActions
-                : {},
-            blockedGoalKey: !promptSucceeded
-              ? localAckToken.blockedGoalKey
-              : null,
-          };
-          if (
-            Object.keys(rollbackToken.pendingActions).length > 0 ||
-            rollbackToken.blockedGoalKey !== null
-          ) {
-            rollbackLocalAck(rollbackToken);
-          }
-        },
-      );
+      settleLocalAck(promptPromise);
     },
     [
       acknowledgeLocally,
