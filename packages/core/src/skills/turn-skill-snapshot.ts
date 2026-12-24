@@ -39,7 +39,8 @@ export interface TurnSkillSnapshotLease {
 }
 
 interface SnapshotView {
-  snapshot: TurnSkillSnapshot;
+  snapshot?: TurnSkillSnapshot;
+  owner: object;
   activations: Map<string, SkillActivationRegistry>;
 }
 
@@ -49,7 +50,15 @@ export function runWithTurnSkillSnapshot<T>(
   snapshot: TurnSkillSnapshot,
   task: () => T,
 ): T {
-  return activeView.run({ snapshot, activations: new Map() }, task);
+  return activeView.run(
+    { owner: snapshot, snapshot, activations: new Map() },
+    task,
+  );
+}
+
+/** Keep hooks attached to the lease without overriding normal Skill discovery. */
+export function runWithLiveTurnSkills<T>(owner: object, task: () => T): T {
+  return activeView.run({ owner, activations: new Map() }, task);
 }
 
 export function getTurnSkillSnapshot(): TurnSkillSnapshot | undefined {
@@ -58,10 +67,10 @@ export function getTurnSkillSnapshot(): TurnSkillSnapshot | undefined {
 
 // A nonblocking hook can outlive the prompt promise and even its Session's
 // notification registry. Keep the originating files until the actual task settles.
-const backgroundWork = new WeakMap<TurnSkillSnapshot, number>();
+const backgroundWork = new WeakMap<object, number>();
 
 export function holdTurnResourcesFor<T>(task: Promise<T>): Promise<T> {
-  const snapshot = getTurnSkillSnapshot();
+  const snapshot = activeView.getStore()?.owner;
   if (!snapshot) return task;
   backgroundWork.set(snapshot, (backgroundWork.get(snapshot) ?? 0) + 1);
   return task.finally(() => {
@@ -71,7 +80,7 @@ export function holdTurnResourcesFor<T>(task: Promise<T>): Promise<T> {
   });
 }
 
-export function hasTurnResourceWork(snapshot: TurnSkillSnapshot): boolean {
+export function hasTurnResourceWork(snapshot: object): boolean {
   return backgroundWork.has(snapshot);
 }
 
@@ -107,7 +116,7 @@ export function getTurnSkillActivation(
   manager: Pick<SkillManager, 'getCachedSkills'>,
 ): SkillActivationRegistry | undefined {
   const view = activeView.getStore();
-  if (!view) return undefined;
+  if (!view?.snapshot) return undefined;
   let registry = view.activations.get(projectRoot);
   if (!registry) {
     const pinnedNames = new Set(

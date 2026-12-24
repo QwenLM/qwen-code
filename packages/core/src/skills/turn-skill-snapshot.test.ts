@@ -19,6 +19,10 @@ import * as paths from '../utils/paths.js';
 import { SkillManager } from './skill-manager.js';
 import {
   getTurnSkillSourcePath,
+  getTurnSkillSnapshot,
+  hasTurnResourceWork,
+  holdTurnResourcesFor,
+  runWithLiveTurnSkills,
   prepareTurnSkillSnapshot,
   runWithTurnSkillSnapshot,
   type TurnSkillSnapshotLease,
@@ -136,6 +140,28 @@ describe('turn skill snapshot', () => {
       },
     };
   }
+
+  it('keeps live paths and tracks background tasks without a Skill snapshot', async () => {
+    const owner = {};
+    const skill = await publish('old', 'v1');
+    let done!: () => void;
+    const work = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const held = runWithLiveTurnSkills(owner, () => {
+      expect(getTurnSkillSnapshot()).toBeUndefined();
+      return holdTurnResourcesFor(work);
+    });
+    expect(hasTurnResourceWork(owner)).toBe(true);
+    await publish('new', 'v2');
+    const result = await runFile(process.execPath, [
+      path.join(path.dirname(skill.filePath), 'script.cjs'),
+    ]);
+    expect(result.stdout).toBe('v2');
+    done();
+    await held;
+    expect(hasTurnResourceWork(owner)).toBe(false);
+  });
 
   it('keeps a pending invocation on its original body and script while another turn runs a new revision', async () => {
     const v1 = await publish('body 1', 'script 1');

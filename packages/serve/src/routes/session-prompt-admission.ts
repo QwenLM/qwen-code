@@ -513,7 +513,7 @@ export function admitSessionPrompt(
       sessionSkillEffectsChecked: input.sessionSkillEffectsChecked,
       extensionGeneration: input.extensionGeneration,
       skillPromptHash: input.skillPromptHash,
-      ...(input.skillDigest
+      ...(input.skillDigest || input.extensionGeneration !== undefined
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });

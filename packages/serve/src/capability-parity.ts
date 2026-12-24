@@ -140,6 +140,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
   ),
+  turn_extension_lease_only: NO_MANAGED_EQUIVALENT(
+    'Reserves a local extension generation with live Skill discovery.',
+  ),
   turn_extension_store_lease: NO_MANAGED_EQUIVALENT(
     'A local Serve child holds an installed extension generation through its turn.',
   ),

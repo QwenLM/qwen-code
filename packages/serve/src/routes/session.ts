@@ -7153,8 +7153,7 @@ export function registerSessionRoutes(
             (pinExtensions !== undefined &&
               typeof pinExtensions !== 'boolean') ||
             (pinExtensions === true
-              ? pinSkills !== true ||
-                typeof generation !== 'number' ||
+              ? typeof generation !== 'number' ||
                 !Number.isSafeInteger(generation) ||
                 generation < 0
               : generation !== undefined)
@@ -7162,7 +7161,7 @@ export function registerSessionRoutes(
             res.status(400).json({
               code: 'invalid_turn_extension_options',
               error:
-                'pinExtensions requires pinSkills and a nonnegative safe expectedExtensionGeneration',
+                'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
             });
             return;
           }
@@ -7190,8 +7189,9 @@ export function registerSessionRoutes(
           delete forwardedBody['pinSkills'];
           delete forwardedBody['requireSessionSkillEffects'];
           delete forwardedBody['expectedSkillDigest'];
+          const reserveResources = pinSkills === true || pinExtensions === true;
           const skillPromptHash =
-            pinSkills === true && idempotencyKey !== undefined
+            reserveResources && idempotencyKey !== undefined
               ? crypto
                   .createHash('sha256')
                   .update(JSON.stringify(prompt))
@@ -7220,7 +7220,7 @@ export function registerSessionRoutes(
               abort.signal.throwIfAborted();
             }
             if (
-              pinSkills === true &&
+              reserveResources &&
               !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
@@ -7236,8 +7236,11 @@ export function registerSessionRoutes(
             const previous = findPromptReceipt(receiptScope, idempotencyKey);
             if (
               !previous ||
-              (pinSkills !== true && previous.skillDigest === undefined) ||
-              (previous.skillDigest !== undefined &&
+              (!reserveResources &&
+                previous.skillDigest === undefined &&
+                previous.extensionGeneration === undefined) ||
+              (reserveResources &&
+                (pinSkills === true) === (previous.skillDigest !== undefined) &&
                 previous.replayCursor?.eventEpoch ===
                   runtime.bridge.getSessionEventEpoch(sessionId) &&
                 previous.extensionGeneration === extensionGeneration &&
@@ -7258,7 +7261,7 @@ export function registerSessionRoutes(
           if (hasIncompatibleReceipt()) return;
           // An accepted retry uses its original receipt even after an update.
           if (
-            pinSkills === true &&
+            reserveResources &&
             !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
             if (
@@ -7283,13 +7286,14 @@ export function registerSessionRoutes(
                 : await runtime.bridge.updateTurnSkillLease(
                     sessionId,
                     turnSkillLease,
-                    'prepare',
+                    pinSkills === true ? 'prepare' : 'prepareExtensions',
                     undefined,
                     extensionGeneration,
                   );
             if (
               extensionGeneration !== undefined &&
-              receipt.extensionGeneration !== extensionGeneration
+              (receipt.extensionGeneration !== extensionGeneration ||
+                (pinSkills !== true && receipt.digest !== undefined))
             ) {
               await releaseLease().catch(() => {});
               res.status(409).json({
@@ -7321,9 +7325,10 @@ export function registerSessionRoutes(
             }
             skillDigest = receipt.digest;
             if (
-              !skillDigest ||
-              !/^[a-f0-9]{64}$/.test(skillDigest) ||
-              (expectedDigest && expectedDigest !== skillDigest)
+              pinSkills === true &&
+              (!skillDigest ||
+                !/^[a-f0-9]{64}$/.test(skillDigest) ||
+                (expectedDigest && expectedDigest !== skillDigest))
             ) {
               await releaseLease().catch(() => {});
               res.status(409).json({

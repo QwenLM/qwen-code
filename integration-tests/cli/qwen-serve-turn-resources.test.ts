@@ -145,7 +145,13 @@ describe.skipIf(
         }
         const skillOutputs = asksFirst ? outputs.slice(1) : outputs;
         if (skillOutputs.length === 0)
-          return { toolCalls: [fakeToolCall('skill', { skill: 'review' })] };
+          return {
+            toolCalls: [
+              fakeToolCall('skill', {
+                skill: tag.endsWith('_live') ? 'reports:review' : 'review',
+              }),
+            ],
+          };
         if (skillOutputs.length === 1) {
           const dir = skillOutputs[0].match(
             /Base directory for this skill: ([^\n]+)/,
@@ -415,6 +421,99 @@ Unrelated skill.
     expect(results.get(next)).toEqual([
       expect.stringContaining('BODY_v2'),
       expect.stringContaining('SCRIPT_v2'),
+    ]);
+  }, 120_000);
+
+  it('uses the current standalone script after approval with an extension-only lease', async () => {
+    writeSkill(1);
+    await start();
+    const id = await session('default');
+    const { client } = daemon!;
+    const { generation } = await client.extensionCatalog();
+    const tag = 'RESOURCE_PROBE_skill_update';
+    const accepted = await client.promptNonBlocking(id, {
+      prompt: [{ type: 'text', text: tag }],
+      pinSkills: false,
+      pinExtensions: true,
+      expectedExtensionGeneration: generation,
+      idempotencyKey: tag,
+    });
+    if (!isNonBlockingAccepted(accepted))
+      throw new Error('expected a native prompt receipt');
+    await (
+      await approval(id)
+    )();
+    const allowShell = await approval(id);
+    writeSkill(2);
+    await allowShell();
+    await complete(id, accepted.promptId);
+    expect(results.get(tag)).toEqual([
+      expect.stringContaining('BODY_v1'),
+      expect.stringContaining('SCRIPT_v2'),
+    ]);
+  }, 120_000);
+
+  it('leases the installed generation while allowing package-relative imports without a Skill copy', async () => {
+    const dir = path.join(workspace, 'suite');
+    const skill = path.join(dir, 'skills', 'review');
+    mkdirSync(skill, { recursive: true });
+    mkdirSync(path.join(dir, 'common'));
+    writeFileSync(
+      path.join(dir, 'qwen-extension.json'),
+      JSON.stringify({ name: 'reports', version: '1.0.0' }),
+    );
+    writeFileSync(
+      path.join(skill, 'SKILL.md'),
+      '---\nname: review\ndescription: review reports\n---\nLIVE_BODY\n',
+    );
+    writeFileSync(
+      path.join(dir, 'common', 'value.cjs'),
+      "module.exports='FROM_PACKAGE'",
+    );
+    writeFileSync(
+      path.join(skill, 'companion.cjs'),
+      "console.log(require('../../common/value.cjs'))",
+    );
+    const source = dir + '.tar.gz';
+    execFileSync('tar', [
+      '-czf',
+      source,
+      '-C',
+      dir,
+      'qwen-extension.json',
+      'skills',
+      'common',
+    ]);
+    await start();
+    const { client } = daemon!;
+    const { operationId } = await client.installUserExtension({
+      source,
+      consent: true,
+      activation: { scope: 'user' },
+    });
+    await expect
+      .poll(
+        async () => (await client.extensionOperationStatus(operationId)).status,
+        poll,
+      )
+      .toBe('succeeded');
+    const { generation } = await client.extensionCatalog();
+    const id = await session('yolo');
+    const tag = 'RESOURCE_PROBE_skill_live';
+    const accepted = await client.promptNonBlocking(id, {
+      prompt: [{ type: 'text', text: tag }],
+      pinExtensions: true,
+      expectedExtensionGeneration: generation,
+      idempotencyKey: tag,
+    });
+    if (!isNonBlockingAccepted(accepted))
+      throw new Error('expected a native prompt receipt');
+    expect(accepted.skillDigest).toBeUndefined();
+    expect(accepted.extensionGeneration).toBe(generation);
+    await complete(id, accepted.promptId);
+    expect(results.get(tag)).toEqual([
+      expect.stringContaining('LIVE_BODY'),
+      expect.stringContaining('FROM_PACKAGE'),
     ]);
   }, 120_000);
 

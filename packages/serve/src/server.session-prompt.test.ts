@@ -492,6 +492,61 @@ describe('createServeApp', () => {
       expect(bridge.promptCalls).toHaveLength(0);
     });
 
+    it('ties extension-only receipts to the prompt, generation and pin mode', async () => {
+      const bridge = fakeBridge();
+      bridge.updateTurnSkillLease = vi.fn(
+        async (_session, _key, action, _digest, generation) =>
+          action === 'prepareExtensions' && generation === 0
+            ? { extensionGeneration: 0 }
+            : {},
+      );
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const submit = (options: Record<string, unknown> = {}) =>
+        request(app)
+          .post('/session/session-A/prompt')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            prompt: [{ type: 'text', text: 'report' }],
+            idempotencyKey: 'only',
+            pinExtensions: true,
+            expectedExtensionGeneration: 0,
+            ...options,
+          });
+      expect(
+        (await submit({ expectedSkillDigest: 'a'.repeat(64) })).status,
+      ).toBe(400);
+      expect((await submit({ requireSessionSkillEffects: true })).status).toBe(
+        400,
+      );
+      expect((await submit({ expectedExtensionGeneration: 1 })).body.code).toBe(
+        'turn_extension_generation_unavailable',
+      );
+      expect(bridge.promptCalls).toHaveLength(0);
+      const first = await submit();
+      expect(first.status).toBe(202);
+      expect(first.body.extensionGeneration).toBe(0);
+      expect(first.body.skillDigest).toBeUndefined();
+      expect((await submit({ pinSkills: false })).body).toMatchObject({
+        promptId: first.body.promptId,
+        deduplicated: true,
+        extensionGeneration: 0,
+      });
+      for (const options of [
+        { pinSkills: true },
+        { pinExtensions: false, expectedExtensionGeneration: undefined },
+        { expectedExtensionGeneration: 1 },
+        { prompt: [{ type: 'text', text: 'other' }] },
+      ]) {
+        expect((await submit(options)).body.code).toBe(
+          'turn_skill_receipt_conflict',
+        );
+      }
+      expect(bridge.promptCalls).toHaveLength(1);
+    });
+
     it('admits only a confirmed extension generation and binds retries to it', async () => {
       const bridge = fakeBridge();
       const digest = 'c'.repeat(64);

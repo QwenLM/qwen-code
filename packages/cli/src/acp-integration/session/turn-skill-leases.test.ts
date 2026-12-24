@@ -16,6 +16,24 @@ function lease(digest: string) {
 }
 
 describe('prepared turn skill reservations', () => {
+  it('holds a generation without a Skill snapshot until the turn drains', async () => {
+    const leases = new TurnSkillLeases();
+    const release = vi.fn(async () => {});
+    const reserve = async () => ({ dispose: release });
+    expect(await leases.prepare('s', 'a', reserve)).toBeUndefined();
+    expect(leases.claim('s', 'a').snapshot).toBeUndefined();
+    let drained = false;
+    leases.settle('s', 'a', () => drained);
+    await leases.collect('s');
+    expect(release).not.toHaveBeenCalled();
+    drained = true;
+    await leases.collect('s');
+    expect(release).toHaveBeenCalledTimes(1);
+    await leases.prepare('s', 'b', reserve);
+    await leases.releaseQueued('s', 'b');
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the queued and running versions separate across two sessions', async () => {
     const leases = new TurnSkillLeases();
     const old = lease('v1');

@@ -227,6 +227,7 @@ export {
   prepareTurnSkillSnapshot,
   hasTurnResourceWork,
   runWithTurnSkillSnapshot,
+  runWithLiveTurnSkills,
   type TurnSkillSnapshot,
   type TurnSkillSnapshotLease,
 } from './skills/turn-skill-snapshot.js';

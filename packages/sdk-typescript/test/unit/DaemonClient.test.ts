@@ -6069,13 +6069,55 @@ describe('DaemonClient', () => {
       }
     });
 
+    it('requires explicit lease-only support and checks generation without a Skill digest', async () => {
+      const body = {
+        prompt: [{ type: 'text' as const, text: 'hi' }],
+        pinExtensions: true,
+        expectedExtensionGeneration: 0,
+      };
+      const features = ['turn_extension_store_lease'];
+      let generation = 0;
+      let status = 202;
+      const { fetch, calls } = recordingFetch((req) =>
+        req.url.endsWith('/capabilities')
+          ? jsonResponse(200, { features })
+          : jsonResponse(status, {
+              promptId: 'p',
+              lastEventId: 0,
+              extensionGeneration: generation,
+            }),
+      );
+      const client = () =>
+        new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await expect(
+        client().promptNonBlocking('s', body),
+      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+      expect(calls).toHaveLength(1);
+      features.push('turn_extension_lease_only');
+      await expect(
+        client().promptNonBlocking('s', body),
+      ).resolves.toMatchObject({ extensionGeneration: 0 });
+      generation++;
+      await expect(client().promptNonBlocking('s', body)).rejects.toThrow(
+        'extension generation',
+      );
+      status = 200;
+      generation = 0;
+      await expect(client().promptNonBlocking('s', body)).rejects.toThrow(
+        'extension generation admission',
+      );
+      await expect(client().prompt('s', body)).rejects.toThrow(
+        'extension generation admission',
+      );
+    });
+
     it('rejects inconsistent resource pinning before contacting a legacy daemon', async () => {
       const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       const prompt = [{ type: 'text' as const, text: 'test' }];
       for (const options of [
         { expectedSkillDigest: 'a'.repeat(64) },
-        { pinExtensions: true, expectedExtensionGeneration: 1 },
+        { pinExtensions: true, expectedExtensionGeneration: -1 },
         { pinSkills: true, pinExtensions: true },
         { pinSkills: true, expectedExtensionGeneration: 1 },
         { pinSkills: true, expectedSkillDigest: 'invalid' },

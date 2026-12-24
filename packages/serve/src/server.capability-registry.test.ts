@@ -135,7 +135,10 @@ describe('createServeApp', () => {
           ).toContain(feature);
           continue;
         }
-        if (feature === 'turn_extension_store_lease') {
+        if (
+          feature === 'turn_extension_store_lease' ||
+          feature === 'turn_extension_lease_only'
+        ) {
           expect(predicate({ turnExtensionStoreLeaseAvailable: true })).toBe(
             true,
           );

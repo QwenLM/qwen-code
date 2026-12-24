@@ -8058,9 +8058,13 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinSkills) {
+      if (req.pinSkills || req.pinExtensions) {
         void discardResponseBody(res);
-        throw new Error('Expected a skill snapshot admission receipt');
+        throw new Error(
+          req.pinSkills
+            ? 'Expected a skill snapshot admission receipt'
+            : 'Expected an extension generation admission receipt',
+        );
       }
       return (await res.json()) as PromptResult;
     } finally {
@@ -8111,9 +8115,13 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinSkills) {
+    if (req.pinSkills || req.pinExtensions) {
       void discardResponseBody(res);
-      throw new Error('Expected a skill snapshot admission receipt');
+      throw new Error(
+        req.pinSkills
+          ? 'Expected a skill snapshot admission receipt'
+          : 'Expected an extension generation admission receipt',
+      );
     }
     return (await res.json()) as PromptResult;
   }
@@ -8145,19 +8153,20 @@ export class DaemonClient {
     const generation = req.expectedExtensionGeneration;
     if (
       req.pinExtensions
-        ? !req.pinSkills ||
-          typeof generation !== 'number' ||
+        ? typeof generation !== 'number' ||
           !Number.isSafeInteger(generation) ||
           generation < 0
         : generation !== undefined
     )
       throw new Error(
-        'pinExtensions requires pinSkills and a nonnegative safe expectedExtensionGeneration',
+        'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
       );
     if (req.requireSessionSkillEffects && !req.pinSkills)
       throw new Error('requireSessionSkillEffects requires pinSkills');
-    if (!req.pinSkills) return undefined;
-    const features = ['turn_skill_file_snapshot'];
+    if (!req.pinSkills && !req.pinExtensions) return undefined;
+    const features = [
+      req.pinSkills ? 'turn_skill_file_snapshot' : 'turn_extension_lease_only',
+    ];
     if (req.pinExtensions) features.push('turn_extension_store_lease');
     if (req.requireSessionSkillEffects)
       features.push('turn_skill_session_effects_check');
@@ -8180,7 +8189,7 @@ export class DaemonClient {
   ): Promise<NonBlockingPromptAccepted> {
     const accepted = (await res.json()) as NonBlockingPromptAccepted;
     if (
-      req.pinSkills &&
+      (req.pinSkills || req.pinExtensions) &&
       (!accepted ||
         typeof accepted.promptId !== 'string' ||
         !accepted.promptId ||

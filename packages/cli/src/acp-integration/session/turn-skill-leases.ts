@@ -6,9 +6,13 @@
 
 import type { TurnSkillSnapshotLease } from '@qwen-code/qwen-code-core';
 
+type ResourceLease =
+  | TurnSkillSnapshotLease
+  | { snapshot?: never; dispose(): Promise<void> };
+
 interface Reservation {
   sessionId: string;
-  lease?: TurnSkillSnapshotLease;
+  lease?: ResourceLease;
   drained?: () => boolean;
   state: 'preparing' | 'queued' | 'running' | 'settled';
 }
@@ -33,8 +37,8 @@ export class TurnSkillLeases {
   async prepare(
     sessionId: string,
     key: string,
-    capture: () => Promise<TurnSkillSnapshotLease>,
-  ): Promise<string> {
+    capture: () => Promise<ResourceLease>,
+  ): Promise<string | undefined> {
     if (this.entries.has(key) || this.entries.size >= 128) {
       throw new Error('Skill snapshot reservation unavailable');
     }
@@ -48,14 +52,14 @@ export class TurnSkillLeases {
       }
       entry.lease = lease;
       entry.state = 'queued';
-      return lease.snapshot.digest;
+      return lease.snapshot?.digest;
     } catch (error) {
       if (this.entries.get(key) === entry) this.entries.delete(key);
       throw error;
     }
   }
 
-  claim(sessionId: string, key: string): TurnSkillSnapshotLease {
+  claim(sessionId: string, key: string): ResourceLease {
     const entry = this.entries.get(key);
     if (
       entry?.sessionId !== sessionId ||

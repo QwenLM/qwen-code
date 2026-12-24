@@ -3244,7 +3244,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   updateTurnSkillLease?(
     sessionId: string,
     key: string,
-    action: 'prepare' | 'release',
+    action: 'prepare' | 'prepareExtensions' | 'release',
     expectedDigest?: string,
     expectedExtensionGeneration?: number,
   ): Promise<{

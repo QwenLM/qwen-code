@@ -176,6 +176,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
   ],
   [
+    'turn_extension_lease_only',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
+  ],
+  [
     'turn_extension_store_lease',
     (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
   ],

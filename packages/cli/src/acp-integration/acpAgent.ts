@@ -198,6 +198,7 @@ import {
   SessionSourceError,
   prepareTurnSkillSnapshot,
   hasTurnResourceWork,
+  runWithLiveTurnSkills,
   UnsupportedTurnExtensionComponentError,
   runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
@@ -8063,13 +8064,15 @@ class QwenAgent implements Agent {
       if (!skillLeaseKey) return await execute();
       const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
       try {
-        return await runWithTurnSkillSnapshot(lease.snapshot, execute);
+        return await (lease.snapshot
+          ? runWithTurnSkillSnapshot(lease.snapshot, execute)
+          : runWithLiveTurnSkills(lease, execute));
       } finally {
         this.turnSkillLeases.settle(
           sessionId,
           skillLeaseKey,
           () =>
-            !hasTurnResourceWork(lease.snapshot) &&
+            !hasTurnResourceWork(lease.snapshot ?? lease) &&
             session.collectActiveWorkHolds(true).length === 0,
         );
       }
@@ -10858,7 +10861,11 @@ class QwenAgent implements Agent {
           );
         if (params['action'] === 'release') {
           await this.turnSkillLeases.releaseQueued(sessionId, key);
-        } else if (params['action'] === 'prepare') {
+        } else if (
+          params['action'] === 'prepare' ||
+          params['action'] === 'prepareExtensions'
+        ) {
+          const extensionsOnly = params['action'] === 'prepareExtensions';
           const session = this.sessions.get(sessionId)!;
           if (!session.collectActiveWorkHolds().length)
             await this.turnSkillLeases.collect(sessionId);
@@ -10873,6 +10880,15 @@ class QwenAgent implements Agent {
               'Invalid expected skill digest',
             );
           const expectedGeneration = params['expectedExtensionGeneration'];
+          if (
+            extensionsOnly &&
+            (expectedGeneration === undefined || expectedDigest !== undefined)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Extension-only leases require a generation and no Skill digest',
+            );
+          }
           if (
             expectedGeneration !== undefined &&
             (typeof expectedGeneration !== 'number' ||
@@ -10905,6 +10921,8 @@ class QwenAgent implements Agent {
                     throw error;
                   }
                 }
+                if (extensionsOnly && releaseExtensions)
+                  return { dispose: releaseExtensions };
                 try {
                   const manager = sessionConfig.getSkillManager();
                   if (!manager) throw new Error('Skill manager unavailable');
