@@ -30,6 +30,10 @@ import {
   registerWorkspaceGitHubPrReviewGuideRoutes,
   type WorkspaceGitHubPrReviewGuideRouteDeps,
 } from './workspace-github-pr-review-guide.js';
+import {
+  reviewGuideCacheFileName,
+  reviewGuideStoreDir,
+} from './workspace-github-pr-review-guide-store.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
 const HEAD_SHA_1 = '1'.repeat(40);
