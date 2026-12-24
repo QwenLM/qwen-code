@@ -3980,6 +3980,8 @@ export const useLlmStream = (
 
         const entry = messages[index];
         const message = entry.text;
+        const displayText =
+          entry.displayText ?? entry.submittedPrompt ?? message;
         if (GOAL_COMMAND_RE.test(message)) {
           await handleSlashCommand(message);
           // The command has already taken effect; restoring it after cancelled
@@ -4049,7 +4051,8 @@ export const useLlmStream = (
                   ...(atCommandResult.recording!.message
                     ? { message: atCommandResult.recording!.message }
                     : {}),
-                  userText: message,
+                  userText: displayText,
+                  midTurn: true,
                 });
               if (shouldSkipMessage) recordAtCommand();
               else sideEffects.push(recordAtCommand);
@@ -4140,7 +4143,7 @@ export const useLlmStream = (
 
         resolvedSegments.push(messageParts);
         resolvedForRecording.push({
-          message: entry.displayText ?? entry.submittedPrompt ?? message,
+          message: displayText,
           parts: messageParts,
           sideEffects,
         });

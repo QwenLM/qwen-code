@@ -408,6 +408,7 @@ async function expandAtMentions(
   config: Config,
   query: string,
   signal: AbortSignal,
+  midTurnDisplayText?: string,
 ): Promise<{
   parts: PartListUnion;
   events: OpenTuiStreamEvent[];
@@ -419,6 +420,7 @@ async function expandAtMentions(
     onDebugMessage: (message) => config.getDebugLogger().debug(message),
     messageId: Date.now(),
     signal,
+    midTurnDisplayText,
   });
   const events = (result.toolDisplays ?? []).flatMap(atMentionCardEvents);
   if (result.toolDisplays?.length) {
@@ -657,6 +659,8 @@ async function resolveSteeredPromptParts(
 
   for (const submission of submissions) {
     const message = submission.text;
+    const displayText =
+      submission.displayText ?? submission.submittedPrompt ?? message;
     const messageEvents: OpenTuiStreamEvent[] = [];
     if (signal.aborted) return restore();
     let resolved: PartListUnion = submission.content;
@@ -669,7 +673,7 @@ async function resolveSteeredPromptParts(
       let expanded: Awaited<ReturnType<typeof expandAtMentions>>;
       try {
         expanded = await Promise.race([
-          expandAtMentions(config, message, readSignal),
+          expandAtMentions(config, message, readSignal, displayText),
           abortRejection(readSignal),
         ]);
       } catch (error) {
@@ -741,8 +745,6 @@ async function resolveSteeredPromptParts(
     }
     if (messageParts.length > 0) segments.push(messageParts);
     accepted.push(submission);
-    const displayText =
-      submission.displayText ?? submission.submittedPrompt ?? message;
     recordings.push({ message: displayText, parts: messageParts });
     // U-12 (ink accept() :3359-3367): `sentToModel: false` — the steer rides
     // the tool boundary, not a standalone user turn. Not coupled to this

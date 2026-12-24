@@ -477,6 +477,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 // composer), so this is where the behaviour is pinned.
 const atMocks = vi.hoisted(() => ({
   calls: [] as string[],
+  midTurnDisplayTexts: [] as Array<string | undefined>,
   result: {
     processedQuery: null,
     shouldProceed: true,
@@ -501,8 +502,15 @@ vi.mock('../../services/interactive-mod-tool-scheduler.js', async () => {
 });
 
 vi.mock('../hooks/atCommandProcessor.js', () => ({
-  handleAtCommand: async ({ query }: { query: string }) => {
+  handleAtCommand: async ({
+    query,
+    midTurnDisplayText,
+  }: {
+    query: string;
+    midTurnDisplayText?: string;
+  }) => {
     atMocks.calls.push(query);
+    atMocks.midTurnDisplayTexts.push(midTurnDisplayText);
     if (atMocks.hang) {
       atMocks.hang();
       return new Promise<HandleAtCommandResult>(() => {});
@@ -821,6 +829,7 @@ describe('livePromptEvents', () => {
   beforeEach(() => {
     resetPromptCountForTesting();
     atMocks.calls.length = 0;
+    atMocks.midTurnDisplayTexts.length = 0;
     atMocks.result = { processedQuery: null, shouldProceed: true };
     atMocks.hang = null;
     atMocks.abortAfter = null;
@@ -3034,34 +3043,57 @@ describe('livePromptEvents', () => {
       name: 'test_tool',
       args: {},
     });
-    const config = createFakeConfig(sendMessageStream);
+    const recordMidTurnUserMessage = vi.fn();
+    const config = createFakeConfig(sendMessageStream, undefined, undefined, {
+      recordMidTurnUserMessage,
+    });
+    const displayText = 'look @src/a.ts';
+    const modelText = `<system-reminder>internal context</system-reminder>\n${displayText}`;
+    const modelParts = [
+      { text: modelText },
+      { text: '--- Content from src/a.ts ---\nFILE BODY' },
+    ];
+    const onAcceptedSteering = vi.fn();
     atMocks.result = {
-      processedQuery: [
-        { text: 'look @src/a.ts' },
-        { text: '--- Content from src/a.ts ---\nFILE BODY' },
-      ],
+      processedQuery: modelParts,
       shouldProceed: true,
       toolDisplays: [readDisplay()],
     };
 
     const events = (await drain(
       livePromptEvents(config, 'start', undefined, {
-        drainSteering: () => steering('look @src/a.ts'),
+        drainSteering: () => [
+          {
+            text: modelText,
+            content: modelText,
+            submittedPrompt: 'original submitted text',
+            displayText,
+          },
+        ],
+        onAcceptedSteering,
       }),
     )) as OpenTuiStreamEvent[];
+
+    expect(atMocks.calls).toEqual([modelText]);
+    expect(atMocks.midTurnDisplayTexts).toEqual([displayText]);
+    expect(recordMidTurnUserMessage).toHaveBeenCalledExactlyOnceWith(
+      modelParts,
+      displayText,
+    );
+    expect(onAcceptedSteering).toHaveBeenCalledExactlyOnceWith([displayText]);
 
     // accept() order: the read cards first, then the USER row at grant.
     const cardIndex = events.findIndex(
       (e) => e.type === 'tool-end' && e.id === 'client-read-1',
     );
     const echoIndex = events.findIndex(
-      (e) => e.type === 'user' && e.text === 'look @src/a.ts',
+      (e) => e.type === 'user' && e.text === displayText,
     );
     expect(cardIndex).toBeGreaterThan(-1);
     expect(echoIndex).toBeGreaterThan(cardIndex);
     expect(events[echoIndex]).toEqual({
       type: 'user',
-      text: 'look @src/a.ts',
+      text: displayText,
       sentToModel: false,
     });
   });
@@ -4252,6 +4284,7 @@ describe('live checkpoint producer and approval ownership', () => {
   beforeEach(() => {
     resetPromptCountForTesting();
     atMocks.calls.length = 0;
+    atMocks.midTurnDisplayTexts.length = 0;
     atMocks.result = { processedQuery: null, shouldProceed: true };
     atMocks.hang = null;
     atMocks.abortAfter = null;
@@ -4472,6 +4505,7 @@ describe('livePromptEvents on the shared agent loop', () => {
   beforeEach(() => {
     vi.mocked(runAgentLoop).mockClear();
     atMocks.calls.length = 0;
+    atMocks.midTurnDisplayTexts.length = 0;
     atMocks.result = { processedQuery: null, shouldProceed: true };
     atMocks.hang = null;
     atMocks.abortAfter = null;

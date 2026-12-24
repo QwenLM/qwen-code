@@ -368,7 +368,18 @@ function convertToHistoryItems(
           | AtCommandRecordPayload
           | undefined;
         if (!payload) continue;
-        pendingAtCommands.push(payload);
+        if (payload.midTurn === true) {
+          if (currentToolGroup.length > 0) {
+            items.push({ type: 'tool_group', tools: [...currentToolGroup] });
+            currentToolGroup = [];
+          }
+          items.push({
+            type: 'tool_group',
+            tools: buildAtCommandDisplays(payload),
+          });
+        } else {
+          pendingAtCommands.push(payload);
+        }
       }
       if (record.subtype === 'rewind') {
         items.push({ type: 'info', text: 'Conversation rewound.' });

@@ -8491,12 +8491,22 @@ describe('useLlmStream', () => {
   });
 
   it('echoes and records the display text of accepted mid-turn messages', async () => {
-    const displayText = 'save the logs locally first';
+    const displayText = 'check @notes.md';
     const modelText = `<system-reminder>internal context</system-reminder>\n${displayText}`;
+    const recordAtCommand = vi.fn();
     const recordMidTurnUserMessage = vi.fn();
     mockConfig.getChatRecordingService = vi.fn().mockReturnValue({
+      recordAtCommand,
       recordMidTurnUserMessage,
     });
+    const modelParts = [{ text: modelText }, { text: 'on-disk notes' }];
+    const resolveAtCommandQuerySpy = vi
+      .spyOn(atCommandProcessor, 'resolveAtCommandQuery')
+      .mockResolvedValue({
+        shouldProceed: true,
+        processedQuery: modelParts,
+        recording: { filesRead: ['notes.md'], status: 'success' },
+      });
     const toolCallResponseParts: Part[] = [
       {
         functionResponse: {
@@ -8589,9 +8599,17 @@ describe('useLlmStream', () => {
       expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
     });
 
-    const expectedMidTurnMessage = { text: modelText };
+    expect(resolveAtCommandQuerySpy).toHaveBeenCalledWith(
+      expect.objectContaining({ query: modelText }),
+    );
+    expect(recordAtCommand).toHaveBeenCalledExactlyOnceWith({
+      filesRead: ['notes.md'],
+      status: 'success',
+      midTurn: true,
+      userText: displayText,
+    });
     expect(recordMidTurnUserMessage).toHaveBeenCalledWith(
-      [expectedMidTurnMessage],
+      modelParts,
       displayText,
     );
     const queuedPromptAddItemIndex = mockAddItem.mock.calls.findIndex(
@@ -8609,13 +8627,13 @@ describe('useLlmStream', () => {
       expect.any(Number),
     );
     expect(mockSendMessageStream).toHaveBeenCalledWith(
-      [...toolCallResponseParts, expectedMidTurnMessage],
+      [...toolCallResponseParts, ...modelParts],
       expect.any(AbortSignal),
       'prompt-id-midturn',
       expect.objectContaining({
         type: SendMessageType.ToolResult,
         steerInput: expect.objectContaining({
-          parts: [expectedMidTurnMessage],
+          parts: modelParts,
           accept: expect.any(Function),
           restore: expect.any(Function),
         }),
@@ -9137,6 +9155,7 @@ describe('useLlmStream', () => {
 
   it('resolves mid-turn @ image messages before submitting tool results', async () => {
     const queuedPrompt = 'inspect @/tmp/screenshot.png';
+    const submittedPrompt = 'inspect the attached screenshot';
     const resolvedImagePart: Part = {
       inlineData: {
         mimeType: 'image/png',
@@ -9213,7 +9232,9 @@ describe('useLlmStream', () => {
     const midTurnDrainRef = {
       current: vi
         .fn<() => QueuedMessage[]>()
-        .mockReturnValueOnce(queuedSteers(queuedPrompt))
+        .mockReturnValueOnce([
+          { ...queuedSteers(queuedPrompt)[0], submittedPrompt },
+        ])
         .mockReturnValue([]),
     };
 
@@ -9298,13 +9319,18 @@ describe('useLlmStream', () => {
     );
     expect(recordMidTurnUserMessage).toHaveBeenCalledWith(
       expectedMidTurnParts,
-      queuedPrompt,
+      submittedPrompt,
     );
     expect(recordAtCommand).toHaveBeenCalledWith({
       filesRead: ['/tmp/screenshot.png'],
       status: 'success',
-      userText: queuedPrompt,
+      midTurn: true,
+      userText: submittedPrompt,
     });
+    expect(mockAddItem).toHaveBeenCalledWith(
+      { type: MessageType.USER, text: submittedPrompt, sentToModel: false },
+      expect.any(Number),
+    );
     expect(handleAtCommandSpy).not.toHaveBeenCalled();
     expect(mockSendMessageStream).toHaveBeenCalledWith(
       [...toolCallResponseParts, ...expectedMidTurnParts],
@@ -9573,6 +9599,7 @@ describe('useLlmStream', () => {
       filesRead: ['/tmp/missing.png'],
       status: 'error',
       message: 'Error reading files (/tmp/missing.png): not found',
+      midTurn: true,
       userText: queuedPrompt,
     });
     expect(mockAddItem).toHaveBeenCalledWith(
