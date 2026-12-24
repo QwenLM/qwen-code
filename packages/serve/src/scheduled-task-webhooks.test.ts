@@ -340,6 +340,46 @@ describe('scheduled-task-webhooks core utilities', () => {
     expect(leafPreview).not.toContain('leaf-secret');
     expect(leafPreview).toContain('[REDACTED]');
 
+    for (const quoteWrapped of [
+      "password='p11-secret'",
+      "{'password':'p12-secret',",
+      'password="p13-secret"',
+      'token: "t14-secret"',
+      '{\'password\':"p15-secret"}',
+      '{"password":\'p16-secret\'}',
+      `password="it's secret-p17"`,
+      `password='it\\'s secret-p18'`,
+      'token: "with \\"escaped\\" p19-secret"',
+    ]) {
+      const wrappedPreview = redactAndTruncatePayloadPreview(
+        undefined,
+        quoteWrapped,
+      );
+      expect(wrappedPreview).not.toMatch(/p1[1-9]-secret/);
+      expect(wrappedPreview).toContain('[REDACTED]');
+    }
+    const wrappedLeaf = redactAndTruncatePayloadPreview(
+      { note: "password='leaf-p20-secret'" },
+      '',
+    );
+    expect(wrappedLeaf).not.toContain('leaf-p20-secret');
+    expect(wrappedLeaf).toContain('[REDACTED]');
+    expect(
+      redactAndTruncatePayloadPreview({ note: 'hello world' }, ''),
+    ).toContain('hello world');
+    expect(redactAndTruncatePayloadPreview(undefined, 'hello world')).toBe(
+      'hello world',
+    );
+    expect(
+      redactAndTruncatePayloadPreview(undefined, 'my_password_hint=visible'),
+    ).toBe('my_password_hint=visible');
+    expect(
+      redactAndTruncatePayloadPreview(undefined, 'secretary: visible'),
+    ).toBe('secretary: visible');
+    expect(
+      redactAndTruncatePayloadPreview(undefined, '{"action":"opened",'),
+    ).toBe('{"action":"opened",');
+
     const longPreview = redactAndTruncatePayloadPreview(
       { text: 'x'.repeat(2000) },
       '',

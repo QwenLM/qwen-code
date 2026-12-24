@@ -80,6 +80,32 @@ const RAW_TEXT_CREDENTIAL_RE =
 const RAW_JSON_KEY_VALUE_RE =
   /("(?:[^"\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.)*"\s*:\s*")((?:\\.|[^"\\])*)("?)/gi;
 
+const RAW_DOUBLE_KEY_SINGLE_VALUE_RE =
+  /("(?:[^"\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.)*"\s*:\s*')((?:\\.|[^'\\])*)('?)/gi;
+
+const RAW_SINGLE_QUOTED_KEY_VALUE_RE =
+  /('(?:[^'\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.)*'\s*:\s*')((?:\\.|[^'\\])*)('?)/gi;
+
+const RAW_SINGLE_KEY_DOUBLE_VALUE_RE =
+  /('(?:[^'\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.)*'\s*:\s*")((?:\\.|[^"\\])*)("?)/gi;
+
+const RAW_DOUBLE_QUOTED_VALUE_RE =
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization)\s*[:=]\s*")((?:\\.|[^"\\])*)("?)/gi;
+
+const RAW_SINGLE_QUOTED_VALUE_RE =
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization)\s*[:=]\s*')((?:\\.|[^'\\])*)('?)/gi;
+
+function redactInlineSecretText(text: string): string {
+  return text
+    .replace(RAW_JSON_KEY_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_DOUBLE_KEY_SINGLE_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_SINGLE_QUOTED_KEY_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_SINGLE_KEY_DOUBLE_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_DOUBLE_QUOTED_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_SINGLE_QUOTED_VALUE_RE, '$1[REDACTED]$3')
+    .replace(RAW_TEXT_CREDENTIAL_RE, '$1[REDACTED]');
+}
+
 export interface StoredScheduledTaskWebhook {
   taskId: string;
   sessionId: string | null;
@@ -954,9 +980,7 @@ function redactPayloadValue(value: unknown, depth: number): unknown {
     return out;
   }
   if (typeof value === 'string') {
-    return value
-      .replace(RAW_JSON_KEY_VALUE_RE, '$1[REDACTED]$3')
-      .replace(RAW_TEXT_CREDENTIAL_RE, '$1[REDACTED]');
+    return redactInlineSecretText(value);
   }
   return value;
 }
@@ -979,9 +1003,7 @@ export function redactAndTruncatePayloadPreview(
       // Fall back to sanitized raw text preview below.
     }
   }
-  const maskedRaw = rawText
-    .replace(RAW_JSON_KEY_VALUE_RE, '$1[REDACTED]$3')
-    .replace(RAW_TEXT_CREDENTIAL_RE, '$1[REDACTED]');
+  const maskedRaw = redactInlineSecretText(rawText);
   return truncateCodePointSafe(
     stripTerminalControlSequences(maskedRaw).trim(),
     WEBHOOK_MAX_PAYLOAD_PREVIEW_CHARS,
