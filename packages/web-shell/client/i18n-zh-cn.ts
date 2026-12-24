@@ -43,6 +43,7 @@ import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-me
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
@@ -5940,6 +5941,7 @@ export const ZH: Messages = {
   ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,

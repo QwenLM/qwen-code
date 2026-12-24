@@ -44,6 +44,7 @@ import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
+import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
@@ -1810,6 +1811,7 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
+  readonly inboxLearning = makeInboxLearning(this.jsonRequest.bind(this));
   getInboxAgentSettings(signal?: AbortSignal) {
     return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }

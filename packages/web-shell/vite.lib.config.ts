@@ -526,6 +526,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/typography/font-scale-messages.transcript-stub.ts',
     ],
     [
+      './client/chat-noise-mode/chat-noise-mode-messages.ts',
+      './client/chat-noise-mode/chat-noise-mode-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/use-chat-noise-mode-filter.ts',
+      './client/chat-noise-mode/use-chat-noise-mode-filter.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-hooks-messages.ts',
       './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],
