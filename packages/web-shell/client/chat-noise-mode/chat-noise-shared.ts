@@ -16,6 +16,7 @@ import {
   toolContainsCallId,
 } from '../components/messages/toolFormatting';
 import { getMcpAppDisplay } from '../components/messages/McpApp';
+import type { ChartLanguageRegistry } from '../components/messages/MarkdownChartRenderer';
 import type { DisplayItem } from '../components/MessageList';
 import type { ChatNoiseMode } from './chat-noise-mode';
 
@@ -33,6 +34,7 @@ export interface ApplyChatNoiseModeOptions {
   fallbackLiveStartedAt?: number;
   pendingApprovalCallId?: string | null;
   revealedTargets?: readonly NoiseRevealTarget[];
+  chartRegistry?: ChartLanguageRegistry | null;
 }
 
 export type MessageDisplayItem = Extract<DisplayItem, { type: 'message' }>;
