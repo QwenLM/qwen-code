@@ -13,6 +13,7 @@ import {
   canonicalizeWorkspacePath,
   type ExtensionStoreSnapshot,
 } from './extension-store.js';
+import { prepareTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import { ExtensionManager } from './extensionManager.js';
 import {
   adoptDeclaredWorkspaceSlots,
@@ -218,6 +219,50 @@ describe('ExtensionManager workspace manifest versioned install and lease scopin
     };
     return { sourcesDir, versionsDir, wsMain, wsWorktree, store, makeManager };
   }
+
+  it('pins the selected library while a second workspace installs another version', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const addVersion = async (version: string, workspace: string) => {
+      const dir = await createLocalSource(sourcesDir, 'report', version);
+      await fs.mkdir(path.join(dir, 'skills', 'read'), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'skills', 'read', 'SKILL.md'),
+        '---\nname: read\ndescription: Test\n---\nRead',
+      );
+      await fs.mkdir(path.join(dir, 'lib'));
+      await fs.writeFile(path.join(dir, 'lib', 'value'), version);
+      await install(await makeManager(workspace), workspace, dir);
+      return makeManager(workspace);
+    };
+    const a = await addVersion('1.0.0', wsMain);
+    const release = await a.acquireTurnExtensionLease(
+      (await a.getExtensionStoreSnapshot()).generation,
+    );
+    const capture = async (manager: ExtensionManager) => {
+      const active = manager
+        .getLoadedExtensions()
+        .filter((ext) => ext.isActive);
+      expect(active).toHaveLength(1);
+      const lease = await prepareTurnSkillSnapshot(active[0]!.skills!);
+      try {
+        const skill = lease.snapshot.skills[0]!;
+        return await fs.readFile(
+          path.resolve(path.dirname(skill.filePath), '../../lib/value'),
+          'utf8',
+        );
+      } finally {
+        await lease.dispose();
+      }
+    };
+    try {
+      const b = await addVersion('2.0.0', wsWorktree);
+      expect(await capture(b)).toBe('2.0.0');
+      expect(await capture(a)).toBe('1.0.0');
+    } finally {
+      await release();
+    }
+  });
 
   it('scopes the sync declaration-ownership write to the target workspace while another workspace holds a turn lease', async () => {
     const { wsMain, wsWorktree, makeManager } = await setupHarness();

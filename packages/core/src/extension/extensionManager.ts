@@ -260,6 +260,8 @@ export interface ExtensionConfig {
   contextFileName?: string | string[];
   commands?: string | string[];
   skills?: string | string[];
+  /** Auto-detect lib/ by default. Use false to opt out, true to require lib/, or name a required sibling of skills/. */
+  snapshotSkillLib?: boolean | string;
   skillStates?: Record<string, boolean>;
   agents?: string | string[];
   /** Workflow directories or `.js` files; defaults to `workflows/`. */
@@ -2757,6 +2759,10 @@ export class ExtensionManager {
       const { loadedManifest } = head;
       const config = extension.config;
       const effectiveExtensionPath = extension.path;
+      const sharedLibraryRoot =
+        loadedManifest.format === 'qwen' && config.snapshotSkillLib !== false
+          ? await fs.promises.realpath(effectiveExtensionPath)
+          : undefined;
       if (
         options.versionSlot &&
         this.isWorkspaceTrusted &&
@@ -2845,7 +2851,29 @@ export class ExtensionManager {
           loadSkillsFromDir(
             `${effectiveExtensionPath}/skills`,
             onSkillsDiscoveryError,
-          ).then((skills) => {
+          ).then(async (skills) => {
+            if (sharedLibraryRoot && skills.length) {
+              // Preserve the legacy layout for extensions already linking skills/.
+              if (
+                config.snapshotSkillLib === undefined &&
+                (
+                  await fs.promises.lstat(
+                    path.join(sharedLibraryRoot, 'skills'),
+                  )
+                ).isSymbolicLink()
+              ) {
+                head.extension.skills = skills;
+                return;
+              }
+              for (const skill of skills) {
+                skill.sharedLibraryRoot = sharedLibraryRoot;
+                if (config.snapshotSkillLib === true) {
+                  skill.requiredLibraryDirectory = 'lib';
+                } else if (typeof config.snapshotSkillLib === 'string') {
+                  skill.requiredLibraryDirectory = config.snapshotSkillLib;
+                }
+              }
+            }
             head.extension.skills = skills;
           }),
           loadSubagentFromDir(

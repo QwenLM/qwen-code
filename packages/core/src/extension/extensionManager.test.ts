@@ -628,6 +628,51 @@ describe('extension tests', () => {
     });
   });
 
+  it('keeps existing linked skills directories on the flat snapshot layout', async () => {
+    const directory = writeManifest(path.join(userExtensionsDir, 'suite'), {
+      name: 'suite',
+      version: '1.0.0',
+    });
+    writeTree(directory, {
+      'shared-skills/review/SKILL.md':
+        '---\nname: review\ndescription: Test\n---\nBody',
+    });
+    fs.symlinkSync(
+      path.join(directory, 'shared-skills'),
+      path.join(directory, 'skills'),
+      'junction',
+    );
+    const { extension } = await ready();
+    expect(extension.skills).toHaveLength(1);
+    expect(extension.skills?.[0].sharedLibraryRoot).toBeUndefined();
+  });
+
+  it.each([undefined, true, false, 'runtime'])(
+    'resolves the shared library policy from the installed manifest (%s)',
+    async (snapshotSkillLib) => {
+      const directory = writeManifest(path.join(userExtensionsDir, 'suite'), {
+        name: 'suite',
+        version: '1.0.0',
+        snapshotSkillLib,
+      });
+      writeTree(directory, {
+        'skills/review/SKILL.md':
+          '---\nname: review\ndescription: Test\n---\nBody',
+        'lib/value': 'original',
+      });
+      const { extension } = await ready();
+      expect(extension.skills).toHaveLength(1);
+      expect(extension.skills?.[0].requiredLibraryDirectory).toBe(
+        snapshotSkillLib === true ? 'lib' : snapshotSkillLib || undefined,
+      );
+      expect(extension.skills?.[0].sharedLibraryRoot).toBe(
+        snapshotSkillLib !== false
+          ? fs.realpathSync.native(extension.path)
+          : undefined,
+      );
+    },
+  );
+
   it('retains extension skill discovery errors until the next successful load', async () => {
     const skillDirectory = writeTree(
       path.join(addExt({ name: 'broken-skill' }), 'skills', 'review'),

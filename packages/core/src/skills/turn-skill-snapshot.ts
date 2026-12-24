@@ -22,6 +22,8 @@ const MAX_ENTRIES = 4096;
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_DEPTH = 32;
 
+class UnsupportedSnapshotTree extends Error {}
+
 export interface TurnSkillConfig extends SkillConfig {
   readonly sourceFilePath: string;
 }
@@ -41,7 +43,11 @@ export interface TurnSkillSnapshotLease {
 interface SnapshotView {
   snapshot: TurnSkillSnapshot;
   activations: Map<string, SkillActivationRegistry>;
+  roots: Map<string, string>;
 }
+
+// Scope permission aliases to the exact snapshot that staged each library.
+const librarySources = new WeakMap<TurnSkillSnapshot, Map<string, string>>();
 
 const activeView = new AsyncLocalStorage<SnapshotView>();
 
@@ -49,7 +55,11 @@ export function runWithTurnSkillSnapshot<T>(
   snapshot: TurnSkillSnapshot,
   task: () => T,
 ): T {
-  return activeView.run({ snapshot, activations: new Map() }, task);
+  const roots = new Map(librarySources.get(snapshot));
+  for (const skill of snapshot.skills) {
+    roots.set(path.dirname(skill.filePath), path.dirname(skill.sourceFilePath));
+  }
+  return activeView.run({ snapshot, roots, activations: new Map() }, task);
 }
 
 export function getTurnSkillSnapshot(): TurnSkillSnapshot | undefined {
@@ -84,9 +94,10 @@ export function getSkillSource(skill: SkillConfig): SkillConfig {
 
 /** Treat a staged copy as an alias of its source in file permission rules. */
 export function getTurnSkillSourcePath(filePath: string): string | undefined {
-  const snapshot = getTurnSkillSnapshot();
-  for (const skill of snapshot?.skills ?? []) {
-    const relative = path.relative(path.dirname(skill.filePath), filePath);
+  const view = activeView.getStore();
+  if (!view) return undefined;
+  for (const [target, source] of view.roots) {
+    const relative = path.relative(target, filePath);
     if (
       relative !== '..' &&
       !relative.startsWith(`..${path.sep}`) &&
@@ -96,7 +107,7 @@ export function getTurnSkillSourcePath(filePath: string): string | undefined {
       // destination changed, evaluate it under the usual file policy instead
       // of transferring the original Skill's access to a different file.
       if (realpathNearestExisting(filePath) !== filePath) return undefined;
-      return path.join(path.dirname(skill.sourceFilePath), relative);
+      return path.join(source, relative);
     }
   }
   return undefined;
@@ -190,18 +201,21 @@ export async function prepareTurnSkillSnapshot(
     root: string,
     files: Map<string, string>,
     depth: number,
+    stamps = sourceStamps,
   ) {
     signal?.throwIfAborted();
     if (++entries > MAX_ENTRIES || depth > MAX_DEPTH) {
-      throw new Error('Turn skill snapshot exceeds its file limit');
-    }
-    if ((await fs.realpath(source)) !== source) {
-      throw new Error(
-        'Turn skill snapshots cannot follow links inside a skill',
+      throw new UnsupportedSnapshotTree(
+        'Turn skill snapshot exceeds its file limit',
       );
     }
     const info = await fs.lstat(source);
-    sourceStamps.set(source, fileStamp(info));
+    if (info.isSymbolicLink() || (await fs.realpath(source)) !== source) {
+      throw new UnsupportedSnapshotTree(
+        'Turn skill snapshots cannot follow links inside a skill',
+      );
+    }
+    stamps.set(source, fileStamp(info));
     if (info.isDirectory()) {
       await fs.mkdir(target, { mode: 0o700 });
       const children = await fs.opendir(source);
@@ -214,6 +228,7 @@ export async function prepareTurnSkillSnapshot(
           root,
           files,
           depth + 1,
+          stamps,
         );
       }
       if (empty) {
@@ -226,12 +241,14 @@ export async function prepareTurnSkillSnapshot(
       return;
     }
     if (!info.isFile()) {
-      throw new Error(
+      throw new UnsupportedSnapshotTree(
         'Turn skill snapshots require regular files and directories',
       );
     }
     if (info.size > MAX_BYTES - bytes) {
-      throw new Error('Turn skill snapshot exceeds its byte limit');
+      throw new UnsupportedSnapshotTree(
+        'Turn skill snapshot exceeds its byte limit',
+      );
     }
     const handle = await fs.open(
       source,
@@ -277,15 +294,93 @@ export async function prepareTurnSkillSnapshot(
     }
   }
 
+  const libraries = new Map<string, { target: string; digest: string }>();
+  const skipped = new Set<string>();
+  const aliases = new Map<string, string>();
+
+  // Only native extensions with the standard <root>/skills/<skill> layout
+  // share a sibling directory. Key by physical root, never by logical extension name.
+  async function stageLibrary(
+    root: string,
+    parent: string,
+    requiredDirectory?: string,
+  ) {
+    if (parent !== path.join(root, 'skills')) {
+      throw new Error('Skill directory does not belong to its extension');
+    }
+    const name = requiredDirectory ?? 'lib';
+    if (
+      !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(name) ||
+      name.endsWith('.') ||
+      name.toLowerCase() === 'skills'
+    ) {
+      throw new Error(
+        'snapshotSkillLib must name a single sibling directory of skills',
+      );
+    }
+    if (libraries.has(root) || skipped.has(root)) return;
+    const lib = path.join(root, name);
+    const target = path.join(directory, 'extension-' + libraries.size);
+    const staged = path.join(target, name);
+    const files = new Map<string, string>();
+    const stamps = new Map<string, FileStamp>();
+    const initialBytes = bytes;
+    const initialEntries = entries;
+    let created = false;
+    try {
+      if (!(await fs.lstat(lib)).isDirectory()) {
+        throw new UnsupportedSnapshotTree(
+          'Expected a regular extension library directory',
+        );
+      }
+      await fs.mkdir(path.join(target, 'skills'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      created = true;
+      await copyTree(lib, staged, lib, files, 0, stamps);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        requiredDirectory !== undefined ||
+        !(
+          error instanceof UnsupportedSnapshotTree ||
+          ['ENOENT', 'ELOOP', 'EACCES', 'EPERM'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+      )
+        throw error;
+      if (created) await fs.rm(target, { recursive: true, force: true });
+      bytes = initialBytes;
+      entries = initialEntries;
+      skipped.add(root);
+      return;
+    }
+    for (const [file, stamp] of stamps) sourceStamps.set(file, stamp);
+    const digest = createHash('sha256')
+      .update(JSON.stringify(name))
+      .update(
+        JSON.stringify(
+          [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        ),
+      )
+      .digest('hex');
+    const entry = { target, digest };
+    libraries.set(root, entry);
+    aliases.set(staged, lib);
+  }
+
   try {
     const captured: TurnSkillConfig[] = [];
-    const resourceDigests = [];
+    // Reserve space for every Skill before optional libraries consume the budget.
+    const stagedSkills = [];
     for (const original of selected) {
       signal?.throwIfAborted();
       const originalDirectory = path.dirname(original.filePath);
       const parent = await fs.realpath(path.dirname(originalDirectory));
       const source = path.join(parent, path.basename(originalDirectory));
-      const target = path.join(directory, String(captured.length));
+      const target = path.join(directory, String(stagedSkills.length));
       const files = new Map<string, string>();
       await copyTree(source, target, source, files, 0);
 
@@ -317,12 +412,55 @@ export async function prepareTurnSkillSnapshot(
           'Skill discovery changed while preparing the turn snapshot',
         );
       }
+      const libraryRoot =
+        original.level === 'extension' && !original.extensionSkillFormat
+          ? original.sharedLibraryRoot
+          : undefined;
+      stagedSkills.push({
+        original,
+        parent,
+        source,
+        target,
+        files,
+        libraryRoot,
+      });
+    }
+    // Allocate scarce space independently of discovery order, without
+    // changing the caller's Skill order or override priority.
+    const candidates = stagedSkills.filter(
+      ({ libraryRoot }) => libraryRoot !== undefined,
+    );
+    candidates.sort(({ original: a }, { original: b }) => {
+      if (!!a.requiredLibraryDirectory !== !!b.requiredLibraryDirectory)
+        return a.requiredLibraryDirectory ? -1 : 1;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    for (const { original, parent, libraryRoot } of candidates) {
+      if (libraryRoot)
+        await stageLibrary(
+          libraryRoot,
+          parent,
+          original.requiredLibraryDirectory,
+        );
+    }
+    const resourceDigests = [];
+    for (const item of stagedSkills) {
+      const { original, source, files } = item;
+      const library = item.libraryRoot
+        ? libraries.get(item.libraryRoot)
+        : undefined;
+      const target = library
+        ? path.join(library.target, 'skills', path.basename(source))
+        : item.target;
+      if (library) await fs.rename(item.target, target);
+      const filePath = path.join(target, path.basename(original.filePath));
       resourceDigests.push(
         JSON.stringify([
           original.name,
           original.level,
           original.extensionName,
           original.authoredName,
+          ...(library ? [path.basename(source), library.digest] : []),
           [...files].sort(([first], [second]) =>
             first < second ? -1 : first > second ? 1 : 0,
           ),
@@ -354,13 +492,15 @@ export async function prepareTurnSkillSnapshot(
         'The active skill revision differs from the expected digest',
       );
     }
+    const snapshot: TurnSkillSnapshot = {
+      version: 1,
+      id: path.basename(directory),
+      digest,
+      skills: captured,
+    };
+    if (aliases.size) librarySources.set(snapshot, aliases);
     return {
-      snapshot: {
-        version: 1,
-        id: path.basename(directory),
-        digest,
-        skills: captured,
-      },
+      snapshot,
       dispose: () => fs.rm(directory, { recursive: true, force: true }),
     };
   } catch (error) {

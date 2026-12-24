@@ -76,6 +76,227 @@ describe('turn skill snapshot', () => {
     return lease.snapshot;
   }
 
+  it('keeps shared extension libraries reachable from a pinned skill', async () => {
+    skillDirectory = path.join(source, 'skills', 'sample');
+    await fs.mkdir(skillDirectory, { recursive: true });
+    await fs.writeFile(
+      path.join(source, 'qwen-extension.json'),
+      JSON.stringify({ name: 'fixture', version: '1.0.0' }),
+    );
+    await fs.mkdir(path.join(source, 'lib'));
+    const library = path.join(source, 'lib', 'shared.cjs');
+    await fs.writeFile(library, "module.exports = 'original';");
+    const skill = {
+      ...(await publish('Run script.cjs')),
+      sharedLibraryRoot: await fs.realpath(source),
+    };
+    await fs.writeFile(
+      path.join(skillDirectory, 'script.cjs'),
+      "process.stdout.write(require('../../lib/shared.cjs'));",
+    );
+    const execute = async (filePath: string) =>
+      (
+        await runFile(process.execPath, [
+          path.join(path.dirname(filePath), 'script.cjs'),
+        ])
+      ).stdout;
+    expect(await execute(skill.filePath)).toBe('original');
+    const snapshot = await capture(skill);
+    await fs.writeFile(library, "module.exports = 'updated';");
+    expect(await execute(snapshot.skills[0]!.filePath)).toBe('original');
+    await expect(capture(skill, snapshot.digest)).rejects.toThrow('revision');
+    const next = await capture(skill);
+    expect(await execute(next.skills[0]!.filePath)).toBe('updated');
+  });
+
+  async function extensionFixture(slot: string, name: string) {
+    const root = path.join(source, slot);
+    skillDirectory = path.join(root, 'skills', name);
+    await fs.mkdir(skillDirectory, { recursive: true });
+    await fs.mkdir(path.join(root, 'lib'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'qwen-extension.json'),
+      JSON.stringify({ name: 'fixture' }),
+    );
+    await fs.writeFile(path.join(root, 'lib', 'value'), slot);
+    return {
+      ...(await publish('Fixture')),
+      sharedLibraryRoot: await fs.realpath(root),
+    };
+  }
+
+  it('shares one library per installation and preserves its permission source', async () => {
+    const first = await extensionFixture('v1', 'one');
+    const second = await extensionFixture('v1', 'two');
+    const other = await extensionFixture('v2', 'one');
+    const lease = await prepareTurnSkillSnapshot([first, second, other], {
+      baseDirectory: snapshots,
+    });
+    leases.push(lease);
+    const [a, b, c] = lease.snapshot.skills.map((skill) =>
+      path.resolve(path.dirname(skill.filePath), '../../lib/value'),
+    );
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(await fs.readFile(a!, 'utf8')).toBe('v1');
+    expect(await fs.readFile(c!, 'utf8')).toBe('v2');
+    const fsRealSource = await fs.realpath(
+      path.join(source, 'v1', 'lib', 'value'),
+    );
+    runWithTurnSkillSnapshot(lease.snapshot, () => {
+      expect(getTurnSkillSourcePath(a!)).toBe(fsRealSource);
+    });
+  });
+
+  it('does not stage adjacent libraries for project skills', async () => {
+    const skill = await extensionFixture('v1', 'one');
+    const lease = await prepareTurnSkillSnapshot(
+      [{ ...skill, level: 'project', extensionName: undefined }],
+      { baseDirectory: snapshots, skillManager: setupTool(skill).manager },
+    );
+    leases.push(lease);
+    expect(await fs.readdir(path.join(snapshots, lease.snapshot.id))).toEqual([
+      '0',
+    ]);
+  });
+
+  it('leaves opted-out extensions unchanged even for a linked lib file', async () => {
+    const skill = await extensionFixture('v1', 'one');
+    await fs.symlink(skill.filePath, path.join(source, 'v1', 'lib', 'link'));
+    const snapshot = await capture({ ...skill, sharedLibraryRoot: undefined });
+    expect(await fs.readdir(path.join(snapshots, snapshot.id))).toEqual(['0']);
+  });
+
+  it('rejects a skills directory redirected into another installation', async () => {
+    const first = await extensionFixture('v1', 'one');
+    const second = await extensionFixture('v2', 'one');
+    await fs.rename(
+      path.join(source, 'v1', 'skills'),
+      path.join(source, 'v1', 'original'),
+    );
+    await fs.symlink(
+      path.join(second.sharedLibraryRoot, 'skills'),
+      path.join(source, 'v1', 'skills'),
+      'dir',
+    );
+    await expect(capture(first)).rejects.toThrow('does not belong');
+    expect(await fs.readdir(snapshots)).toEqual([]);
+  });
+
+  it('rejects a slot redirected after discovery even with identical Skill metadata', async () => {
+    const first = await extensionFixture('v1', 'one');
+    const second = await extensionFixture('v2', 'one');
+    await fs.rename(first.sharedLibraryRoot, path.join(source, 'original'));
+    await fs.symlink(second.sharedLibraryRoot, first.sharedLibraryRoot, 'dir');
+    await expect(capture(first)).rejects.toThrow('does not belong');
+    expect(await fs.readdir(snapshots)).toEqual([]);
+  });
+
+  it.each(['missing', 'linked', 'invalid-link', 'oversized'])(
+    'keeps the flat snapshot for a %s optional library',
+    async (kind) => {
+      const skill = await extensionFixture('v1', 'one');
+      const lib = path.join(source, 'v1', 'lib');
+      if (kind === 'missing') await fs.rm(lib, { recursive: true });
+      if (kind === 'linked')
+        await fs.symlink(skill.filePath, path.join(lib, 'link'));
+      if (kind === 'invalid-link')
+        await fs.symlink(
+          path.join(lib, 'value', 'child'),
+          path.join(lib, 'link'),
+        );
+      if (kind === 'oversized')
+        await fs.truncate(path.join(lib, 'value'), 64 * 1024 * 1024);
+      const legacy = await capture({ ...skill, sharedLibraryRoot: undefined });
+      const snapshot = await capture(skill, legacy.digest);
+      expect(await fs.readdir(path.join(snapshots, snapshot.id))).toEqual([
+        '0',
+      ]);
+    },
+  );
+
+  it('pins the skill directory name when it is part of the library layout', async () => {
+    const before = await capture(await extensionFixture('v1', 'one'));
+    const moved = await extensionFixture('v1', 'two');
+    await expect(capture(moved, before.digest)).rejects.toThrow(
+      'expected digest',
+    );
+  });
+
+  it('keeps optional library order stable when the budget only fits one', async () => {
+    const a = { ...(await extensionFixture('v1', 'one')), name: 'a:sample' };
+    const b = { ...(await extensionFixture('v2', 'two')), name: 'b:sample' };
+    for (const skill of [a, b])
+      await fs.truncate(
+        path.join(skill.sharedLibraryRoot, 'lib', 'value'),
+        32 * 1024 * 1024,
+      );
+    const first = await prepareTurnSkillSnapshot([a, b], {
+      baseDirectory: snapshots,
+    });
+    leases.push(first);
+    const second = await prepareTurnSkillSnapshot([b, a], {
+      baseDirectory: snapshots,
+    });
+    leases.push(second);
+    expect(second.snapshot.digest).toBe(first.snapshot.digest);
+    expect(second.snapshot.skills.map((s) => s.name)).toEqual([b.name, a.name]);
+  });
+
+  it('preserves a custom sibling directory and binds its name to the digest', async () => {
+    const skill = await extensionFixture('v1', 'one');
+    const original = await capture(skill);
+    const runtime = path.join(skill.sharedLibraryRoot, 'runtime');
+    await fs.cp(path.join(skill.sharedLibraryRoot, 'lib'), runtime, {
+      recursive: true,
+    });
+    const custom = await capture({
+      ...skill,
+      requiredLibraryDirectory: 'runtime',
+    });
+    const root = path.resolve(custom.skills[0].skillRoot!, '../..');
+    expect(await fs.readFile(path.join(root, 'runtime', 'value'), 'utf8')).toBe(
+      'v1',
+    );
+    expect((await fs.readdir(root)).sort()).toEqual(['runtime', 'skills']);
+    expect(custom.digest).not.toBe(original.digest);
+  });
+
+  it.each([
+    '',
+    '..',
+    '../other',
+    '/tmp',
+    'a/b',
+    'a\\b',
+    'Skills',
+    '.git',
+    'C:',
+    'folder.',
+  ])('rejects invalid shared directory %j', async (name) => {
+    const skill = await extensionFixture('v1', 'one');
+    await expect(
+      capture({ ...skill, requiredLibraryDirectory: name }),
+    ).rejects.toThrow('snapshotSkillLib');
+    expect(await fs.readdir(snapshots)).toEqual([]);
+  });
+
+  it('does not substitute lib for a missing declared directory', async () => {
+    const skill = await extensionFixture('v1', 'one');
+    await expect(
+      capture({ ...skill, requiredLibraryDirectory: 'runtime' }),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects linked library files and cleans the partial snapshot', async () => {
+    const skill = await extensionFixture('v1', 'one');
+    await fs.symlink(skill.filePath, path.join(source, 'v1', 'lib', 'link'));
+    await expect(
+      capture({ ...skill, requiredLibraryDirectory: 'lib' }),
+    ).rejects.toThrow('cannot follow links');
+    expect(await fs.readdir(snapshots)).toEqual([]);
+  });
+
   it('captures Agent Plugins v1 skills with their original discovery semantics', async () => {
     const filePath = path.join(skillDirectory, 'SKILL.md');
     const contents =
@@ -334,7 +555,9 @@ describe('turn skill snapshot', () => {
     const outside = path.join(source, 'private.txt');
     await fs.writeFile(outside, 'outside');
     await fs.symlink(outside, path.join(skillDirectory, 'escape'));
-    await expect(capture(skill)).rejects.toThrow('cannot follow links');
+    await expect(
+      capture({ ...skill, requiredLibraryDirectory: 'lib' }),
+    ).rejects.toThrow('cannot follow links');
     expect(await fs.readdir(snapshots)).toEqual([]);
   });
 
