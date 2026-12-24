@@ -48,7 +48,7 @@ describe('auto-memory extraction with agent planner', () => {
     });
   });
 
-  it('uses the forked-agent execution path when config is provided', async () => {
+  it('uses the agent for a memory request referring to earlier context', async () => {
     vi.mocked(runAutoMemoryExtractionByAgent).mockImplementation(async () => {
       const memoryRoot = getAutoMemoryRoot(projectRoot, owner);
       const userPath = path.join(memoryRoot, 'user', 'terse-responses.md');
@@ -84,7 +84,7 @@ describe('auto-memory extraction with agent planner', () => {
       history: [
         {
           role: 'user',
-          parts: [{ text: 'I prefer terse responses.' }],
+          parts: [{ text: 'Remember the above.' }],
         },
       ],
     });

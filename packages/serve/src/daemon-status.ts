@@ -1954,7 +1954,9 @@ function pushRuntimeIssues(
   }
 
   const downWorkspaces = workspaceSnapshots.filter(
-    (item) => item.snapshot.sessionCount > 0 && !item.snapshot.channelLive,
+    (item) =>
+      item.snapshot.sessionCount - (item.snapshot.privateSessionCount ?? 0) >
+        0 && !item.snapshot.channelLive,
   );
   if (downWorkspaces.length > 0) {
     issues.push({

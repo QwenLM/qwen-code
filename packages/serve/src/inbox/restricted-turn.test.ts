@@ -11,6 +11,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -212,4 +214,101 @@ it('does not send on stale authorization or admission write failure', async () =
   mkdirSync(ledger);
   await expect(run()).rejects.toThrow();
   expect(extMethod).not.toHaveBeenCalled();
+});
+
+it('requires durable terminal receipts to be present in the restored ledger', async () => {
+  const { input, run, open, extMethod, rt } = await fixture();
+  const row = await run();
+  const turns = open();
+  expect(() =>
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, row.promptId]]),
+    ),
+  ).not.toThrow();
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, new Map())).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([['other', row.promptId]]),
+    ),
+  ).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, randomUUID()]]),
+    ),
+  ).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(randomUUID(), new Map()),
+  ).not.toThrow();
+  const nextKey = randomUUID();
+  extMethod.mockImplementationOnce(async () => ({
+    sessionId: input.sessionId,
+    promptId: open().lookup(input.workspaceId, nextKey)!.promptId,
+    turnId: 'native-2',
+    terminal: 'error',
+  }));
+  const failed = await open().run(
+    { ...input, key: nextKey },
+    'more',
+    rt,
+    { extMethod },
+    () => {},
+  );
+  expect(failed.terminal).toBe('error');
+  expect(() =>
+    open().assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, row.promptId]]),
+    ),
+  ).toThrow();
+  expect(() =>
+    open().assertLedgerTurnIds(
+      input.sessionId,
+      new Map([
+        [row.turnId!, row.promptId],
+        [failed.turnId!, failed.promptId],
+      ]),
+    ),
+  ).toThrow('Restricted turn unavailable');
+});
+
+it('fails closed on malformed, over-permissioned, or symlinked receipts', async () => {
+  const { input, run, open, path } = await fixture();
+  const row = await run();
+  const file = path();
+  const valid = readFileSync(file, 'utf8');
+  const turns = open();
+  const set = new Map([[row.turnId!, row.promptId]]);
+  writeFileSync(file, '{');
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  writeFileSync(file, valid);
+  chmodSync(file, 0o644);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  chmodSync(file, 0o600);
+  const outside = join(dirname(dirname(file)), 'outside-receipt');
+  writeFileSync(outside, valid);
+  unlinkSync(file);
+  symlinkSync(outside, file);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  unlinkSync(file);
+  writeFileSync(file, valid.padEnd(9000, ' '));
+  chmodSync(file, 0o600);
+  expect(turns.completedTurn(input.workspaceId, input.key)).toBeUndefined();
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
+  const claim = JSON.parse(valid) as Record<string, unknown>;
+  delete claim['terminal'];
+  delete claim['turnId'];
+  writeFileSync(file, JSON.stringify(claim));
+  chmodSync(file, 0o600);
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).not.toThrow();
 });

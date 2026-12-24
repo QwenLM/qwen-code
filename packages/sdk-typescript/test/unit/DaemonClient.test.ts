@@ -875,6 +875,28 @@ describe('DaemonClient', () => {
       ]);
     });
 
+    it('reads session Agent Team state with optional teamName and createdAt', async () => {
+      const response = { state: 'live' as const, team: null };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, response),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      expect(
+        await client.sessionTeam(
+          'session/1',
+          { teamName: 'alpha', createdAt: 1_700_000_001_000 },
+          'client-1',
+        ),
+      ).toEqual(response);
+      expect(calls).toMatchObject([
+        {
+          url: 'http://daemon/session/session%2F1/team?teamName=alpha&createdAt=1700000001000',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+      ]);
+    });
+
     it('preserves a Goal conflict body through DaemonHttpError', async () => {
       const conflict = {
         error: 'Goal revision is stale',

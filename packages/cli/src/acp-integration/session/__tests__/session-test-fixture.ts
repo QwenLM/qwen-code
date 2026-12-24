@@ -1045,6 +1045,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),
@@ -1481,7 +1482,6 @@ export function setupSessionTests() {
       }),
       extMethod: vi.fn().mockImplementation(async () => ({
         messages: [],
-        hasQueuedPrompt: false,
       })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;

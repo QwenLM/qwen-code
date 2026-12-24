@@ -44,6 +44,7 @@ import {
   handleAckSessionGoalStage,
   handleGetSessionGoalStages,
 } from './session-goal-stages.js';
+import { handleGetSessionTeam } from './session-team.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -235,6 +236,10 @@ import {
   runWithSessionListInvalidation,
 } from './session-catalog.js';
 import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
+import {
+  archiveHistorySessions,
+  unarchiveHistorySessions,
+} from './session/history-archive.js';
 import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
@@ -2397,7 +2402,7 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const archiveSessions = (
+  const archiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
@@ -2405,6 +2410,12 @@ export function registerSessionRoutes(
     resolveConflicts = false,
     requireIdle = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return archiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -2437,13 +2448,19 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const unarchiveSessions = (
+  const unarchiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
     sessionIds: string[],
     resolveConflicts = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return unarchiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -6586,6 +6603,11 @@ export function registerSessionRoutes(
       'GET /session/:id/goal-stages',
       handleGetSessionGoalStages,
     ),
+  );
+
+  app.get(
+    '/session/:id/team',
+    withOwnerReadSession('GET /session/:id/team', handleGetSessionTeam),
   );
 
   app.post(
