@@ -268,6 +268,21 @@ it.each(['recurring', 'one-shot'])(
   },
 );
 
+it('rejects a pending final when cron_delete loses the race to the automatic removal', async () => {
+  const { edit, fireOneShot, runtime, sessionId, taskId, send, scheduler } =
+    await setupDelivery();
+  await edit(oneShot());
+  const firedAt = await fireOneShot();
+  await send(firedAt, 'interim');
+  // The tool read the task before the scheduler took it off the disk.
+  await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
+    scheduler.removeDurable(taskId, sessionId),
+  );
+  await expect(send(firedAt, 'final')).resolves.toMatchObject({
+    code: 'channel_delivery_invalid',
+  });
+});
+
 it('honors delivery disabled after another daemon made a one-shot recurring', async () => {
   const { task, edit, workspace, store, send, deliverChannelMessage } =
     await setupDelivery();

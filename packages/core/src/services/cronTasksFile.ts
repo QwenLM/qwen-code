@@ -802,7 +802,16 @@ export async function isCronDeliveryCurrent(
   const state = await readTaskDeletionGenerationsOrUnknown(
     getCronFilePath(projectRoot),
   );
-  return state?.generations.has(requested) === true;
+  const generation = (id: string) => state?.generations.get(id) ?? 0;
+  // A user's deletion can still land after the scheduler removed the task.
+  return (
+    generation(requested) >
+    Math.max(
+      generation(JSON.stringify([sessionId, taskId])),
+      generation(cronTaskLegacyDeletionId(taskId)),
+      generation(cronTaskSessionDeletionId(sessionId)),
+    )
+  );
 }
 
 export function cronTaskLegacyDeletionId(taskId: string): string {
