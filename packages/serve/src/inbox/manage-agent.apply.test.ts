@@ -633,6 +633,45 @@ describe('createInboxManageAgent - apply phase', () => {
     ).toBe(false);
   });
 
+  it('allows rollback and disable previews alongside a mutually exclusive turn_errored policy', async () => {
+    const h = createApplyHarness();
+    h.state.settings.mode = 'automatic';
+    h.state.settings.policies.push(
+      makePolicy({
+        id: 'p-error',
+        workspaceIds: ['ws-b'],
+        eventKinds: ['turn_errored'],
+        mode: 'assist',
+        allowedActions: ['defer', 'escalate_human'],
+      }),
+    );
+    h.state.revision++;
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-b'] });
+    const created = mined.created.find((p) => p.kind === 'create_policy')!;
+    h.proposalService.decide(created.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+    });
+    const revision = h.state.revision;
+    const live = created.draftPolicy!;
+    const disabled = await h.propose(
+      `{"kind":"proposal","operation":"disable_policy","summary":"Disable","payload":{"policyId":"${live.id}"}}`,
+    );
+    expect(disabled.operation).toBe('disable_policy');
+    const rolledBack = await h.propose(
+      `{"kind":"proposal","operation":"rollback_policy","summary":"Rollback","payload":{"proposalId":"${created.id}"}}`,
+    );
+    expect(rolledBack.operation).toBe('rollback_policy');
+    const rolled = h.proposalService.rollback(created.id, {
+      settingsRevision: revision,
+    });
+    expect(rolled.proposal.status).toBe('rolled_back');
+    expect(h.state.settings.policies.map((p) => p.id)).toEqual([
+      'pol-existing',
+      'p-error',
+    ]);
+  });
+
   it('does not return settings for an unrelated revoked workspace', async () => {
     const h = createApplyHarness();
     const payload = { policyId: 'pol-existing' };

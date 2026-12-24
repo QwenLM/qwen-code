@@ -332,7 +332,7 @@ export function hasDisableEscalation(
       contexts.push([target]);
       for (const other of eventKinds) {
         if (other === kind) continue;
-        if (kind.startsWith('pr_') !== other.startsWith('pr_')) continue;
+        if (!kind.startsWith('pr_') || !other.startsWith('pr_')) continue;
         if (other === 'pr_attention') {
           for (const signals of signalSubsets)
             contexts.push([target, { eventKind: other, signals }]);
