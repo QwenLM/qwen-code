@@ -2484,7 +2484,8 @@ function spreadTaintFromBindings(
   text: string,
   state: OptionBindingState,
 ): { hit: boolean; added: boolean } {
-  const spreadRe = /\.\.\.\s*([A-Za-z_$][\w$]*)/g;
+  const spreadRe =
+    /\.\.\.\s*([A-Za-z_$][\w$]*)(?![\w$.:]|\[|\?\.\s*(?:[A-Za-z_$]|\[|\d))/g;
   let hit = false;
   let added = false;
   for (let m = spreadRe.exec(text); m; m = spreadRe.exec(text)) {
@@ -2505,7 +2506,9 @@ function referenceTaintFromBindings(
   let added = false;
   for (const [name, binding] of state.bindings) {
     if (!binding.tainted) continue;
-    const re = new RegExp(`(?<![\\w$.])${escapeRegExp(name)}(?![\\w$.[:])`);
+    const re = new RegExp(
+      `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$.:]|\\[|\\?\\.\\s*(?:[A-Za-z_$]|\\[|\\d))`,
+    );
     if (re.test(text)) {
       hit = true;
       added = added || binding.added;
