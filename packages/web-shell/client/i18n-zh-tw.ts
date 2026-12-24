@@ -5451,6 +5451,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sessionsOverview.empty': '傳送訊息開始對話，在這裡查看對話狀態。',
   'changeOverview.emptyUncommitted':
     '修改工作區檔案後，重新整理即可查看尚未提交的變更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本輪',
+        'changes.unifiedDescription': '檢視本輪差異、未提交變更與 PR。',
+      }),
   'sessionsOverview.loadFailed': '載入會話失敗',
   'sessionsOverview.loading': '正在載入會話…',
   'sessionsOverview.noData': '沒有符合條件的對話',
