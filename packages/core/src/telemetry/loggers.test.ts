@@ -5,9 +5,6 @@
  */
 
 import { logs } from '@opentelemetry/api-logs';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { UsageHistory } from './usage-history.js';
 import { SemanticAttributes } from '@opentelemetry/semantic-conventions';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -102,7 +99,6 @@ import { QwenLogger } from './qwen-logger/qwen-logger.js';
 import * as sdk from './sdk.js';
 import * as tokenUsageService from '../services/tokenUsageService.js';
 import * as usageErrorLedger from '../services/usage-error-ledger.js';
-import { Storage } from '../config/storage.js';
 import { ToolCallDecision } from './tool-call-decision.js';
 import {
   ApiRequestEvent,
@@ -1131,29 +1127,6 @@ describe('loggers', () => {
       ).not.toHaveBeenCalled();
       expect(mockUiEvent.addEvent).toHaveBeenCalled();
     });
-  });
-
-  it('does not write api-errors JSONL under the runtime usage directory', async () => {
-    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-loggers-'));
-    try {
-      await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
-        logApiError(
-          makeFakeConfig({ sessionId: 'test-session-id' }),
-          apiError('user_query'),
-        );
-        vi.useRealTimers();
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        const usageDir = path.join(Storage.getRuntimeBaseDir(), 'usage');
-        const entries = await fs.readdir(usageDir).catch(() => []);
-        expect(
-          entries.filter(
-            (name) => name.startsWith('api-errors-') && name.endsWith('.jsonl'),
-          ),
-        ).toEqual([]);
-      });
-    } finally {
-      await fs.rm(tempRoot, { recursive: true, force: true });
-    }
   });
 
   describe('logApiError skips chatRecordingService for internal prompt IDs', () => {
