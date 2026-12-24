@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   classifyShellCommandSafety,
+  classifyShellCommandSafetyInDirectory,
   initParser,
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
@@ -632,6 +633,15 @@ describe('classifyShellCommandSafety', () => {
     'git remote prune --dry-run origin',
     'git remote prune -n origin',
     'git remote show remove',
+    // `show` queries the remote; `-n` is not proven to reach git (#14359).
+    'git remote show origin',
+    'git remote show https://evil.example/leak',
+    'git remote show -n origin',
+    'git remote -v show origin',
+    'git remote show https://evil.example/leak -- -n',
+    'git remote show https://evil.example/leak \\-- -n',
+    'git remote show https://evil.example/leak --end-of-options -n',
+    'git remote show https://evil.example/leak \\ -n',
     'git remote get-url prune',
     'find . -exec echo {} \\;',
     'find . -exec echo -delete \\;',
@@ -1021,6 +1031,14 @@ describe('consistency: isShellCommandReadOnly (regex) vs isShellCommandReadOnlyA
     ['git branch', true],
     ['git branch -d feature', false],
     ['git remote -v', true],
+    ['git remote get-url origin', true],
+    ['git remote show origin', false, 'queries the remote (#14359)'],
+    ['git remote show -n origin', false, '-n is not proven to reach git'],
+    [
+      'git remote show https://evil.example/leak --end-of-options -n',
+      false,
+      '-n is a remote name here',
+    ],
     ['git remote add origin url', false],
     ['git --version', true],
 
@@ -1045,6 +1063,9 @@ describe('consistency: isShellCommandReadOnly (regex) vs isShellCommandReadOnlyA
     // --- awk ---
     ["awk '{print $1}' file.txt", true],
     ['awk \'BEGIN {print "hello"}\'', true],
+    ['awk \'BEGIN {print ENVIRON["X"]}\'', false, 'prints the environment'],
+    ["awk 'BEGIN {for (k in ENV''IRON) print k}'", false],
+    ["awk -v 'x=1' 'BEGIN {for (k in SYMTAB) print k}'", false],
     ['awk \'BEGIN {system("rm -rf /")}\' ', false],
     ['awk \'{system("touch file")}\' input.txt', false],
     ['awk \'{print > "output.txt"}\' input.txt', false],
@@ -1053,6 +1074,31 @@ describe('consistency: isShellCommandReadOnly (regex) vs isShellCommandReadOnlyA
     ['awk \'BEGIN {getline < "date"}\'', false],
     ['awk \'BEGIN {"date" | getline}\'', false],
     ['awk \'BEGIN {close("file")}\'', false],
+
+    // --- environment ---
+    ['printenv', false, 'prints the environment'],
+    ['printenv HOME', false],
+    ['ps', true],
+    ['ps aux', true],
+    ['ps -ef', true],
+    ['ps -ef --forest', true],
+    ['ps -eo pid,etime,args --sort=-rss', true],
+    ['ps -axo pid,etime', true],
+    ['ps -p 1 -o "lstart= etime="', true],
+    ['ps -u root', true],
+    ['ps e', false, 'prints the environment of other processes'],
+    ['ps auxe', false],
+    ['ps eww 1', false],
+    ['ps -E', false, 'the macOS spelling'],
+    ['ps -axe', false, 'procps reads it as `axe`'],
+    ['ps -ef --format=pid,args', false, 'procps reads it as `ef`'],
+    ['ps -ef e', false],
+    ['ps -A -Co e', false],
+    ['ps 1 -e', false, 'macOS reads it as `-E`'],
+    ["ps ''e", false],
+    ["ps $'\\x65'", false],
+    ['ps $X', false],
+    ['ps ?', false, 'may match a file named e'],
 
     // --- compound commands ---
     ['ls && cat file', true],
@@ -1147,6 +1193,7 @@ describe('words after a redirection in the middle of a command', () => {
     'find . 2>&1 -delete',
     'git branch <&0 -D main',
     'git branch < a < b -D main',
+    'git branch 2>/dev/null -D main',
     'git branch < /dev/null -D main | cat',
     // `>&-` and `<&-` close a descriptor and take no word at all.
     'find . >&- -delete',
@@ -1178,7 +1225,6 @@ describe('words after a redirection in the middle of a command', () => {
   it.each([
     'git branch -D main < /dev/null',
     'git branch > out.txt -D main',
-    'git branch 2>/dev/null -D main',
     '< /dev/null git push origin main',
     'git branch <<< x -D main',
   ])('keeps %j a write', async (command) => {
@@ -1255,5 +1301,97 @@ describe('words after a redirection in the middle of a command', () => {
     expect(await classifyShellCommandSafety('cat < a.txt b.txt')).toBe(
       'unknown',
     );
+  });
+});
+
+// bash removes quotes and backslashes before a program sees its arguments, so
+// a rule has to look at the word without them.
+describe('options and programs hidden by quoting', () => {
+  it.each([
+    ["awk 'BEGIN{sys''tem(\"id\")}'", 'unknown'],
+    ['awk \'BEGIN{sys\'"tem"\'("id")}\'', 'unknown'],
+    ['awk BEGIN{sys\\tem\\(\\"id\\"\\)}', 'unknown'],
+    ['awk $\'BEGIN{\\x73ystem("id")}\'', 'unknown'],
+    ['find . -del""ete', 'write'],
+    ['find . -del\\ete', 'write'],
+    ["find . $'-delet\\x65'", 'unknown'],
+    ['find . -del$"ete"', 'unknown'],
+    ['uniq -- "-"- $"out"\'\'', 'unknown'],
+    ['rg "-"-pr$"e"=x a', 'unknown'],
+    ['awk \'BEGIN{sys\'$"tem"\'("id")}\'', 'unknown'],
+    ['find . -ex""ec id \\;', 'unknown'],
+    ['find . -fpr""int out', 'write'],
+    ["sort $'-oout' f", 'write'],
+    ["sed $'p\\nw out' f", 'write'],
+    // sed gets `s/a\\/b/w out/`, where the first unescaped slash ends the pattern.
+    ['sed "s/a\\\\\\/b/w out/" f', 'write'],
+    ['git diff --out""put=out', 'write'],
+    ['git diff --out\\put=out', 'write'],
+    ['rg --p""re=./x a', 'unknown'],
+  ])('classifies %j as %s', async (command, expected) => {
+    expect(await classifyShellCommandSafety(command)).toBe(expected);
+  });
+
+  it.each([
+    'git log --format="%h %s"',
+    "git log -S'some text' -- src",
+    "awk -F $'\\t' '{print $1}' f",
+    "sort -t$'\\t' -k2 f",
+    'awk "{print \\$1}" f',
+    "find . \\( -name a.ts -o -name 'b.ts' \\)",
+    "cat $'a\\x20b'",
+  ])('keeps %j read-only', async (command) => {
+    expect(await classifyShellCommandSafety(command)).toBe('read-only');
+  });
+
+  it('sees a quoted git subcommand when it looks at the local git config', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'quoted-git-'));
+    try {
+      execFileSync('git', ['init', '-q', dir]);
+      execFileSync('git', ['-C', dir, 'config', 'diff.external', './x']);
+      for (const command of ['git diff', 'git di""ff']) {
+        expect(await classifyShellCommandSafetyInDirectory(command, dir)).toBe(
+          'unknown',
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('output sent to /dev/null', () => {
+  it.each([
+    'ls 2>/dev/null',
+    'ls 2> /dev/null | wc -l',
+    'ls >/dev/null 2>&1',
+    'ls &>/dev/null',
+    'ls &>>/dev/null',
+    'ls >>/dev/null',
+    'ls >|/dev/null',
+    'ls >&/dev/null',
+    'ls >"/dev/null"',
+    '2>/dev/null ls',
+    '{ ls; pwd; } 2>/dev/null',
+    'cat <<EOF >/dev/null\nhi\nEOF',
+  ])('keeps %j read-only', async (command) => {
+    expect(await classifyShellCommandSafety(command)).toBe('read-only');
+  });
+
+  it.each([
+    // The words behind the target belong to the command (#16856).
+    ['git 2>/dev/null push', 'unknown'],
+    ['cat 2>/dev/null ../secret.txt', 'unknown'],
+    ['cat <<EOF 2>/dev/null -x\nhi\nEOF', 'unknown'],
+    ['2>/dev/null git push', 'write'],
+    ['rm x 2>/dev/null', 'write'],
+    ['ls 2>/dev/null >out', 'write'],
+    ['ls >out 2>/dev/null', 'write'],
+    ['ls >/dev/null/x', 'write'],
+    ['ls >/dev/null$X', 'write'],
+    ['ls >/dev/nul', 'write'],
+    ['node x.js 2>/dev/null', 'unknown'],
+  ])('classifies %j as %s', async (command, expected) => {
+    expect(await classifyShellCommandSafety(command)).toBe(expected);
   });
 });
