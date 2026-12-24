@@ -145,6 +145,41 @@ describe('InboxCaseProgress', () => {
       'Needs decision',
     );
     expect(screen.getByText('Not delivered')).toBeTruthy();
+    rerender(
+      view({ revision: 9 }, [
+        { ...receipt, state: 'awaiting_user', reason: 'receipt_unknown' },
+        {
+          ...receipt,
+          state: 'awaiting_user',
+          reason: 'dispatch_failed',
+          at: 9000,
+        },
+      ]),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(container.querySelector('strong')?.textContent).not.toMatch(
+      /Delivery uncertain/,
+    );
+    expect(screen.getByText('Dispatch failed')).toBeTruthy();
+  });
+
+  it('shows a cancelled confirmed dispatch failure without uncertainty', () => {
+    const history: DaemonInboxCaseDetail['history'] = [
+      { ...receipt, state: 'dispatching', reason: 'intent' },
+      {
+        ...receipt,
+        state: 'cancelled',
+        reason: 'dispatch_failed',
+        at: 7000,
+      },
+    ];
+    const { container } = render(
+      view({ ...item, state: 'cancelled', revision: 7 }, history),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
+    expect(container.textContent).not.toMatch(/Delivery uncertain/);
   });
 
   it.each(['intent', 'receipt_unknown'])(

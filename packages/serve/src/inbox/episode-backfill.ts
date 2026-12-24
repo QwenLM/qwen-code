@@ -839,19 +839,23 @@ function scanCaseJournal(
       });
     }
 
-    if (!currentDecision) continue;
     for (const hist of history) {
       if (
         hist.at < sinceMs ||
         hist.at > untilMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
-        hist.decisionId !== currentDecision.id
+        hist.decisionId !== attributedDecisionId
       ) {
         continue;
       }
       const histIntent = intentsByDecision.get(hist.decisionId);
+      if (!histIntent?.receipt || histIntent.action !== 'dispatch_playbook')
+        continue;
       const histPlaybook = parseOptionalPlaybook(
-        histIntent?.playbookId ?? currentDecision.playbookId,
+        histIntent.playbookId ??
+          (decisionContext?.id === hist.decisionId
+            ? decisionContext.playbookId
+            : undefined),
       );
       episodes.push({
         source: 'backfill',
@@ -867,7 +871,7 @@ function scanCaseJournal(
         humanAction: 'none',
         outcome: 'readonly_diagnosis_ready',
         caseId: row.case.id,
-        decisionId: currentDecision.id,
+        decisionId: hist.decisionId,
         summary,
         recordedAt: Math.floor(hist.at),
       });

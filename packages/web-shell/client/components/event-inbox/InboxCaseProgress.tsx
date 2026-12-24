@@ -54,6 +54,7 @@ export function InboxCaseProgress({
     if (reason === 'receipt_unknown') return label('unknown');
     if (reason === 'receipt') return label('receipt');
     if (reason === 'not_delivered') return label('notDelivered');
+    if (reason === 'dispatch_failed') return label('dispatchFailed');
     return reason;
   }
   let delivery;
@@ -65,6 +66,7 @@ export function InboxCaseProgress({
         'receipt_unknown',
         'receipt',
         'not_delivered',
+        'dispatch_failed',
         'bound',
         'late_receipt',
       ].includes(entry.reason)

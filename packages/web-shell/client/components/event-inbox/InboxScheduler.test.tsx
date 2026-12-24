@@ -1046,6 +1046,105 @@ describe('InboxScheduler', () => {
     expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
   });
 
+  it('allows manual retry after a confirmed dispatch failure, including recovery from unknown receipt', async () => {
+    const directFailure = makeCase({
+      id: 'direct-failure',
+      title: 'Direct failure',
+      revision: 5,
+      attempts: 2,
+      decision: { ...decision, caseRevision: 4 },
+    });
+    const recoveredFailure = makeCase({
+      id: 'recovered-failure',
+      title: 'Recovered failure',
+      revision: 6,
+      attempts: 2,
+      decision: { ...decision, caseRevision: 5 },
+    });
+    const { client, decideInboxCase } = makeClient(
+      [directFailure, recoveredFailure],
+      {
+        [directFailure.id]: {
+          case: directFailure,
+          history: [
+            { at: 1, state: 'ready', reason: 'accept' },
+            {
+              at: 2,
+              state: 'dispatching',
+              reason: 'intent',
+              decisionId: 'd1',
+            },
+            {
+              at: 3,
+              state: 'awaiting_user',
+              reason: 'dispatch_failed',
+              decisionId: 'd1',
+            },
+          ],
+        },
+        [recoveredFailure.id]: {
+          case: recoveredFailure,
+          history: [
+            { at: 1, state: 'ready', reason: 'accept' },
+            {
+              at: 2,
+              state: 'dispatching',
+              reason: 'intent',
+              decisionId: 'd1',
+            },
+            {
+              at: 3,
+              state: 'awaiting_user',
+              reason: 'receipt_unknown',
+              decisionId: 'd1',
+            },
+            {
+              at: 4,
+              state: 'awaiting_user',
+              reason: 'review_required',
+              decisionId: 'd1',
+            },
+            {
+              at: 5,
+              state: 'awaiting_user',
+              reason: 'dispatch_failed',
+              decisionId: 'd1',
+            },
+          ],
+        },
+      },
+    );
+    renderScheduler(client);
+    await openCase('Direct failure');
+    const directRetry = (await screen.findByRole('button', {
+      name: 'Retry',
+    })) as HTMLButtonElement;
+    expect(directRetry.disabled).toBe(false);
+    expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+    fireEvent.click(directRetry);
+    await waitFor(() =>
+      expect(decideInboxCase).toHaveBeenCalledWith(
+        directFailure.id,
+        { revision: 5, decisionId: 'd1', choice: 'retry' },
+        expect.any(AbortSignal),
+      ),
+    );
+    await openCase('Recovered failure');
+    const recoveredRetry = (await screen.findByRole('button', {
+      name: 'Retry',
+    })) as HTMLButtonElement;
+    expect(recoveredRetry.disabled).toBe(false);
+    expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+    fireEvent.click(recoveredRetry);
+    await waitFor(() =>
+      expect(decideInboxCase).toHaveBeenCalledWith(
+        recoveredFailure.id,
+        { revision: 6, decisionId: 'd1', choice: 'retry' },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
   it.each(['success', 'conflict', 'lost'] as const)(
     'invalidates the prior proposal when detail reload fails after a %s decision',
     async (outcome) => {

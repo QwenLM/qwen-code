@@ -105,6 +105,7 @@ function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
     const reason = history[i]?.reason;
     if (
       reason === 'not_delivered' ||
+      reason === 'dispatch_failed' ||
       reason === 'receipt' ||
       reason === 'bound' ||
       reason === 'late_receipt'

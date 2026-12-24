@@ -211,20 +211,41 @@ function validateFailure(c: InboxCase, intent: Intent, proof: FailureProof) {
   };
 }
 
-async function readWorkspaceHead(rt: WorkspaceRuntime) {
+async function readWorkspaceCheckout(rt: WorkspaceRuntime) {
+  const options = {
+    cwd: rt.workspaceCwd,
+    timeout: 10_000,
+    maxBuffer: 4096,
+    env: gitEnv(),
+  };
   try {
     const { stdout } = await execFileAsync(
       'git',
       [...NO_EXEC_CONFIG, 'rev-parse', '--verify', 'HEAD'],
-      {
-        cwd: rt.workspaceCwd,
-        timeout: 10_000,
-        maxBuffer: 4096,
-        env: gitEnv(),
-      },
+      options,
     );
     const head = stdout.trim();
-    return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head) ? head : undefined;
+    if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) return undefined;
+    try {
+      await execFileAsync(
+        'git',
+        [
+          ...NO_EXEC_CONFIG,
+          'diff',
+          '--quiet',
+          '--no-ext-diff',
+          '--no-textconv',
+          'HEAD',
+          '--',
+        ],
+        options,
+      );
+      return { head, dirty: false };
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 1)
+        return { head, dirty: true };
+      return undefined;
+    }
   } catch {
     return undefined;
   }
@@ -703,13 +724,17 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             if (playbookId === RESTRICTED_READONLY_PLAYBOOK_ID) {
               const current = runtime(workspaceId);
               check(current);
-              const workspace = await readWorkspaceHead(current);
+              const workspace = await readWorkspaceCheckout(current);
               if (!workspace) {
                 hold(c, 'workspace_head_unavailable');
                 return;
               }
-              if (workspace !== head) {
+              if (workspace.head !== head) {
                 hold(c, 'workspace_head_mismatch');
+                return;
+              }
+              if (workspace.dirty) {
+                hold(c, 'workspace_dirty');
                 return;
               }
             }
@@ -1054,13 +1079,17 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     if (!current.current && result.passed) return;
     if (isReadOnlyDiagnosis && readOnlyProof && !result.passed) {
       const rt = runtime(c.workspaceId);
-      const workspace = rt ? await readWorkspaceHead(rt) : undefined;
+      const workspace = rt ? await readWorkspaceCheckout(rt) : undefined;
       if (!workspace) {
         hold(c, 'workspace_head_unavailable');
         return;
       }
-      if (workspace !== readOnlyHead) {
+      if (workspace.head !== readOnlyHead) {
         hold(c, 'workspace_head_mismatch');
+        return;
+      }
+      if (workspace.dirty) {
+        hold(c, 'workspace_dirty');
         return;
       }
     }

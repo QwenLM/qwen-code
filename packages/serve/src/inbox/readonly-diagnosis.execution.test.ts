@@ -1060,6 +1060,59 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     ).toBe('workspace_head_unavailable');
   });
 
+  it('refuses read-only dispatch for staged or unstaged tracked changes', async () => {
+    const ac = new AbortController();
+    const diag = planReply({
+      action: 'dispatch_playbook',
+      playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+    });
+    for (const staged of [false, true]) {
+      const ctx = await setupExecution();
+      await ctx.runCreate(ac.signal);
+      await ctx.runStep(ac.signal, diag, false);
+      await writeFile(join(ctx.f.ws, 'state.txt'), 'LOCAL_ONLY');
+      if (staged) {
+        execFileSync('git', ['add', 'state.txt'], {
+          cwd: ctx.f.ws,
+          stdio: 'pipe',
+        });
+      }
+      await ctx.execution.execute(
+        ctx.execution.work()[0]!,
+        1,
+        ac.signal,
+        () => true,
+      );
+      expect(ctx.calls).toHaveLength(0);
+      const after = ctx.store.get(ctx.initial.id);
+      expect(after.case.state).toBe('awaiting_user');
+      expect(after.history.at(-1)?.reason).toBe('workspace_dirty');
+      expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+      expect(ctx.execution.work()).toEqual([]);
+    }
+  });
+
+  it('refuses to record a diagnosis if tracked files change during the turn', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    await writeFile(join(ctx.f.ws, 'state.txt'), 'LOCAL_ONLY');
+    await ctx.execution.reconcile(ctx.initial.id);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('workspace_dirty');
+    expect(after.case.summary).toBe('CI failed on unit tests');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.calls).toHaveLength(1);
+  });
+
   it('refuses to record a diagnosis if the workspace head changes during the turn', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();

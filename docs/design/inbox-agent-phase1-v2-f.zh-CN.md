@@ -15,7 +15,7 @@
 
 1. 在配置校验、Case 规划、受限准入、受限运行时、Case 持久存储、PR 证据核验与生产 Daemon 接线中引入专用只读 PR 调查剧本 `diagnose_pr_readonly`。
 2. 严守动作级与剧本级最小权限：生产链路仅允许对当前受 `restricted-runtime` 活跃管控、空闲、已授权、代际开启且模型指纹匹配的 Agent 自建私有受限线程派发 `diagnose_pr_readonly`。其余所有剧本、普通开发者会话、冷盘/外部会话以及 `resume_session` 恒返回 `false`。
-3. 建立诚实、不死循环的只读诊断验收语义：完成 V1-C + V2-B 独立完成证明（`completedTurn` + 独立 prompt ledger + 当前 PR 证据 + `ceiling === 'read-only-workspace'`）核验后，从原生转录安全回读该轮最终助手诊断摘要（去控制字符、单行规整且 `<= 512` 字符），转入 `awaiting_user`（`reason = 'readonly_diagnosis_ready'`），落盘 `diagnosedHead` 防止同一 commit 重复诊断并在 PR 推送新 commit 变更 `head` 时允许再诊；若 PR 巧合全绿则仍走正常 `completed` 逻辑。已核实的失败终态独立记录为 `dispatch_failed` 并释放调度名额，同时保留人工处理与零自动重发；只读派发与落盘前均须核对工作区检出 HEAD 与已验证 PR head 一致，验收前出现新 head 时标注旧结果过期并重新规划新 head。
+3. 建立诚实、不死循环的只读诊断验收语义：完成 V1-C + V2-B 独立完成证明（`completedTurn` + 独立 prompt ledger + 当前 PR 证据 + `ceiling === 'read-only-workspace'`）核验后，从原生转录安全回读该轮最终助手诊断摘要（去控制字符、单行规整且 `<= 512` 字符），转入 `awaiting_user`（`reason = 'readonly_diagnosis_ready'`），落盘 `diagnosedHead` 防止同一 commit 重复诊断并在 PR 推送新 commit 变更 `head` 时允许再诊；若 PR 巧合全绿则仍走正常 `completed` 逻辑。已核实的失败终态独立记录为 `dispatch_failed` 并释放调度名额，同时保留人工处理与零自动重发；只读派发与落盘前均须核对工作区检出 HEAD 与已验证 PR head 一致且已跟踪文件无已暂存或未暂存改动，验收前出现新 head 时标注旧结果过期并重新规划新 head。
 4. 既有超大文件（`DaemonClient.ts`、`acpAgent.ts`、`Session.ts`、`server.ts`、`session-control-plane.ts`）零改动，`ts-file-size-ratchet` 退出码保持 `0`。
 
 ## 范围边界
@@ -66,7 +66,7 @@
   - 在持久化 `intents` 中新增可选 `playbookId` 与 `head`（`reserve` 自动写入，向后兼容旧版 `cases.json`）。
   - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`、`diagnosedSummary` 与 `diagnosedScope`（不污染 `case-store.ts` 中严格校验的公开 `InboxCase` 结构，向后兼容旧版 `cases.json`），并记录最近事件摘要 `eventSummary`。
   - 新增 `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`：要求 `state === 'verifying'`、非空 `head`、且最新 intent 为已获回执的 `diagnose_pr_readonly`（且若记录了 `intent.head` 则须一致）；将清洗后摘要与 `diagnosedHead`、以及来自已核对派发证据 `row.evidence.signals` 的 `diagnosedScope` 一起持久化（验收状态仍用最新信号判断），并用去控制/格式字符且 `<= 512` 码点截断的摘要更新 `case.summary`（保留 `title`）、清理计划、记录 `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)` 并原子落盘。后续同一关联事件到达时，`case.summary` 保留上次诊断并标明其对应 head 与派发时信号检查范围；当 `analyze(caseId, expectedRevision, observedHead)` 观察到新 head 时，在同一次进入 `analyzing` 的转换/保存中清除已存诊断字段并恢复最近事件摘要，使调度器版本计算与守护进程 runner 保持一致。
-  - 在 intent 增加独立于 `receipt` 的可选 `failure`（`{ id, sessionId, terminal: 'error' | 'cancelled' }`）。`recordFailure(caseId, key, value)` 记录已核实失败终态并将 `dispatching`/`awaiting_user` 转入 `awaiting_user`（`dispatch_failed`）；调度、事件摄入追踪、对账、redirect、undo、retry 将 `receipt || failure` 视为已了结，二者皆无的 intent 继续按未知占位；`retry` 仍可供人工处理。
+  - 在 intent 增加独立于 `receipt` 的可选 `failure`（`{ id, sessionId, terminal: 'error' | 'cancelled' }`）。`recordFailure(caseId, key, value)` 记录已核实失败终态并将 `dispatching`/`awaiting_user` 转入 `awaiting_user`（`dispatch_failed`）；调度、事件摄入追踪、对账、redirect、undo、retry 将 `receipt || failure` 视为已了结，二者皆无的 intent 继续按未知占位；`retry` 仍可供人工处理。Web Shell 的调度器与进度视图将 `dispatch_failed` 视为已了结的投递终态（而非未确认回执），从而启用 Retry，同时继续锁定真正未知的回执。学习回填通过历史决策 ID 及其已确认的派发 intent 回执关联 `readonly_diagnosis_ready`，因此当前决策清理后成功诊断仍可回填。
   - 新增 `staleReadOnlyDiagnosis(caseId, expectedRevision, head)`：当运行/验收中的只读诊断被新 head 取代时，记录 `history(pending, 'readonly_diagnosis_stale', decisionId)`、清理计划、保留新事件摘要与 `review` 标记且不写 `diagnosedHead`，由新 head 重新规划。
   - 允许 `hold` 将 `running` 的 Case 转入 `awaiting_user`，使工作区 HEAD 核验失败时保留复核标记并明确给出原因（`workspace_head_mismatch` / `workspace_head_unavailable`）。
   - 在 `reconcile` 中，`archive=on_completion` 必须命中明确策略（`policyIds.length > 0`）且该策略允许 `archive_session`；无此授权时全绿案例直接 `completed`，不再落入无法推进的 `pending`/`archive_review`。存在明确归档授权时，已核实复核判定在保留 `journal.verified` 的前提下覆盖 `pending`/`analyzing` 以及决策动作为 `archive_session` 或 `complete_case` 的 `ready`/`dispatching`；`pr-evidence.ts`、`inspectCaseResult` 与 `planInboxCase` 仅在该已核实复核与命中策略同时成立时放行同一 PR 的 `pr_ready_to_merge` 事件，使规划（`analyze()` 进入 `analyzing` 后）与执行前刷新/执行检查均能正常推进已授权决定，同时普通派发仍要求可行动 `pr_attention`。当目标私有会话不满足归档条件（例如没有自身 PR 绑定）时，已验证且获授权的 `complete_case` 会重新核实同一已验证提交仍为全绿后直接完成。
@@ -85,8 +85,8 @@
   - 在 `decide` 中，若 `journal.diagnosedHead === result.evidence.head` 则跳过 `diagnose_pr_readonly`（同一 commit 防重，PR 推送新 commit 更换 `head` 后允许再诊），并将 `playbookId` 传入 `restricted.supports(...)`。
   - 在 `execute` 锁内 `guard()` 中，传入 `playbookId` 复核 `restricted.supports(...)`，并复核 `journal.diagnosedHead !== result.evidence.head`。对 `complete_case` 要求全绿证据，并在存在 `journal.verified` 时要求证据 head 与已验证提交一致。
   - 在 `validateProof` 中，对 `diagnose_pr_readonly` 强制校验 `ceiling === 'read-only-workspace'`、`caseId`/`decisionId` 匹配及非空 `promptId !== turnId`；为已核实失败终态新增 `validateFailure`，同样绑定案例与决策标识。
-  - 派发只读诊断前，以净化环境下的 `git rev-parse --verify HEAD`（`NO_EXEC_CONFIG`）核对实际工作区检出 HEAD 与 PR 证据 head 一致；不一致或无法读取时在 `reserve` 前分别以 `workspace_head_mismatch` / `workspace_head_unavailable` 挂起。记录结果前再次核对同一工作区 HEAD，且失败时不写 `diagnosedHead`。
-  - 在 `reconcile` 中，对已获回执的 `diagnose_pr_readonly` 先通过 `restricted.lookup(workspaceId, key)` 与 `validateProof` 复核持久证明再进入 `store.verify`。当 `result.current` 且 `result.evidence.signals` 仍包含明确可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`）时允许 `checks = 'pending'` 的证据收口（例如检查全绿但 `CHANGES_REQUESTED` + `BLOCKED` 仍解析为 pending）；`completed` 仍严格要求全绿的 `result.passed`。若验收 head 与派发 head 不同且 PR 未实际全绿，则调用 `store.staleReadOnlyDiagnosis(...)`，不写入旧摘要与 `diagnosedHead`。若 `result.passed === true` 走正常完成逻辑；否则确认工作区 HEAD 未变化后安全回读原生转录最终助手文本摘要并调用 `store.recordReadOnlyDiagnosis(...)` 转入 `awaiting_user`（`readonly_diagnosis_ready`）。`lookup` 未命中已完成回执时查询已核实失败终态并调用 `store.recordFailure(...)`，未知在途轮次仍保留 `uncertain`。
+  - 派发只读诊断前，以净化环境下的 `git rev-parse --verify HEAD`（`NO_EXEC_CONFIG`）核对实际工作区检出 HEAD 与 PR 证据 head 一致，并用 `git diff --quiet --no-ext-diff --no-textconv HEAD --` 确认已跟踪文件无已暂存或未暂存改动；不一致、有改动或无法读取时在 `reserve` 前分别以 `workspace_head_mismatch` / `workspace_head_unavailable` / `workspace_dirty` 挂起。记录结果前再次核对同一检出 HEAD 与工作区洁净度，且失败时不写 `diagnosedHead`。
+  - 在 `reconcile` 中，对已获回执的 `diagnose_pr_readonly` 先通过 `restricted.lookup(workspaceId, key)` 与 `validateProof` 复核持久证明再进入 `store.verify`。当 `result.current` 且 `result.evidence.signals` 仍包含明确可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`）时允许 `checks = 'pending'` 的证据收口（例如检查全绿但 `CHANGES_REQUESTED` + `BLOCKED` 仍解析为 pending）；`completed` 仍严格要求全绿的 `result.passed`。若验收 head 与派发 head 不同且 PR 未实际全绿，则调用 `store.staleReadOnlyDiagnosis(...)`，不写入旧摘要与 `diagnosedHead`。若 `result.passed === true` 走正常完成逻辑；否则确认工作区 HEAD 未变化且已跟踪文件洁净后安全回读原生转录最终助手文本摘要并调用 `store.recordReadOnlyDiagnosis(...)` 转入 `awaiting_user`（`readonly_diagnosis_ready`）。`lookup` 未命中已完成回执时查询已核实失败终态并调用 `store.recordFailure(...)`，未知在途轮次仍保留 `uncertain`。
 
 ## 设计决策与理由
 
@@ -95,13 +95,13 @@
 3. **在 `restricted-thread.ts` 中分离重入锁 `locked` 与外显忙碌态 `active`**：既让同步前置 `assertCurrent()` 完整保留 `pr-evidence` 签名与 `canRunReadOnly` 空闲校验零弱化，又在真实 RPC 全程准确阻断并发并上报忙碌态。
 4. **摘要回读 Fail-Safe 兜底**：转录损坏、符号链接或 `turn_result` 缺失/歧义时一律回退简洁保守文本，不抛错阻塞验收，且绝不把助手输出回喂给规划或执行器。
 5. **已核实失败终态与未知回执分离**：落盘的 `terminal=error|cancelled` 是已证实的负面结果而非未知在途回执；在 intent 记录 `failure` 释放调度名额，`receipt_unknown` 继续占位，同时保留人工重试。
-6. **派发前与落盘前双核对工作区 HEAD**：只有 worker 实际检出提交与 PR commit 一致时转录摘要才可信；以 `NO_EXEC_CONFIG` 执行 `git rev-parse --verify HEAD`，不匹配或无法读取时不写 `diagnosedHead`，验收前 head 前进则把旧结果标为过期而不冒名新 head。
+6. **派发前与落盘前双核对工作区 HEAD**：只有 worker 实际检出提交与 PR commit 一致且已跟踪文件洁净时转录摘要才可信；以 `NO_EXEC_CONFIG` 执行 `git rev-parse --verify HEAD` 并核对已暂存/未暂存的已跟踪差异，不匹配、有改动或无法读取时不写 `diagnosedHead`，验收前 head 前进则把旧结果标为过期而不冒名新 head。
 
 ## 约束与风险
 
 - **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `e6f91fa43286` 与主分支 merge base `9db55233479d` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
-- **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head；不匹配或无法读取时以 `workspace_head_mismatch` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
+- **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head 且已跟踪文件无已暂存或未暂存差异；不匹配、有改动或无法读取时以 `workspace_head_mismatch` / `workspace_dirty` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
 - **已核实失败终态与未知在途轮次**：仅持久化 `terminal=error|cancelled` 记录会记为 `dispatch_failed` 并释放工作区任务名额；`in_flight`/缺失回执轮次保持 `receipt_unknown`，在人工处理前继续占位。
 - **就绪事件验收边界**：`pr_ready_to_merge` 在 Case 处于 `running`/`verifying`，或已核实复核具备 `journal.verified` 且策略明确匹配该就绪事件并能跨越 `pending`/`analyzing` 与 `archive_session` 或 `complete_case` 的 `ready`/`dispatching` 时允许重新绑定；普通 pending/ready 规划仍要求可行动的 `pr_attention` 证据，`completed` 仍要求全绿 `result.passed`。
 - **验收前关闭处理**：仅凭事件消失保持未知保护；只有独立远端确认为 `state === 'CLOSED'` 且 URL/编号/仓库匹配、针对绑定诊断会话的轮次证明与唯一 PR 归属开发会话均已核实时，才以 `pr_closed_before_verification` 转入 `awaiting_user` 并释放调度名额，且不写 `diagnosedHead`。

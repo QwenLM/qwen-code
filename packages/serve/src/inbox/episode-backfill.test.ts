@@ -414,6 +414,7 @@ describe('episode-backfill', () => {
               decisionId: 'dec-1',
               action: 'dispatch_playbook',
               playbookId: 'investigate_pr_ci',
+              receipt: { id: 'receipt-dec-1' },
             },
           ],
         },
@@ -470,6 +471,109 @@ describe('episode-backfill', () => {
     expect(persistedRaw).not.toContain('DECOY_RAW_PR_COMMENT_BODY');
     expect(persistedRaw).not.toContain('other-repo');
     expect(persistedRaw).not.toContain('ws-other');
+  });
+  it('backfills a readonly diagnosis milestone after its current decision is cleared', async () => {
+    const dir = makeTempDir('backfill-readonly-');
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const runtime = makeRuntime('ws-a', dir, join(dir, 'runtime'));
+    const caseFilePath = join(dir, 'cases.json');
+    writeFileSync(
+      caseFilePath,
+      JSON.stringify([
+        {
+          evidence: {
+            head: 'abc123',
+            threads: [],
+            signals: ['failingCi'],
+          },
+          case: {
+            id: 'case-diag',
+            correlationKey: prKey(101),
+            workspaceId: 'ws-a',
+            policyIds: ['pol-diag'],
+            state: 'awaiting_user',
+            title: 'PR #101 CI failure',
+            updatedAt: nowMs - 3600_000,
+          },
+          history: [
+            {
+              at: nowMs - 3600_000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-diag',
+            },
+          ],
+          feedback: [],
+          intents: [
+            {
+              decisionId: 'dec-diag',
+              action: 'dispatch_playbook',
+              playbookId: 'diagnose_pr_readonly',
+              receipt: { id: 'receipt-diag' },
+            },
+          ],
+        },
+        {
+          evidence: { head: 'def456', threads: [], signals: ['failingCi'] },
+          case: {
+            id: 'case-unconfirmed',
+            correlationKey: prKey(102),
+            workspaceId: 'ws-a',
+            policyIds: ['pol-diag'],
+            state: 'awaiting_user',
+            title: 'PR #102 CI failure',
+            updatedAt: nowMs - 3500_000,
+          },
+          history: [
+            {
+              at: nowMs - 3500_000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-no-receipt',
+            },
+          ],
+          feedback: [],
+          intents: [
+            {
+              decisionId: 'dec-no-receipt',
+              action: 'dispatch_playbook',
+              playbookId: 'diagnose_pr_readonly',
+            },
+          ],
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    const learning = enabledLearning();
+    const store = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtime : undefined),
+      resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtime],
+      caseFilePath,
+      now: () => nowMs,
+    });
+    expect(
+      await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
+    ).toEqual(counts(0, 1, 0));
+    expect(store.list().items).toMatchObject([
+      {
+        source: 'backfill',
+        outcome: 'readonly_diagnosis_ready',
+        proposedAction: 'dispatch_playbook',
+        proposedPlaybook: 'diagnose_pr_readonly',
+        decisionId: 'dec-diag',
+        sessionOwnership: 'agent_private',
+      },
+    ]);
   });
   it('recovers confirmed undos from real-bound audit snapshots once, ignoring pending entries', async () => {
     expect(DEFAULT_INBOX_AUDIT_FILE_BYTES).toBe(6_553_600);
