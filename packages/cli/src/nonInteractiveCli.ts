@@ -1165,7 +1165,7 @@ export async function runNonInteractive(
     // is also wrong: the abort path runs handleCancellationError → exit
     // 130 and re-introduces the same bypass.)
     let pipeBroken = false;
-    let workflowApprovalChannelRegistered = false;
+    let approvalChannelsRegistered = false;
     const stdoutErrorHandler = (err: NodeJS.ErrnoException) => {
       if (err.code === 'EPIPE' && !pipeBroken) {
         pipeBroken = true;
@@ -1324,7 +1324,15 @@ export async function runNonInteractive(
               signal,
             ),
           );
-        workflowApprovalChannelRegistered = true;
+        config
+          .getBackgroundTaskRegistry()
+          .setInlineApprovalCallback(
+            (event) =>
+              void options.controlService!.permission.handleSubagentApproval(
+                event,
+              ),
+          );
+        approvalChannelsRegistered = true;
       }
 
       config.onTeamManagerChange(onTeamManagerChangeHandler);
@@ -3565,8 +3573,9 @@ export async function runNonInteractive(
       goalRuntimeUnsubscribe = undefined;
       goalHostUnbind?.();
       goalHostUnbind = undefined;
-      if (workflowApprovalChannelRegistered) {
+      if (approvalChannelsRegistered) {
         config.getWorkflowRunRegistry().setApprovalRequestCallback(undefined);
+        config.getBackgroundTaskRegistry().setInlineApprovalCallback(undefined);
       }
       cleanupReviewWorktrees();
       unregisterReviewWorktreeCleanup();
