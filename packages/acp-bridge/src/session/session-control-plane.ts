@@ -173,6 +173,7 @@ import {
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
   type ServeSessionAgentsStatus,
+  type ServeSessionTeamStatus,
   type ServeSessionAgentTrace,
   type ServeSessionStatsStatus,
   type ServeSessionContextStatus,
@@ -15358,6 +15359,23 @@ export function createSessionControlPlane(
       return requestSessionStatus<ServeSessionAgentsStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionAgents,
+      );
+    },
+
+    async getSessionTeamStatus(sessionId, opts) {
+      return requestSessionStatus<ServeSessionTeamStatus>(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionTeam,
+        opts && (opts.teamName !== undefined || opts.createdAt !== undefined)
+          ? {
+              ...(opts.teamName !== undefined
+                ? { teamName: opts.teamName }
+                : {}),
+              ...(opts.createdAt !== undefined
+                ? { createdAt: opts.createdAt }
+                : {}),
+            }
+          : undefined,
       );
     },
 

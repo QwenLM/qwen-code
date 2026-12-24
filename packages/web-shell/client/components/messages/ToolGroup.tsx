@@ -142,6 +142,10 @@ import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 import { getAutofixPrToolView } from './autofix-pr-tool';
 import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
 import type { WebShellLanguage } from '../../i18n-language';
+import {
+  TeamOpenActionRow,
+  TeamOpenInlineButton,
+} from '../team/TeamOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -2054,6 +2058,11 @@ export const ToolLine = memo(function ToolLine({
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
           )}
+          <TeamOpenInlineButton
+            tool={tool}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
           {interactive && (
             <span
               className={
@@ -2712,6 +2721,11 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        <TeamOpenActionRow
+          tools={tools}
+          workspaceCwd={workspaceCwd}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}
