@@ -5,7 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, readSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  realpathSync,
+  readSync,
+  statSync,
+} from 'node:fs';
 import { sep } from 'node:path';
 import {
   readSessionCwdSidecar,
@@ -400,7 +407,8 @@ interface SidecarCandidate {
   runtime: BackfillTrustedRuntime;
   sessionId: string;
   prPath: string;
-  chatsDir: string;
+  chatsDirIdentity: string | undefined;
+  fileIdentity: string | undefined;
   mtimeMs: number;
   owned: boolean | undefined;
 }
@@ -411,6 +419,28 @@ function cwdBelongsToWorkspace(cwd: string, workspaceCwd: string): boolean {
   const marker = `${sep}.qwen${sep}worktrees${sep}`;
   const index = cwd.lastIndexOf(marker);
   return index > 0 && getProjectHash(cwd.slice(0, index)) === workspaceHash;
+}
+
+function filesystemIdentity(
+  path: string,
+  kind: 'directory' | 'file',
+): string | undefined {
+  try {
+    const stat =
+      kind === 'directory'
+        ? statSync(path, { bigint: true })
+        : lstatSync(path, { bigint: true });
+    if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) {
+      return undefined;
+    }
+    if (stat.dev !== 0n || stat.ino !== 0n) {
+      return `inode:${stat.dev}:${stat.ino}`;
+    }
+    const resolved = realpathSync(path);
+    return `path:${process.platform === 'win32' ? resolved.toLowerCase() : resolved}`;
+  } catch {
+    return undefined;
+  }
 }
 
 function readSidecarOwnership(
@@ -435,7 +465,10 @@ function collectSidecarCandidates(
   const service = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
-  const chatsDir = service.getChatsDirForArchiveState('active');
+  const chatsDirIdentity = filesystemIdentity(
+    service.getChatsDirForArchiveState('active'),
+    'directory',
+  );
   const bySession = new Map<string, SidecarCandidate>();
   for (const archiveState of ['active', 'archived'] as const) {
     let sessionIds: string[];
@@ -479,7 +512,8 @@ function collectSidecarCandidates(
           runtime,
           sessionId,
           prPath,
-          chatsDir,
+          chatsDirIdentity,
+          fileIdentity: filesystemIdentity(prPath, 'file'),
           mtimeMs,
           owned,
         });
@@ -489,7 +523,7 @@ function collectSidecarCandidates(
   return [...bySession.values()];
 }
 
-function auditUndoEpisodeId(workspaceId: string, executionId: string): string {
+function undoEpisodeId(workspaceId: string, executionId: string): string {
   const digest = createHash('sha256')
     .update(JSON.stringify([workspaceId, executionId]))
     .digest('hex');
@@ -564,7 +598,7 @@ function scanAuditLog(
             : 'cancelled';
     const auditUndoId =
       entry.kind === 'archive_session' && entry.status === 'undone'
-        ? auditUndoEpisodeId(entry.workspaceId, entry.executionId)
+        ? undoEpisodeId(entry.workspaceId, entry.executionId)
         : undefined;
     episodes.push({
       ...(auditUndoId ? { id: auditUndoId } : {}),
@@ -745,15 +779,19 @@ function scanCaseJournal(
       const proposedPlaybook = parseOptionalPlaybook(
         intent?.playbookId ?? decisionContext?.playbookId,
       );
-      if (humanAction === 'undo' && intent?.action === 'archive_session') {
-        const receiptId = intent.receipt?.id;
-        if (receiptId) {
-          consumedUndoKeys.add(
-            JSON.stringify([row.case.workspaceId, receiptId]),
-          );
-        }
+      const undoReceiptId =
+        humanAction === 'undo' && intent?.action === 'archive_session'
+          ? intent.receipt?.id
+          : undefined;
+      if (undoReceiptId) {
+        consumedUndoKeys.add(
+          JSON.stringify([row.case.workspaceId, undoReceiptId]),
+        );
       }
       episodes.push({
+        ...(undoReceiptId
+          ? { id: undoEpisodeId(row.case.workspaceId, undoReceiptId) }
+          : {}),
         source: 'backfill',
         workspaceId: row.case.workspaceId,
         correlationKey: row.case.correlationKey,
@@ -892,16 +930,19 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
         continue;
       }
       const chatsDir = resolveWorkspaceChatsDir(entry);
-      if (!chatsDir) {
+      const chatsDirIdentity = chatsDir
+        ? filesystemIdentity(chatsDir, 'directory')
+        : undefined;
+      if (!chatsDirIdentity) {
         registryComplete = false;
         continue;
       }
-      const ids = registryChatsDirs.get(chatsDir) ?? new Set<string>();
+      const ids = registryChatsDirs.get(chatsDirIdentity) ?? new Set<string>();
       ids.add(entry.workspaceId);
-      registryChatsDirs.set(chatsDir, ids);
+      registryChatsDirs.set(chatsDirIdentity, ids);
       registryChatsDirByWorkspace.set(
         JSON.stringify([entry.workspaceId, entry.workspaceCwd]),
-        chatsDir,
+        chatsDirIdentity,
       );
     }
     const sharedChatsDirs = new Set(
@@ -920,10 +961,8 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     }
     const sidecarsByPath = new Map<string, number>();
     for (const sidecar of allSidecars) {
-      sidecarsByPath.set(
-        sidecar.prPath,
-        (sidecarsByPath.get(sidecar.prPath) ?? 0) + 1,
-      );
+      const key = sidecar.fileIdentity ?? `path:${sidecar.prPath}`;
+      sidecarsByPath.set(key, (sidecarsByPath.get(key) ?? 0) + 1);
     }
     const eligibleSidecars = allSidecars.filter(
       (sidecar) =>
@@ -931,11 +970,13 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
         (sidecar.owned === undefined &&
           registryEntries !== undefined &&
           registryComplete &&
-          !sharedChatsDirs.has(sidecar.chatsDir) &&
+          sidecar.chatsDirIdentity !== undefined &&
+          sidecar.fileIdentity !== undefined &&
+          !sharedChatsDirs.has(sidecar.chatsDirIdentity) &&
           registryChatsDirByWorkspace.get(
             JSON.stringify([sidecar.workspaceId, sidecar.runtime.workspaceCwd]),
-          ) === sidecar.chatsDir &&
-          sidecarsByPath.get(sidecar.prPath) === 1),
+          ) === sidecar.chatsDirIdentity &&
+          sidecarsByPath.get(sidecar.fileIdentity) === 1),
     );
     eligibleSidecars.sort(
       (a, b) =>
@@ -1011,13 +1052,13 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       }
     }
 
-    const removeEpisodeIds = [...caseScan.consumedUndoKeys].map((key) => {
+    const replaceAttributableIds = [...caseScan.consumedUndoKeys].map((key) => {
       const [workspaceId, executionId] = JSON.parse(key) as [string, string];
-      return auditUndoEpisodeId(workspaceId, executionId);
+      return undoEpisodeId(workspaceId, executionId);
     });
     const { addedEpisodes, skippedDuplicates } = deps.store.appendBatch(
       candidates,
-      { removeEpisodeIds },
+      { replaceAttributableIds },
     );
 
     return {

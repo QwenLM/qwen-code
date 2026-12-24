@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -18,6 +24,9 @@ import {
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
 
+const NOW_MS = Date.parse('2026-12-22T12:00:00.000Z');
+const HOUR_MS = 3600_000;
+const REQUEST = { workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 };
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -32,126 +41,105 @@ afterEach(() => {
   }
 });
 
-describe('episode-backfill archive receipt merge', () => {
-  it('imports one undo when audit and case journal share an archive receipt', async () => {
-    const dir = makeTempDir('backfill-undo-dedup-');
-    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
-    const runtimeBaseDir = join(dir, 'runtime');
-    const projectA = join(dir, 'project-a');
-    mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
-    const auditFilePath = join(dir, 'inbox.audit.json');
-    writeFileSync(
-      auditFilePath,
-      JSON.stringify({
-        version: 1,
-        entries: [
-          {
-            executionId: 'receipt-undo',
-            kind: 'archive_session',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-u',
-            eventId: 'evt-u',
-            title: 'Archived session',
-            status: 'succeeded',
-            executedAt: nowMs - 2 * 3600_000,
-          },
-          {
-            executionId: 'receipt-audit-only',
-            kind: 'archive_session',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-v',
-            eventId: 'evt-v',
-            title: 'Audit only undo',
-            status: 'undone',
-            executedAt: nowMs - 2 * 3600_000,
-            undoneAt: nowMs - 3600_000,
-          },
-        ],
-        suppressions: [
-          {
-            executionId: 'receipt-undo',
-            kind: 'archive_session',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-u',
-            eventId: 'evt-u',
-            title: 'Archived session',
-            status: 'undone',
-            executedAt: nowMs - 2 * 3600_000,
-            undoneAt: nowMs - 3600_000,
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    const caseFilePath = `${auditFilePath}.cases`;
-    writeFileSync(
-      caseFilePath,
-      JSON.stringify([
-        {
-          evidence: { signals: ['merged'] },
-          case: {
-            id: 'case-undo',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              612,
-            ]),
-            workspaceId: 'ws-a',
-            policyIds: [],
-            state: 'completed',
-            title: 'PR #612 merged cleanup',
-            updatedAt: nowMs - 3600_000,
-          },
-          history: [
-            {
-              at: nowMs - 2 * 3600_000,
-              state: 'awaiting_user',
-              reason: 'proposed',
-              decisionId: 'dec-undo',
-            },
-            {
-              at: nowMs - 3600_000,
-              state: 'pending',
-              reason: 'undo',
-              decisionId: 'dec-undo',
-            },
-          ],
-          feedback: [
-            {
-              caseId: 'case-undo',
-              decisionId: 'dec-undo',
-              feedback: 'undo',
-              outcome: 'completed',
-              at: nowMs - 3600_000,
-            },
-          ],
-          intents: [
-            {
-              decisionId: 'dec-undo',
-              action: 'archive_session',
-              receipt: { id: 'receipt-undo', sessionId: 'sess-u' },
-            },
-          ],
-        },
+function auditRecord(
+  status: 'succeeded' | 'undone',
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    executionId: 'receipt-undo',
+    kind: 'archive_session',
+    workspaceId: 'ws-a',
+    sessionId: 'sess-u',
+    eventId: 'evt-u',
+    title: 'Archived session',
+    status,
+    executedAt: NOW_MS - 2 * HOUR_MS,
+    ...(status === 'undone' ? { undoneAt: NOW_MS - HOUR_MS } : {}),
+    ...overrides,
+  };
+}
+
+function caseUndoRow() {
+  return {
+    evidence: { signals: ['merged'] },
+    case: {
+      id: 'case-undo',
+      correlationKey: JSON.stringify([
+        'ws-a',
+        'pr',
+        'github.com/org/repo-a',
+        612,
       ]),
-      { mode: 0o600 },
-    );
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+      workspaceId: 'ws-a',
+      policyIds: [],
+      state: 'completed',
+      title: 'PR #612 merged cleanup',
+      updatedAt: NOW_MS - HOUR_MS,
+    },
+    history: [
+      {
+        at: NOW_MS - 2 * HOUR_MS,
+        state: 'awaiting_user',
+        reason: 'proposed',
+        decisionId: 'dec-undo',
+      },
+      {
+        at: NOW_MS - HOUR_MS,
+        state: 'pending',
+        reason: 'undo',
+        decisionId: 'dec-undo',
+      },
+    ],
+    feedback: [
+      {
+        caseId: 'case-undo',
+        decisionId: 'dec-undo',
+        feedback: 'undo',
+        outcome: 'completed',
+        at: NOW_MS - HOUR_MS,
+      },
+    ],
+    intents: [
+      {
+        decisionId: 'dec-undo',
+        action: 'archive_session',
+        receipt: { id: 'receipt-undo', sessionId: 'sess-u' },
+      },
+    ],
+  };
+}
+
+function makeFixture(
+  prefix: string,
+  auditSnapshot: unknown,
+  caseRows: unknown[] = [],
+) {
+  const dir = makeTempDir(prefix);
+  const projectA = join(dir, 'project-a');
+  mkdirSync(projectA, { recursive: true });
+  const runtimeA: BackfillTrustedRuntime = {
+    workspaceId: 'ws-a',
+    workspaceCwd: projectA,
+    trusted: true,
+    sessionRuntimeBaseDir: join(dir, 'runtime'),
+  };
+  const auditFilePath = join(dir, 'inbox.audit.json');
+  const caseFilePath = `${auditFilePath}.cases`;
+  writeFileSync(auditFilePath, JSON.stringify(auditSnapshot), {
+    mode: 0o600,
+  });
+  writeFileSync(caseFilePath, JSON.stringify(caseRows), { mode: 0o600 });
+  const learning: InboxAgentLearningSettings = {
+    ...DEFAULT_INBOX_AGENT_LEARNING,
+    enabled: true,
+  };
+  const episodesFile = join(dir, 'episodes.json');
+  const createRunner = () => {
     const store = createInboxEpisodeStore({
-      file: join(dir, 'episodes.json'),
+      file: episodesFile,
       visible: (ws) => ws === 'ws-a',
       learning: () => learning,
-      now: () => nowMs,
+      now: () => NOW_MS,
     });
     const backfill = createInboxEpisodeBackfill({
       store,
@@ -160,12 +148,34 @@ describe('episode-backfill archive receipt merge', () => {
       resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
       auditFilePath,
       caseFilePath,
-      now: () => nowMs,
+      now: () => NOW_MS,
     });
+    return { store, backfill };
+  };
+  return { caseFilePath, createRunner };
+}
 
-    expect(
-      await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 }),
-    ).toEqual({
+describe('episode-backfill archive receipt merge', () => {
+  it('imports one undo when audit and case journal share an archive receipt', async () => {
+    const fixture = makeFixture(
+      'backfill-undo-dedup-',
+      {
+        version: 1,
+        entries: [
+          auditRecord('succeeded'),
+          auditRecord('undone', {
+            executionId: 'receipt-audit-only',
+            sessionId: 'sess-v',
+            eventId: 'evt-v',
+            title: 'Audit only undo',
+          }),
+        ],
+        suppressions: [auditRecord('undone')],
+      },
+      [caseUndoRow()],
+    );
+    const { store, backfill } = fixture.createRunner();
+    expect(await backfill(REQUEST)).toEqual({
       scannedSessions: 0,
       addedEpisodes: 2,
       skippedDuplicates: 0,
@@ -183,80 +193,14 @@ describe('episode-backfill archive receipt merge', () => {
     ).toBe('Audit only undo');
     expect(items.some((e) => e.summary === 'Archived session')).toBe(false);
   });
-
   it('replaces an earlier audit undo when the case journal sync arrives later', async () => {
-    const dir = makeTempDir('backfill-undo-cross-request-');
-    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
-    const runtimeBaseDir = join(dir, 'runtime');
-    const projectA = join(dir, 'project-a');
-    mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
-    const auditFilePath = join(dir, 'inbox.audit.json');
-    writeFileSync(
-      auditFilePath,
-      JSON.stringify({
-        version: 1,
-        entries: [
-          {
-            executionId: 'receipt-undo',
-            kind: 'archive_session',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-u',
-            eventId: 'evt-u',
-            title: 'Archived session',
-            status: 'succeeded',
-            executedAt: nowMs - 2 * 3600_000,
-          },
-        ],
-        suppressions: [
-          {
-            executionId: 'receipt-undo',
-            kind: 'archive_session',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-u',
-            eventId: 'evt-u',
-            title: 'Archived session',
-            status: 'undone',
-            executedAt: nowMs - 2 * 3600_000,
-            undoneAt: nowMs - 3600_000,
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    const caseFilePath = `${auditFilePath}.cases`;
-    writeFileSync(caseFilePath, JSON.stringify([]), { mode: 0o600 });
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
-    const episodesFile = join(dir, 'episodes.json');
-    const createRunner = () => {
-      const store = createInboxEpisodeStore({
-        file: episodesFile,
-        visible: (ws) => ws === 'ws-a',
-        learning: () => learning,
-        now: () => nowMs,
-      });
-      const backfill = createInboxEpisodeBackfill({
-        store,
-        learning: () => learning,
-        isWorkspaceAuthorized: (ws) => ws === 'ws-a',
-        resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
-        auditFilePath,
-        caseFilePath,
-        now: () => nowMs,
-      });
-      return { store, backfill };
-    };
-    const request = { workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 };
-    const beforeSync = createRunner();
-    expect(await beforeSync.backfill(request)).toEqual({
+    const fixture = makeFixture('backfill-undo-cross-request-', {
+      version: 1,
+      entries: [auditRecord('succeeded')],
+      suppressions: [auditRecord('undone')],
+    });
+    const beforeSync = fixture.createRunner();
+    expect(await beforeSync.backfill(REQUEST)).toEqual({
       scannedSessions: 0,
       addedEpisodes: 1,
       skippedDuplicates: 0,
@@ -268,63 +212,11 @@ describe('episode-backfill archive receipt merge', () => {
         eventKind: 'turn_completed',
       }),
     ]);
-
-    writeFileSync(
-      caseFilePath,
-      JSON.stringify([
-        {
-          evidence: { signals: ['merged'] },
-          case: {
-            id: 'case-undo',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              612,
-            ]),
-            workspaceId: 'ws-a',
-            policyIds: [],
-            state: 'completed',
-            title: 'PR #612 merged cleanup',
-            updatedAt: nowMs - 3600_000,
-          },
-          history: [
-            {
-              at: nowMs - 2 * 3600_000,
-              state: 'awaiting_user',
-              reason: 'proposed',
-              decisionId: 'dec-undo',
-            },
-            {
-              at: nowMs - 3600_000,
-              state: 'pending',
-              reason: 'undo',
-              decisionId: 'dec-undo',
-            },
-          ],
-          feedback: [
-            {
-              caseId: 'case-undo',
-              decisionId: 'dec-undo',
-              feedback: 'undo',
-              outcome: 'completed',
-              at: nowMs - 3600_000,
-            },
-          ],
-          intents: [
-            {
-              decisionId: 'dec-undo',
-              action: 'archive_session',
-              receipt: { id: 'receipt-undo', sessionId: 'sess-u' },
-            },
-          ],
-        },
-      ]),
-      { mode: 0o600 },
-    );
-
-    const afterSync = createRunner();
-    expect(await afterSync.backfill(request)).toEqual({
+    writeFileSync(fixture.caseFilePath, JSON.stringify([caseUndoRow()]), {
+      mode: 0o600,
+    });
+    const afterSync = fixture.createRunner();
+    expect(await afterSync.backfill(REQUEST)).toEqual({
       scannedSessions: 0,
       addedEpisodes: 1,
       skippedDuplicates: 0,
@@ -337,14 +229,37 @@ describe('episode-backfill archive receipt merge', () => {
         eventKind: 'pr_merged_cleanup',
       }),
     ]);
-    const reopened = createRunner();
-    expect(await reopened.backfill(request)).toEqual({
+    const reopened = fixture.createRunner();
+    expect(await reopened.backfill(REQUEST)).toEqual({
       scannedSessions: 0,
       addedEpisodes: 0,
       skippedDuplicates: 1,
     });
     expect(reopened.store.list().items).toEqual([
       expect.objectContaining({ caseId: 'case-undo' }),
+    ]);
+    const caseRows = JSON.parse(
+      readFileSync(fixture.caseFilePath, 'utf8'),
+    ) as Array<{ history: Array<Record<string, unknown>> }>;
+    caseRows[0]!.history.push({
+      at: NOW_MS - 1000,
+      state: 'pending',
+      reason: 'pr_merged_cleanup',
+      decisionId: 'dec-undo',
+    });
+    writeFileSync(fixture.caseFilePath, JSON.stringify(caseRows), {
+      mode: 0o600,
+    });
+    expect(await reopened.backfill(REQUEST)).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 1,
+    });
+    expect(reopened.store.list().items).toEqual([
+      expect.objectContaining({
+        caseId: 'case-undo',
+        eventKind: 'pr_merged_cleanup',
+      }),
     ]);
   });
 });

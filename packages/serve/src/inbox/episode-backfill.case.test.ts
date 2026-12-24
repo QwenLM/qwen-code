@@ -56,9 +56,116 @@ function makeFixture(prefix: string) {
   };
   return { dir, runtime, caseFilePath, caseStore, learning };
 }
+type Fixture = ReturnType<typeof makeFixture>;
+type CaseItem = ReturnType<Fixture['caseStore']['ingest']>['case'];
 
+function ingestEvent(
+  fixture: Fixture,
+  pr: number,
+  title: string,
+  eventId = `${pr}-evt-1`,
+  version = 'v1',
+) {
+  return fixture.caseStore.ingest({
+    workspaceId: 'ws-a',
+    source: { repository: 'github.com/org/repo-a', pr },
+    title,
+    summary: title,
+    event: { id: eventId, version },
+  }).case;
+}
+
+function analyzed(fixture: Fixture, pr: number, title: string): CaseItem {
+  const item = ingestEvent(fixture, pr, title);
+  return fixture.caseStore.analyze(item.id, item.revision);
+}
+
+function propose(
+  fixture: Fixture,
+  item: CaseItem,
+  options: {
+    action?: 'dispatch_playbook' | 'archive_session';
+    targetSessionId: string;
+    playbookId?: 'resolve_pr_conflict';
+    signals?: Array<'conflict' | 'merged'>;
+    policyIds?: string[];
+  },
+): CaseItem {
+  const {
+    action = 'dispatch_playbook',
+    targetSessionId,
+    playbookId,
+    signals = ['conflict'],
+    policyIds = ['p-conflict'],
+  } = options;
+  return fixture.caseStore.propose(
+    item.id,
+    item.revision,
+    {
+      settingsRevision: 1,
+      action,
+      reason: 'Reason',
+      expectedOutcome: 'Outcome',
+      ...(playbookId ? { playbookId } : {}),
+      targetSessionId,
+    },
+    policyIds,
+    'assist',
+    { head: 'a'.repeat(40), threads: [], signals },
+  );
+}
+
+function redirect(
+  fixture: Fixture,
+  item: CaseItem,
+  targetSessionId: string,
+): CaseItem {
+  return fixture.caseStore.decide(item.id, {
+    revision: item.revision,
+    choice: 'redirect',
+    decisionId: item.decision!.id,
+    sessionId: targetSessionId,
+  });
+}
+
+function acceptAndAcknowledge(
+  fixture: Fixture,
+  item: CaseItem,
+  decisionId: string,
+  targetSessionId: string,
+  receipt: { id: string; turnId?: string },
+): CaseItem {
+  let next = fixture.caseStore.decide(item.id, {
+    revision: item.revision,
+    choice: 'accept',
+    decisionId,
+  });
+  const reserved = fixture.caseStore.reserve(
+    next.id,
+    next.revision,
+    decisionId,
+    targetSessionId,
+  );
+  next = fixture.caseStore.acknowledge(next.id, reserved.key, {
+    id: receipt.id,
+    sessionId: targetSessionId,
+    ...(receipt.turnId ? { turnId: receipt.turnId } : {}),
+  });
+  return next;
+}
+
+function archiveDecision(fixture: Fixture, pr: number, title: string) {
+  let item = analyzed(fixture, pr, title);
+  item = propose(fixture, item, {
+    action: 'archive_session',
+    targetSessionId: 'sess-undo',
+    signals: ['merged'],
+    policyIds: ['p-cleanup'],
+  });
+  return item;
+}
 async function backfillFixture(
-  fixture: ReturnType<typeof makeFixture>,
+  fixture: Fixture,
 ): Promise<{ result: unknown; items: InboxEpisode[] }> {
   const store = createInboxEpisodeStore({
     file: join(fixture.dir, 'episodes.json'),
@@ -81,41 +188,19 @@ async function backfillFixture(
   return { result, items: store.list().items };
 }
 
+const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
+
 describe('episode-backfill case attribution', () => {
   it('imports redirect feedback after the case store clears the decision', async () => {
     const fixture = makeFixture('backfill-redirect-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 503 },
-      title: 'PR conflict',
-      summary: 'Conflict detected',
-      event: { id: 'evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'dispatch_playbook',
-        reason: 'Resolve conflict',
-        expectedOutcome: 'Conflict resolved',
-        playbookId: 'resolve_pr_conflict',
-        targetSessionId: 'sess-r',
-      },
-      ['p-conflict'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
-    );
-    const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'redirect',
-      decisionId,
-      sessionId: 'sess-r2',
+    let item = analyzed(fixture, 503, 'PR conflict');
+    item = propose(fixture, item, {
+      targetSessionId: 'sess-r',
+      playbookId: 'resolve_pr_conflict',
     });
+    const decisionId = item.decision!.id;
+    item = redirect(fixture, item, 'sess-r2');
     expect(item.decision).toBeUndefined();
-
     const { result, items } = await backfillFixture(fixture);
     expect(result).toEqual({
       scannedSessions: 0,
@@ -133,51 +218,16 @@ describe('episode-backfill case attribution', () => {
       policyIds: [],
     });
   });
-
   it('imports accept and undo feedback after non-terminal undo clears the plan', async () => {
     const fixture = makeFixture('backfill-undo-replan-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 504 },
-      title: 'PR merged cleanup',
-      summary: 'Merged',
-      event: { id: 'evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'archive_session',
-        reason: 'Cleanup merged session',
-        expectedOutcome: 'Session archived',
-        targetSessionId: 'sess-undo',
-      },
-      ['p-cleanup'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['merged'] },
-    );
+    let item = archiveDecision(fixture, 504, 'PR merged cleanup');
     const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'accept',
-      decisionId,
-    });
-    const reserved = fixture.caseStore.reserve(
-      item.id,
-      item.revision,
-      decisionId,
-      'sess-undo',
-    );
-    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+    item = acceptAndAcknowledge(fixture, item, decisionId, 'sess-undo', {
       id: 'receipt-1',
-      sessionId: 'sess-undo',
     });
     item = fixture.caseStore.verify(item.id, item.revision);
     item = fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
     expect(item.decision).toBeUndefined();
-
     const { result, items } = await backfillFixture(fixture);
     expect(result).toEqual({
       scannedSessions: 0,
@@ -210,212 +260,84 @@ describe('episode-backfill case attribution', () => {
       policyIds: [],
     });
   });
-
   it('skips cleared-decision feedback after a later event ingest overwrites context', async () => {
     const fixture = makeFixture('backfill-cleared-ingest-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 505 },
-      title: 'First event',
-      summary: 'First',
-      event: { id: 'evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'dispatch_playbook',
-        reason: 'Resolve',
-        expectedOutcome: 'Resolved',
-        playbookId: 'resolve_pr_conflict',
-        targetSessionId: 'sess-r',
-      },
-      ['p-conflict'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
-    );
-    const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'redirect',
-      decisionId,
-      sessionId: 'sess-r2',
+    let item = analyzed(fixture, 505, 'First event');
+    item = propose(fixture, item, {
+      targetSessionId: 'sess-r',
+      playbookId: 'resolve_pr_conflict',
     });
-    fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 505 },
-      title: 'Second event',
-      summary: 'Second',
-      event: { id: 'evt-2', version: 'v2' },
-    });
-
+    redirect(fixture, item, 'sess-r2');
+    ingestEvent(fixture, 505, 'Second event', '505-evt-2', 'v2');
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(ZERO);
     expect(items).toEqual([]);
   });
-
   it('skips cleared-decision feedback after ready or merged notice ingest', async () => {
     for (const [pr, notice] of [
       [506, 'pr_merged_cleanup'],
       [507, 'pr_ready_to_merge'],
     ] as const) {
       const fixture = makeFixture(`backfill-notice-${notice}-`);
-      const event = (id: string, version: string) => ({
-        workspaceId: 'ws-a',
-        source: { repository: 'github.com/org/repo-a', pr },
-        title: `Event ${id}`,
-        summary: `Event ${id}`,
-        event: { id: `${pr}-${id}`, version },
+      let item = analyzed(fixture, pr, 'PR conflict');
+      item = propose(fixture, item, {
+        targetSessionId: 'sess-r',
+        playbookId: 'resolve_pr_conflict',
       });
-      let item = fixture.caseStore.ingest(event('evt-1', 'v1')).case;
-      item = fixture.caseStore.analyze(item.id, item.revision);
-      item = fixture.caseStore.propose(
-        item.id,
-        item.revision,
+      redirect(fixture, item, 'sess-r2');
+      fixture.caseStore.ingest(
         {
-          settingsRevision: 1,
-          action: 'dispatch_playbook',
-          reason: 'Resolve',
-          expectedOutcome: 'Resolved',
-          playbookId: 'resolve_pr_conflict',
-          targetSessionId: 'sess-r',
+          workspaceId: 'ws-a',
+          source: { repository: 'github.com/org/repo-a', pr },
+          title: `Event ${pr}`,
+          summary: `Event ${pr}`,
+          event: { id: `${pr}-evt-2`, version: 'v2' },
         },
-        ['p-conflict'],
-        'assist',
-        { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
+        notice,
       );
-      item = fixture.caseStore.decide(item.id, {
-        revision: item.revision,
-        choice: 'redirect',
-        decisionId: item.decision!.id,
-        sessionId: 'sess-r2',
-      });
-      fixture.caseStore.ingest(event('evt-2', 'v2'), notice);
-
       const { result, items } = await backfillFixture(fixture);
-      expect(result).toEqual({
-        scannedSessions: 0,
-        addedEpisodes: 0,
-        skippedDuplicates: 0,
-      });
+      expect(result).toEqual(ZERO);
       expect(items).toEqual([]);
     }
-
     const fixture = makeFixture('backfill-notice-undo-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 508 },
-      title: 'PR merged cleanup',
-      summary: 'Merged',
-      event: { id: '508-evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'archive_session',
-        reason: 'Cleanup merged session',
-        expectedOutcome: 'Session archived',
-        targetSessionId: 'sess-undo',
-      },
-      ['p-cleanup'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['merged'] },
-    );
+    let item = archiveDecision(fixture, 508, 'PR merged cleanup');
     const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'accept',
-      decisionId,
-    });
-    const reserved = fixture.caseStore.reserve(
-      item.id,
-      item.revision,
-      decisionId,
-      'sess-undo',
-    );
-    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+    item = acceptAndAcknowledge(fixture, item, decisionId, 'sess-undo', {
       id: 'receipt-1',
-      sessionId: 'sess-undo',
     });
     item = fixture.caseStore.verify(item.id, item.revision);
-    item = fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
+    fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
     fixture.caseStore.ingest(
       {
         workspaceId: 'ws-a',
         source: { repository: 'github.com/org/repo-a', pr: 508 },
         title: 'PR merged again',
-        summary: 'Merged again',
+        summary: 'PR merged again',
         event: { id: '508-evt-2', version: 'v2' },
       },
       'pr_merged_cleanup',
     );
-
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(ZERO);
     expect(items).toEqual([]);
   });
-
   it('attributes only the latest cleared decision after multiple redirects', async () => {
     const fixture = makeFixture('backfill-multiple-cleared-');
-    const event = (id: string, version: string) => ({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 509 },
-      title: 'PR conflict',
-      summary: 'Conflict',
-      event: { id: `509-${id}`, version },
+    let item = analyzed(fixture, 509, 'PR conflict');
+    item = propose(fixture, item, {
+      targetSessionId: 'sess-r',
+      playbookId: 'resolve_pr_conflict',
     });
-    const propose = (
-      item: ReturnType<typeof fixture.caseStore.ingest>['case'],
-    ) =>
-      fixture.caseStore.propose(
-        item.id,
-        item.revision,
-        {
-          settingsRevision: 1,
-          action: 'dispatch_playbook',
-          reason: 'Resolve',
-          expectedOutcome: 'Resolved',
-          playbookId: 'resolve_pr_conflict',
-          targetSessionId: 'sess-r',
-        },
-        ['p-conflict'],
-        'assist',
-        { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
-      );
-    let item = fixture.caseStore.ingest(event('evt-1', 'v1')).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = propose(item);
     const firstDecisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'redirect',
-      decisionId: firstDecisionId,
-      sessionId: 'sess-r2',
-    });
+    item = redirect(fixture, item, 'sess-r2');
     item = fixture.caseStore.analyze(item.id, item.revision);
-    item = propose(item);
+    item = propose(fixture, item, {
+      targetSessionId: 'sess-r',
+      playbookId: 'resolve_pr_conflict',
+    });
     const latestDecisionId = item.decision!.id;
     expect(latestDecisionId).not.toBe(firstDecisionId);
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'redirect',
-      decisionId: latestDecisionId,
-      sessionId: 'sess-r3',
-    });
-
+    item = redirect(fixture, item, 'sess-r3');
     const { result, items } = await backfillFixture(fixture);
     expect(result).toEqual({
       scannedSessions: 0,
@@ -431,46 +353,12 @@ describe('episode-backfill case attribution', () => {
       items.some((episode) => episode.decisionId === firstDecisionId),
     ).toBe(false);
   });
-
   it('skips cleared feedback when a merged notice arrives between verify and undo', async () => {
     const fixture = makeFixture('backfill-notice-between-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 510 },
-      title: 'PR merged cleanup',
-      summary: 'Merged',
-      event: { id: '510-evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'archive_session',
-        reason: 'Cleanup merged session',
-        expectedOutcome: 'Session archived',
-        targetSessionId: 'sess-undo',
-      },
-      ['p-cleanup'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['merged'] },
-    );
+    let item = archiveDecision(fixture, 510, 'PR merged cleanup');
     const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'accept',
-      decisionId,
-    });
-    const reserved = fixture.caseStore.reserve(
-      item.id,
-      item.revision,
-      decisionId,
-      'sess-undo',
-    );
-    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+    item = acceptAndAcknowledge(fixture, item, decisionId, 'sess-undo', {
       id: 'receipt-1',
-      sessionId: 'sess-undo',
     });
     item = fixture.caseStore.verify(item.id, item.revision);
     item = fixture.caseStore.ingest(
@@ -478,62 +366,26 @@ describe('episode-backfill case attribution', () => {
         workspaceId: 'ws-a',
         source: { repository: 'github.com/org/repo-a', pr: 510 },
         title: 'PR merged during verification',
-        summary: 'Merged during verification',
+        summary: 'PR merged during verification',
         event: { id: '510-evt-2', version: 'v2' },
       },
       'pr_merged_cleanup',
     ).case;
     fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
-
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(ZERO);
     expect(items).toEqual([]);
   });
-
   it('skips feedback when a merged notice arrives while the accepted case is running', async () => {
     const fixture = makeFixture('backfill-notice-running-');
-    let item = fixture.caseStore.ingest({
-      workspaceId: 'ws-a',
-      source: { repository: 'github.com/org/repo-a', pr: 511 },
-      title: 'PR conflict',
-      summary: 'Conflict detected',
-      event: { id: '511-evt-1', version: 'v1' },
-    }).case;
-    item = fixture.caseStore.analyze(item.id, item.revision);
-    item = fixture.caseStore.propose(
-      item.id,
-      item.revision,
-      {
-        settingsRevision: 1,
-        action: 'dispatch_playbook',
-        reason: 'Resolve conflict',
-        expectedOutcome: 'Conflict resolved',
-        playbookId: 'resolve_pr_conflict',
-        targetSessionId: 'sess-r',
-      },
-      ['p-conflict'],
-      'assist',
-      { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
-    );
-    const decisionId = item.decision!.id;
-    item = fixture.caseStore.decide(item.id, {
-      revision: item.revision,
-      choice: 'accept',
-      decisionId,
+    let item = analyzed(fixture, 511, 'PR conflict');
+    item = propose(fixture, item, {
+      targetSessionId: 'sess-r',
+      playbookId: 'resolve_pr_conflict',
     });
-    const reserved = fixture.caseStore.reserve(
-      item.id,
-      item.revision,
-      decisionId,
-      'sess-r',
-    );
-    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+    const decisionId = item.decision!.id;
+    item = acceptAndAcknowledge(fixture, item, decisionId, 'sess-r', {
       id: 'turn-1',
-      sessionId: 'sess-r',
       turnId: 'turn-1',
     });
     expect(item.state).toBe('running');
@@ -542,18 +394,13 @@ describe('episode-backfill case attribution', () => {
         workspaceId: 'ws-a',
         source: { repository: 'github.com/org/repo-a', pr: 511 },
         title: 'PR merged while running',
-        summary: 'Merged while running',
+        summary: 'PR merged while running',
         event: { id: '511-evt-2', version: 'v2' },
       },
       'pr_merged_cleanup',
     );
-
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(ZERO);
     expect(items).toEqual([]);
   });
 });

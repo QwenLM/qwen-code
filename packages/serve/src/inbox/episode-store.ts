@@ -373,7 +373,7 @@ export interface InboxEpisodeAppendBatchResult {
 }
 
 export interface InboxEpisodeAppendBatchOptions {
-  removeEpisodeIds?: readonly string[];
+  replaceAttributableIds?: readonly string[];
 }
 
 export interface InboxEpisodeStoreDeps {
@@ -486,38 +486,51 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     options: InboxEpisodeAppendBatchOptions = {},
   ): InboxEpisodeAppendBatchResult {
     const nowMs = now();
-    const removeIds = new Set(options.removeEpisodeIds ?? []);
-    const remainingRows =
-      removeIds.size > 0
-        ? rows.filter((row) => !removeIds.has(row.episode.id))
-        : rows;
-    const baseRemoved = rows.length - remainingRows.length;
+    const replaceIds = new Set(options.replaceAttributableIds ?? []);
     const { kept: baseRows, evicted: baseEvicted } = applyRetentionAndCap(
-      remainingRows,
+      rows,
       nowMs,
     );
     const dedupKeys = new Set(baseRows.map((row) => row.dedupKey));
-    const existingIds = new Set(baseRows.map((row) => row.episode.id));
+    const existingById = new Map(baseRows.map((row) => [row.episode.id, row]));
     const nextRows = [...baseRows];
     const stagedNewIds = new Set<string>();
     let skippedDuplicates = 0;
     let seqCursor = nextSeq;
+    let replacedExisting = false;
 
     for (const input of inputs) {
       const normalized = normalizeEpisode(input);
       const dedupKey = computeInboxEpisodeDedupKey(normalized);
-      if (dedupKeys.has(dedupKey) || existingIds.has(normalized.id)) {
+      if (dedupKeys.has(dedupKey)) {
         skippedDuplicates++;
         continue;
       }
-      dedupKeys.add(dedupKey);
-      existingIds.add(normalized.id);
-      stagedNewIds.add(normalized.id);
-      nextRows.push({
+      const existing = existingById.get(normalized.id);
+      if (existing) {
+        const canReplace =
+          replaceIds.has(normalized.id) &&
+          normalized.caseId !== undefined &&
+          existing.episode.caseId === undefined;
+        if (!canReplace) {
+          skippedDuplicates++;
+          continue;
+        }
+        const index = nextRows.indexOf(existing);
+        if (index >= 0) nextRows.splice(index, 1);
+        dedupKeys.delete(existing.dedupKey);
+        existingById.delete(normalized.id);
+        replacedExisting = true;
+      }
+      const row = {
         seq: seqCursor++,
         dedupKey,
         episode: normalized,
-      });
+      };
+      dedupKeys.add(dedupKey);
+      existingById.set(normalized.id, row);
+      stagedNewIds.add(normalized.id);
+      nextRows.push(row);
     }
 
     const { kept: afterCapRows } = applyRetentionAndCap(nextRows, nowMs);
@@ -528,8 +541,9 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     );
     const finalIds = new Set(finalRows.map((row) => row.episode.id));
     const existingEvicted =
-      baseRemoved > 0 ||
       baseEvicted > 0 ||
+      (replacedExisting &&
+        baseRows.some((row) => !finalIds.has(row.episode.id))) ||
       (sizeEvicted > 0 &&
         baseRows.some((row) => !finalIds.has(row.episode.id)));
     const changed = addedRows.length > 0 || existingEvicted;

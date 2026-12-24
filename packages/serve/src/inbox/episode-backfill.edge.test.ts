@@ -35,6 +35,20 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+function makeRuntime(
+  workspaceId: string,
+  workspaceCwd: string,
+  sessionRuntimeBaseDir: string,
+): BackfillTrustedRuntime {
+  return { workspaceId, workspaceCwd, trusted: true, sessionRuntimeBaseDir };
+}
+
+function enabledLearning(
+  overrides: Partial<InboxAgentLearningSettings> = {},
+): InboxAgentLearningSettings {
+  return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -105,7 +119,6 @@ describe('episode-backfill edge cases', () => {
     expect(resolveTrustedRuntime).not.toHaveBeenCalled();
     expect(resolveWorkspaceRepoUrl).not.toHaveBeenCalled();
   });
-
   it('imports long sidecar URLs and long-id audit entries, and skips non-PR case journal rows', async () => {
     const dir = makeTempDir('backfill-long-');
     const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
@@ -139,7 +152,6 @@ describe('episode-backfill edge cases', () => {
       ],
       nowMs - 1000,
     );
-
     const longSessionId = 's'.repeat(512);
     const longEventId = 'e'.repeat(512);
     const auditFilePath = join(dir, 'inbox.audit.json');
@@ -163,7 +175,6 @@ describe('episode-backfill edge cases', () => {
       }),
       { mode: 0o600 },
     );
-
     const caseFilePath = `${auditFilePath}.cases`;
     writeFileSync(
       caseFilePath,
@@ -244,11 +255,7 @@ describe('episode-backfill edge cases', () => {
       ]),
       { mode: 0o600 },
     );
-
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+    const learning = enabledLearning();
     const store = createInboxEpisodeStore({
       file: join(dir, 'episodes.json'),
       visible: (ws) => ws === longWorkspaceId,
@@ -266,7 +273,6 @@ describe('episode-backfill edge cases', () => {
       caseFilePath,
       now: () => nowMs,
     });
-
     const result = await backfill({
       workspaceIds: [longWorkspaceId],
       sinceDays: 7,
@@ -304,7 +310,6 @@ describe('episode-backfill edge cases', () => {
     expect(items.some((e) => e.correlationKey.includes('"turn"'))).toBe(false);
     expect(items.some((e) => e.caseId === 'case-turn')).toBe(false);
   });
-
   it('enforces sinceDays windows for sidecars, audit entries, and case feedback', async () => {
     const dir = makeTempDir('backfill-window-');
     const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
@@ -312,12 +317,7 @@ describe('episode-backfill edge cases', () => {
     const runtimeBaseDir = join(dir, 'runtime');
     const projectA = join(dir, 'project-a');
     mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
     writePrSidecar(
       runtimeA,
       '77777777-7777-4777-8777-777777777777',
@@ -333,7 +333,6 @@ describe('episode-backfill edge cases', () => {
       ],
       nowMs - 1000,
     );
-
     const auditFilePath = join(dir, 'inbox.audit.json');
     writeFileSync(
       auditFilePath,
@@ -364,7 +363,6 @@ describe('episode-backfill edge cases', () => {
       }),
       { mode: 0o600 },
     );
-
     const caseFilePath = `${auditFilePath}.cases`;
     writeFileSync(
       caseFilePath,
@@ -449,11 +447,7 @@ describe('episode-backfill edge cases', () => {
       ]),
       { mode: 0o600 },
     );
-
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+    const learning = enabledLearning();
     const store = createInboxEpisodeStore({
       file: join(dir, 'episodes.json'),
       visible: (ws) => ws === 'ws-a',
@@ -471,7 +465,6 @@ describe('episode-backfill edge cases', () => {
       caseFilePath,
       now: () => nowMs,
     });
-
     const result = await backfill({
       workspaceIds: ['ws-a'],
       sinceDays: 7,
@@ -498,7 +491,6 @@ describe('episode-backfill edge cases', () => {
     );
     expect(items.some((e) => e.caseId === 'case-cleared')).toBe(false);
   });
-
   it('ignores audit and case files that are not private', async () => {
     if (process.platform === 'win32') return;
     const dir = makeTempDir('backfill-perms-');
@@ -507,12 +499,7 @@ describe('episode-backfill edge cases', () => {
     const runtimeBaseDir = join(dir, 'runtime');
     const projectA = join(dir, 'project-a');
     mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
     const auditFilePath = join(dir, 'inbox.audit.json');
     writeFileSync(
       auditFilePath,
@@ -573,11 +560,7 @@ describe('episode-backfill edge cases', () => {
     );
     chmodSync(auditFilePath, 0o644);
     chmodSync(caseFilePath, 0o644);
-
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+    const learning = enabledLearning();
     const store = createInboxEpisodeStore({
       file: join(dir, 'episodes.json'),
       visible: (ws) => ws === 'ws-a',
@@ -593,7 +576,6 @@ describe('episode-backfill edge cases', () => {
       caseFilePath,
       now: () => nowMs,
     });
-
     const blocked = await backfill({
       workspaceIds: ['ws-a'],
       sinceDays: 7,
@@ -604,7 +586,6 @@ describe('episode-backfill edge cases', () => {
       addedEpisodes: 0,
       skippedDuplicates: 0,
     });
-
     chmodSync(auditFilePath, 0o600);
     chmodSync(caseFilePath, 0o600);
     const allowed = await backfill({
@@ -618,19 +599,13 @@ describe('episode-backfill edge cases', () => {
       skippedDuplicates: 0,
     });
   });
-
   it('imports PR feedback from a journal written by the real Phase 1 case store', async () => {
     const dir = makeTempDir('backfill-real-case-');
     const nowMs = Date.now();
     const runtimeBaseDir = join(dir, 'runtime');
     const projectA = join(dir, 'project-a');
     mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
     const caseFilePath = join(dir, 'cases.json');
     const caseStore = createInboxCaseStore({
       file: caseFilePath,
@@ -666,7 +641,6 @@ describe('episode-backfill edge cases', () => {
       choice: 'reject',
       decisionId: prCase.decision!.id,
     });
-
     let turnCase = caseStore.ingest({
       workspaceId: 'ws-a',
       source: { sessionId: 'sess-1', turnId: 'turn-1' },
@@ -692,11 +666,7 @@ describe('episode-backfill edge cases', () => {
       choice: 'cancel',
       decisionId: turnCase.decision!.id,
     });
-
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+    const learning = enabledLearning();
     const store = createInboxEpisodeStore({
       file: join(dir, 'episodes.json'),
       visible: (ws) => ws === 'ws-a',
@@ -711,7 +681,6 @@ describe('episode-backfill edge cases', () => {
       caseFilePath,
       now: () => nowMs,
     });
-
     const result = await backfill({
       workspaceIds: ['ws-a'],
       sinceDays: 7,
@@ -743,18 +712,12 @@ describe('episode-backfill edge cases', () => {
     });
     expect(items.some((e) => e.caseId === turnCase.id)).toBe(false);
   });
-
   it('skips case feedback that cannot be attributed to the current decision snapshot', async () => {
     const dir = makeTempDir('backfill-case-attribute-');
     const runtimeBaseDir = join(dir, 'runtime');
     const projectA = join(dir, 'project-a');
     mkdirSync(projectA, { recursive: true });
-    const runtimeA: BackfillTrustedRuntime = {
-      workspaceId: 'ws-a',
-      workspaceCwd: projectA,
-      trusted: true,
-      sessionRuntimeBaseDir: runtimeBaseDir,
-    };
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
     const caseFilePath = join(dir, 'cases.json');
     const caseStore = createInboxCaseStore({
       file: caseFilePath,
@@ -814,10 +777,7 @@ describe('episode-backfill edge cases', () => {
       { head: 'b'.repeat(40), threads: [], signals: ['conflict'] },
     );
     const secondDecisionId = second.decision!.id;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
+    const learning = enabledLearning();
     const store = createInboxEpisodeStore({
       file: join(dir, 'episodes.json'),
       visible: () => true,
@@ -840,7 +800,6 @@ describe('episode-backfill edge cases', () => {
       addedEpisodes: 0,
       skippedDuplicates: 0,
     });
-
     second = caseStore.decide(second.id, {
       revision: second.revision,
       choice: 'reject',

@@ -42,6 +42,26 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+function openStore(
+  file: string,
+  learning: InboxAgentLearningSettings,
+  now: () => number,
+  visible: (workspaceId: string) => boolean = () => true,
+) {
+  return createInboxEpisodeStore({
+    file,
+    visible,
+    learning: () => learning,
+    now,
+  });
+}
+
+function enabledLearning(
+  overrides: Partial<InboxAgentLearningSettings> = {},
+): InboxAgentLearningSettings {
+  return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -83,7 +103,6 @@ describe('episode-store', () => {
       '/tmp/qwen/serve/inbox/state.episodes.json',
     );
   });
-
   it('sanitizes control characters, redacts credentials, and truncates by Unicode code points <= 256', () => {
     const raw =
       'Line1\r\n\tLine2\u0000\u001b[31m Bearer secret_token_1234567890 ghp_abcdefghijklmnopqrstuvwxyz123456 sk-proj-abcdefghijklmnop AKIAIOSFODNN7EXAMPLE';
@@ -94,14 +113,12 @@ describe('episode-store', () => {
     expect(sanitized).not.toContain('sk-proj-');
     expect(sanitized).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(sanitized).toContain('[REDACTED]');
-
     const emojiLong = '🚀'.repeat(300);
     const truncated = sanitizeInboxEpisodeSummary(emojiLong);
     expect(Array.from(truncated).length).toBe(
       MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS,
     );
     expect(truncated.endsWith('…')).toBe(true);
-
     expect(
       sanitizeInboxEpisodeSummary(
         'before -----BEGIN PRIVATE KEY----- secret -----END PRIVATE KEY----- after',
@@ -113,24 +130,13 @@ describe('episode-store', () => {
       ),
     ).toBe('[REDACTED]');
   });
-
   it('persists with 0600 mode, reloads cleanly, and rejects unsafe or corrupt files', () => {
     const dir = makeTempDir('episodes-store-');
     const file = join(dir, 'nested', 'episodes.json');
     let nowMs = 1_700_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
-
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
+    const learning = enabledLearning();
+    const store = openStore(file, learning, () => nowMs);
     expect(existsSync(file)).toBe(false);
-
     const first = store.append(baseEpisode({ recordedAt: nowMs }));
     expect(first.added).toBe(true);
     expect(first.episode).toBeDefined();
@@ -138,7 +144,6 @@ describe('episode-store', () => {
     if (process.platform !== 'win32') {
       expect(lstatSync(file).mode & 0o777).toBe(0o600);
     }
-
     // Deduplicates identically by (source, workspaceId, correlationKey, recordedAt).
     const dup = store.append(baseEpisode({ recordedAt: nowMs }));
     expect(dup.added).toBe(false);
@@ -146,73 +151,37 @@ describe('episode-store', () => {
     expect(computeInboxEpisodeDedupKey(first.episode!)).toBe(
       computeInboxEpisodeDedupKey(baseEpisode({ recordedAt: nowMs })),
     );
-
     // Reload from disk preserves persisted record.
-    const reloaded = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
+    const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.list().items).toEqual([first.episode]);
-
     // Overly permissive mode is refused on load.
     if (process.platform !== 'win32') {
       chmodSync(file, 0o644);
-      expect(() =>
-        createInboxEpisodeStore({
-          file,
-          visible: () => true,
-          learning: () => learning,
-          now: () => nowMs,
-        }),
-      ).toThrowError(InboxEpisodeError);
+      expect(() => openStore(file, learning, () => nowMs)).toThrowError(
+        InboxEpisodeError,
+      );
       chmodSync(file, 0o600);
     }
-
     // Symlink target is refused on load.
     const link = join(dir, 'episodes-link.json');
     symlinkSync(file, link);
-    expect(() =>
-      createInboxEpisodeStore({
-        file: link,
-        visible: () => true,
-        learning: () => learning,
-        now: () => nowMs,
-      }),
-    ).toThrowError(InboxEpisodeError);
-
+    expect(() => openStore(link, learning, () => nowMs)).toThrowError(
+      InboxEpisodeError,
+    );
     // Corrupt JSON is refused on load.
     writeFileSync(file, '{broken', { mode: 0o600 });
-    expect(() =>
-      createInboxEpisodeStore({
-        file,
-        visible: () => true,
-        learning: () => learning,
-        now: () => nowMs,
-      }),
-    ).toThrowError(InboxEpisodeError);
+    expect(() => openStore(file, learning, () => nowMs)).toThrowError(
+      InboxEpisodeError,
+    );
     nowMs += 1000;
   });
-
   it('evicts old entries by retentionDays and FIFO maxEpisodes', () => {
     const dir = makeTempDir('episodes-evict-');
     const file = join(dir, 'episodes.json');
     const dayMs = 86_400_000;
     let nowMs = 1_700_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-      maxEpisodes: 3,
-      retentionDays: 10,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
-
+    const learning = enabledLearning({ maxEpisodes: 3, retentionDays: 10 });
+    const store = openStore(file, learning, () => nowMs);
     // Add 4 episodes with same timestamp to verify FIFO eviction order.
     for (let i = 1; i <= 4; i++) {
       store.append(
@@ -227,19 +196,16 @@ describe('episode-store', () => {
     const summaries = store.list().items.map((e) => e.summary);
     expect(summaries).not.toContain('entry-1');
     expect(summaries.sort()).toEqual(['entry-2', 'entry-3', 'entry-4']);
-
     // Advance time beyond retentionDays; read hides expired records without mutating file.
     const beforeMtime = lstatSync(file).mtimeMs;
     nowMs += 11 * dayMs;
     expect(store.list().items).toEqual([]);
     expect(lstatSync(file).mtimeMs).toBe(beforeMtime);
-
     // Explicit prune persists eviction.
     expect(store.prune()).toEqual({ evictedCount: 3 });
     expect(store.size()).toBe(0);
     expect(JSON.parse(readFileSync(file, 'utf8')).episodes).toEqual([]);
   });
-
   it('enforces immediate workspace revocation visibility, cursor pagination, and clear', () => {
     const dir = makeTempDir('episodes-page-');
     const file = join(dir, 'episodes.json');
@@ -251,7 +217,6 @@ describe('episode-store', () => {
       learning: () => ({ ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true }),
       now: () => nowMs,
     });
-
     for (let i = 0; i < 5; i++) {
       store.append(
         baseEpisode({
@@ -262,7 +227,6 @@ describe('episode-store', () => {
         }),
       );
     }
-
     // Cursor pagination walks deterministically in recordedAt desc order.
     const p1 = store.list({ limit: 2 });
     expect(p1.items).toHaveLength(2);
@@ -275,12 +239,10 @@ describe('episode-store', () => {
     expect(p3.nextCursor).toBeUndefined();
     const seenIds = [...p1.items, ...p2.items, ...p3.items].map((e) => e.id);
     expect(new Set(seenIds).size).toBe(5);
-
     // Filter by eventKind.
     expect(store.list({ eventKind: 'pr_merged_cleanup' }).items).toHaveLength(
       1,
     );
-
     // Invalid cursor / limit rejected with 400.
     expect(() => store.list({ cursor: 'bad-cursor' })).toThrowError(
       expect.objectContaining({ status: 400 }),
@@ -288,7 +250,6 @@ describe('episode-store', () => {
     expect(() => store.list({ limit: 101 })).toThrowError(
       expect.objectContaining({ status: 400 }),
     );
-
     // Revoking ws-b hides its episodes immediately and rejects scoped query with 403.
     visibleWorkspaces.delete('ws-b');
     expect(store.list().items.every((e) => e.workspaceId === 'ws-a')).toBe(
@@ -297,29 +258,18 @@ describe('episode-store', () => {
     expect(() => store.list({ workspaceId: 'ws-b' })).toThrowError(
       expect.objectContaining({ status: 403 }),
     );
-
     // Clear per-workspace and global.
     expect(store.clear('ws-a')).toEqual({ deletedCount: 3 });
     expect(store.size()).toBe(2);
     expect(store.clear()).toEqual({ deletedCount: 2 });
     expect(store.size()).toBe(0);
   });
-
   it('canonicalizes prSignals, accepts long correlation keys, and refuses hard-linked or control-char stores', () => {
     const dir = makeTempDir('episodes-canonical-');
     const file = join(dir, 'episodes.json');
     const nowMs = 1_700_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
-
+    const learning = enabledLearning();
+    const store = openStore(file, learning, () => nowMs);
     const first = store.append(
       baseEpisode({
         prSignals: ['unresolvedThreads', 'failingCi', 'failingCi', 'conflict'],
@@ -331,7 +281,6 @@ describe('episode-store', () => {
       'failingCi',
       'unresolvedThreads',
     ]);
-
     const longAuditKey = JSON.stringify([
       'w'.repeat(512),
       'audit',
@@ -347,7 +296,6 @@ describe('episode-store', () => {
     );
     expect(longKey.added).toBe(true);
     expect(longKey.episode?.correlationKey).toBe(longAuditKey);
-
     expect(() =>
       store.append(
         baseEpisode({
@@ -356,30 +304,16 @@ describe('episode-store', () => {
         }),
       ),
     ).toThrowError(expect.objectContaining({ status: 400 }));
-
-    const reload = () =>
-      createInboxEpisodeStore({
-        file,
-        visible: () => true,
-        learning: () => learning,
-        now: () => nowMs,
-      });
+    const reload = () => openStore(file, learning, () => nowMs);
     expect(reload().size()).toBe(2);
-
     if (process.platform !== 'win32') {
       const hardLink = join(dir, 'episodes-hardlink.json');
       linkSync(file, hardLink);
-      expect(() =>
-        createInboxEpisodeStore({
-          file: hardLink,
-          visible: () => true,
-          learning: () => learning,
-          now: () => nowMs,
-        }),
-      ).toThrowError(InboxEpisodeError);
+      expect(() => openStore(hardLink, learning, () => nowMs)).toThrowError(
+        InboxEpisodeError,
+      );
       unlinkSync(hardLink);
     }
-
     const snapshot = JSON.parse(readFileSync(file, 'utf8')) as {
       version: number;
       episodes: Array<Record<string, unknown>>;
@@ -393,21 +327,17 @@ describe('episode-store', () => {
       }),
     );
   });
-
   it('live recorder writes nothing when disabled or unauthorized and never throws on write failure', () => {
     const dir = makeTempDir('episodes-recorder-');
     const file = join(dir, 'episodes.json');
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: false,
-    };
+    const learning = { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false };
     const visible = new Set(['ws-a']);
-    const store = createInboxEpisodeStore({
+    const store = openStore(
       file,
-      visible: (ws) => visible.has(ws),
-      learning: () => learning,
-      now: () => 1_700_000_000_000,
-    });
+      learning,
+      () => 1_700_000_000_000,
+      (ws) => visible.has(ws),
+    );
     const onError = vi.fn();
     const recorder = createInboxEpisodeRecorder({
       store,
@@ -416,7 +346,6 @@ describe('episode-store', () => {
       now: () => 1_700_000_000_000,
       onError,
     });
-
     // Disabled -> zero writes, no file created.
     expect(
       recorder.recordCaseDecision({
@@ -432,7 +361,6 @@ describe('episode-store', () => {
       }),
     ).toBeUndefined();
     expect(existsSync(file)).toBe(false);
-
     // Enabled, unauthorized workspace -> zero writes.
     learning.enabled = true;
     expect(
@@ -449,7 +377,6 @@ describe('episode-store', () => {
       }),
     ).toBeUndefined();
     expect(existsSync(file)).toBe(false);
-
     // Enabled, authorized workspace -> captures decision, undo, and outcome hooks.
     const decided = recorder.recordCaseDecision({
       workspaceId: 'ws-a',
@@ -473,7 +400,6 @@ describe('episode-store', () => {
       humanAction: 'reject',
       outcome: 'escalated',
     });
-
     const undone = recorder.recordExecutorAction({
       workspaceId: 'ws-a',
       correlationKey: 'k-4',
@@ -487,7 +413,6 @@ describe('episode-store', () => {
       humanAction: 'undo',
       outcome: 'reverted',
     });
-
     const settled = recorder.recordCaseOutcome({
       workspaceId: 'ws-a',
       correlationKey: 'k-5',
@@ -507,7 +432,6 @@ describe('episode-store', () => {
       outcome: 'readonly_diagnosis_ready',
     });
     expect(store.size()).toBe(3);
-
     // Disk failure must never throw and must notify onError.
     const failingRecorder = createInboxEpisodeRecorder({
       store: {
@@ -533,23 +457,15 @@ describe('episode-store', () => {
     ).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
   });
-
   it('evicts oldest episodes to keep the serialized store within the UTF-8 byte limit and reloads', () => {
     const dir = makeTempDir('episodes-size-cap-');
     const file = join(dir, 'episodes.json');
     const nowMs = 1_800_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
+    const learning = enabledLearning({
       maxEpisodes: 10000,
       retentionDays: 365,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
     });
+    const store = openStore(file, learning, () => nowMs);
     const policyIds = Array.from(
       { length: 10 },
       (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
@@ -574,39 +490,25 @@ describe('episode-store', () => {
     expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024);
     expect(bytes).toBeGreaterThan(4 * 1024 * 1024);
     expect(store.size()).toBeLessThan(10000);
-    const reloaded = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
+    const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.size()).toBe(store.size());
     expect(reloaded.list({ limit: 1 }).items).toHaveLength(1);
   });
-
   it('rejects a single oversized episode without rewriting the store', () => {
     const dir = makeTempDir('episodes-single-oversized-');
     const file = join(dir, 'episodes.json');
     const nowMs = 1_800_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
+    const learning = enabledLearning({
       maxEpisodes: 10_000,
       retentionDays: 365,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
     });
+    const store = openStore(file, learning, () => nowMs);
     const base = store.append(baseEpisode({ recordedAt: nowMs }));
     expect(base.added).toBe(true);
     const sizeBefore = lstatSync(file).size;
     const policyIds = Array.from({ length: 34_000 }, (_, i) =>
       `p${String(i).padStart(8, '0')}`.padEnd(512, 'a'),
     );
-
     expect(() =>
       store.append(
         baseEpisode({
@@ -623,31 +525,18 @@ describe('episode-store', () => {
     );
     expect(store.size()).toBe(1);
     expect(lstatSync(file).size).toBe(sizeBefore);
-    const reloaded = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
+    const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.list().items).toEqual([base.episode]);
   });
-
   it('rejects an oversized episode between existing entries without evicting them', () => {
     const dir = makeTempDir('episodes-middle-oversized-');
     const file = join(dir, 'episodes.json');
     const nowMs = 1_800_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
+    const learning = enabledLearning({
       maxEpisodes: 10_000,
       retentionDays: 365,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
     });
+    const store = openStore(file, learning, () => nowMs);
     const earlier = store.append(
       baseEpisode({ correlationKey: 'k-earlier', recordedAt: nowMs - 2 }),
     );
@@ -658,7 +547,6 @@ describe('episode-store', () => {
     const policyIds = Array.from({ length: 34_000 }, (_, i) =>
       `p${String(i).padStart(8, '0')}`.padEnd(512, 'a'),
     );
-
     expect(() =>
       store.append(
         baseEpisode({
@@ -675,12 +563,7 @@ describe('episode-store', () => {
     );
     expect(store.size()).toBe(2);
     expect(lstatSync(file).size).toBe(sizeBefore);
-    const reloaded = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => nowMs,
-    });
+    const reloaded = openStore(file, learning, () => nowMs);
     expect(
       reloaded
         .list()
@@ -688,23 +571,12 @@ describe('episode-store', () => {
         .sort(),
     ).toEqual([earlier.episode!.id, later.episode!.id].sort());
   });
-
   it('keeps live records and retained ids when replaying mixed-source capacity backfill', () => {
     const dir = makeTempDir('episodes-mixed-capacity-');
     const file = join(dir, 'episodes.json');
     const timestamp = 1_800_000_000_000;
-    const learning: InboxAgentLearningSettings = {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      enabled: true,
-      maxEpisodes: 2,
-      retentionDays: 365,
-    };
-    const store = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => timestamp + 1000,
-    });
+    const learning = enabledLearning({ maxEpisodes: 2, retentionDays: 365 });
+    const store = openStore(file, learning, () => timestamp + 1000);
     const firstBackfill = store.appendBatch([
       baseEpisode({
         source: 'backfill',
@@ -740,7 +612,6 @@ describe('episode-store', () => {
         recordedAt: timestamp,
       }),
     ];
-
     store.appendBatch(backfillInputs);
     const retainedAfterFirst = store
       .list()
@@ -757,17 +628,67 @@ describe('episode-store', () => {
       expect(retained).toEqual(retainedAfterFirst);
       expect(retained).toContain(liveId);
     }
-    const reloaded = createInboxEpisodeStore({
-      file,
-      visible: () => true,
-      learning: () => learning,
-      now: () => timestamp + 1000,
-    });
+    const reloaded = openStore(file, learning, () => timestamp + 1000);
     expect(
       reloaded
         .list()
         .items.map((episode) => episode.id)
         .sort(),
     ).toEqual(retainedAfterFirst);
+  });
+  it('allows attributable case undo to replace only an unattributed audit undo', () => {
+    const dir = makeTempDir('episodes-undo-replace-');
+    const file = join(dir, 'episodes.json');
+    const recordedAt = 1_800_000_000_000;
+    const learning = enabledLearning();
+    const store = openStore(file, learning, () => recordedAt);
+    const undoInput = (overrides: Partial<InboxEpisodeInput>) =>
+      baseEpisode({
+        id: 'undo-1',
+        source: 'backfill',
+        humanAction: 'undo',
+        outcome: 'reverted',
+        caseId: undefined,
+        decisionId: undefined,
+        recordedAt,
+        ...overrides,
+      });
+    store.append(undoInput({ correlationKey: 'audit' }));
+    expect(
+      store.appendBatch(
+        [undoInput({ correlationKey: 'case', caseId: 'case-1' })],
+        { replaceAttributableIds: ['undo-1'] },
+      ).addedEpisodes,
+    ).toBe(1);
+    expect(store.list().items[0]).toMatchObject({
+      id: 'undo-1',
+      correlationKey: 'case',
+      caseId: 'case-1',
+    });
+    expect(
+      store.appendBatch(
+        [
+          undoInput({
+            correlationKey: 'case-new',
+            caseId: 'case-1',
+            recordedAt: recordedAt + 1,
+          }),
+        ],
+        { replaceAttributableIds: ['undo-1'] },
+      ).addedEpisodes,
+    ).toBe(0);
+    expect(store.list().items[0].correlationKey).toBe('case');
+    expect(
+      store.appendBatch(
+        [
+          undoInput({
+            correlationKey: 'audit-2',
+            recordedAt: recordedAt + 2,
+          }),
+        ],
+        { replaceAttributableIds: ['undo-1'] },
+      ).addedEpisodes,
+    ).toBe(0);
+    expect(store.list().items[0].caseId).toBe('case-1');
   });
 });
