@@ -21,16 +21,39 @@ const ARTIFACT_SUBTYPE_MARKERS: readonly string[] = [
   ...ARTIFACT_RECORD_SUBTYPES,
 ];
 
+const ARTIFACT_SUBTYPE_ESCAPE_MARKERS: readonly string[] = [
+  ...new Set(
+    ARTIFACT_SUBTYPE_MARKERS.flatMap((subtype) =>
+      [...subtype].flatMap((char) => {
+        const prefix = char
+          .charCodeAt(0)
+          .toString(16)
+          .padStart(4, '0')
+          .slice(0, 3);
+        return [`\\u${prefix}`, `\\u${prefix.toUpperCase()}`];
+      }),
+    ),
+  ),
+];
+
 /**
- * Pre-filter for JSONL lines before calling `JSON.parse`: transcript lines are
- * written by `JSON.stringify`, which leaves ASCII letters and `_` literal, so
- * raw subtype markers reject non-artifact lines and `\uXXXX`-escaped ANSI
- * noise while still matching `}{`-glued records.
+ * Lossless pre-filter for JSONL lines before calling `JSON.parse`: raw subtype
+ * markers match normal transcript records (and `}{`-glued lines), while
+ * `\uXXXX` escape prefixes derived from the subtype characters also catch
+ * records whose subtype is written with JSON unicode escapes (e.g. by legacy
+ * or third-party writers), without matching ANSI/control escapes such as
+ * `\u001b` or line separators like `\u2028`.
  */
 export function lineMayContainArtifactRecord(line: string): boolean {
+  if (line.length === 0) {
+    return false;
+  }
+  if (ARTIFACT_SUBTYPE_MARKERS.some((subtype) => line.includes(subtype))) {
+    return true;
+  }
   return (
-    line.length > 0 &&
-    ARTIFACT_SUBTYPE_MARKERS.some((subtype) => line.includes(subtype))
+    line.includes('\\u') &&
+    ARTIFACT_SUBTYPE_ESCAPE_MARKERS.some((marker) => line.includes(marker))
   );
 }
 
@@ -44,12 +67,16 @@ async function hasAnyArtifactSnapshotOnDisk(
     const firstEntry = await dir.read();
     return firstEntry !== null;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return false;
+    if (dir === undefined) {
+      const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return false;
+      }
     }
-    // Fail-safe: unexpected filesystem errors must not skip snapshot
-    // reclamation; fall back to streaming the transcript.
+    // Fail-safe: any error after the directory was opened (for example a
+    // sibling vanishing during `dir.read()` lookup) or other filesystem
+    // errors must not skip snapshot reclamation; fall back to streaming the
+    // transcript.
     return true;
   } finally {
     await dir?.close().catch(() => undefined);

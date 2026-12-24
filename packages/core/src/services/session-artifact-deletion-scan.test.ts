@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readArtifactSnapshot,
@@ -24,38 +24,24 @@ import {
   lineMayContainArtifactRecord,
 } from './session-artifact-deletion-scan.js';
 import {
-  PUBLISHED_CONTENT_SHA256_METADATA_KEY,
   stableSessionArtifactId,
   type PersistedSessionArtifact,
 } from './session-artifact-persistence.js';
 import { SessionService } from './sessionService.js';
 
-async function makeMockSnapshotDescriptor(
+function savePreviewSnapshot(
   runtimeDir: string,
+  sessionId: string,
   title: string,
   publishedUrl: string,
 ): Promise<ToolArtifact> {
-  const id = randomUUID();
-  const dir = path.join(runtimeDir, 'artifacts', 'snapshots', id);
-  await fs.promises.mkdir(dir, { recursive: true });
-  const html = `<h1>${title}</h1>`;
-  return {
-    kind: 'html',
-    storage: 'published',
+  return saveArtifactSnapshot(
+    `<h1>${title}</h1>`,
     title,
-    url: pathToFileURL(path.join(dir, 'index.html')).href,
-    managedId: `preview-${id}`,
-    mimeType: 'text/html',
-    sizeBytes: Buffer.byteLength(html, 'utf8'),
-    metadata: {
-      artifactType: 'web_preview_snapshot',
-      'qwen.snapshot.references': 1,
-      publishedUrl,
-      [PUBLISHED_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
-        .update(html)
-        .digest('hex'),
-    },
-  };
+    publishedUrl,
+    sessionId,
+    runtimeDir,
+  );
 }
 
 function makePersistedPreviewArtifact(
@@ -212,7 +198,7 @@ describe('session-artifact-deletion-scan', () => {
   });
 
   describe('lineMayContainArtifactRecord', () => {
-    it('matches every registered subtype literally and in glued lines', () => {
+    it('matches every registered subtype literally, unicode-escaped, and in glued lines', () => {
       expect(ARTIFACT_RECORD_SUBTYPES.size).toBeGreaterThanOrEqual(2);
       for (const subtype of ARTIFACT_RECORD_SUBTYPES) {
         expect(
@@ -225,7 +211,36 @@ describe('session-artifact-deletion-scan', () => {
             `{"type":"user","text":"hi"}{"type":"system","subtype":"${subtype}"}`,
           ),
         ).toBe(true);
+        const hex = subtype.charCodeAt(0).toString(16).padStart(4, '0');
+        const escapedValue = `\\u${hex}${subtype.slice(1)}`;
+        expect(
+          lineMayContainArtifactRecord(
+            `{"type":"system","subtype":"${escapedValue}"}`,
+          ),
+        ).toBe(true);
+        expect(
+          lineMayContainArtifactRecord(
+            `{"type":"system","subtype":"\\u${hex.toUpperCase()}${subtype.slice(1)}"}`,
+          ),
+        ).toBe(true);
+        if (subtype.includes('_')) {
+          expect(
+            lineMayContainArtifactRecord(
+              `{"type":"system","subtype":"${subtype.replace(/_/g, '\\u005F')}"}`,
+            ),
+          ).toBe(true);
+        }
       }
+      expect(
+        lineMayContainArtifactRecord(
+          '{"type":"system","sub\\u0074ype":"session_artifact_event"}',
+        ),
+      ).toBe(true);
+      expect(
+        lineMayContainArtifactRecord(
+          '{"type":"system","sub\\u0074ype":"\\u0073ession_artifact_event"}',
+        ),
+      ).toBe(true);
     });
 
     it('rejects empty lines, normal conversation lines, and ANSI/unicode escape noise', () => {
@@ -366,8 +381,9 @@ describe('session-artifact-deletion-scan', () => {
     });
 
     it('falls back to scanning when opendir fails with a non-ENOENT/ENOTDIR error', async () => {
-      const saved = await makeMockSnapshotDescriptor(
+      const saved = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Fallback Page',
         'https://example.com/fallback',
       );
@@ -396,57 +412,62 @@ describe('session-artifact-deletion-scan', () => {
       expect(result[0]?.managedId).toBe(saved.managedId);
     });
 
-    it('falls back to scanning and closes the dir handle when dir.read throws', async () => {
-      const saved = await makeMockSnapshotDescriptor(
-        runtimeDir,
-        'Read Error Page',
-        'https://example.com/read-error',
-      );
-      const persisted = makePersistedPreviewArtifact(
-        sessionId,
-        saved,
-        '2026-12-23T00:00:02.000Z',
-      );
-      const transcriptPath = path.join(tmpDir, `${sessionId}.jsonl`);
-      await fs.promises.writeFile(
-        transcriptPath,
-        `${JSON.stringify(makeArtifactEventRecord(sessionId, projectDir, persisted))}\n`,
-      );
+    it.each(['EIO', 'ENOENT'] as const)(
+      'falls back to scanning and closes the dir handle when dir.read throws %s',
+      async (errorCode) => {
+        const saved = await savePreviewSnapshot(
+          runtimeDir,
+          sessionId,
+          'Read Error Page',
+          'https://example.com/read-error',
+        );
+        const persisted = makePersistedPreviewArtifact(
+          sessionId,
+          saved,
+          '2026-12-23T00:00:02.000Z',
+        );
+        const transcriptPath = path.join(tmpDir, `${sessionId}.jsonl`);
+        await fs.promises.writeFile(
+          transcriptPath,
+          `${JSON.stringify(makeArtifactEventRecord(sessionId, projectDir, persisted))}\n`,
+        );
 
-      let closeCalls = 0;
-      const originalOpendir = fs.promises.opendir.bind(fs.promises);
-      vi.spyOn(fs.promises, 'opendir').mockImplementationOnce(
-        async (...args: Parameters<typeof fs.promises.opendir>) => {
-          const dir = await originalOpendir(...args);
-          const originalClose = dir.close.bind(dir);
-          dir.read = (() =>
-            Promise.reject(
-              Object.assign(new Error('io error'), { code: 'EIO' }),
-            )) as typeof dir.read;
-          dir.close = ((...closeArgs: Parameters<typeof dir.close>) => {
-            closeCalls++;
-            return originalClose(...closeArgs);
-          }) as typeof dir.close;
-          return dir;
-        },
-      );
+        let closeCalls = 0;
+        const originalOpendir = fs.promises.opendir.bind(fs.promises);
+        vi.spyOn(fs.promises, 'opendir').mockImplementationOnce(
+          async (...args: Parameters<typeof fs.promises.opendir>) => {
+            const dir = await originalOpendir(...args);
+            const originalClose = dir.close.bind(dir);
+            dir.read = (() =>
+              Promise.reject(
+                Object.assign(new Error('io error'), { code: errorCode }),
+              )) as typeof dir.read;
+            dir.close = ((...closeArgs: Parameters<typeof dir.close>) => {
+              closeCalls++;
+              return originalClose(...closeArgs);
+            }) as typeof dir.close;
+            return dir;
+          },
+        );
 
-      const result = await collectSessionArtifactSnapshotsForDeletion(
-        transcriptPath,
-        sessionId,
-        runtimeDir,
-      );
+        const result = await collectSessionArtifactSnapshotsForDeletion(
+          transcriptPath,
+          sessionId,
+          runtimeDir,
+        );
 
-      expect(closeCalls).toBe(1);
-      expect(result).toHaveLength(1);
-      expect(result[0]?.managedId).toBe(saved.managedId);
-    });
+        expect(closeCalls).toBe(1);
+        expect(result).toHaveLength(1);
+        expect(result[0]?.managedId).toBe(saved.managedId);
+      },
+    );
   });
 
   describe('streaming pre-filter and semantic equivalence', () => {
     it('skips JSON.parse for massive non-artifact and ANSI tool-output lines while parsing only matching lines', async () => {
-      const saved = await makeMockSnapshotDescriptor(
+      const saved = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Prefilter Page',
         'https://example.com/prefilter',
       );
@@ -505,29 +526,34 @@ describe('session-artifact-deletion-scan', () => {
     });
 
     it('collects snapshots across all artifact record subtypes, glued lines, and deduplicates by snapshot id', async () => {
-      const snapEvent = await makeMockSnapshotDescriptor(
+      const snapEvent = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Event Page',
         'https://example.com/event',
       );
-      const snapRemoved = await makeMockSnapshotDescriptor(
+      const snapRemoved = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Removed Page',
         'https://example.com/removed',
       );
-      const snapSnapshot = await makeMockSnapshotDescriptor(
+      const snapSnapshot = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Snapshot Page',
         'https://example.com/snapshot',
       );
-      const snapGlued = await makeMockSnapshotDescriptor(
+      const snapGlued = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Glued Page',
         'https://example.com/glued',
       );
       const otherSessionId = randomUUID();
-      const snapOtherSession = await makeMockSnapshotDescriptor(
+      const snapOtherSession = await savePreviewSnapshot(
         runtimeDir,
+        otherSessionId,
         'Other Session Page',
         'https://example.com/other',
       );
@@ -646,6 +672,39 @@ describe('session-artifact-deletion-scan', () => {
       ).toBe('Event Page v2');
     });
 
+    it('collects snapshots from records whose subtype is written with JSON unicode escapes', async () => {
+      const saved = await savePreviewSnapshot(
+        runtimeDir,
+        sessionId,
+        'Escaped Subtype Page',
+        'https://example.com/escaped-subtype',
+      );
+      const persisted = makePersistedPreviewArtifact(
+        sessionId,
+        saved,
+        '2026-12-23T00:00:02.000Z',
+      );
+      const escapedLine = JSON.stringify(
+        makeArtifactEventRecord(sessionId, projectDir, persisted),
+      ).replace(
+        '"subtype":"session_artifact_event"',
+        '"subtype":"\\u0073ession_artifact_event"',
+      );
+      expect(escapedLine).not.toContain('session_artifact_event');
+
+      const transcriptPath = path.join(tmpDir, `${sessionId}.jsonl`);
+      await fs.promises.writeFile(transcriptPath, `${escapedLine}\n`);
+
+      const result = await collectSessionArtifactSnapshotsForDeletion(
+        transcriptPath,
+        sessionId,
+        runtimeDir,
+      );
+
+      expect(result).toHaveLength(1);
+      expect(result[0]?.managedId).toBe(saved.managedId);
+    });
+
     it('returns an empty array instead of throwing when the transcript is unreadable', async () => {
       await fs.promises.mkdir(
         path.join(runtimeDir, 'artifacts', 'snapshots', 'existing'),
@@ -672,8 +731,9 @@ describe('session-artifact-deletion-scan', () => {
     });
 
     it('preserves snapshots collected before a mid-stream read error and closes the stream', async () => {
-      const saved = await makeMockSnapshotDescriptor(
+      const saved = await savePreviewSnapshot(
         runtimeDir,
+        sessionId,
         'Mid Stream Page',
         'https://example.com/mid-stream',
       );
@@ -686,16 +746,21 @@ describe('session-artifact-deletion-scan', () => {
         makeArtifactEventRecord(sessionId, projectDir, persisted),
       )}\n`;
 
-      let step = 0;
+      let pushedFirstLine = false;
       const failingStream = new Readable({
+        autoDestroy: false,
         read() {
-          if (step === 0) {
-            step++;
+          if (!pushedFirstLine) {
+            pushedFirstLine = true;
             this.push(firstLine);
-          } else {
-            this.destroy(
-              Object.assign(new Error('disk error'), { code: 'EIO' }),
-            );
+            setImmediate(() => {
+              if (!this.destroyed) {
+                this.emit(
+                  'error',
+                  Object.assign(new Error('disk error'), { code: 'EIO' }),
+                );
+              }
+            });
           }
         },
       });
@@ -711,7 +776,51 @@ describe('session-artifact-deletion-scan', () => {
 
       expect(result).toHaveLength(1);
       expect(result[0]?.managedId).toBe(saved.managedId);
+      expect(failingStream.destroyed).toBe(true);
       expect(failingStream.closed).toBe(true);
+    });
+
+    it('destroys the transcript stream after a successful scan', async () => {
+      const saved = await savePreviewSnapshot(
+        runtimeDir,
+        sessionId,
+        'Success Page',
+        'https://example.com/success',
+      );
+      const persisted = makePersistedPreviewArtifact(
+        sessionId,
+        saved,
+        '2026-12-23T00:00:02.000Z',
+      );
+      const line = `${JSON.stringify(
+        makeArtifactEventRecord(sessionId, projectDir, persisted),
+      )}\n`;
+
+      let pushed = false;
+      const successStream = new Readable({
+        autoDestroy: false,
+        read() {
+          if (!pushed) {
+            pushed = true;
+            this.push(line);
+            this.push(null);
+          }
+        },
+      });
+      vi.spyOn(fs, 'createReadStream').mockReturnValueOnce(
+        successStream as unknown as fs.ReadStream,
+      );
+
+      const result = await collectSessionArtifactSnapshotsForDeletion(
+        path.join(tmpDir, `${sessionId}.jsonl`),
+        sessionId,
+        runtimeDir,
+      );
+
+      expect(result).toHaveLength(1);
+      expect(result[0]?.managedId).toBe(saved.managedId);
+      expect(successStream.destroyed).toBe(true);
+      expect(successStream.closed).toBe(true);
     });
   });
 
