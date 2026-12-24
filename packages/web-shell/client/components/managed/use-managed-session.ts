@@ -141,6 +141,11 @@ function pause(signal: AbortSignal, ms: number): Promise<void> {
   });
 }
 
+export interface ManagedRequestClock {
+  next: () => number;
+  latest: () => number;
+}
+
 interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
@@ -160,7 +165,17 @@ export function useManagedSession(
   provider: ManagedAgentProvider,
   clientId: string,
   sessionId: string | undefined,
+  requestClock?: ManagedRequestClock,
 ) {
+  const fallbackClockRef = useRef<ManagedRequestClock | null>(null);
+  if (!fallbackClockRef.current) {
+    let seq = 0;
+    fallbackClockRef.current = {
+      next: () => ++seq,
+      latest: () => seq,
+    };
+  }
+  const clock = requestClock ?? fallbackClockRef.current;
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<ManagedSessionState>({
     events: [],
@@ -172,7 +187,6 @@ export function useManagedSession(
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
-  const summaryRequestSeqRef = useRef(0);
   const appliedSummaryRequestSeqRef = useRef(0);
   const selectedSession = useRef(sessionId);
   selectedSession.current = sessionId;
@@ -186,13 +200,13 @@ export function useManagedSession(
   >(undefined);
   const readSummary = useCallback(
     async (id: string, options: ManagedAgentRequestOptions) => {
-      const requestSeq = ++summaryRequestSeqRef.current;
+      const requestSeq = clock.next();
       const generation = confirmedTitle.current?.generation ?? 0;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
       return { summary, generation, requestSeq };
     },
-    [provider],
+    [provider, clock],
   );
   const applyTitle = useCallback((id: string, title: string) => {
     if (selectedSession.current !== id) return;
@@ -307,10 +321,7 @@ export function useManagedSession(
     },
     [retainSummary],
   );
-  const getLatestSummaryRequestSeq = useCallback(
-    () => summaryRequestSeqRef.current,
-    [],
-  );
+  const getLatestSummaryRequestSeq = useCallback(() => clock.latest(), [clock]);
   const refreshSummary = useCallback(
     async (signal?: AbortSignal) => {
       const abort = lifetime.current;
@@ -362,7 +373,6 @@ export function useManagedSession(
     const abort = new AbortController();
     lifetime.current = abort;
     summaryRef.current = undefined;
-    summaryRequestSeqRef.current = 0;
     appliedSummaryRequestSeqRef.current = 0;
     cursorRef.current = undefined;
     itemPagesRef.current = false;
