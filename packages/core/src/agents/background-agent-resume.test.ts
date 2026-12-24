@@ -305,6 +305,8 @@ describe('BackgroundAgentResumeService', () => {
       getMaxToolCalls: () => -1,
       isTrustedFolder: () => true,
       isInteractive: () => false,
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: () => true,
       getSessionId: () => 'session-1',
       getProjectRoot: () => tempDir,
       getCliVersion: () => 'test-version',
@@ -1727,6 +1729,25 @@ describe('BackgroundAgentResumeService', () => {
     const [, overriddenConfig] =
       subagentManager.createAgentHeadless.mock.calls[0]!;
     expect(overriddenConfig.getApprovalMode()).toBe('default');
+  }, 20000);
+
+  it('gives a resumed agent the mode of a one-shot run', async () => {
+    const agentId = 'agent-one-shot';
+    seedPaused('session-one-shot', agentId, 'Resume in a one-shot run', {
+      resolvedApprovalMode: 'yolo',
+    });
+    const { service, subagentManager, config } = createService({
+      subagent: stubSubagent(),
+    });
+    Object.assign(config, {
+      getExperimentalZedIntegration: () => false,
+      getApprovalMode: () => 'default',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const [, childConfig] = subagentManager.createAgentHeadless.mock.calls[0]!;
+    expect(childConfig.getApprovalMode()).toBe('default');
   }, 20000);
 
   it('restores persisted launch flags while resuming an agent', async () => {
