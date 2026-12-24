@@ -13,6 +13,7 @@ import {
   useManagedSession,
   type ManagedRequestClock,
 } from './use-managed-session';
+import { useManagedTurnCancel } from './use-managed-turn-cancel';
 
 describe('useManagedRecovery with useManagedSession', () => {
   let root: Root | undefined;
@@ -20,6 +21,7 @@ describe('useManagedRecovery with useManagedSession', () => {
     | {
         session: ReturnType<typeof useManagedSession>;
         recovery: ReturnType<typeof useManagedRecovery>;
+        cancel: ReturnType<typeof useManagedTurnCancel>;
       }
     | undefined;
 
@@ -73,7 +75,15 @@ describe('useManagedRecovery with useManagedSession', () => {
       session.summaryRequestSeq,
       clock,
     );
-    latest = { session, recovery };
+    const cancel = useManagedTurnCancel(
+      provider,
+      'client',
+      's1',
+      session.summary,
+      true,
+      session.refreshSummary,
+    );
+    latest = { session, recovery, cancel };
     return null;
   }
 
@@ -130,5 +140,92 @@ describe('useManagedRecovery with useManagedSession', () => {
       false,
     );
     expect(latest!.recovery.value?.actions.confirmReattach).toBe(false);
+  });
+
+  it('keeps the newer turn when a stale summary arrives after it', async () => {
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR2!: (value: ManagedAgentSessionSummary) => void;
+    const staleSummary: ManagedAgentSessionSummary = {
+      ...summary(false),
+      activeTurnId: 't1',
+      phase: 'completed',
+    };
+    const runningSummary: ManagedAgentSessionSummary = {
+      ...summary(false),
+      activeTurnId: 't2',
+      phase: 'agent_running',
+      capabilities: { canSend: true, canCancel: true },
+      recovery: undefined,
+    };
+    const cancel = vi.fn().mockResolvedValue({ operationId: 'op-cancel' });
+    const queryCancelOperation = vi.fn().mockResolvedValue({
+      operationId: 'op-cancel',
+      sessionId: 's1',
+      type: 'cancel',
+      status: 'completed',
+    });
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(staleSummary)
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR2 = resolve;
+          }),
+      )
+      .mockResolvedValue(runningSummary);
+    const provider = {
+      storageKey: 'tenant:actor',
+      getSession,
+      getTranscript: vi.fn().mockResolvedValue({ events: [], lastEventId: 0 }),
+      cancel,
+      queryCancelOperation,
+      async *subscribeEvents(_id: string, options: { signal: AbortSignal }) {
+        await new Promise((resolve) =>
+          options.signal.addEventListener('abort', resolve),
+        );
+        yield* [];
+      },
+    } as unknown as ManagedAgentProvider;
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={provider} />);
+    });
+
+    const r1 = latest!.session.refreshSummary();
+    const r2 = latest!.session.refreshSummary();
+    await act(async () => {
+      resolveR2(runningSummary);
+      await r2;
+    });
+    expect(latest!.session.summary?.activeTurnId).toBe('t2');
+    expect(latest!.session.summary?.phase).toBe('agent_running');
+
+    await act(async () => {
+      resolveR1(staleSummary);
+      await r1;
+    });
+    expect(latest!.session.summary).toMatchObject({
+      activeTurnId: 't2',
+      phase: 'agent_running',
+      capabilities: { canCancel: true },
+    });
+    expect(latest!.session.summary?.recovery).toBeUndefined();
+
+    await act(async () => {
+      await latest!.cancel.request();
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith(
+      's1',
+      't2',
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
   });
 });

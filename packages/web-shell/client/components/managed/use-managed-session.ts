@@ -318,17 +318,22 @@ export function useManagedSession(
       );
       const retained = retainSummary(read);
       let summary = retained;
-      if (
-        stale &&
-        previous?.sessionId === retained.sessionId &&
-        (previous.recovery !== undefined || retained.recovery !== undefined)
-      ) {
-        summary = {
-          ...retained,
-          recovery: previous.recovery,
-          capabilities: previous.capabilities,
-        };
-        summaryRef.current = summary;
+      if (stale && previous?.sessionId === retained.sessionId) {
+        const preserveRecovery =
+          previous.recovery !== undefined || retained.recovery !== undefined;
+        const preserveTurn =
+          previous.activeTurnId !== retained.activeTurnId ||
+          previous.phase !== retained.phase;
+        if (preserveRecovery || preserveTurn) {
+          summary = {
+            ...retained,
+            activeTurnId: previous.activeTurnId,
+            phase: previous.phase,
+            recovery: previous.recovery,
+            capabilities: previous.capabilities,
+          };
+          summaryRef.current = summary;
+        }
       }
       return {
         summary,
