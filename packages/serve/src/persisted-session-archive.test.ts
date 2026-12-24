@@ -437,6 +437,20 @@ it('requires positive evidence of TUI exit and leaves its local status intact', 
     expect((await move([first])).body.errors).toHaveLength(1);
   }
   fs.writeFileSync(status, original);
+  const open = fs.openSync;
+  const loop = vi.spyOn(fs, 'openSync').mockImplementation((p, ...args) => {
+    if (String(p) === status)
+      throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' });
+    return open(p, ...(args as [fs.OpenMode, fs.Mode?]));
+  });
+  try {
+    expect((await move([first])).body.errors).toEqual([
+      { sessionId: first, error: 'Session may be in use' },
+    ]);
+    expect(loop).toHaveBeenCalledWith(status, expect.any(Number));
+  } finally {
+    loop.mockRestore();
+  }
   expect((await move([first])).body.archived).toEqual([first]);
   expect((await move([first], 'unarchive')).body.unarchived).toEqual([first]);
   expect(fs.readFileSync(status, 'utf8')).toBe(original);
@@ -520,6 +534,68 @@ it('moves sidecars with uppercase UUIDs to canonical names and rejects collision
   );
   expect((await move([first], 'unarchive')).body.unarchived).toEqual([first]);
   expect(fs.readFileSync(canonical)).toEqual(bytes);
+});
+
+it('reports uppercase duplicate conflicts and rejects non-canonical transcript names consistently', async () => {
+  const realOpen = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (target, ...args) => {
+    const file = String(target);
+    const dir = path.dirname(file);
+    if (
+      file.endsWith('.jsonl') &&
+      file.startsWith(chats + path.sep) &&
+      fs.existsSync(dir) &&
+      !fs.readdirSync(dir).includes(path.basename(file))
+    ) {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    return realOpen(target, ...(args as [fs.OpenMode?, fs.Mode?]));
+  });
+
+  const upperActive = write(first.toUpperCase());
+  const upperArchived = write(second.toUpperCase(), true);
+  expect((await move([first.toUpperCase()])).body).toMatchObject({
+    archived: [],
+    notFound: [],
+    errors: [
+      { sessionId: first, error: 'Session requires online maintenance' },
+    ],
+  });
+  expect((await move([second.toUpperCase()], 'unarchive')).body).toMatchObject({
+    unarchived: [],
+    notFound: [],
+    errors: [
+      { sessionId: second, error: 'Session requires online maintenance' },
+    ],
+  });
+
+  const upperDuplicate = write(first.toUpperCase(), true);
+  expect((await move([first.toUpperCase()])).body).toMatchObject({
+    archived: [],
+    notFound: [],
+    errors: [
+      { sessionId: first, error: new SessionConflictError(first).message },
+    ],
+  });
+
+  const mixedActive = write(third);
+  const mixedArchived = write(third.toUpperCase(), true);
+  expect((await move([third])).body).toMatchObject({
+    archived: [],
+    notFound: [],
+    errors: [
+      { sessionId: third, error: new SessionConflictError(third).message },
+    ],
+  });
+  expect(
+    [
+      upperActive,
+      upperArchived,
+      upperDuplicate,
+      mixedActive,
+      mixedArchived,
+    ].every((file) => fs.existsSync(file)),
+  ).toBe(true);
 });
 
 it('refuses scheduled, runtime and worktree side effects before unarchiving', async () => {

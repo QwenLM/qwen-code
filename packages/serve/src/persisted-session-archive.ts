@@ -88,7 +88,27 @@ async function hasCompletedReply(file: string, id: string) {
 
 // Interactive sessions deliberately keep their runtime record after clean exit.
 function exitedRuntime(file: string, id: string, cwd: string) {
-  const status = parseRuntimeStatus(fs.readFileSync(file, 'utf8'));
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || stat.nlink !== 1) return false;
+  let fd: number | undefined;
+  let raw: string;
+  try {
+    fd = openSyncNoFollow(file, { nonBlocking: true });
+    const current = fs.fstatSync(fd);
+    if (
+      !current.isFile() ||
+      current.nlink !== 1 ||
+      stat.dev !== current.dev ||
+      stat.ino !== current.ino
+    )
+      return false;
+    raw = fs.readFileSync(fd, 'utf8');
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  const status = parseRuntimeStatus(raw);
   if (
     !status ||
     status.sessionId !== id ||
@@ -250,7 +270,14 @@ export async function changeHistoryArchive(
       sourceSidecarNames,
       onWarning: (message) => warnings.push(message),
     });
-    await history.assertCurrent();
+    const located = await history.assertCurrent(id);
+    if (!located) {
+      notFound.push(id);
+      return;
+    }
+    if (located.storedId !== id) {
+      throw new HistoryWriteError('Session requires online maintenance');
+    }
     const from = await service.getSessionTranscriptLocationForLifecycle(id);
     if (!from) {
       notFound.push(id);
@@ -289,7 +316,7 @@ export async function changeHistoryArchive(
             assertSessionArchiveReadIdentity(file, identity, true);
           };
           const assertStorageUnchanged = async () => {
-            await history.assertCurrent();
+            await history.assertCurrent(id);
             if ((await verifyHistorySession(history, id, from)).worktree)
               throw new HistoryWriteError(
                 'Worktree sessions require online maintenance',
