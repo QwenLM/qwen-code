@@ -174,6 +174,12 @@ async function fetchInboxEventSnapshot(
   }
 }
 
+function isPreferenceTrackingEnabled(
+  view: DaemonInboxAgentSettingsView | undefined,
+): boolean {
+  return view !== undefined && view.settings.learning?.enabled !== false;
+}
+
 const row = 'flex flex-wrap items-center gap-1';
 
 function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
@@ -324,6 +330,8 @@ export function InboxScheduler({
   decisionsRef.current = decisions;
   const openRef = useRef(open);
   openRef.current = open;
+  const preferenceTrackingEnabledRef = useRef(false);
+  preferenceTrackingEnabledRef.current = isPreferenceTrackingEnabled(view);
   const closeDetail = useCallback(() => {
     activeSelectionRef.current = null;
     setDetail(undefined);
@@ -570,6 +578,8 @@ export function InboxScheduler({
       setStatus(undefined);
       const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
+      preferenceTrackingEnabledRef.current =
+        isPreferenceTrackingEnabled(snapshot);
       setView(snapshot);
       if (discover && snapshot.settings.mode === 'off') {
         await probeLearning(signal);
@@ -607,6 +617,7 @@ export function InboxScheduler({
   useEffect(() => {
     const hasSnapshot = Boolean(decisionsRef.current?.available);
     const discover = !hasSnapshot && !openRef.current;
+    preferenceTrackingEnabledRef.current = false;
     setView(undefined);
     setPage(undefined);
     setStatus(undefined);
@@ -670,6 +681,7 @@ export function InboxScheduler({
       );
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setPendingDraftPolicy(undefined);
+        preferenceTrackingEnabledRef.current = false;
         setView(undefined);
         try {
           await load(signal, filter, item);
@@ -714,8 +726,7 @@ export function InboxScheduler({
       },
     ) => {
       setStaleDetail(true);
-      const preferenceTrackingEnabled =
-        view !== undefined && view.settings.learning?.enabled !== false;
+      const preferenceTrackingEnabled = isPreferenceTrackingEnabled(view);
       void run(
         async (signal) => {
           const trackedApproval =
@@ -731,7 +742,9 @@ export function InboxScheduler({
           if (snapshotPromise && trackedApproval) {
             const fallbackEvents = events;
             void snapshotPromise.then((snapshot) => {
-              if (signal.aborted) return;
+              if (signal.aborted || !preferenceTrackingEnabledRef.current) {
+                return;
+              }
               const eventKind = resolveApprovalEventKind(
                 trackedApproval.item.workspaceId,
                 trackedApproval.item.eventRefs,
@@ -828,6 +841,8 @@ export function InboxScheduler({
     async (signal?: AbortSignal) => {
       const snapshot = await client.getInboxAgentSettings(signal);
       if (!signal?.aborted) {
+        preferenceTrackingEnabledRef.current =
+          isPreferenceTrackingEnabled(snapshot);
         setView(snapshot);
         decisionsRef.current?.refresh();
       }
@@ -838,6 +853,8 @@ export function InboxScheduler({
 
   const handleLearningSettingsUpdated = useCallback(
     (updated: DaemonInboxAgentSettingsView) => {
+      preferenceTrackingEnabledRef.current =
+        isPreferenceTrackingEnabled(updated);
       setView(updated);
       decisionsRef.current?.refresh();
     },
