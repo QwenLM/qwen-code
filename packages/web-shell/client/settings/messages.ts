@@ -453,6 +453,25 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'Reset to defaults',
   'settings.markdownSelectionActions.empty':
     'No quick actions configured. Selection input remains available.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Check the local connection without sending a model request.',
+  'codexDiagnostics.checking': 'Checking version and account…',
+  'codexDiagnostics.test': 'Test connection',
+  'codexDiagnostics.missing':
+    'Codex CLI not found. Check PATH or QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Update Codex CLI to at least ${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    'Could not run codex --version. Check executable permissions.',
+  'codexDiagnostics.failed':
+    'Cannot connect to Codex app-server. Check the CLI and retry.',
+  'codexDiagnostics.signedIn': 'Connected · Signed in',
+  'codexDiagnostics.signedOut':
+    'Connected · Not signed in. Run codex login in a local terminal.',
+  'codexDiagnostics.unknown': 'Connected · Account status unknown',
+  'codexDiagnostics.unavailable':
+    'Test unavailable. Check workspace permissions and retry.',
 };
 export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.title': '外観',
@@ -1211,6 +1230,25 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
   'settings.markdownSelectionActions.empty':
     'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'モデルリクエストを送信せずにローカル接続を確認します。',
+  'codexDiagnostics.checking': 'バージョンとアカウントを確認しています…',
+  'codexDiagnostics.test': '接続をテスト',
+  'codexDiagnostics.missing':
+    'Codex CLI が見つかりません。PATH または QWEN_AGENT_CODEX_PATH を確認してください。',
+  'codexDiagnostics.outdated': (v) =>
+    `Codex CLI を ${v?.minimum ?? ''} 以上にアップデートしてください`,
+  'codexDiagnostics.versionFailed':
+    'codex --version を実行できません。実行権限を確認してください。',
+  'codexDiagnostics.failed':
+    'Codex app-server に接続できません。CLI を確認して再試行してください。',
+  'codexDiagnostics.signedIn': '接続済み · サインイン済み',
+  'codexDiagnostics.signedOut':
+    '接続済み · 未サインイン。ローカル端末で codex login を実行してください。',
+  'codexDiagnostics.unknown': '接続済み · アカウント状態が不明',
+  'codexDiagnostics.unavailable':
+    'テストできません。ワークスペースの権限を確認して再試行してください。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -1909,6 +1947,22 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': '恢复默认',
   'settings.markdownSelectionActions.empty':
     '未配置快捷动作，仍可直接使用划词输入框。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description': '检查本机连接，不发送模型请求。',
+  'codexDiagnostics.checking': '正在检查版本和登录状态…',
+  'codexDiagnostics.test': '测试连接',
+  'codexDiagnostics.missing':
+    '未找到 Codex CLI，请检查 PATH 或 QWEN_AGENT_CODEX_PATH。',
+  'codexDiagnostics.outdated': (v) =>
+    `请升级 Codex CLI，最低版本：${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    '无法运行 codex --version，请检查执行权限。',
+  'codexDiagnostics.failed': '无法连接 Codex app-server，请检查 CLI 后重试。',
+  'codexDiagnostics.signedIn': '已连接 · 已登录',
+  'codexDiagnostics.signedOut':
+    '已连接 · 未登录，请在本机终端运行 codex login。',
+  'codexDiagnostics.unknown': '已连接 · 登录状态未知',
+  'codexDiagnostics.unavailable': '无法测试，请检查工作区权限后重试。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -2683,6 +2737,25 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
   'settings.markdownSelectionActions.empty':
     'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Проверьте локальное подключение без отправки запроса к модели.',
+  'codexDiagnostics.checking': 'Проверка версии и учетной записи…',
+  'codexDiagnostics.test': 'Проверить подключение',
+  'codexDiagnostics.missing':
+    'Codex CLI не найден. Проверьте PATH или QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Обновите Codex CLI до версии ${v?.minimum ?? ''} или новее`,
+  'codexDiagnostics.versionFailed':
+    'Не удалось запустить codex --version. Проверьте права на выполнение.',
+  'codexDiagnostics.failed':
+    'Не удалось подключиться к Codex app-server. Проверьте CLI и повторите попытку.',
+  'codexDiagnostics.signedIn': 'Подключено · Вход выполнен',
+  'codexDiagnostics.signedOut':
+    'Подключено · Вход не выполнен. Запустите codex login в локальном терминале.',
+  'codexDiagnostics.unknown': 'Подключено · Статус учетной записи неизвестен',
+  'codexDiagnostics.unavailable':
+    'Проверка недоступна. Проверьте разрешения рабочей области и повторите попытку.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -3356,4 +3429,23 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
   'settings.markdownSelectionActions.empty':
     'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'تحقق من الاتصال المحلي دون إرسال طلب إلى النموذج.',
+  'codexDiagnostics.checking': 'جارٍ التحقق من الإصدار والحساب…',
+  'codexDiagnostics.test': 'اختبار الاتصال',
+  'codexDiagnostics.missing':
+    'لم يتم العثور على Codex CLI. تحقق من PATH أو QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `قم بتحديث Codex CLI إلى الإصدار ${v?.minimum ?? ''} أو أحدث`,
+  'codexDiagnostics.versionFailed':
+    'تعذّر تشغيل codex --version. تحقق من أذونات التنفيذ.',
+  'codexDiagnostics.failed':
+    'تعذّر الاتصال بـ Codex app-server. تحقق من CLI وأعد المحاولة.',
+  'codexDiagnostics.signedIn': 'متصل · تم تسجيل الدخول',
+  'codexDiagnostics.signedOut':
+    'متصل · لم يتم تسجيل الدخول. شغّل codex login في طرفية محلية.',
+  'codexDiagnostics.unknown': 'متصل · حالة الحساب غير معروفة',
+  'codexDiagnostics.unavailable':
+    'الاختبار غير متاح. تحقق من أذونات مساحة العمل وأعد المحاولة.',
 };

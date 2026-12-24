@@ -7911,4 +7911,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'runningCommands.history.first': '前往第一個失敗的指令',
   'runningCommands.history.poll': (v) =>
     `等待 ${v?.waits} 次 · 檢查 ${v?.checks} 次`,
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description': '檢查本機連線，不傳送模型請求。',
+  'codexDiagnostics.checking': '正在檢查版本與登入狀態…',
+  'codexDiagnostics.test': '測試連線',
+  'codexDiagnostics.missing':
+    '找不到 Codex CLI，請檢查 PATH 或 QWEN_AGENT_CODEX_PATH。',
+  'codexDiagnostics.outdated': (v) =>
+    `請升級 Codex CLI，最低版本：${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    '無法執行 codex --version，請檢查執行權限。',
+  'codexDiagnostics.failed': '無法連線至 Codex app-server，請檢查 CLI 後重試。',
+  'codexDiagnostics.signedIn': '已連線 · 已登入',
+  'codexDiagnostics.signedOut':
+    '已連線 · 未登入，請在本機終端執行 codex login。',
+  'codexDiagnostics.unknown': '已連線 · 登入狀態未知',
+  'codexDiagnostics.unavailable': '無法測試，請檢查工作區權限後重試。',
 };
