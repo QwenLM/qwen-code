@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -28,100 +27,18 @@ import {
   readWorktreeSession,
   writeWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { moveDaemonSession, sessionMoveIds } from './session-archive.js';
 import {
   classifyRepoRelationship,
   normalizeGitRemoteUrl,
 } from './session-move-worktree.js';
-
-const SESSION_ID = '550e8400-e29b-41d4-a716-446655440777';
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test User',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test User',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_TERMINAL_PROMPT: '0',
-    },
-  }).trim();
-}
-
-function initRepo(dir: string, seed = path.basename(dir)): string {
-  mkdirSync(dir, { recursive: true });
-  git(dir, ['init', '-b', 'main']);
-  writeFileSync(path.join(dir, 'README.md'), `initial ${seed}\n`);
-  git(dir, ['add', 'README.md']);
-  git(dir, ['commit', '-m', `init ${seed}`]);
-  return git(dir, ['rev-parse', 'HEAD']);
-}
-
-function writeSessionTranscript(
-  service: SessionService,
-  sessionId: string,
-  cwd: string,
-  parentSessionId?: string,
-): string {
-  const filePath = service.getSessionTranscriptPath(sessionId);
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const userRecord = {
-    uuid: 'u1',
-    parentUuid: null,
-    sessionId,
-    timestamp: '2026-12-23T00:00:00.000Z',
-    type: 'user',
-    cwd,
-    version: '0.31.0',
-    message: { role: 'user', parts: [{ text: 'move this worktree session' }] },
-  };
-  const assistantRecord = {
-    uuid: 'a1',
-    parentUuid: 'u1',
-    sessionId,
-    timestamp: '2026-12-23T00:00:01.000Z',
-    type: 'assistant',
-    cwd,
-    version: '0.31.0',
-    message: { role: 'model', parts: [{ text: 'ready' }] },
-  };
-  const records: Array<Record<string, unknown>> = [userRecord, assistantRecord];
-  if (parentSessionId !== undefined) {
-    records.push({
-      uuid: 'p1',
-      parentUuid: 'a1',
-      sessionId,
-      timestamp: '2026-12-23T00:00:02.000Z',
-      type: 'system',
-      subtype: 'parent_session',
-      systemPayload: { parentSessionId },
-      cwd,
-      version: '0.31.0',
-    });
-  }
-  writeFileSync(
-    filePath,
-    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
-  );
-  return filePath;
-}
-
-function makeIdleBridge() {
-  return {
-    closeSession: vi.fn(async () => {
-      throw new SessionNotFoundError(SESSION_ID);
-    }),
-    getSessionSummary: vi.fn(() => {
-      throw new SessionNotFoundError(SESSION_ID);
-    }),
-    hasSessionAttachments: vi.fn(async () => false),
-    listWorkspaceSessions: vi.fn(() => []),
-  };
-}
+import {
+  SESSION_ID,
+  git,
+  initRepo,
+  makeIdleBridge,
+  writeSessionTranscript,
+} from './session-move-worktree.test-support.js';
 
 describe('session-move-worktree', () => {
   let root: string;
@@ -229,6 +146,7 @@ describe('session-move-worktree', () => {
     expect(result.worktreeOutcome).toBe('migrated');
     expect(result.worktree).toBeDefined();
     expect(result.worktree?.branch).toBe(srcBranch);
+    expect(result.worktree?.slug).toBe('feat-move');
     const dstWtPath = result.worktree!.path;
     expect(dstWtPath.startsWith(siblingWorkspace)).toBe(true);
     expect(existsSync(srcWtPath)).toBe(false);
@@ -252,6 +170,7 @@ describe('session-move-worktree', () => {
     const dstSidecar = await readWorktreeSession(
       target.getWorktreeSessionPath(SESSION_ID),
     );
+    expect(dstSidecar?.slug).toBe('feat-move');
     expect(dstSidecar?.worktreePath).toBe(dstWtPath);
     expect(dstSidecar?.worktreeBranch).toBe(srcBranch);
     expect(dstSidecar?.workspaceCwd).toBe(siblingWorkspace);
@@ -316,6 +235,7 @@ describe('session-move-worktree', () => {
 
     expect(result.worktreeOutcome).toBe('migrated');
     const dstWtPath = result.worktree!.path;
+    expect(result.worktree?.slug).toBe('separate-wt');
     expect(result.worktree?.branch).toBe('feat/cross-clone');
     expect(git(dstWtPath, ['rev-parse', 'HEAD'])).toBe(headCommit);
     expect(git(dstWtPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe(

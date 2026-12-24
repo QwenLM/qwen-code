@@ -17,8 +17,8 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 ## Goals
 
 - Support moving idle worktree-bound sessions across registered, trusted, non-SSH, non-live workspaces via `POST /session/:id/move`, advertised by a new capability feature `session_move_worktree_v1`.
-- **Same-repository workspaces** (either sharing `--git-common-dir` or separate clones of the same repository): create a new managed worktree under the target workspace, carry the session's branch (when safe), exclusive commits, staged/unstaged tracked changes, deleted-to-directory replacements, and untracked files, rebind the session to the new worktree, and remove the source worktree once the target is published.
-- **Different repositories** (or non-Git target, or source worktree already removed/missing): fall back to moving the conversation history only, landing the session at the target workspace root (`cwd = target.projectRoot`) with no `.worktree.json`. If the source worktree is clean and has no unmerged commits, remove it; if it holds uncommitted changes or exclusive commits, strip the session marker and keep the directory intact while reporting `worktreeOutcome: 'detached_kept_source'` and `preservedWorktreePath`.
+- **Same-repository workspaces** (either sharing `--git-common-dir` or separate clones of the same repository): create a new managed worktree under the target workspace (including workspaces that are repository subdirectories), carry the session's branch (when safe), exclusive commits, staged/unstaged tracked changes, deleted-to-directory replacements, and untracked files, rebind the session (and any descendant sessions whose cwd lies inside the worktree) to the new worktree, and remove the source worktree once the target is published. Migration refuses with `worktree_conflict` when the source holds state that carry cannot represent (non-disposable ignored files, hidden index bits, paused Git operations, populated gitlinks).
+- **Different repositories** (or non-Git target, or source worktree already removed/missing): fall back to moving the conversation history only, landing the session at the target workspace root (`cwd = target.projectRoot`) with no `.worktree.json`. If the source worktree is clean (`worktreeHasWork` reports no tracked, untracked, ignored, hidden-index, pending-operation, or submodule state) and has no unmerged commits, remove it; otherwise strip the session marker and keep the directory intact while reporting `worktreeOutcome: 'detached_kept_source'` and `preservedWorktreePath`.
 - **Web Shell UX**:
   - Enable "Move to workspace…" for worktree sessions when the daemon advertises `session_move_worktree_v1`.
   - Add a workspace filter input to `MoveSessionDialog` and support both single-session and bulk move modes.
@@ -59,15 +59,17 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 2. **Active source worktree**:
    - Inspect the worktree marker (`readWorktreeSessionMarkerStrict`). If another session owns it, refuse with `worktree_occupied` (`409`).
    - Verify the checkout is registered and readable (`getRegisteredWorktreeBranch`), and check for an unmerged index (`git ls-files -u`). If unmerged, refuse with `worktree_conflict` (`409`).
+   - Before same-repository migration, check for source state that dirty-state carry cannot represent (`worktreeHasWork(..., { uncarriedOnly: true })`: non-disposable ignored entries, hidden index bits such as `assume-unchanged`/`skip-worktree`, paused merge/rebase/cherry-pick/revert/bisect operations, and populated gitlinks). If present, refuse with `worktree_conflict` (`409`) so removing the source checkout can never silently discard that state.
    - Classify the repository relationship between source worktree and target workspace:
      - `shared_common_dir`: resolved `git rev-parse --git-common-dir` realpaths match.
      - `separate_clone`: both are Git repos with different common dirs, and either their root commits (`rev-list --max-parents=0 HEAD`) intersect or (when shallow) their normalized `origin` remote URLs match.
      - `different_repo`: target is not a Git repo or belongs to a different repository.
    - **Same repo (`shared_common_dir`)**:
-     - Allocate a non-colliding slug under the target workspace's `worktree.root` (preferring `sidecar.slug`, appending a numeric suffix if occupied).
+     - Anchor the target `GitWorktreeService` at the target workspace cwd (not the repository top level) so a workspace that is a repository subdirectory gets its worktree under `<workspace>/worktree.root` and the relocated cwd remains inside the target project.
+     - Allocate a non-colliding slug under the target workspace's `worktree.root` (preferring `sidecar.slug` when valid, appending a numeric suffix if occupied).
      - Create the target worktree detached at `headCommit` with `carryDirtyState: true` and `dirtyStateSource: sourceWorktreeReal`. If this fails, source is untouched.
      - Write the exclusive session marker in the target worktree.
-     - Build the new `WorktreeSession` sidecar (`slug`, `worktreePath`, `worktreeBranch`, `originalCwd` = target repo top-level, `workspaceCwd` = target workspace cwd, `originalBranch` = target checkout branch, `originalHeadCommit` = target checkout HEAD, `worktreeBase` = preserved base or `headCommit`).
+     - Build the new `WorktreeSession` sidecar (`slug`, `worktreePath`, `worktreeBranch`, `originalCwd` = target workspace cwd, `workspaceCwd` = target workspace cwd, `originalBranch` = target checkout branch, `originalHeadCommit` = target checkout HEAD, `worktreeBase` = preserved base or `headCommit`).
      - Move transcript & sidecars via `source.moveSessionsToProject(persisted, target, { relocations })` (all worktree-bound sessions in the group staged first and finalized together).
      - If `sourceBranch` is non-empty: detach the source worktree first, verify `refs/heads/<sourceBranch>` still points to `headCommit`, and atomically attach the target worktree via `git symbolic-ref HEAD refs/heads/<sourceBranch>`.
      - Best-effort remove the source worktree directory without deleting the migrated branch.
@@ -80,9 +82,10 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
      - Return `worktree` summary and `worktreeOutcome: 'migrated'`.
    - **Different repo (`different_repo`)**:
      - Move conversation only to target workspace root (`relocation.cwd = target.projectRoot`, `worktreeSession = null`).
-     - Check whether the source worktree has uncommitted changes (`hasWorktreeChanges`) or unmerged commits beyond `worktreeBase ?? originalHeadCommit` (`hasUnmergedWorktreeCommits`).
+     - Check whether the source worktree has any work (`worktreeHasWork`: tracked/untracked/ignored entries, hidden index bits, paused Git operations, or populated gitlinks) or unmerged commits beyond `worktreeBase ?? originalHeadCommit` (`hasUnmergedWorktreeCommits`).
      - If clean: best-effort remove the source worktree and return `worktreeOutcome: 'detached_cleaned_source'`.
      - If dirty or ahead (or check indeterminate): remove only the source worktree session marker, keep the directory intact, and return `worktreeOutcome: 'detached_kept_source'` with `preservedWorktreePath`.
+   - **Descendant sessions**: group members without their own sidecar whose first transcript record cwd lies inside a migrated source worktree are relocated to the matching path under that worktree's target location instead of the target workspace root.
    - **Rollback**: If session publication fails after creating target worktrees (in any order), remove all newly created target worktrees (and any newly created target branches in `separate_clone`) so every source session and source worktree remains intact.
    - **Aggregate result**: The response keeps `movedSessionIds` for group moves and adds the requested root session's `worktree` / `worktreeOutcome` plus the first `preservedWorktreePath` (root preferred) when any session in the group has a worktree disposition.
 
@@ -104,8 +107,9 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 
 1. Moving a worktree session between two workspaces sharing `.git` (e.g. linked checkouts) migrates branch, exclusive commits, staged/unstaged edits, and untracked files into a new worktree under the target workspace and removes the source worktree.
 2. Moving a worktree session between two separate clones of the same repository fetches commits and migrates branch (when non-conflicting), staged/unstaged edits, and untracked files into a new target worktree.
-3. Moving a worktree session to a different repository (or non-Git workspace) lands the session at the target workspace root; a clean source worktree is removed, while a dirty or ahead source worktree is preserved with `preservedWorktreePath` reported.
+3. Moving a worktree session to a different repository (or non-Git workspace) lands the session at the target workspace root; a clean source worktree is removed, while a source worktree with tracked, untracked, ignored, hidden-index, pending-operation, or submodule work (or exclusive commits) is preserved with `preservedWorktreePath` reported.
 4. Moving a worktree session whose worktree was already removed lands cleanly at the target workspace root.
-5. An unmerged index or foreign worktree marker returns `409` and leaves both workspaces untouched; a failed move rolls back any newly created target worktree.
-6. `MoveSessionDialog` filters workspaces by name or path; sidebar multi-select supports bulk move; Sessions Overview supports single and bulk move on both desktop and mobile.
-7. All i18n catalogs include the new keys and pass unit tests, build, and typecheck.
+5. An unmerged index, uncarried source state (ignored files, hidden index bits, paused Git operations, populated gitlinks), or foreign worktree marker returns `409` and leaves both workspaces untouched; a failed move rolls back any newly created target worktree.
+6. Same-repository migration preserves `sidecar.slug` when free, supports target workspaces that are repository subdirectories (worktree created under the workspace), and relocates descendant sessions whose cwd is inside the migrated worktree to the new worktree path.
+7. `MoveSessionDialog` filters workspaces by name or path; sidebar multi-select supports bulk move; Sessions Overview supports single and bulk move on both desktop and mobile.
+8. All i18n catalogs include the new keys and pass unit tests, build, and typecheck.

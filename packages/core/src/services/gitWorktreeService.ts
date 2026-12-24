@@ -822,7 +822,7 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string },
+  options?: { worktreeRoot?: string; uncarriedOnly?: boolean },
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -875,6 +875,10 @@ export async function worktreeHasWork(
       if (line.trim().length === 0) continue;
       const entry = line.slice(3);
       const status = line.slice(0, 2);
+      // Callers that carry tracked/untracked changes forward only need to
+      // know about work they cannot carry: ignored entries, hidden index
+      // bits, pending operations and populated gitlinks (checked above).
+      if (options?.uncarriedOnly === true && status !== '!!') continue;
       let waived: string | null = null;
       if (
         (status === '!!' || status === '??') &&

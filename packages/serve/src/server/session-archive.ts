@@ -1792,6 +1792,7 @@ export async function moveDaemonSession(params: {
     const { staged, relocations } = await stageWorktreeSessionMoves({
       entries: worktreeEntries,
       target,
+      source,
     });
     let published = false;
     try {

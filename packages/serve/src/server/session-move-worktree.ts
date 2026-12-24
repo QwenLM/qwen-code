@@ -14,8 +14,10 @@ import {
   createWorktreeSessionMarkerExclusive,
   readWorktreeSessionMarkerStrict,
   worktreeBranchForSlug,
+  worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { findFirstMaintainableRecord } from '@qwen-code/qwen-code-core/services/session-move-helpers.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   readWorktreeSessionStrict,
@@ -64,6 +66,7 @@ export interface WorktreeMovePlanDetachCrossRepo {
   readonly sourceWorktreeReal: string;
   readonly sourceWtService: GitWorktreeService;
   readonly sourceBranch: string;
+  readonly worktreeRoot?: string;
 }
 
 export interface WorktreeMovePlanMigrateSameRepo {
@@ -77,6 +80,7 @@ export interface WorktreeMovePlanMigrateSameRepo {
   readonly targetRepoTopLevel: string;
   readonly headCommit: string;
   readonly sourceBranch: string;
+  readonly worktreeRoot?: string;
 }
 
 export type WorktreeMovePlan =
@@ -290,6 +294,23 @@ function isWithinRoot(candidate: string, root: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+async function readFirstTranscriptCwd(
+  source: SessionService,
+  sessionId: string,
+): Promise<string | null> {
+  const filePath = source.getSessionTranscriptPath(sessionId);
+  const handle = await fs.promises.open(filePath, 'r').catch(() => null);
+  if (!handle) return null;
+  try {
+    const first = await findFirstMaintainableRecord(handle, filePath);
+    return typeof first?.record.cwd === 'string' ? first.record.cwd : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 async function copyOverlayEntryContained(
   srcTop: string,
   targetTop: string,
@@ -448,7 +469,7 @@ function allocateAvailableSlug(
   targetWtService: GitWorktreeService,
 ): string {
   const baseSlug =
-    GitWorktreeService.validateUserWorktreeSlug(preferredSlug) === undefined
+    GitWorktreeService.validateUserWorktreeSlug(preferredSlug) === null
       ? preferredSlug
       : GitWorktreeService.generateAutoSlug();
   if (!fs.existsSync(targetWtService.getUserWorktreePath(baseSlug))) {
@@ -457,7 +478,7 @@ function allocateAvailableSlug(
   for (let i = 2; i <= 99; i++) {
     const candidate = `${baseSlug}-${i}`;
     if (
-      GitWorktreeService.validateUserWorktreeSlug(candidate) === undefined &&
+      GitWorktreeService.validateUserWorktreeSlug(candidate) === null &&
       !fs.existsSync(targetWtService.getUserWorktreePath(candidate))
     ) {
       return candidate;
@@ -564,25 +585,31 @@ export async function preflightWorktreeSessionMove(params: {
       sourceWorktreeReal,
       sourceWtService,
       sourceBranch: branchInfo.branch,
+      ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
     };
+  }
+
+  // Same-repo migration carries tracked and untracked changes into the new
+  // worktree and removes the source checkout. Refuse when the source holds
+  // state that carry cannot represent (ignored files, hidden index bits,
+  // paused git operations, populated gitlinks) so removal cannot lose it.
+  const uncarried = await worktreeHasWork(sourceWorktreeReal, undefined, {
+    ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
+    uncarriedOnly: true,
+  }).catch(() => true);
+  if (uncarried) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
   }
 
   const targetWorktreeRoot = targetRuntime
     ? readRuntimeWorktreeRootForRoute(targetRuntime).normalized
     : undefined;
-  const targetProbeService = new GitWorktreeService(
+  const targetWtService = new GitWorktreeService(
     targetWorkspaceCwd,
     targetWorktreeRoot ? { worktreeRoot: targetWorktreeRoot } : undefined,
   );
   const targetRepoTopLevel =
-    (await targetProbeService.getRepoTopLevel()) ?? targetWorkspaceCwd;
-  const targetWtService =
-    targetRepoTopLevel === targetWorkspaceCwd
-      ? targetProbeService
-      : new GitWorktreeService(
-          targetRepoTopLevel,
-          targetWorktreeRoot ? { worktreeRoot: targetWorktreeRoot } : undefined,
-        );
+    (await targetWtService.getRepoTopLevel()) ?? targetWorkspaceCwd;
 
   return {
     kind: 'migrate_same_repo',
@@ -595,6 +622,7 @@ export async function preflightWorktreeSessionMove(params: {
     targetRepoTopLevel,
     headCommit: branchInfo.headCommit,
     sourceBranch: branchInfo.branch,
+    ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
   };
 }
 
@@ -631,6 +659,7 @@ export async function preflightWorktreeSessionMoves(params: {
 export async function stageWorktreeSessionMoves(params: {
   entries: readonly WorktreeMoveSessionEntry[];
   target: SessionService;
+  source?: SessionService;
 }): Promise<{
   staged: StagedWorktreeMoveEntry[];
   relocations: Map<
@@ -638,7 +667,7 @@ export async function stageWorktreeSessionMoves(params: {
     { cwd: string; worktreeSession: WorktreeSession | null }
   >;
 }> {
-  const { entries, target } = params;
+  const { entries, target, source } = params;
   const staged: StagedWorktreeMoveEntry[] = [];
   const relocations = new Map<
     string,
@@ -661,6 +690,44 @@ export async function stageWorktreeSessionMoves(params: {
         cwd: stagedMove.targetCwd ?? target.getProjectRoot(),
         worktreeSession: stagedMove.targetWorktreeSession ?? null,
       });
+    }
+    if (source) {
+      const mappings: Array<{ source: string; target: string }> = [];
+      for (const entry of staged) {
+        if (
+          entry.staged.plan.kind !== 'migrate_same_repo' ||
+          !entry.staged.targetWorktreePath
+        ) {
+          continue;
+        }
+        for (const candidate of [
+          entry.staged.plan.sourceWorktreeReal,
+          entry.staged.plan.sidecar.worktreePath,
+        ]) {
+          mappings.push({
+            source: candidate,
+            target: entry.staged.targetWorktreePath,
+          });
+        }
+      }
+      mappings.sort((a, b) => b.source.length - a.source.length);
+      for (const entry of entries) {
+        if (entry.plan.kind !== 'none') continue;
+        const cwd = await readFirstTranscriptCwd(
+          source,
+          entry.persistedSessionId,
+        );
+        if (!cwd) continue;
+        const mapping = mappings.find((candidate) =>
+          isWithinRoot(cwd, candidate.source),
+        );
+        if (!mapping) continue;
+        const relative = path.relative(mapping.source, cwd);
+        relocations.set(entry.persistedSessionId, {
+          cwd: relative ? path.join(mapping.target, relative) : mapping.target,
+          worktreeSession: null,
+        });
+      }
     }
   } catch (error) {
     await rollbackWorktreeSessionMoves(staged);
@@ -824,7 +891,7 @@ export async function stageWorktreeSessionMove(params: {
       slug: targetSlug,
       worktreePath: targetWorktreePath,
       worktreeBranch: recordedBranch,
-      originalCwd: plan.targetRepoTopLevel,
+      originalCwd: plan.targetWorkspaceCwd,
       workspaceCwd: plan.targetWorkspaceCwd,
       originalBranch: targetOriginalBranch,
       originalHeadCommit: targetOriginalHeadCommit,
@@ -895,14 +962,16 @@ export async function finalizeWorktreeSessionMove(params: {
       plan.sidecar.worktreeBase ?? plan.sidecar.originalHeadCommit;
     let clean = false;
     try {
-      const [hasChanges, hasCommits] = await Promise.all([
-        plan.sourceWtService.hasWorktreeChanges(plan.sourceWorktreeReal),
+      const [hasWork, hasCommits] = await Promise.all([
+        worktreeHasWork(plan.sourceWorktreeReal, undefined, {
+          ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
+        }),
         plan.sourceWtService.hasUnmergedWorktreeCommits(
           plan.sidecar.slug,
           baseCommit || undefined,
         ),
       ]);
-      clean = !hasChanges && !hasCommits;
+      clean = !hasWork && !hasCommits;
     } catch (error) {
       onWarning?.(
         `moveSession: failed to inspect source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,
