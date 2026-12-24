@@ -437,4 +437,131 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports two-hop zero-key host pool daemon with PROXY_TOKEN_FILE, per-request PR seeding, and shared 429 cooldown', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'fork-host-pool-test-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(join(dir, 'host-token'), 'host-bridge-secret-token\n', {
+        mode: 0o600,
+      });
+      writeFileSync(
+        join(dir, 'upstreams.js'),
+        [
+          "const http = require('node:http');",
+          "const fs = require('node:fs');",
+          'const slotId = process.argv[2];',
+          'const modeFile = process.argv[3];',
+          'const portFile = process.argv[4];',
+          'const logFile = process.argv[5];',
+          'const s = http.createServer((req, res) => {',
+          '  let b = "";',
+          '  req.on("data", (c) => (b += c));',
+          '  req.on("end", () => {',
+          '    const mode = fs.existsSync(modeFile) ? fs.readFileSync(modeFile, "utf8").trim() : "ok";',
+          '    fs.appendFileSync(logFile, JSON.stringify({ slotId, url: req.url, auth: req.headers.authorization, seedHdr: req.headers["x-qwen-pool-seed"] || null, mode }) + "\\n");',
+          '    if (mode === "429") { res.writeHead(429); res.end("rate limit"); return; }',
+          '    res.writeHead(200, { "content-type": "application/json" });',
+          '    res.end(JSON.stringify({ slot: slotId }));',
+          '  });',
+          '});',
+          's.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'node "$1/upstreams.js" slot-a "$1/a.mode" "$1/pa.port" "$1/hits.log" & UA=$!',
+        'node "$1/upstreams.js" slot-b "$1/b.mode" "$1/pb.port" "$1/hits.log" & UB=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/pa.port" ] && [ -s "$1/pb.port" ] && break; sleep 0.2; done',
+        'PA="$(cat "$1/pa.port")"; PB="$(cat "$1/pb.port")"',
+        'printf \'[{"id":"slot-a","baseUrl":"http://127.0.0.1:%s/api/predict/pai/v1","apiKey":"real-key-a","weight":50,"selfHostedOnly":true},{"id":"slot-b","baseUrl":"http://127.0.0.1:%s/compatible-mode/v1","apiKey":"real-key-b","weight":50,"selfHostedOnly":true}]\' "$PA" "$PB" > "$1/pool.json"',
+        // Hop 2: host-side multi-tenant pool daemon using PROXY_TOKEN_FILE + OPENAI_PROXY_PER_REQUEST_SEED=1
+        'PROXY_TOKEN_FILE="$1/host-token" UPSTREAM_POOL_FILE="$1/pool.json" \\',
+        '  UPSTREAM_POOL_RUNNER_ENV=self-hosted OPENAI_PROXY_PER_REQUEST_SEED=1 \\',
+        '  OPENAI_PROXY_COOLDOWN_MS=30000 OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/host.port" \\',
+        '  node "$1/proxy.js" & HOST_PID=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/host.port" ] && break; sleep 0.2; done',
+        'HP="$(cat "$1/host.port")"',
+        // Unauthenticated container without token gets 401
+        'echo "unauth_status=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" -d "{}" "http://127.0.0.1:$HP/chat/completions")"',
+        // Hop 1a (PR 100 -> seed 100 -> slot-a) and Hop 1b (PR 101 -> seed 101 -> slot-b)
+        'PROXY_TOKEN=tok-100 UPSTREAM_API_KEY_FILE="$1/host-token" UPSTREAM_BASE_URL="http://127.0.0.1:$HP" \\',
+        '  UPSTREAM_POOL_SEED=100 OPENAI_PROXY_FORWARD_SEED=1 QWEN_PROXY_NONCE=n100 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/p100.port" node "$1/proxy.js" & P100_PID=$!',
+        'PROXY_TOKEN=tok-101 UPSTREAM_API_KEY_FILE="$1/host-token" UPSTREAM_BASE_URL="http://127.0.0.1:$HP" \\',
+        '  UPSTREAM_POOL_SEED=101 OPENAI_PROXY_FORWARD_SEED=1 QWEN_PROXY_NONCE=n101 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/p101.port" node "$1/proxy.js" & P101_PID=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p100.port" ] && [ -s "$1/p101.port" ] && break; sleep 0.2; done',
+        'P100="$(cat "$1/p100.port")"; P101="$(cat "$1/p101.port")"',
+        'echo "health100=$(curl -fsS "http://127.0.0.1:$P100/__health")"',
+        // Two concurrent PRs route to distinct slots
+        'echo "pr100_t1=$(curl -fsS -X POST -H "authorization: Bearer tok-100" -H "content-type: application/json" -d "{}" "http://127.0.0.1:$P100/v1/chat/completions")"',
+        'echo "pr101_t1=$(curl -fsS -X POST -H "authorization: Bearer tok-101" -H "content-type: application/json" -d "{}" "http://127.0.0.1:$P101/v1/responses")"',
+        // Now slot-a returns 429: PR 100 fails over to slot-b AND PR 102 (even seed -> slot-a) skips cooling slot-a directly
+        'echo 429 > "$1/a.mode"',
+        'echo "pr100_t2=$(curl -fsS -X POST -H "authorization: Bearer tok-100" -H "content-type: application/json" -d "{}" "http://127.0.0.1:$P100/v1/chat/completions")"',
+        'echo "pr102_t1=$(curl -fsS -X POST -H "authorization: Bearer host-bridge-secret-token" -H "x-qwen-pool-seed: 102" -H "content-type: application/json" -d "{}" "http://127.0.0.1:$HP/v1/chat/completions")"',
+        'kill $UA $UB $HOST_PID $P100_PID $P101_PID 2>/dev/null || true',
+      ].join('\n');
+      const out = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 60000,
+      }).stdout;
+      expect(out).toContain('unauth_status=401');
+      expect(out).toContain('health100=n100');
+      expect(out).toContain('pr100_t1={"slot":"slot-a"}');
+      expect(out).toContain('pr101_t1={"slot":"slot-b"}');
+      expect(out).toContain('pr100_t2={"slot":"slot-b"}');
+      expect(out).toContain('pr102_t1={"slot":"slot-b"}');
+      const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(hits).toEqual([
+        {
+          slotId: 'slot-a',
+          url: '/api/predict/pai/v1/chat/completions',
+          auth: 'Bearer real-key-a',
+          seedHdr: null,
+          mode: 'ok',
+        },
+        {
+          slotId: 'slot-b',
+          url: '/compatible-mode/v1/responses',
+          auth: 'Bearer real-key-b',
+          seedHdr: null,
+          mode: 'ok',
+        },
+        {
+          slotId: 'slot-a',
+          url: '/api/predict/pai/v1/chat/completions',
+          auth: 'Bearer real-key-a',
+          seedHdr: null,
+          mode: '429',
+        },
+        {
+          slotId: 'slot-b',
+          url: '/compatible-mode/v1/chat/completions',
+          auth: 'Bearer real-key-b',
+          seedHdr: null,
+          mode: 'ok',
+        },
+        {
+          // PR 102 skipped cooling slot-a without wasting a request on it!
+          slotId: 'slot-b',
+          url: '/compatible-mode/v1/chat/completions',
+          auth: 'Bearer real-key-b',
+          seedHdr: null,
+          mode: 'ok',
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

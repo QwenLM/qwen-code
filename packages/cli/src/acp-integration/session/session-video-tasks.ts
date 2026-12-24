@@ -6,6 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import { PUBLISH_VIDEO_ARTIFACT_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { resolveVideoAttachment } from '../../runtime/session-attachments-root.js';
 import type { Session } from './Session.js';
 export function hasLiveVideoTasks(config: Config): boolean {
@@ -34,7 +35,7 @@ export function attachVideoTasks(
         !config.isTrustedFolder()
       )
         throw new Error('Video session unavailable');
-      const reply = await client.extMethod('_qwencode/publish_video_artifact', {
+      const reply = await client.extMethod(PUBLISH_VIDEO_ARTIFACT_METHOD, {
         ...input,
         turnId: session.getRewindDaemonPromptId(input.turnId) ?? input.turnId,
       });

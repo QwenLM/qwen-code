@@ -35,6 +35,7 @@ import {
   type ServeWorkspaceSkillsStatus,
   type ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
+import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 import {
   WorkspaceInitPathEscapeError,
@@ -1054,7 +1055,7 @@ export function createDaemonWorkspaceService(
       const key = `permissions.${request.ruleType}`;
       try {
         const result = await invokeWorkspaceCommand(
-          'qwen/permissions/setRules',
+          PERMISSIONS_SET_RULES_METHOD,
           {
             cwd: boundWorkspace,
             scope: request.scope,
