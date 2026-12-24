@@ -292,6 +292,31 @@ describe('session transfer sender', () => {
     await checkSource();
   });
 
+  it.each([false, true])(
+    'blocks an unloaded session with a writer until release (includeArtifacts=%s)',
+    async (includeArtifacts) => {
+      const { source, send, traffic, checkSource } =
+        await setup(includeArtifacts);
+      const service = createWorkspaceRuntimeSessionService(source);
+      const writer = await service.acquireSessionWriterLease(sessionId, {
+        processKind: 'acp',
+        reclaimPolicy: 'never',
+      });
+      try {
+        await expect(send()).rejects.toMatchObject({
+          errorKind: 'session_writer_conflict',
+        });
+        expect(traffic).toEqual({ checks: 0, uploads: 0 });
+        await writer.assertOwnedAndUnchanged();
+      } finally {
+        await writer.release();
+      }
+      expect((await send()).status).toBe('confirmed');
+      expect(traffic).toEqual({ checks: 1, uploads: 1 });
+      await checkSource();
+    },
+  );
+
   it.each(['unknown', 'unsupported'] as const)(
     'does not transfer a live session with %s activity',
     async (activeWorkState) => {
