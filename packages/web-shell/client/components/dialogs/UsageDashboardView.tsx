@@ -80,7 +80,8 @@ export interface UsageDashboardDailyPoint {
 
 export interface UsageDashboardHeatmapDay {
   tokens: number;
-  cacheReadRate: number;
+  /** Cache read rate (0..1), or null when cache telemetry is unavailable. */
+  cacheReadRate: number | null;
 }
 
 export interface UsageDashboardHourlyBucket {

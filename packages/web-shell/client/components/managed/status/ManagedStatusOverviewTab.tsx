@@ -16,6 +16,7 @@ import {
   formatQuotaMeter,
   formatStatusBytes,
   formatStatusTime,
+  formatWorkspaceRole,
   isQuotaPressured,
 } from './managed-status-format';
 import {
@@ -436,7 +437,9 @@ export function ManagedStatusOverviewTab({
                     <div className={styles.itemHead}>
                       <div className={styles.actionsRow}>
                         <strong>{ws.displayName}</strong>
-                        <span className={styles.pill}>{ws.role}</span>
+                        <span className={styles.pill}>
+                          {formatWorkspaceRole(ws.role, msg)}
+                        </span>
                         <span
                           className={`${styles.pill} ${runtimePillClass(ws.runtimeState)}`}
                         >

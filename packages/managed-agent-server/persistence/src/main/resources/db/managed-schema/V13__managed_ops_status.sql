@@ -67,7 +67,7 @@ CREATE INDEX idx_ma_usage_rollup_tenant_ws_hour ON ma_usage_rollup_hourly (tenan
 
 CREATE TABLE ma_ops_audit_log (
     audit_id VARCHAR(64) NOT NULL COMMENT 'Stable immutable identity of the platform operator audit entry.',
-    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal or source recorded for the mutation.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Operator principal claimed via X-Qwen-Operator-Id (or fallback source) recorded for the mutation.',
     action_kind VARCHAR(64) NOT NULL COMMENT 'Machine-readable operator mutation kind, such as HARNESS_DRAIN or TENANT_THROTTLE.',
     target_scope VARCHAR(32) NOT NULL COMMENT 'Scope of the target entity, such as HARNESS or TENANT.',
     target_id VARCHAR(128) NOT NULL COMMENT 'Identity of the mutated target entity.',
@@ -91,7 +91,7 @@ CREATE TABLE ma_ops_harness_drain (
     instance_id VARCHAR(128) NOT NULL COMMENT 'Harness pool instance identity controlled by the drain override.',
     is_draining TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether new Session and Turn admission should drain off this Harness instance.',
     reason VARCHAR(512) NOT NULL COMMENT 'Most recent operational reason for the drain state change.',
-    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal that last updated this drain state.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Operator principal claimed via X-Qwen-Operator-Id (or fallback source) that last updated this drain state.',
     last_audit_id VARCHAR(64) NOT NULL COMMENT 'Audit log identity of the mutation that produced this state.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
@@ -106,7 +106,7 @@ CREATE TABLE ma_ops_tenant_throttle (
     max_active_turns INT UNSIGNED COMMENT 'Temporary active Turn cap for the tenant, or NULL when lifted.',
     expires_at BIGINT UNSIGNED COMMENT 'Expiry time of the temporary throttle in Unix epoch milliseconds, or NULL when lifted.',
     reason VARCHAR(512) NOT NULL COMMENT 'Most recent operational reason for the throttle state change.',
-    operator_principal VARCHAR(128) NOT NULL COMMENT 'Authenticated operator principal that last updated this throttle.',
+    operator_principal VARCHAR(128) NOT NULL COMMENT 'Operator principal claimed via X-Qwen-Operator-Id (or fallback source) that last updated this throttle.',
     last_audit_id VARCHAR(64) NOT NULL COMMENT 'Audit log identity of the mutation that produced this state.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',

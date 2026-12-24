@@ -137,6 +137,25 @@ describe('UsageDashboardView (neutral)', () => {
     );
   });
 
+  it('renders an em dash for daily history rows whose heatmap cache rate is unknown', () => {
+    renderView(
+      makeSnapshot({
+        range: 'week',
+        recentDaily: [{ date: '2026-12-19', tokens: 12_500_000, sessions: 5 }],
+        heatmap: {
+          '2026-12-19': { tokens: 12_500_000, cacheReadRate: null },
+        },
+      }),
+    );
+
+    const row = Array.from(container!.querySelectorAll('button')).find((b) =>
+      b.querySelector('time[datetime="2026-12-19"]'),
+    );
+    expect(row).toBeDefined();
+    expect(row!.textContent).toContain('—');
+    expect(row!.textContent).not.toContain('0%');
+  });
+
   it('supports switching optional breakdown dimensions (model / workspace / source)', () => {
     const snapshot = makeSnapshot({
       dimensions: [

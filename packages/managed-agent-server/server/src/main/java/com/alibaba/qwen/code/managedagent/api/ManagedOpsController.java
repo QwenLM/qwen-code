@@ -27,6 +27,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 @RequestMapping("/internal/managed-ops/v1")
 public final class ManagedOpsController {
     private static final String OPERATOR_ID_HEADER = "X-Qwen-Operator-Id";
+    private static final String API_CSP = "default-src 'none'; frame-ancestors 'none'";
     private static final List<String> TIMER_METRICS = List.of(
             "managed.turn.claim.wait",
             "managed.harness.exchange.queue.wait",
@@ -246,6 +248,11 @@ public final class ManagedOpsController {
     private ResponseEntity<Map<String, Object>> noStoreOk(Map<String, Object> body) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
+                .header("Content-Security-Policy", API_CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
+                .header("X-Frame-Options", "DENY")
+                .header(HttpHeaders.PRAGMA, "no-cache")
                 .body(body);
     }
 
@@ -350,6 +357,11 @@ public final class ManagedOpsController {
         return total;
     }
 
+    /**
+     * The shared operator token authenticates access, not individuals: the optional
+     * {@code X-Qwen-Operator-Id} header is a self-asserted attribution label persisted
+     * as-is (sanitized) rather than an independently verified identity.
+     */
     private static String operatorPrincipal(HttpServletRequest request) {
         String header = request.getHeader(OPERATOR_ID_HEADER);
         if (header != null && !header.isBlank()) {

@@ -30,6 +30,22 @@ export function canOperateWorkspace(role: ManagedWorkspaceRole): boolean {
   return role === 'OPERATOR' || role === 'OWNER';
 }
 
+export function formatWorkspaceRole(
+  role: ManagedWorkspaceRole | undefined,
+  msg: ManagedStatusMessages,
+): string {
+  switch (role) {
+    case 'OWNER':
+      return msg.roleOwner;
+    case 'OPERATOR':
+      return msg.roleOperator;
+    case 'READER':
+      return msg.roleReader;
+    default:
+      return role ?? '';
+  }
+}
+
 export function formatStatusBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${Math.round(bytes)} B`;

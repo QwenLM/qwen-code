@@ -213,7 +213,8 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         long concurrentTurns = queryLong(
                 "SELECT COUNT(*) FROM ma_turn t JOIN ma_session s"
                         + " ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
-                        + " WHERE t.tenant_id = ? AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
+                        + " WHERE t.tenant_id = ? AND t.status IN"
+                        + " ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')"
                         + " AND s.workspace_id IN (" + marks + ")"
                         + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
                 turnArgs.toArray());

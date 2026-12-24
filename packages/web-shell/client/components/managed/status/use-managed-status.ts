@@ -68,7 +68,9 @@ export interface ManagedStatusSummaryState {
 /**
  * Lightweight summary poller for the sidebar entry and Overview tab.
  * Polls every 20s when closed, pauses when `document.hidden` or suspended
- * (dialog open), deduplicates in-flight calls, and stops cleanly on 404/405.
+ * (dialog open), deduplicates in-flight calls, and stops cleanly on unsupported
+ * 404/405 responses. A `workspace_not_found` 404 clears the stale summary but
+ * keeps polling so the entry recovers once the workspace becomes available.
  */
 export function useManagedStatusSummary({
   statusProvider,

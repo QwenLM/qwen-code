@@ -144,6 +144,34 @@ class ManagedOpsControllerTest {
     }
 
     @Test
+    void allSevenEndpointsCarryHardenedNoStoreHeaders() throws Exception {
+        long expiresAt = System.currentTimeMillis() + 300_000L;
+        List<MockHttpServletRequestBuilder> requests = List.of(
+                operatorGet(BASE + "/cluster/summary"),
+                operatorGet(BASE + "/harness/fleet"),
+                operatorPost(BASE + "/harness/h-header:drain")
+                        .content("{\"draining\":true,\"reason\":\"check\",\"idempotencyKey\":\"hdr-drain\"}"),
+                operatorGet(BASE + "/recovery/inbox"),
+                operatorGet(BASE + "/tenants/top?sortBy=turns&limit=10"),
+                operatorPost(BASE + "/tenants/tenant-a/throttle")
+                        .content("{\"maxActiveTurns\":2,\"expiresAt\":" + expiresAt
+                                + ",\"reason\":\"check\",\"idempotencyKey\":\"hdr-throttle\"}"),
+                operatorGet(BASE + "/queues/summary"));
+
+        for (MockHttpServletRequestBuilder request : requests) {
+            mvc.perform(request)
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(header().string("Content-Security-Policy",
+                            "default-src 'none'; frame-ancestors 'none'"))
+                    .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                    .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                    .andExpect(header().string("X-Frame-Options", "DENY"))
+                    .andExpect(header().string("Pragma", "no-cache"));
+        }
+    }
+
+    @Test
     void clusterSummaryIncludesStoreCountsReplicaRuntimeAndMicrometerSnapshot() throws Exception {
         long now = System.currentTimeMillis();
         insertSession("tenant-a", "sess-1", "h-1", "boot-1", "ACTIVE");

@@ -9,7 +9,11 @@ import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
-import { canOperateWorkspace, formatStatusTime } from './managed-status-format';
+import {
+  canOperateWorkspace,
+  formatStatusTime,
+  formatWorkspaceRole,
+} from './managed-status-format';
 import {
   interpolateStatusMessage,
   useManagedStatusMessages,
@@ -391,7 +395,9 @@ export function ManagedStatusDiagnosticsTab({
                       <span className={styles.pill}>
                         {session.workspaceName ?? session.workspaceId}
                       </span>
-                      <span className={styles.pill}>{session.role}</span>
+                      <span className={styles.pill}>
+                        {formatWorkspaceRole(session.role, msg)}
+                      </span>
                       <span className={styles.pill}>{session.phase}</span>
                     </div>
 

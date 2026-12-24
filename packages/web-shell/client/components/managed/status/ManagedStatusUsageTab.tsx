@@ -78,7 +78,7 @@ function adaptManagedUsageToSnapshot(
   for (const point of usage.heatmap) {
     heatmapRecord[point.date] = {
       tokens: point.tokens,
-      cacheReadRate: point.cacheReadRate ?? 0,
+      cacheReadRate: point.cacheReadRate ?? null,
     };
   }
   const modelRows = toBreakdownRows(usage.byModel);

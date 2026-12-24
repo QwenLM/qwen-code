@@ -395,6 +395,35 @@ afterEach(async () => {
 });
 
 describe('ManagedStatusDialog', () => {
+  it('localizes workspace and session role pills in non-English locales', async () => {
+    const { provider } = createMockProvider();
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+      'zh-CN',
+    );
+
+    const ownerRow = host!.querySelector(
+      '[data-managed-status-workspace="ws-owner"]',
+    )!;
+    expect(ownerRow.textContent).toContain('所有者');
+    expect(ownerRow.textContent).not.toContain('OWNER');
+
+    const diagTab = host!.querySelector<HTMLButtonElement>(
+      '[data-managed-status-tab="diagnostics"]',
+    )!;
+    await act(async () => diagTab.click());
+    const sessionRow = host!.querySelector(
+      '[data-managed-status-session="sess-op"]',
+    )!;
+    expect(sessionRow.textContent).toContain('操作员');
+    expect(sessionRow.textContent).not.toContain('OPERATOR');
+  });
+
   it('renders Overview with role-gated recovery recheck, channel retry, and honest unlimited quotas', async () => {
     const { provider, status, recheck } = createMockProvider();
     await mount(

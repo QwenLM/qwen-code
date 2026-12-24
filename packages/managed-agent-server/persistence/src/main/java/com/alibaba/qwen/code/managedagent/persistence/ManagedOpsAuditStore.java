@@ -239,7 +239,7 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
         }
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
-                        + " AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
+                        + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')",
                 Integer.class,
                 tenantId);
         return count == null ? 0 : count;
@@ -260,7 +260,7 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
         if (cap != null && !admission.replayed() && admission.turnId() != null) {
             Integer active = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
-                            + " AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
+                            + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')",
                     Integer.class,
                     tenantId);
             if (active != null && active > cap) {

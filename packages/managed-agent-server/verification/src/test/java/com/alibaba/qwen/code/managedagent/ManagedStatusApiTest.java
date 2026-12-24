@@ -210,6 +210,7 @@ class ManagedStatusApiTest {
         assertThat(root.path("controlPlane").path("status").asText()).isEqualTo("degraded");
         assertThat(root.path("quota").path("activeSessions").path("limit").asInt()).isEqualTo(10);
         assertThat(root.path("quota").path("workspaces").path("limit").asInt()).isEqualTo(5);
+        assertThat(root.path("quota").path("concurrentTurns").path("used").asInt()).isEqualTo(1);
         assertThat(root.path("sessions").path("total").asInt()).isEqualTo(1);
         assertThat(root.path("sessions").path("runningTurns").asInt()).isEqualTo(1);
         assertThat(root.path("attention").path("pendingApprovals").asInt()).isEqualTo(1);
@@ -508,7 +509,8 @@ class ManagedStatusApiTest {
     @Test
     void quotaStatesAndCursorPaginationWorkDeterministically() throws Exception {
         // Owner sees 2 readable workspaces: used=2 -> limit=2 => exhausted.
-        // activeSessions used=2 -> limit=2 => exhausted; concurrentTurns used=1 -> limit=10 => ok.
+        // activeSessions used=2 -> limit=2 => exhausted; concurrentTurns used=2
+        // (RUNNING + visible RECOVERY_BLOCKED) -> limit=10 => ok.
         quotaStore.upsert(tenantA, 2, 10, 2, 100L);
         MvcResult exhaustedRes = mvc.perform(post(BASE + "/summary")
                         .header(TenantContextFilter.HEADER, tenantA)
@@ -521,6 +523,7 @@ class ManagedStatusApiTest {
                 exhaustedRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(exhaustedRoot.path("quota").path("activeSessions").path("state").asText())
                 .isEqualTo("exhausted");
+        assertThat(exhaustedRoot.path("quota").path("concurrentTurns").path("used").asInt()).isEqualTo(2);
         assertThat(exhaustedRoot.path("quota").path("concurrentTurns").path("state").asText())
                 .isEqualTo("ok");
         assertThat(exhaustedRoot.path("quota").path("workspaces").path("state").asText())

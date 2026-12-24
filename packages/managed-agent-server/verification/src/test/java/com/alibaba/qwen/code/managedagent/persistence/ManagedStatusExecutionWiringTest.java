@@ -547,6 +547,32 @@ class ManagedStatusExecutionWiringTest {
                 Integer.class, tenantId)).isEqualTo(1);
     }
 
+    @Test
+    void recoveryBlockedTurnOccupiesQuotaAndTenantThrottleConsistently() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-rec-" + suffix;
+        String wsId = "ws-rec-" + suffix;
+        String actorId = "actor-rec-" + suffix;
+        String sessionId = "sess-rec-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        seedWorkspaceAndSession(tenantId, wsId, actorId, sessionId, now);
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                        + " payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, '[]', ?, 'RECOVERY_BLOCKED', ?, ?)",
+                tenantId, sessionId, "turn-rec-" + suffix, "prompt-rec-" + suffix,
+                "sha256:" + "a".repeat(64), now, now);
+
+        opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
+                tenantId, 1, now + 600_000L, "recovery occupancy", "idem-rec-" + suffix,
+                "sha256:" + "5".repeat(64), "sre-test"));
+
+        var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
+        assertThat(summary.quota().concurrentTurns().used()).isEqualTo(1L);
+        assertThat(summary.quota().concurrentTurns().limit()).isEqualTo(1L);
+        assertThat(summary.quota().concurrentTurns().state()).isEqualTo("exhausted");
+        assertThat(opsAuditPort.countActiveTurnsForTenant(tenantId)).isEqualTo(1);
+    }
+
     private void seedWorkspaceAndSession(
             String tenantId, String wsId, String actorId, String sessionId, long now) {
         String storageId = "st-" + wsId;
