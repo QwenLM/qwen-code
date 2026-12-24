@@ -88,10 +88,11 @@ export {
 import { Storage } from '../config/storage.js';
 import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import {
-  buildWorktreeSnapshotDirIndex,
-  removeWorktreeSidecarsAndSnapshots,
-  type WorktreeSnapshotDirIndex,
-} from './worktree-snapshot-prune.js';
+  cleanupRemovedSessionFiles,
+  createSessionDeleteBatchContext,
+  PROMPT_LEDGER_SUFFIX,
+  type SessionDeleteBatchContext,
+} from './session-delete-cleanup.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -149,7 +150,6 @@ import {
   isManagedExecutionTranscriptSync,
   isManagedFirstRecord,
   isManagedSessionTranscriptSync,
-  managedSessionResourceRoot,
   readManagedSessionTitleInfoSync,
   readManagedSessionSourceSync,
   readLastJsonStringFieldSync,
@@ -269,11 +269,7 @@ import {
   removeSessionFollowupSidecar,
   sessionFollowupSidecarPath,
 } from './session-followup-sidecar.js';
-import {
-  reconcileSessionBookmarksSidecar,
-  removeSessionBookmarksSidecar,
-  sessionBookmarksSidecarPath,
-} from './session-bookmarks-sidecar.js';
+import { reconcileSessionBookmarksSidecar } from './session-bookmarks-sidecar.js';
 import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
@@ -547,9 +543,7 @@ export interface RemoveSessionsResult {
   errors: Array<{ sessionId: string; error: Error }>;
 }
 
-export interface SessionDeleteBatchContext {
-  getSnapshotIndex(): Promise<WorktreeSnapshotDirIndex>;
-}
+export type { SessionDeleteBatchContext };
 
 const SESSION_DELETE_BATCH_CONCURRENCY = 4;
 
@@ -672,7 +666,6 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  * (32-36 hex characters, optionally with hyphens).
  */
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
-const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
@@ -4968,14 +4961,10 @@ export class SessionService {
   }
 
   createDeleteBatchContext(): SessionDeleteBatchContext {
-    let indexPromise: Promise<WorktreeSnapshotDirIndex> | undefined;
-    return {
-      getSnapshotIndex: () =>
-        (indexPromise ??= buildWorktreeSnapshotDirIndex([
-          this.getChatsDirForState('active'),
-          this.getChatsDirForState('archived'),
-        ])),
-    };
+    return createSessionDeleteBatchContext(
+      this.getChatsDirForState('active'),
+      this.getChatsDirForState('archived'),
+    );
   }
 
   /**
@@ -5382,120 +5371,18 @@ export class SessionService {
     sessionId: string,
     options: RemoveSessionOptions,
   ): Promise<void> {
-    const assertOwned = options.assertCleanupOwned ?? options.assertCanMutate;
-    const batch = options.batchCleanup;
-    const snapshotIndex = batch
-      ? (assertOwned?.(), await batch.getSnapshotIndex())
-      : undefined;
-    const states = ['active', 'archived'] as const;
-    const unlinkBoth = async (pathFor: (s: SessionArchiveState) => string) => {
-      assertOwned?.();
-      for (const s of states) {
-        const p = pathFor(s);
-        if (batch) {
-          try {
-            await fs.promises.unlink(p);
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-            if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-          }
-          assertOwned?.();
-        } else if (fs.existsSync(p)) this.removeFileIfExists(p);
-      }
-    };
-    const rmDir = (p: string) =>
-      batch
-        ? fs.promises.rm(p, { recursive: true, force: true })
-        : fs.rmSync(p, { recursive: true, force: true });
-    assertOwned?.();
-    await removeWorktreeSidecarsAndSnapshots(
-      states.map((s) => this.getWorktreeSessionPathForState(sessionId, s)),
+    await cleanupRemovedSessionFiles({
       sessionId,
-      (message) => this.warn(message),
-      snapshotIndex,
-      {
-        ...(batch ? {} : { syncSidecarUnlink: true }),
-        ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+      chatsDirs: {
+        active: this.getChatsDirForState('active'),
+        archived: this.getChatsDirForState('archived'),
       },
-    );
-    await unlinkBoth((s) => this.getPrSessionPathForState(sessionId, s));
-    await unlinkBoth((s) => this.getGoalSessionPathForState(sessionId, s));
-    type SidecarOp = [(d: string, id: string) => string, (p: string) => void];
-    // removeSessionTelemetrySidecar also clears its in-process cache, so it
-    // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
-    const sidecars: ReadonlyArray<readonly SidecarOp[]> = [
-      [[sessionTitleSidecarPath, removeSessionTitleSidecar]],
-      [
-        [sessionBranchSidecarPath, removeSessionBranchSidecar],
-        [sessionRecencyPath, removeSessionBranchSidecar],
-      ],
-      [
-        [
-          sessionArtifactSummarySidecarPath,
-          removeSessionArtifactSummarySidecar,
-        ],
-      ],
-      [[sessionPromptTimeSidecarPath, removeSessionPromptTimeSidecar]],
-      [[sessionAttributionSidecarPath, removeSessionAttributionSidecar]],
-      [[sessionTelemetrySidecarPath, removeSessionTelemetrySidecar]],
-      [[sessionCwdSidecarPath, removeSessionCwdSidecar]],
-      [[sessionFollowupSidecarPath, removeSessionFollowupSidecar]],
-      [[sessionBookmarksSidecarPath, removeSessionBookmarksSidecar]],
-    ];
-    for (const group of sidecars) {
-      assertOwned?.();
-      for (const s of states) {
-        const d = this.getChatsDirForState(s);
-        for (const [toPath, syncRm] of group) {
-          const p = toPath(d, sessionId);
-          if (batch && syncRm !== removeSessionTelemetrySidecar) {
-            try {
-              await fs.promises.rm(p, { force: true });
-            } catch {
-              // Sidecar cleanup is best-effort.
-            }
-            assertOwned?.();
-          } else syncRm(p);
-        }
-      }
-    }
-    await unlinkBoth((s) => this.getPromptLedgerPathForState(sessionId, s));
-    assertOwned?.();
-    await rmDir(
-      path.join(Storage.getGlobalQwenDir(), FILE_HISTORY_DIR, sessionId),
-    );
-    assertOwned?.();
-    const videoRoot = path.join(this.storage.getProjectDir(), 'video-tasks');
-    let hasVideoRoot: boolean;
-    if (batch) {
-      try {
-        hasVideoRoot = (await fs.promises.lstat(videoRoot)).isDirectory();
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        hasVideoRoot = false;
-      }
-      assertOwned?.();
-    } else {
-      hasVideoRoot =
-        fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory() ??
-        false;
-    }
-    if (hasVideoRoot) {
-      const videoJobs = path.join(
-        videoRoot,
-        Storage.sanitizePlanSessionId(sessionId),
-      );
-      Storage.assertPathWithinDirectory(
-        videoJobs,
-        videoRoot,
-        'Invalid video task directory.',
-      );
-      await rmDir(videoJobs);
-    }
-    assertOwned?.();
-    await rmDir(
-      managedSessionResourceRoot(this.storage.getRuntimeBaseDir(), sessionId),
-    );
+      projectDir: this.storage.getProjectDir(),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      warn: (message) => this.warn(message),
+      assertOwned: options.assertCleanupOwned ?? options.assertCanMutate,
+      batch: options.batchCleanup,
+    });
   }
 
   private async removeSessionFiles(
