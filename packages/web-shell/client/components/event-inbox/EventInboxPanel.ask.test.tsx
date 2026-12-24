@@ -979,7 +979,12 @@ describe('EventInboxPanel Ask AI integration', () => {
     });
     mockClient.listInboxCases.mockResolvedValue({ items: [inboxCase] });
     mockClient.getInboxCase.mockResolvedValue({
-      case: inboxCase,
+      case: {
+        ...inboxCase,
+        revision: inboxCase.revision + 1,
+        summary: 'Fresh detail summary',
+        eventRefs: [...inboxCase.eventRefs, { id: 'evt-c', version: 'v1' }],
+      },
       history: [],
     });
     mockClient.analyzeInbox.mockResolvedValue(makeAnalysis());
@@ -1010,11 +1015,11 @@ describe('EventInboxPanel Ask AI integration', () => {
         kind: 'case',
         id: 'case-scope',
         title: 'PR smoke case',
-        summary: 'Smoke shard failed',
+        summary: 'Fresh detail summary',
         state: 'awaiting_user',
         workspaceId: 'ws-a',
         sessionId: 'sess-alpha',
-        eventIds: ['evt-a', 'evt-b'],
+        eventIds: ['evt-a', 'evt-b', 'evt-c'],
       },
     });
   });

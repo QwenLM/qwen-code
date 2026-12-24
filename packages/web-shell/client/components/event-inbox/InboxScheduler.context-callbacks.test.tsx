@@ -108,8 +108,31 @@ describe('InboxScheduler ask context callbacks', () => {
       sessionId: 's2',
       title: 'Second case',
     });
+    const freshDetail = makeCase({
+      id: 'case-ask',
+      correlationKey: 'pr:1',
+      sessionId: 's1',
+      title: 'Fresh detail case',
+      summary: 'Fresher detail summary',
+      eventRefs: [
+        { id: 'e1', version: 'v1' },
+        { id: 'e2', version: 'v1' },
+      ],
+      revision: 2,
+      updatedAt: 3,
+    });
+    const detailMatcher = {
+      id: 'case-ask',
+      title: 'Fresh detail case',
+      summary: 'Fresher detail summary',
+      eventRefs: [
+        { id: 'e1', version: 'v1' },
+        { id: 'e2', version: 'v1' },
+      ],
+      revision: 2,
+    };
     const { client } = makeClient([first, second], {
-      [first.id]: { case: first, history: [] },
+      [first.id]: { case: freshDetail, history: [] },
     });
     const snapshot = {
       cases: [first, second],
@@ -153,7 +176,7 @@ describe('InboxScheduler ask context callbacks', () => {
     );
     await waitFor(() =>
       expect(onSelectedCaseChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: 'case-ask' }),
+        expect.objectContaining(detailMatcher),
       ),
     );
 
@@ -164,7 +187,7 @@ describe('InboxScheduler ask context callbacks', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
     await waitFor(() =>
       expect(onSelectedCaseChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: 'case-ask' }),
+        expect.objectContaining(detailMatcher),
       ),
     );
 
@@ -178,7 +201,7 @@ describe('InboxScheduler ask context callbacks', () => {
     );
     await waitFor(() =>
       expect(onSelectedCaseChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: 'case-ask' }),
+        expect.objectContaining(detailMatcher),
       ),
     );
     onSelectedCaseChange.mockClear();
