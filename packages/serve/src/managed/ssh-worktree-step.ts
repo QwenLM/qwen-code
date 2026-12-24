@@ -10,6 +10,13 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import lockfile from 'proper-lockfile';
+
+const LEASE_LOCK_OPTIONS = {
+  realpath: false,
+  stale: 30_000,
+  retries: { retries: 400, minTimeout: 10, maxTimeout: 50, factor: 1 },
+};
 
 const execFileAsync = promisify(execFile);
 // libuv truncates process.kill pid arguments to signed int32: 2**32 wraps to 0
@@ -105,6 +112,22 @@ export function stepLeasePath(
   worktreeId: string,
 ): string {
   return path.join(containerDir, `${worktreeId}.step`);
+}
+
+async function withLeaseMutex<T>(
+  containerDir: string,
+  worktreeId: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const release = await lockfile.lock(
+    path.join(containerDir, `${worktreeId}.lease-mutex`),
+    LEASE_LOCK_OPTIONS,
+  );
+  try {
+    return await run();
+  } finally {
+    await release();
+  }
 }
 
 export function stepRecordPath(
@@ -938,29 +961,41 @@ export async function withWorktreeStepLease<T>(
   };
 
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        writeFileAtomicExclusiveSync(leaseFile, JSON.stringify(record));
-        ownsLeaseFile = true;
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const existing = await readStepRecord(leaseFile);
-        if (existing === null) {
-          throw makeError(
-            'worktree_git_busy',
-            'Another worktree operation holds an unreadable lease.',
-          );
+    try {
+      await withLeaseMutex(containerDir, worktreeId, async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            writeFileAtomicExclusiveSync(leaseFile, JSON.stringify(record));
+            ownsLeaseFile = true;
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            const existing = await readStepRecord(leaseFile);
+            if (existing === null) {
+              throw makeError(
+                'worktree_git_busy',
+                'Another worktree operation holds an unreadable lease.',
+              );
+            }
+            const liveness = await checkStepLiveness(leaseFile, existing);
+            if (liveness.alive) {
+              throw makeError(
+                'worktree_git_busy',
+                'Another worktree operation is still running.',
+              );
+            }
+            await removeIfPresent(leaseFile);
+          }
         }
-        const liveness = await checkStepLiveness(leaseFile, existing);
-        if (liveness.alive) {
-          throw makeError(
-            'worktree_git_busy',
-            'Another worktree operation is still running.',
-          );
-        }
-        await removeIfPresent(leaseFile);
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+        throw makeError(
+          'worktree_git_busy',
+          'Another worktree operation is negotiating the step lease.',
+        );
       }
+      throw error;
     }
     if (!ownsLeaseFile) {
       throw makeError(
@@ -987,13 +1022,22 @@ export async function withWorktreeStepLease<T>(
         }
       }
       if (ownsLeaseFile) {
-        const current = await readStepRecord(leaseFile);
-        if (
-          current === null ||
-          (current.pid === process.pid &&
-            current.execution === record.execution)
-        ) {
-          await removeIfPresent(leaseFile);
+        try {
+          await withLeaseMutex(containerDir, worktreeId, async () => {
+            const lease = await readStepRecordIfPresent(leaseFile);
+            if (
+              lease.record !== null &&
+              lease.record.pid === process.pid &&
+              lease.record.worktreeId === worktreeId &&
+              lease.record.operationId === record.operationId &&
+              lease.record.generation === record.generation &&
+              lease.record.execution === record.execution
+            ) {
+              await removeIfPresent(leaseFile);
+            }
+          });
+        } catch {
+          // Best-effort cleanup; stop-proof can settle a leftover lease.
         }
       }
     }
@@ -1059,23 +1103,45 @@ export async function evaluateWorktreeStopProof(options: {
     string,
     unknown
   > | null> => {
-    const lease = await readStepRecordIfPresent(leaseFile);
-    if (!lease.present) {
-      return null;
+    const runCheck = async (): Promise<Record<string, unknown> | null> => {
+      const lease = await readStepRecordIfPresent(leaseFile);
+      if (!lease.present) {
+        return null;
+      }
+      const active = lease.record;
+      if (active === null) {
+        return buildProof(false, 'unreadable-lease', null);
+      }
+      if (!matchesStep(active, worktreeId, step)) {
+        return buildProof(false, 'unbound-lease', active);
+      }
+      const activeLiveness = await checkStepLiveness(leaseFile, active);
+      if (activeLiveness.alive) {
+        return buildProof(false, activeLiveness.reason, activeLiveness.record);
+      }
+      const current = await readStepRecordIfPresent(leaseFile);
+      if (current.present && current.record === null) {
+        return buildProof(false, 'unreadable-lease', null);
+      }
+      if (
+        current.record !== null &&
+        !matchesStep(current.record, worktreeId, step)
+      ) {
+        return buildProof(false, 'unbound-lease', current.record);
+      }
+      if (current.record !== null) {
+        await removeIfPresent(leaseFile);
+      }
+      return buildProof(true, activeLiveness.reason, activeLiveness.record);
+    };
+    try {
+      return await withLeaseMutex(containerDir, worktreeId, runCheck);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+        return buildProof(false, 'unreadable-lease', null);
+      }
+      throw error;
     }
-    const active = lease.record;
-    if (active === null) {
-      return buildProof(false, 'unreadable-lease', null);
-    }
-    if (!matchesStep(active, worktreeId, step)) {
-      return buildProof(false, 'unbound-lease', active);
-    }
-    const activeLiveness = await checkStepLiveness(leaseFile, active);
-    if (activeLiveness.alive) {
-      return buildProof(false, activeLiveness.reason, activeLiveness.record);
-    }
-    await removeIfPresent(leaseFile);
-    return buildProof(true, activeLiveness.reason, activeLiveness.record);
   };
 
   if (createdFence) {
@@ -1104,21 +1170,43 @@ export async function evaluateWorktreeStopProof(options: {
     }
   }
   if (liveness.record.state === 'active') {
-    const lease = await readStepRecordIfPresent(leaseFile);
-    if (lease.present && lease.record === null) {
-      return buildProof(false, 'unreadable-lease', null);
-    }
-    const settled: StepRecord = {
-      ...liveness.record,
-      state: 'fenced',
-      gitState: 'exited',
-      gitPid: null,
-      gitPgid: null,
-      gitStart: null,
-    };
-    writeFileAtomicReplaceSync(recordFile, JSON.stringify(settled));
-    if (lease.record !== null && matchesStep(lease.record, worktreeId, step)) {
-      await removeIfPresent(leaseFile);
+    try {
+      const blocked = await withLeaseMutex(
+        containerDir,
+        worktreeId,
+        async (): Promise<Record<string, unknown> | null> => {
+          const lease = await readStepRecordIfPresent(leaseFile);
+          if (lease.present && lease.record === null) {
+            return buildProof(false, 'unreadable-lease', null);
+          }
+          const settled: StepRecord = {
+            ...liveness.record,
+            state: 'fenced',
+            gitState: 'exited',
+            gitPid: null,
+            gitPgid: null,
+            gitStart: null,
+          };
+          writeFileAtomicReplaceSync(recordFile, JSON.stringify(settled));
+          const current = await readStepRecordIfPresent(leaseFile);
+          if (current.present && current.record === null) {
+            return buildProof(false, 'unreadable-lease', null);
+          }
+          if (
+            current.record !== null &&
+            matchesStep(current.record, worktreeId, step)
+          ) {
+            await removeIfPresent(leaseFile);
+          }
+          return null;
+        },
+      );
+      if (blocked !== null) return blocked;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+        return buildProof(false, 'unreadable-lease', null);
+      }
+      throw error;
     }
   }
   return buildProof(true, liveness.reason, liveness.record);
