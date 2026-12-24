@@ -140,6 +140,47 @@ it('only submits edited text explicitly and shows an error for non-transient fai
   expect(field.value).toBe('  按成本对比  ');
 });
 
+it.each([
+  ['generated_ui_unavailable', ''],
+  ['usage_analysis_failed', '草稿'],
+])(
+  'handles a first POST denied with %s before policy events open',
+  async (code, expected) => {
+    const { request } = setup();
+    const respond = request.getMockImplementation()!;
+    request.mockImplementation(async (path, init) =>
+      init?.method === 'POST'
+        ? Response.json({ code }, { status: 403 })
+        : respond(path, init),
+    );
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: '草稿' } });
+    fireEvent.click(screen.getByText('生成分析'));
+    await screen.findByRole('alert');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(field.value).toBe(expected);
+  },
+);
+
+it.each([
+  [503, '草稿'],
+  [429, '草稿'],
+  [403, ''],
+  [409, ''],
+] as const)(
+  'discards the view but only clears the draft on runtime denial (%i)',
+  async (status, draft) => {
+    const { request } = setup();
+    request.mockResolvedValueOnce(new Response(null, { status }));
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: '草稿' } });
+    fireEvent.click(screen.getByText('生成分析'));
+    await screen.findByRole('alert');
+    expect(request).toHaveBeenCalledOnce();
+    expect(field.value).toBe(draft);
+  },
+);
+
 it('can cancel generation without losing the question or rendering a late result', async () => {
   const { request } = setup();
   const pending = Promise.withResolvers<Response>();
@@ -235,6 +276,32 @@ it('preserves an unsubmitted draft across dashboard refreshes and after expiry r
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('cancels only the replacement and retains the previous result until revocation', async () => {
+  const { request, revoke } = setup(new Date().toISOString(), {
+    usageStatus: 200,
+  });
+  fireEvent.click(screen.getByText('团队扩容'));
+  fireEvent.click(screen.getByText('生成分析'));
+  fireEvent.click(await screen.findByText('编辑问题'));
+  const previous = screen.getByText(/仅示例/);
+  const stalled = Promise.withResolvers<Response>();
+  request
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockReturnValueOnce(stalled.promise);
+  fireEvent.click(screen.getByText('生成分析'));
+  await waitFor(() =>
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === 'POST'),
+    ).toHaveLength(2),
+  );
+  fireEvent.click(screen.getByText('取消'));
+  expect(previous.isConnected).toBe(true);
+  stalled.resolve(new Response(null, { status: 503 }));
+  act(() => revoke());
+  await waitFor(() => expect(previous.isConnected).toBe(false));
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
 });
 
 it('clears the active view and question draft when policy revocation arrives', async () => {

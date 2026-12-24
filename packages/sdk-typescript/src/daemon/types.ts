@@ -4409,6 +4409,8 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
+  /** When the summary sources finished loading, before any cached reaggregation. */
+  dataAsOf?: string;
   /** Daemon clock at response time, used to compute age without client clock skew. */
   serverTime?: string;
   /** The window `summary` covers unless a specific date is selected. */

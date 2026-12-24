@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DaemonUsageDashboard } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { GeneratedUiPage } from '../../generated-ui/use-generated-ui-analysis';
 import { useI18n } from '../../i18n';
@@ -26,7 +26,7 @@ export function UsageEstimates({
   date,
 }: {
   id: string;
-  dashboard: DaemonUsageDashboard;
+  dashboard?: DaemonUsageDashboard;
   host?: Omit<GeneratedUiPage, 'usage'>;
   refreshing: boolean;
   range: GeneratedUiPage['usage']['range'];
@@ -43,6 +43,29 @@ export function UsageEstimates({
     output: '',
     target: '80',
   });
+  useEffect(() => {
+    if (mode !== 'custom') return;
+    const hide = () => {
+      if (document.hidden) setMode('forecast');
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [mode]);
+  const custom = mode === 'custom' && host && (
+    <ErrorBoundary
+      key={JSON.stringify([range, date])}
+      label="usage-analysis"
+      fallback={<p role="status">{labels.failed}</p>}
+    >
+      <UsageAnalysis
+        id={`${id}-custom`}
+        refreshing={refreshing && Boolean(dashboard)}
+        request={host.request}
+        page={dashboard ? { ...host, usage: { dashboard, range, date } } : null}
+      />
+    </ErrorBoundary>
+  );
+  if (!dashboard) return <section hidden>{custom}</section>;
   const { inputTokens, outputTokens, cachedTokens } = dashboard.summary;
   const cached = Math.min(inputTokens, cachedTokens);
   const complete = dashboard.recentDaily?.slice(-8, -1);
@@ -135,21 +158,7 @@ export function UsageEstimates({
           ),
         )}
       </div>
-      {mode === 'custom' && host ? (
-        <ErrorBoundary
-          label="usage-analysis"
-          fallback={<p role="status">{labels.failed}</p>}
-        >
-          <UsageAnalysis
-            key={JSON.stringify([range, date])}
-            id={`${id}-custom`}
-            refreshing={refreshing}
-            page={
-              refreshing ? null : { ...host, usage: { dashboard, range, date } }
-            }
-          />
-        </ErrorBoundary>
-      ) : (
+      {custom || (
         <>
           <p className="text-xs text-muted-foreground">
             {mode === 'forecast'

@@ -410,8 +410,17 @@ it('pushes revoked over SSE on policy change or generation close and frees SSE o
       .set('Host', `127.0.0.1:${port}`)
       .set('Authorization', 'Bearer test-token')
       .expect(409);
-    const readFrames = async (trigger: () => Promise<void> | void) => {
-      const response = await fetch(`${base}${eventsPath}`, {
+    const mixedCase = eventsPath.replace('/events?', '/EVENTS/?');
+    await request(app)
+      .head(mixedCase)
+      .set('Host', `127.0.0.1:${port}`)
+      .set('Authorization', 'Bearer test-token')
+      .expect(405);
+    const readFrames = async (
+      trigger: () => Promise<void> | void,
+      url = eventsPath,
+    ) => {
+      const response = await fetch(`${base}${url}`, {
         headers: {
           Authorization: 'Bearer test-token',
           Accept: 'text/event-stream',
@@ -454,13 +463,77 @@ it('pushes revoked over SSE on policy change or generation close and frees SSE o
     await writeFile(settings, '{}');
     const guardText = await readFrames(() => {
       guard.close();
-    });
+    }, mixedCase);
     expect(guardText).toContain('event: revoked');
     await vi.waitFor(() => expect(getSseOccupancy().total).toBe(beforeSse));
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it('skips a completed POST whose client left before lazy dispatch', async () => {
+  const { app, path } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      fastModel: 'openai:usage',
+    }),
+  );
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockResolvedValue({ content: [] });
+  const server = createServer((req, res) => {
+    req.once('end', () => res.destroy());
+    app(req, res);
+  });
+  const post = (target: typeof server | typeof app) =>
+    request(target)
+      .post(path.replace('/runtime?', '/usage?'))
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token')
+      .send(analysis);
+  await expect(post(server)).rejects.toThrow(/socket hang up|ECONNRESET/);
+  await post(app).expect(200);
+  expect(generate).toHaveBeenCalledOnce();
+});
+
+it('does not revive a first analysis when policy is disabled and enabled before completion', async () => {
+  const { app, path } = setup();
+  const config = {
+    modelProviders: { openai: [provider] },
+    fastModel: 'openai:usage',
+  };
+  await writeFile(settings, JSON.stringify(config));
+  const notify = (app.locals as { invalidateServeFeaturesCache: () => void })
+    .invalidateServeFeaturesCache;
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockImplementationOnce(async (_route, _input, signal) => {
+      notify();
+      expect(signal.aborted).toBe(false);
+      await writeFile(
+        settings,
+        JSON.stringify({ ...config, experimental: { generatedUi: false } }),
+      );
+      notify();
+      await writeFile(settings, JSON.stringify(config));
+      notify();
+      return { content: [] };
+    })
+    .mockResolvedValue({ content: [] });
+  const post = () =>
+    request(app)
+      .post(path.replace('/runtime?', '/usage?'))
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token')
+      .send(analysis);
+  const denied = await post().expect(403);
+  expect(denied.body.code).toBe('generated_ui_unavailable');
+  expect(generate.mock.calls[0][2].aborted).toBe(true);
+  await post().expect(200);
+  expect(generate).toHaveBeenCalledTimes(2);
 });
 
 it('rejects simultaneous analysis and drops the in-flight result if policy is revoked', async () => {
@@ -562,7 +635,8 @@ it('refuses missing or oversized files and never serves bytes after generation c
   await get().expect(503);
   await writeFile(appFile, Buffer.alloc(1024 * 1024 + 1));
   await get().expect(503);
-  await writeFile(appFile, 'private');
+  const marker = '<main>generation-closed-app-bytes</main>';
+  await writeFile(appFile, marker);
   const read = files.readRangeAsync;
   vi.spyOn(files, 'readRangeAsync').mockImplementationOnce(async (...args) => {
     const bytes = await read(...args);
@@ -570,7 +644,8 @@ it('refuses missing or oversized files and never serves bytes after generation c
     return bytes;
   });
   const response = await get().expect(503);
-  expect(response.text).not.toContain('private');
+  expect(response.body).not.toHaveProperty('appHtml');
+  expect(response.text).not.toContain(marker);
 });
 
 it.skipIf(process.platform === 'win32')(

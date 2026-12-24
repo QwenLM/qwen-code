@@ -171,6 +171,89 @@ describe('UsageDashboardTab', () => {
     expect(container!.querySelector('iframe')).toBeNull();
   });
 
+  it('keeps only the same-scope custom draft through failed refresh and retry', () => {
+    const dashboard = makeDashboard({ generatedAt: new Date().toISOString() });
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    const host = {
+      baseUrl: 'http://localhost',
+      workspace: { id: 'local', trusted: true, workspaceGeneration: 'first' },
+      request: vi.fn(),
+    };
+    const render = () =>
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab analysisHost={host} />
+          </I18nProvider>,
+        ),
+      );
+    const click = (text: string) =>
+      fireEvent.click(
+        Array.from(container!.querySelectorAll('button')).find(
+          (button) => button.textContent === text,
+        )!,
+      );
+    const field = () => container!.querySelector('textarea');
+    const fail = () => {
+      click('Refresh');
+      mockState.loading = true;
+      render();
+      mockState = {
+        dashboard: undefined,
+        loading: false,
+        error: new Error('500'),
+        reload,
+      };
+      render();
+      expect(field()).toBeNull();
+    };
+    const retry = () => {
+      click('Try again');
+      mockState = { dashboard, loading: false, error: null, reload };
+      render();
+    };
+    render();
+    click('Estimates');
+    click('Custom analysis');
+    fireEvent.change(field()!, { target: { value: 'keep this' } });
+    fail();
+    retry();
+    expect(reload).toHaveBeenLastCalledWith({ refresh: true });
+    expect(field()?.value).toBe('keep this');
+    expect(host.request).not.toHaveBeenCalled();
+    fail();
+    click('7D');
+    click('Today');
+    retry();
+    expect(reload).toHaveBeenLastCalledWith({ refresh: false });
+    expect(field()?.value).toBe('');
+    fireEvent.change(field()!, { target: { value: 'private' } });
+    fail();
+    const originalRequest = host.request;
+    host.request = vi.fn();
+    render();
+    host.request = originalRequest;
+    retry();
+    expect(field()?.value).toBe('');
+    fireEvent.change(field()!, { target: { value: 'discard on close' } });
+    click('Estimates');
+    click('Estimates');
+    expect(field()).toBeNull();
+    click('Custom analysis');
+    expect(field()?.value).toBe('');
+    fireEvent.change(field()!, { target: { value: 'discard on hide' } });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+    } finally {
+      hidden.mockRestore();
+    }
+    expect(field()).toBeNull();
+    click('Custom analysis');
+    expect(field()?.value).toBe('');
+  });
+
   it('does not give old data five more minutes when moving from local estimates to custom analysis', () => {
     vi.useFakeTimers();
     try {
@@ -261,6 +344,13 @@ describe('UsageDashboardTab', () => {
     fill(0, '2');
     fill(1, '0');
     fill(2, '3');
+    expect(output()).toBe('Cost estimate: 7');
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+    } finally {
+      hidden.mockRestore();
+    }
     expect(output()).toBe('Cost estimate: 7');
     click('Cache savings');
     fill(2, '25');

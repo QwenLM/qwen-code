@@ -353,6 +353,7 @@ export function registerUsageStatsRoutes(
         }
         res.status(200).json({
           ...dashboard,
+          dataAsOf: new Date(entry.settledAt).toISOString(),
           serverTime: new Date().toISOString(),
         });
         return;

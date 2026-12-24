@@ -905,6 +905,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     ['GET', 'runtime'],
     ['HEAD', 'runtime'],
     ['GET', 'events'],
+    ['GET', 'EVENTS/'],
     ['POST', 'usage'],
   ])(
     'attributes %s of the local view to the selected workspace',
@@ -919,7 +920,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
         expect.objectContaining({
           method,
-          route: `${method} /workspaces/:workspace/generated-ui/${operation}`,
+          route: `${method} /workspaces/:workspace/generated-ui/${operation.toLowerCase().replace(/\/$/, '')}`,
           workspaceHash: 'hash:/workspace/secondary',
         }),
         expect.any(Function),

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GeneratedUiSurface } from '../../generated-ui/GeneratedUiSurface';
 import {
   useGeneratedUiAnalysis,
@@ -19,16 +19,22 @@ export function UsageAnalysis({
   id,
   page,
   refreshing = false,
+  request = page?.request,
 }: {
   id: string;
+  request?: GeneratedUiPage['request'];
   page: GeneratedUiPage | null;
   refreshing?: boolean;
 }) {
   const { language, t } = useI18n();
   const labels = usageAnalysisMessages[language];
   const [question, setQuestion] = useState('');
-  const requestRef = useRef(page?.request);
-  const { surface, run, close, ready, attempt, snapshotIssue } =
+  const [draftRequest, setDraftRequest] = useState(() => request);
+  if (request && draftRequest !== request) {
+    setDraftRequest(() => request);
+    setQuestion('');
+  }
+  const { surface, run, cancel, ready, attempt, snapshotIssue } =
     useGeneratedUiAnalysis(refreshing ? null : page);
   const busy = attempt === 'running';
   const [editing, setEditing] = useState(false);
@@ -44,23 +50,13 @@ export function UsageAnalysis({
     if (editing) section.current?.querySelector('textarea')?.focus();
   }, [editing]);
 
-  useEffect(() => {
-    const nextRequest = page?.request;
-    if (
-      nextRequest &&
-      requestRef.current &&
-      requestRef.current !== nextRequest
-    ) {
-      setQuestion('');
-    }
-    if (nextRequest) requestRef.current = nextRequest;
-  }, [page?.request]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (attempt === 'revoked') {
       setQuestion('');
     }
   }, [attempt]);
+
+  if (!page && !refreshing) return null;
 
   function submit() {
     if (!page || refreshing) return;
@@ -167,7 +163,7 @@ export function UsageAnalysis({
                   type="button"
                   variant="outline"
                   className="pointer-coarse:min-h-11"
-                  onClick={close}
+                  onClick={cancel}
                 >
                   {t('common.cancel')}
                 </Button>

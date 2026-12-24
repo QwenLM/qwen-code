@@ -17,7 +17,7 @@ export interface UsageSelection {
   date?: string;
   dashboard: Pick<
     DaemonUsageDashboard,
-    'range' | 'date' | 'generatedAt' | 'serverTime' | 'summary'
+    'range' | 'date' | 'generatedAt' | 'dataAsOf' | 'serverTime' | 'summary'
   >;
 }
 
@@ -69,25 +69,29 @@ export function inspectUsageSnapshot(
     return { ok: false, reason: 'invalid' };
   }
   const generated = Date.parse(dashboard.generatedAt);
-  if (!Number.isFinite(generated)) return { ok: false, reason: 'invalid' };
-
-  let expiresAt: number;
-  if (dashboard.serverTime !== undefined) {
-    const serverNow = Date.parse(dashboard.serverTime);
-    if (!Number.isFinite(serverNow)) return { ok: false, reason: 'invalid' };
-    if (generated > serverNow) return { ok: false, reason: 'clock-skew' };
-    const ageMs = serverNow - generated;
-    if (ageMs >= MAX_SNAPSHOT_AGE_MS) return { ok: false, reason: 'expired' };
-    const observedAt = observeUsageDashboard(dashboard, now);
-    // Anchor lifetime at first local observation so rerenders cannot extend it,
-    // while server-side age avoids rejecting valid snapshots on skewed clocks.
-    expiresAt = observedAt + (MAX_SNAPSHOT_AGE_MS - ageMs);
-    if (expiresAt <= now) return { ok: false, reason: 'expired' };
-  } else {
-    if (generated > now) return { ok: false, reason: 'clock-skew' };
-    expiresAt = generated + MAX_SNAPSHOT_AGE_MS;
-    if (expiresAt <= now) return { ok: false, reason: 'expired' };
+  const dataAsOf =
+    dashboard.dataAsOf === undefined
+      ? generated
+      : Date.parse(dashboard.dataAsOf);
+  const serverNow =
+    dashboard.serverTime === undefined ? now : Date.parse(dashboard.serverTime);
+  if (![generated, dataAsOf, serverNow].every(Number.isFinite)) {
+    return { ok: false, reason: 'invalid' };
   }
+  if (generated > serverNow || dataAsOf > serverNow) {
+    return { ok: false, reason: 'clock-skew' };
+  }
+
+  // Re-aggregating cached sources must not renew their lifetime.
+  const ageMs = serverNow - Math.min(generated, dataAsOf);
+  if (ageMs >= MAX_SNAPSHOT_AGE_MS) return { ok: false, reason: 'expired' };
+  // Anchor server-relative age at first local observation across rerenders.
+  const observedAt =
+    dashboard.serverTime === undefined
+      ? now
+      : observeUsageDashboard(dashboard, now);
+  const expiresAt = observedAt + (MAX_SNAPSHOT_AGE_MS - ageMs);
+  if (expiresAt <= now) return { ok: false, reason: 'expired' };
 
   const {
     totalTokens,

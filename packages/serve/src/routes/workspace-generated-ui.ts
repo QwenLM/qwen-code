@@ -155,6 +155,8 @@ export function registerWorkspaceGeneratedUi(
   });
 
   const handle: RequestHandler = async (req, res) => {
+    // The client can leave while the router's first dynamic import is pending.
+    if (res.destroyed || res.writableEnded) return;
     res.set('Cache-Control', 'no-store');
     if (!requestHasOperatorAuthority(req, trustedLoopbackMode)) {
       res.status(403).json({ code: 'operator_required' });
@@ -187,19 +189,19 @@ export function registerWorkspaceGeneratedUi(
       workspaceRegistry.getEntryByWorkspaceId(workspaceId) === entry &&
       getActiveWorkspaceRuntime(entry) === runtime &&
       entry.current?.guard.id === workspaceGeneration;
+    let revoked = false;
     const authorized = () => {
       if (!isRuntimeCurrent()) {
         sendWorkspaceRuntimeUnavailable(res, entry);
         return false;
       }
-      if (!runtime.trusted || !allowed(runtime, daemonEnv)) {
+      if (revoked || !runtime.trusted || !allowed(runtime, daemonEnv)) {
         res.status(403).json({ code: 'generated_ui_unavailable' });
         return false;
       }
       return true;
     };
-    const isEvents =
-      req.path.endsWith('/events') || req.path.endsWith('/events/');
+    const isEvents = /\/events\/?$/i.test(req.path);
     try {
       if (isEvents) {
         if (req.method !== 'GET') {
@@ -355,6 +357,24 @@ export function registerWorkspaceGeneratedUi(
       const controller = new AbortController();
       const cancel = () => controller.abort();
       res.once('close', cancel);
+      // The first generation has no live card (and thus no SSE watch) yet.
+      const revoke = () => {
+        revoked = true;
+        cancel();
+      };
+      const unsubscribe = subscribePolicyChange?.(() => {
+        try {
+          if (
+            !isRuntimeCurrent() ||
+            !runtime.trusted ||
+            !allowed(runtime, daemonEnv)
+          )
+            revoke();
+        } catch {
+          revoke();
+        }
+      });
+      const releaseGuard = guard?.onClose?.(revoke);
       const timer = setTimeout(cancel, 55_000);
       try {
         const result = await generateUsageView(
@@ -380,6 +400,8 @@ export function registerWorkspaceGeneratedUi(
         res.status(status).json({ code: 'usage_analysis_failed' });
       } finally {
         clearTimeout(timer);
+        unsubscribe?.();
+        releaseGuard?.();
         res.off('close', cancel);
         busy.delete(workspaceId);
       }

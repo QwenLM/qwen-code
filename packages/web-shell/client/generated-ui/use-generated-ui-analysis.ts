@@ -127,7 +127,9 @@ async function generate(
   analyze: Analyze,
   data: UsageSnapshot['data'],
   signal: AbortSignal,
-): Promise<FrameResource['toolResult'] | 'unavailable' | undefined> {
+): Promise<
+  FrameResource['toolResult'] | 'unavailable' | 'revoked' | undefined
+> {
   const deadline = AbortSignal.timeout(60_000);
   const requestSignal = AbortSignal.any([signal, deadline]);
   try {
@@ -141,6 +143,13 @@ async function generate(
       response.status >= 500
     )
       return 'unavailable';
+    if (response.status === 403) {
+      // Model failures can also return 403 without revoking page access.
+      const body = await untilAborted(requestSignal, response.json()).catch(
+        () => undefined,
+      );
+      return body?.code === 'generated_ui_unavailable' ? 'revoked' : undefined;
+    }
     if (!response.ok) return;
     const result: FrameResource['toolResult'] = await untilAborted(
       requestSignal,
@@ -174,6 +183,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
   surface: Surface | undefined;
   run: (analyze: Analyze) => Promise<void>;
   close: () => void;
+  cancel: () => void;
   ready: boolean;
   attempt: Attempt;
   snapshotIssue?: SnapshotIssue;
@@ -305,6 +315,9 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
           signal: accessSignal,
         }),
       );
+      if (response.status === 429 || response.status >= 500) {
+        throw new Error('Runtime temporarily unavailable');
+      }
       if (
         response.redirected ||
         response.status !== (method === 'GET' ? 200 : 204)
@@ -334,6 +347,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
       const result = await generate(analyze, snapshot.data, signal);
       if (signal.aborted) return;
+      if (result === 'revoked') return teardown('revoked');
       if (!result) throw new Error('Invalid analysis');
       await access('HEAD');
       if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
@@ -362,6 +376,12 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
     surface,
     run,
     close,
+    cancel() {
+      if (active.current?.owner !== owner || !pending.current) return;
+      pending.current.abort();
+      pending.current = null;
+      setAttempt('idle');
+    },
     ready: Boolean(snapshot) && attempt !== 'expired',
     attempt,
     ...(snapshotIssue ? { snapshotIssue } : {}),

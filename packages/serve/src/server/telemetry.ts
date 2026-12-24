@@ -1343,6 +1343,12 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/audit' };
   }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/generated-ui\/events$/i.test(path)
+  ) {
+    return { route: 'GET /workspaces/:workspace/generated-ui/events' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
   if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
@@ -1358,9 +1364,6 @@ function computeDaemonTelemetryRoute(
       suffix === '/workspace/generated-ui/runtime'
     ) {
       return { route: `${method} /workspaces/:workspace/generated-ui/runtime` };
-    }
-    if (method === 'GET' && suffix === '/workspace/generated-ui/events') {
-      return { route: 'GET /workspaces/:workspace/generated-ui/events' };
     }
     if (method === 'POST' && suffix === '/workspace/generated-ui/usage') {
       return { route: 'POST /workspaces/:workspace/generated-ui/usage' };

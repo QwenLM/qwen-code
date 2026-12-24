@@ -256,11 +256,32 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(view.locator('#total')).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath('usage-mobile.png') });
     await field.fill('Keep my draft across refresh');
+    await page.route(
+      '**/usage/dashboard?*',
+      (route) =>
+        route.fulfill({
+          status: 500,
+          json: { code: 'usage_dashboard_failed' },
+        }),
+      { times: 1 },
+    );
     await tab
       .locator('header')
       .getByRole('button', { name: 'Refresh' })
       .click();
+    const retry = tab.getByRole('button', { name: 'Try again' });
+    await expect(retry).toBeVisible();
     await expect(tab.locator('iframe')).toHaveCount(0);
+    const retryRequest = page.waitForRequest('**/usage/dashboard?*');
+    await retry.click();
+    expect(
+      new URL((await retryRequest).url()).searchParams.get('refresh'),
+    ).toBe('1');
+    await expect(field).toHaveValue('Keep my draft across refresh');
+    await tab
+      .locator('header')
+      .getByRole('button', { name: 'Refresh' })
+      .click();
     await expect(field).toHaveValue('Keep my draft across refresh');
     await tab.getByRole('button', { name: '7D' }).click();
     await expect(tab.locator('iframe')).toHaveCount(0);

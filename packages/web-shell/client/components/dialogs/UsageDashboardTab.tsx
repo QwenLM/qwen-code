@@ -423,14 +423,6 @@ export function UsageDashboardTab({
   const [analyze, setAnalyze] = useState(false);
   const readOnly = useContext(McpAppReadOnlyContext);
   const showAnalysis = !readOnly && import.meta.env.MODE !== 'transcript';
-  useEffect(() => {
-    if (!analyze) return;
-    const hide = () => {
-      if (document.hidden) setAnalyze(false);
-    };
-    document.addEventListener('visibilitychange', hide);
-    return () => document.removeEventListener('visibilitychange', hide);
-  }, [analyze]);
   const labels = usageDashboardMessages[language] ?? usageDashboardMessages.en;
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
@@ -438,6 +430,10 @@ export function UsageDashboardTab({
   const [lastToday, setLastToday] = useState<string>();
   const toolbar = useRef<HTMLDivElement>(null);
   const queryKey = `${range}:${date ?? ''}`;
+  const forcedQuery = useRef<string | null>(null);
+  useEffect(() => {
+    forcedQuery.current = null;
+  }, [queryKey]);
   const { dashboard, loading, error, reload, progress } = useUsageDashboard({
     range,
     date,
@@ -446,7 +442,8 @@ export function UsageDashboardTab({
   });
   useEffect(() => {
     if (dashboard) observeUsageDashboard(dashboard);
-  }, [dashboard]);
+    if (!loading && !error) forcedQuery.current = null;
+  }, [dashboard, loading, error]);
   const elapsedSec = useLoadingElapsedSeconds(
     loading,
     progress?.elapsedMs,
@@ -545,6 +542,28 @@ export function UsageDashboardTab({
     </div>
   );
 
+  // Keep the editor mounted through failed refreshes, but detach the snapshot.
+  const estimates = showAnalysis && analyze && (
+    <ErrorBoundary
+      key={JSON.stringify([
+        analysisHost?.baseUrl,
+        analysisHost?.workspace.id,
+        analysisHost?.workspace.workspaceGeneration,
+      ])}
+      label="usage-estimates"
+      fallback={<p role="status">{analysisLabels.invalid}</p>}
+    >
+      <UsageEstimates
+        id={analysisId}
+        dashboard={error ? undefined : (dashboard ?? undefined)}
+        host={analysisHost}
+        refreshing={loading}
+        range={range}
+        date={date === 'yesterday' ? yesterday : date}
+      />
+    </ErrorBoundary>
+  );
+
   if (!dashboard || error) {
     return (
       <div className={styles.usage}>
@@ -566,7 +585,9 @@ export function UsageDashboardTab({
             <button
               type="button"
               className={styles.refresh}
-              onClick={() => void reload({ refresh: false })}
+              onClick={() =>
+                void reload({ refresh: forcedQuery.current === queryKey })
+              }
               disabled={loading}
             >
               {t('common.retry')}
@@ -575,6 +596,7 @@ export function UsageDashboardTab({
         ) : (
           <div className={styles.state}>{t('daemon.usage.empty')}</div>
         )}
+        {estimates}
       </div>
     );
   }
@@ -708,33 +730,17 @@ export function UsageDashboardTab({
           <button
             type="button"
             className={styles.refresh}
-            onClick={() => void reload()}
+            onClick={() => {
+              forcedQuery.current = queryKey;
+              void reload();
+            }}
             disabled={loading}
           >
             {t('daemon.refresh')}
           </button>
         </div>
       </header>
-      {showAnalysis && analyze && (
-        <ErrorBoundary
-          label="usage-estimates"
-          fallback={<p role="status">{analysisLabels.invalid}</p>}
-        >
-          <UsageEstimates
-            key={JSON.stringify([
-              analysisHost?.baseUrl,
-              analysisHost?.workspace.id,
-              analysisHost?.workspace.workspaceGeneration,
-            ])}
-            id={analysisId}
-            dashboard={dashboard}
-            host={analysisHost}
-            refreshing={loading}
-            range={range}
-            date={date === 'yesterday' ? yesterday : date}
-          />
-        </ErrorBoundary>
-      )}
+      {estimates}
 
       <div className={styles.stats}>
         <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
