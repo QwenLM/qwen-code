@@ -141,6 +141,19 @@ describe('EffortDialog', () => {
     expect(frame).not.toContain('No effort configured');
   });
 
+  it('offers only cancellation when a switch leaves no tiers', () => {
+    const onSelect = vi.fn();
+    const { lastFrame } = renderWithProviders(
+      <EffortDialog
+        onSelect={onSelect}
+        reasoning={{ thinking: true, efforts: [] }}
+      />,
+    );
+    expect(lastFrame()).toContain('does not expose reasoning effort tiers');
+    expect(lastFrame()).not.toContain('Use Enter');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('registers an active Escape handler that cancels with undefined', () => {
     const onSelect = vi.fn();
     renderWithProviders(<EffortDialog onSelect={onSelect} />);

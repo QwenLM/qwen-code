@@ -4923,30 +4923,15 @@
               "$ref": "#/components/schemas/PromptContentBlock"
             }
           },
-          "pinSkills": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_file_snapshot",
-            "description": "Retain the admitted turn's managed Skill files."
-          },
-          "requireSessionSkillEffects": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_session_effects_check",
-            "description": "With pinSkills, reject before admission if a captured managed Skill requires unsupported session-scoped effects."
-          },
           "pinExtensions": {
             "type": "boolean",
             "x-qwen-capability": "turn_extension_store_lease",
-            "description": "With pinSkills and expectedExtensionGeneration, hold the managed extension store during this turn."
+            "description": "Reserve expectedExtensionGeneration while Skills use their installed paths. Requires turn_extension_lease_only and turn_extension_store_lease."
           },
           "expectedExtensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
-          },
-          "expectedSkillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "Expected admitted Skill file digest. Requires pinSkills."
           },
           "idempotencyKey": {
             "type": "string",
@@ -5020,19 +5005,10 @@
           "eventEpoch": {
             "type": "string"
           },
-          "sessionSkillEffectsChecked": {
-            "const": true,
-            "description": "The runtime checked the admitted Skill snapshot for unsupported session-scoped effects."
-          },
           "extensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The extension store generation reserved before admission."
-          },
-          "skillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "The admitted skill-file snapshot digest."
           },
           "deduplicated": {
             "type": "boolean",

@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import {
   isWorktreePathInManagedRoots,
   readRuntimeWorktreeRoot,
@@ -155,6 +155,91 @@ export async function matchesInboxIsolation(
   return marker.state === 'valid' && marker.sessionId === sessionId;
 }
 
+const MAX_RESTRICTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
+
+async function hasConsistentRestrictedTranscriptSource(
+  service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
+  sessionId: string,
+  expectedCwd: string,
+  expectedSourceId: string,
+): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(service.getSessionTranscriptPath(sessionId), 'r');
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      stat.size <= 0 ||
+      stat.size > MAX_RESTRICTED_TRANSCRIPT_BYTES
+    ) {
+      return false;
+    }
+    const raw = await handle.readFile('utf8');
+    if (Buffer.byteLength(raw, 'utf8') > MAX_RESTRICTED_TRANSCRIPT_BYTES) {
+      return false;
+    }
+    // Keep this cold-reconcile transcript contract aligned with the worker's
+    // restore validator in packages/cli/src/acp-integration/restricted-worker.ts.
+    const lines = raw.split('\n');
+    if (lines.pop() !== '') return false;
+    let sawSource = false;
+    for (const line of lines) {
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        return false;
+      }
+      if (
+        typeof record !== 'object' ||
+        record === null ||
+        Array.isArray(record)
+      ) {
+        return false;
+      }
+      const row = record as {
+        sessionId?: unknown;
+        cwd?: unknown;
+        type?: unknown;
+        subtype?: unknown;
+        systemPayload?: unknown;
+      };
+      if (
+        row.sessionId !== sessionId ||
+        row.cwd !== expectedCwd ||
+        row.subtype === 'parent_session'
+      ) {
+        return false;
+      }
+      if (row.type !== 'system' || row.subtype !== 'session_source') {
+        continue;
+      }
+      const payload = row.systemPayload;
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        Array.isArray(payload)
+      ) {
+        return false;
+      }
+      const fields = payload as Record<string, unknown>;
+      if (
+        Object.keys(fields).length !== 2 ||
+        fields['sourceType'] !== 'inbox-agent' ||
+        fields['sourceId'] !== expectedSourceId
+      ) {
+        return false;
+      }
+      sawSource = true;
+    }
+    return sawSource;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 export async function matchesColdRestrictedCreate(
   runtime: WorkspaceRuntime,
   sessionId: string,
@@ -214,11 +299,20 @@ export async function matchesColdRestrictedCreate(
     sessionId,
     'active',
   );
-  return (
-    meta?.sourceType === 'inbox-agent' &&
-    meta.sourceId === expectedSourceId &&
-    !meta.parentSessionId
-  );
+  if (
+    meta?.sourceType !== 'inbox-agent' ||
+    meta.sourceId !== expectedSourceId ||
+    meta.parentSessionId ||
+    !(await hasConsistentRestrictedTranscriptSource(
+      service,
+      sessionId,
+      runtime.workspaceCwd,
+      expectedSourceId,
+    ))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export async function resolveInboxSession(
