@@ -16,6 +16,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonInboxAnalysis,
+  DaemonInboxCase,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -45,6 +46,7 @@ const mockClient = {
   getInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
+  getInboxCase: vi.fn(),
   analyzeInbox: vi.fn(),
   executeInboxActions: vi.fn(),
   decideInboxCase: vi.fn(),
@@ -142,6 +144,38 @@ function makeSession(
     workspaceCwd: '/repo/alpha',
     updatedAt: '2026-12-14T10:00:00.000Z',
     hasActivePrompt: false,
+    ...overrides,
+  };
+}
+
+function makeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
+  return {
+    id: 'case-scope',
+    workspaceId: 'ws-a',
+    correlationKey: 'key:case-scope',
+    eventRefs: [
+      { id: 'evt-a', version: 'v1' },
+      { id: 'evt-a', version: 'v1' },
+      { id: 'evt-b', version: 'v1' },
+    ],
+    policyIds: ['triage'],
+    state: 'awaiting_user',
+    title: 'PR smoke case',
+    summary: 'Smoke shard failed',
+    sessionId: 'sess-alpha',
+    revision: 3,
+    attempts: 0,
+    createdAt: T0,
+    updatedAt: T0 + 1,
+    decision: {
+      id: 'dec-scope-3',
+      caseRevision: 3,
+      settingsRevision: 1,
+      action: 'create_session',
+      playbookId: 'diagnose_pr_readonly',
+      reason: 'Review smoke failure',
+      expectedOutcome: 'Read-only report',
+    },
     ...overrides,
   };
 }
@@ -866,5 +900,122 @@ describe('EventInboxPanel Ask AI integration', () => {
     ).toBe(true);
     expect(mockClient.executeInboxActions).toHaveBeenCalledTimes(1);
     expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('reapplies the drawer handoff after the manual view clears and changes models', async () => {
+    mocks.scopedSessions = [makeSession()];
+    mockClient.analyzeInbox.mockResolvedValueOnce(
+      makeAnalysis({
+        answer: 'Handoff plan',
+        actions: [action('act-handoff')],
+      }),
+    );
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Plan for handoff' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    fireEvent.click(await screen.findByTestId('inbox-ask-open-manual'));
+    expect(
+      await screen.findByTestId('inbox-action-item-act-handoff'),
+    ).toBeTruthy();
+
+    const manualModel = screen.getByLabelText(
+      'Select assistant model',
+    ) as HTMLSelectElement;
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Inbox Agent', hidden: true }),
+    );
+    fireEvent.change(manualModel, { target: { value: 'model-b' } });
+    expect(manualModel.value).toBe('model-b');
+    expect(screen.queryByTestId('inbox-action-item-act-handoff')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.click(await screen.findByTestId('inbox-ask-open-manual'));
+    expect(
+      await screen.findByTestId('inbox-action-item-act-handoff'),
+    ).toBeTruthy();
+    expect(manualModel.value).toBe('model-a');
+    expect(
+      screen
+        .getByTestId('inbox-action-checkbox-act-handoff')
+        .getAttribute('data-state'),
+    ).toBe('checked');
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures the selected scheduler case with deduplicated event ids in the Ask prompt', async () => {
+    const inboxCase = makeCase();
+    mockClient.getInboxAgentStatus.mockResolvedValue({
+      mode: 'assist',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    mockClient.getInboxAgentSettings.mockResolvedValue({
+      revision: 1,
+      workspaceIds: ['ws-a', 'ws-b'],
+      modelServiceIds: ['model-a', 'model-b'],
+      settings: {
+        mode: 'assist',
+        workspaceIds: ['ws-a', 'ws-b'],
+        modelServiceId: 'model-a',
+        instructions: '',
+        budgets: {
+          maxModelCallsPerHour: 10,
+          maxSessionsCreatedPerDay: 2,
+          maxConcurrentCases: 2,
+          maxAttemptsPerCase: 2,
+        },
+        knowledge: [],
+        policies: [],
+      },
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [inboxCase] });
+    mockClient.getInboxCase.mockResolvedValue({
+      case: inboxCase,
+      history: [],
+    });
+    mockClient.analyzeInbox.mockResolvedValue(makeAnalysis());
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: /PR smoke case/ }),
+    );
+    await screen.findByText('Review smoke failure');
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Why did this case fail?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(1),
+    );
+
+    const prompt = mockClient.analyzeInbox.mock.calls[0]?.[0]
+      ?.question as string;
+    expect(prompt).not.toContain('/repo/alpha');
+    expect(prompt).not.toContain('/repo/beta');
+    expect(parseHeader(prompt)).toMatchObject({
+      scope: 'selected',
+      selected: {
+        kind: 'case',
+        id: 'case-scope',
+        title: 'PR smoke case',
+        summary: 'Smoke shard failed',
+        state: 'awaiting_user',
+        workspaceId: 'ws-a',
+        sessionId: 'sess-alpha',
+        eventIds: ['evt-a', 'evt-b'],
+      },
+    });
   });
 });

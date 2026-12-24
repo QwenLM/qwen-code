@@ -60,7 +60,7 @@ export function canInspectInboxSource(
   );
 }
 
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
+export function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
     action.executable &&
     (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
@@ -71,7 +71,7 @@ function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
   return status === 'succeeded' || status === 'undone';
 }
 
-function resolveDefaultModelId(
+export function resolveDefaultModelId(
   state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
 ): string {
   if (
@@ -116,7 +116,7 @@ function auditStatusBadgeVariant(
   return 'outline';
 }
 
-function riskBadgeVariant(
+export function riskBadgeVariant(
   risk: DaemonInboxProposedAction['risk'],
 ): 'secondary' | 'outline' {
   return risk === 'low' ? 'secondary' : 'outline';
@@ -395,6 +395,7 @@ export function InboxAgent({
       advanceAnalysisSequence?.();
     }
     planGenRef.current += 1;
+    resultSeqRef.current = -1;
     setResult(undefined);
     setSource(undefined);
     setFailed(false);
@@ -433,7 +434,7 @@ export function InboxAgent({
     ) {
       return;
     }
-    if (resultSeqRef.current === handoffSequence) {
+    if (result && resultSeqRef.current === handoffSequence) {
       setSchedulerOpen(false);
       return;
     }
@@ -483,7 +484,7 @@ export function InboxAgent({
     );
     setExpandedGroupKeys(new Set());
     setSchedulerOpen(false);
-  }, [initial.models, manualHandoff, analysisSequence]);
+  }, [analysisSequence, initial.models, manualHandoff, result]);
 
   useEffect(() => {
     if (analysisSequence === undefined) return;

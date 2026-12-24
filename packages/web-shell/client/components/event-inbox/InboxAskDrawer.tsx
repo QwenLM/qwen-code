@@ -11,7 +11,6 @@ import type {
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
   DaemonInboxEvent,
-  DaemonInboxProposedAction,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { isRtlLanguage, useI18n } from '../../i18n';
@@ -26,7 +25,13 @@ import {
 } from '../ui/drawer';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
-import { SourcePreview, canInspectInboxSource } from './InboxAgent';
+import {
+  SourcePreview,
+  canInspectInboxSource,
+  isExecutableAction,
+  resolveDefaultModelId,
+  riskBadgeVariant,
+} from './InboxAgent';
 import {
   buildInboxAskContextKey,
   buildInboxAskPrompt,
@@ -86,31 +91,6 @@ function formatTimestamp(at: number, language: string): string {
     dateTimeFormatters.set(language, formatter);
   }
   return formatter ? formatter.format(date) : date.toLocaleString(language);
-}
-
-function resolveDefaultModelId(
-  state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
-): string {
-  if (
-    state.defaultModelId &&
-    state.models.some((m) => m.id === state.defaultModelId)
-  ) {
-    return state.defaultModelId;
-  }
-  return '';
-}
-
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
-  return (
-    action.executable &&
-    (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
-  );
-}
-
-function riskBadgeVariant(
-  risk: DaemonInboxProposedAction['risk'],
-): 'secondary' | 'outline' {
-  return risk === 'low' ? 'secondary' : 'outline';
 }
 
 function resolveInitialScope(

@@ -741,7 +741,7 @@ for (const width of [390, 1360]) {
     await agent.getByTestId('inbox-source-back').click();
     const question = agent.getByRole('textbox');
     await question.fill('Why?');
-    const ask = agent.getByRole('button', { name: 'Ask' });
+    const ask = agent.getByRole('button', { name: 'Ask', exact: true });
     await ask.click();
     await expect(agent.getByRole('alert')).toContainText('Analysis failed');
     await expect(question).toHaveValue('Why?');
