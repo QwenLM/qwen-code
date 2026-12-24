@@ -28,6 +28,9 @@ type Dependencies = Pick<
     | {
         workspaceId: string;
         key: string;
+        caseId: string;
+        decisionId: string;
+        action: string;
         receiptId: string;
         sessionId: string;
         turnId: string;
@@ -268,6 +271,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
       if (
         proof?.workspaceId === workspaceId &&
         proof.key === last.key &&
+        proof.caseId === id &&
+        proof.decisionId === last.decisionId &&
+        proof.action === last.action &&
         proof.receiptId === receipt.id &&
         proof.sessionId === sessionId &&
         proof.turnId === receipt.turnId &&
