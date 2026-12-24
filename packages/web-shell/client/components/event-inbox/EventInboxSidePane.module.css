@@ -164,6 +164,11 @@
   overflow-y: auto;
 }
 
+.bodyNarrow [data-testid='chat-pane'] {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
 .fallbackCard {
   margin: auto;
   max-width: 480px;

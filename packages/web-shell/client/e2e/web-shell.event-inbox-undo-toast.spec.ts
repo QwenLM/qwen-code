@@ -7,7 +7,20 @@ import {
 
 const workspaceCwd = '/tmp/event-inbox-undo-e2e/project';
 
-function createScenario() {
+function createScenario(extraErrors = 0) {
+  const extraErrorSessions = Array.from(
+    { length: extraErrors },
+    (_, index) => ({
+      sessionId: `extra-error-${index + 1}`,
+      displayName: `Extra failed turn ${index + 1}`,
+      hasTurnError: true,
+      hasActivePrompt: false,
+      workspaceCwd,
+      clientCount: 1,
+      updatedAt: `2026-12-14T09:5${index}:00.000Z`,
+      branch: { name: `fix/extra-${index + 1}`, baseBranch: 'main' },
+    }),
+  );
   return createWebShellDaemonScenario({
     workspaceCwd,
     sessionId: 'idle-session',
@@ -54,6 +67,7 @@ function createScenario() {
           },
         ],
       },
+      ...extraErrorSessions,
       {
         sessionId: 'idle-session',
         displayName: 'Baseline chat',
@@ -121,15 +135,18 @@ async function openInbox(
   baseURL: string,
   width: number,
   height: number,
+  extraErrors = 0,
 ) {
   await page.setViewportSize({ width, height });
-  await installMockDaemon(page, createScenario(), { baseURL });
+  await installMockDaemon(page, createScenario(extraErrors), { baseURL });
   await page.route('**/daemon/inbox/agent', (route) =>
     route.fulfill({ status: 404 }),
   );
   await page.goto('/event-inbox?lang=en');
   await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
-  await expect(page.getByTestId('event-inbox-card')).toHaveCount(3);
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(
+    3 + extraErrors,
+  );
 }
 
 test('undo toast stays clickable with composer controls across wide and narrow layouts @smoke', async ({
@@ -334,14 +351,25 @@ test('undo toast dedicated row keeps short-viewport Done controls clickable @smo
   expect(overlaps(toastBox!, (await centerPoint(doneNext)).box)).toBe(false);
   expect(overlaps(toastBox!, (await centerPoint(done)).box)).toBe(false);
 
-  // The footer stays reachable through the narrow body scroller without moving
-  // the toast row or action bar.
+  // The footer stays user-reachable via a real wheel gesture on the nested
+  // narrow ChatPane without moving the toast row or action bar.
   const sidePane = page.getByTestId('event-inbox-side-pane');
+  const chatPane = sidePane.locator('[data-testid="chat-pane"]').first();
+  await expect(chatPane).toBeVisible();
+  const scrollBefore = await chatPane.evaluate((el) => el.scrollTop);
+  const paneBox = await chatPane.boundingBox();
+  expect(paneBox).not.toBeNull();
+  await page.mouse.move(
+    paneBox!.x + paneBox!.width / 2,
+    paneBox!.y + paneBox!.height / 2,
+  );
+  await page.mouse.wheel(0, 300);
+  await expect
+    .poll(() => chatPane.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(scrollBefore);
   const modelButton = sidePane.locator('[data-web-shell-model-button]').first();
   const addButton = sidePane.getByTestId('composer-add-menu-trigger').first();
-  await modelButton.scrollIntoViewIfNeeded();
   await expectElementAtPoint(page, modelButton);
-  await addButton.scrollIntoViewIfNeeded();
   await expectElementAtPoint(page, addButton);
   await expect(undoToast).toBeVisible();
 
@@ -392,4 +420,37 @@ test('undo toast dedicated row stays clear of Done & Next with an expanded compo
   await expectElementAtPoint(page, page.getByTestId('event-inbox-undo'));
   expect(overlaps(toastBox!, (await centerPoint(doneNext)).box)).toBe(false);
   expect(doneNextPoint).toBeTruthy();
+});
+
+test('undo toast stays visible for bulk Done with filters expanded at 390x320 @smoke', async ({
+  page,
+}, testInfo) => {
+  await openInbox(page, String(testInfo.project.use.baseURL), 390, 320, 1);
+  const filters = page.locator('details').first();
+  if ((await filters.getAttribute('open')) === null) {
+    await filters.locator('summary').click();
+  }
+  await expect(filters).toHaveAttribute('open', '');
+
+  const bulkDone = page.getByTestId('event-inbox-ack-visible');
+  await expect(bulkDone).toBeVisible();
+  await expect(bulkDone).toContainText('3');
+  await bulkDone.click();
+
+  const undoToast = page.getByTestId('event-inbox-undo-toast');
+  await expect(undoToast).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(1);
+  const toastBox = await undoToast.boundingBox();
+  expect(toastBox).not.toBeNull();
+  expect(toastBox!.y).toBeGreaterThanOrEqual(0);
+  expect(toastBox!.y + toastBox!.height).toBeLessThanOrEqual(320);
+
+  const undoPoint = await expectElementAtPoint(
+    page,
+    page.getByTestId('event-inbox-undo'),
+  );
+  await page.mouse.click(undoPoint.x, undoPoint.y);
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(4);
+  await expect(undoToast).toBeHidden();
+  await expect(filters).toHaveAttribute('open', '');
 });

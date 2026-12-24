@@ -15,7 +15,7 @@
 ### 1. 统一 5 秒可撤销提示（`InboxUndoToast.tsx`、`EventInboxPanel.tsx`）
 
 - **触发范围**：单条 `确认` / `处理并下一条`（`Alt+E`）、卡片快捷操作确认、批量 `全部标记处理`、批量菜单确认与合并清理分组 `onAckAll` 均弹出 5 秒悬浮可撤销提示（`role="status"`、`aria-live="polite"`）。该提示替代原有内联批量撤销条（`InboxLocalActions` 现仅保留已处理标签页的 `清除` 操作）。
-- **专用流式行（绝不覆盖控件）**：提示改为布局流中的专用行而非绝对定位浮层。宽屏与窄屏列表视图下作为左侧列表列底部的 flex 行渲染（位于可滚动列表之后）；窄屏侧栏浮层内通过 `EventInboxSidePane` 的 `banner` 插槽渲染在 header/操作栏之后、可滚动 body/composer 之前，因此在极短视口（如 `390×320`）或展开多行草稿的 composer 下都不会遮挡 `Done`、`Done & Next`、模型选择器、Add 菜单或审批模式按钮。极短视口下 composer footer 被裁切时，窄屏 body 可纵向滚动，操作栏与 footer 控件均保持可达。
+- **专用流式行（绝不覆盖控件）**：提示改为布局流中的专用行而非绝对定位浮层。宽屏与窄屏列表视图下作为左侧列表列底部的 flex 行渲染；header、controls/filters 与列表统一包入可滚动的 `leftScrollRegion`（`flex: 1 1 auto; min-height: 0; overflow-y: auto`），因此在 `390×320` 且 Filters 展开时，上方内容整体收缩/滚动而 Toast 行保持固定可见（批量 `Done (N)` 可立即撤销）。窄屏侧栏浮层内通过 `EventInboxSidePane` 的 `banner` 插槽渲染在 header/操作栏之后、可滚动 body/composer 之前，因此在极短视口或展开多行草稿的 composer 下都不会遮挡 `Done`、`Done & Next`、模型选择器、Add 菜单或审批模式按钮。极短视口下 composer footer 被裁切时，多行窄屏 `ChatPane` 根节点（`[data-testid='chat-pane']`）设置为可纵向滚动（`overflow-y: auto`），用户可通过真实滚轮/触摸滑动露出 composer 控件，而不再依赖程序化 `scrollIntoView`。
 - **防踩踏精确回滚、焦点还原与稳定截止时间**：
   - 每次操作生成单调递增序号、记录绝对过期时间 `expiresAt = Date.now() + 5000` 并保存精确确认补丁快照；连续操作以最新一次为准刷新提示，绝不覆盖前序条目。
   - 倒计时仅调度到 `expiresAt` 的剩余时间；在窄屏浮层 banner 与列表列提示行之间切换引发重挂时不会重置 5 秒窗口，超过原始截止时间后按 `Z` 不再生效。
@@ -34,5 +34,5 @@
 
 - `event-inbox-undo-toast.test.tsx` 覆盖 `处理并下一条`、卡片确认、批量确认的 5 秒 Undo Toast，精确焦点还原，5 秒后自动消失，重挂以及窄屏浮层返回列表切换后保持原截止时间（原始截止后 `Z` 失效），搜索框内 `Z` 忽略与非输入区 `Z` 撤销，修饰键/重复/输入法组合守卫，逻辑键优先于物理键（QWERTZ 下 `y/KeyZ` 忽略、`z/KeyY` 撤销），连续操作互不覆盖，手动跳转与 B → C → B 重选后不覆盖选中，`清除` 与已处理卡片恢复关闭提示，Inbox Agent 打开时隐藏，ARIA 状态与按钮可访问语义，`.xterm`/dialog/menu/listbox/浮层守卫，以及流式行/coarse pointer 44px CSS 规则。
 - `InboxLocalActions.test.tsx` 覆盖 `mark` 返回确认补丁、`rollbackAck` 仅回滚仍活跃的原始成员（后续确认、同毫秒覆盖、已消失事件不被误删）以及 `clear`。
-- `web-shell.event-inbox-undo-toast.spec.ts` 包含三条 Playwright `@smoke` 浏览器测试：宽屏/窄屏模型选择器、Add 与 Undo 真实点击；短视口（`390×320`）下 `Done`/`Done & Next`/Undo/composer footer 命中与真实点击；`568×320` 多行展开 composer 场景下 `Done & Next` 在 Toast 可见时仍可点击。
+- `web-shell.event-inbox-undo-toast.spec.ts` 包含四条 Playwright `@smoke` 浏览器测试：宽屏/窄屏模型选择器、Add 与 Undo 真实点击；短视口（`390×320`）下 `Done`/`Done & Next`/Undo 命中与真实点击，并在命中 composer footer 前对嵌套 `ChatPane` 执行真实滚轮手势；`568×320` 多行展开 composer 场景下 `Done & Next` 在 Toast 可见时仍可点击；`390×320` 且 Filters 展开时点击批量 `Done (3)`，验证固定在视口内的 Undo 行可被真实点击并恢复全部三条，同时布局不发生变化。
 - 既有 `event-inbox` 全部测试（`event-inbox-model`、`event-inbox-attention`、`event-inbox-i18n`、`InboxLocalActions`、`EventInboxSidePane`、`EventInboxPanel`）、`raw-px-font-size-ratchet.test.ts`、`interactive-cards-typography.test.ts`、`typecheck` 与 `lint` 均需全部通过。

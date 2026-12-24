@@ -1508,518 +1508,520 @@ export function EventInboxPanel({
         }
         data-testid="event-inbox-list-pane"
       >
-        <header className={styles.inboxHeader}>
-          <div className={styles.inboxHeaderLeft}>
-            {onClose ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={onClose}
-                aria-label={t('common.back')}
-                title={t('common.back')}
-                data-testid={showingAgent ? undefined : 'event-inbox-back'}
-              >
-                <ArrowLeftIcon size={16} aria-hidden="true" />
-              </Button>
-            ) : null}
-            <InboxIcon size={16} aria-hidden="true" />
-            <h2
-              ref={initialFocusRef}
-              tabIndex={-1}
-              className={styles.inboxHeading}
-            >
-              {t('eventInbox.title')}
-            </h2>
-            {tabCounts.inbox > 0 ? (
-              <Badge variant={p0Count > 0 ? 'destructive' : 'secondary'}>
-                {tabCounts.inbox}
-              </Badge>
-            ) : null}
-          </div>
-
-          <div className={styles.inboxHeaderActions}>
-            {agent && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  data-testid={
-                    showingAgent ? undefined : 'event-inbox-ask-ai-button'
-                  }
-                  onClick={() => setAskOpen(true)}
-                >
-                  {t('eventInbox.ask.title')}
-                </Button>
+        <div className={styles.leftScrollRegion}>
+          <header className={styles.inboxHeader}>
+            <div className={styles.inboxHeaderLeft}>
+              {onClose ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={t('eventInbox.agent.title')}
-                  title={t('eventInbox.agent.title')}
-                  onClick={() => {
-                    setAutoOpened(false);
-                    setManualTrigger(0);
-                    setManualHandoff(undefined);
-                    void agent.refresh();
-                    revalidateDecisions();
-                    setAgentOpen('decisions');
-                  }}
+                  onClick={onClose}
+                  aria-label={t('common.back')}
+                  title={t('common.back')}
+                  data-testid={showingAgent ? undefined : 'event-inbox-back'}
                 >
-                  <BotIcon size={16} aria-hidden="true" />
+                  <ArrowLeftIcon size={16} aria-hidden="true" />
                 </Button>
-              </>
-            )}
-            {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
-            {!batch.selecting && ackableVisibleCount > 0 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={handleAckVisible}
-                title={t('eventInbox.ackVisible')}
-                data-testid="event-inbox-ack-visible"
+              ) : null}
+              <InboxIcon size={16} aria-hidden="true" />
+              <h2
+                ref={initialFocusRef}
+                tabIndex={-1}
+                className={styles.inboxHeading}
               >
-                <CheckCheckIcon size={14} aria-hidden="true" />
-                <span>
-                  {t('eventInbox.ackVisibleCount', {
-                    count: ackableVisibleCount,
-                  })}
-                </span>
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={handleRefreshAll}
-              aria-label={t('eventInbox.refresh')}
-              title={t('eventInbox.refresh')}
-              data-testid="event-inbox-refresh"
-            >
-              <RefreshCwIcon size={14} aria-hidden="true" />
-            </Button>
-          </div>
-        </header>
-
-        <div className={styles.controls}>
-          {agent && decisions.available && !showingAgent && (
-            <InboxViews
-              active="events"
-              onEvents={() => setActiveTab('all')}
-              onSelect={(key) => {
-                setAutoOpened(false);
-                setManualTrigger(0);
-                setManualHandoff(undefined);
-                revalidateDecisions();
-                setAgentOpen(key);
-              }}
-            />
-          )}
-          <div className={styles.tabRow} role="tablist">
-            {(['inbox', 'all', 'resolved'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab}
-                className={`${styles.tabButton} ${activeTab === tab ? styles.tabButtonActive : ''}`}
-                onClick={() => setActiveTab(tab)}
-                data-testid={`event-inbox-tab-${tab}`}
-              >
-                <span>{t(`eventInbox.tab.${tab}`)}</span>
-                <span className={styles.tabCount}>{tabCounts[tab]}</span>
-              </button>
-            ))}
-          </div>
-
-          <details className={styles.filters} open={!decisions.available}>
-            <summary>
-              {t('eventInbox.home.filters')}
-              {filtered && ` · ${visibleItems.length}/${tabItems.length}`}
-            </summary>
-            <div className={styles.searchRow}>
-              <div className={styles.searchBox}>
-                <SearchIcon
-                  size={13}
-                  className={styles.searchIcon}
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder={t('eventInbox.searchPlaceholder')}
-                  className={styles.searchInput}
-                  data-testid="event-inbox-search"
-                />
-              </div>
-              {workspaceOptions.cwds.length > 1 ||
-              workspaceOptions.hasStandalone ? (
-                <select
-                  aria-label={t('eventInbox.workspaceAll')}
-                  value={workspaceFilter}
-                  onChange={(event) => setWorkspaceFilter(event.target.value)}
-                  className={styles.workspaceSelect}
-                  data-testid="event-inbox-workspace-filter"
-                >
-                  <option value={ALL_WORKSPACES_FILTER}>
-                    {t('eventInbox.workspaceAll')}
-                  </option>
-                  {workspaceOptions.cwds.map((cwd) => (
-                    <option key={cwd} value={cwd}>
-                      {workspaceLabelOf(cwd)}
-                    </option>
-                  ))}
-                  {workspaceOptions.hasStandalone ? (
-                    <option value={STANDALONE_WORKSPACE_FILTER}>
-                      {t('eventInbox.workspaceStandalone')}
-                    </option>
-                  ) : null}
-                </select>
+                {t('eventInbox.title')}
+              </h2>
+              {tabCounts.inbox > 0 ? (
+                <Badge variant={p0Count > 0 ? 'destructive' : 'secondary'}>
+                  {tabCounts.inbox}
+                </Badge>
               ) : null}
             </div>
 
-            <div className={styles.filterRow} role="group">
-              {EVENT_INBOX_FILTERS.map((candidate) => (
-                <button
-                  key={candidate}
-                  type="button"
-                  aria-pressed={filter === candidate}
-                  className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
-                  onClick={() => setFilter(candidate)}
-                  data-testid={`event-inbox-filter-${candidate}`}
-                >
-                  <span>{t(`eventInbox.filter.${candidate}`)}</span>
-                  <span>{filterCounts[candidate]}</span>
-                </button>
-              ))}
-              <InboxBindingFilter value={binding} onChange={setBinding} />
-              {filtered && (
-                <Button size="xs" variant="ghost" onClick={clearFilters}>
-                  {t('eventInbox.home.reset')}
-                </Button>
-              )}
-            </div>
-          </details>
-          <InboxLocalActions
-            actions={local}
-            resolved={activeTab === 'resolved'}
-            onClear={() => dismissUndoToast()}
-          />
-        </div>
-
-        {actionError && !selectedItem ? (
-          <div className={styles.inlineActionError} role="alert">
-            {actionError}
-          </div>
-        ) : null}
-
-        <div className={styles.list} data-testid="event-inbox-list">
-          {snapshotFailure && (
-            <div
-              className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
-              role="status"
-              data-testid="event-inbox-snapshot-failure"
-            >
-              <span>{t('eventInbox.home.loadFailed')}</span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={handleRetryDecisions}
-              >
-                {t('eventInbox.scheduler.retry')}
-              </Button>
-            </div>
-          )}
-          {available && activeTab === 'inbox' && !searchQuery.trim() && (
-            <InboxRecovery
-              client={workspace.client}
-              features={connection.capabilities?.features ?? []}
-              filter={filter}
-              revision={recoveryRevision}
-              sessions={sessionsByIdentity}
-              cwds={pollableLiveStateWorkspaceCwds.filter(
-                (cwd) =>
-                  (cwd === scopedWorkspaceCwd || includeOtherWorkspaces) &&
-                  (workspaceFilter === ALL_WORKSPACES_FILTER ||
-                    workspaceFilter === cwd),
-              )}
-              ready={(cwd) =>
-                cwd === scopedWorkspaceCwd
-                  ? !catalogError && !stale && !loading
-                  : !notReadyCwds.includes(cwd)
-              }
-            />
-          )}
-          {loading && sessionsByIdentity.size === 0 ? (
-            <div className={styles.emptyState}>
-              <Spinner />
-            </div>
-          ) : visibleItems.length === 0 ? (
-            snapshotFailure && !filtered ? null : (
-              <div
-                className={styles.emptyState}
-                data-testid="event-inbox-empty"
-              >
-                <InboxIcon size={28} aria-hidden="true" />
-                <h3 className={styles.emptyTitle}>
-                  {filtered
-                    ? t('eventInbox.scheduler.empty')
-                    : t(`eventInbox.empty.${activeTab}Title`)}
-                </h3>
-                {filtered ? (
-                  <Button variant="outline" size="sm" onClick={clearFilters}>
-                    {t('eventInbox.home.reset')}
-                  </Button>
-                ) : (
-                  <p className={styles.emptyDescription}>
-                    {t(`eventInbox.empty.${activeTab}Description`)}
-                  </p>
-                )}
-              </div>
-            )
-          ) : (
-            <EventInboxMergedList
-              items={visibleItems}
-              isResolvedTab={activeTab === 'resolved'}
-              busy={actionBusy || mergedCleanupArchive.busy}
-              canArchiveItem={(item) =>
-                Boolean(item.card && batch.caps(item.card)?.archive)
-              }
-              onAckAll={(items) => acknowledgeItems(items, true)}
-              onBatchArchive={mergedCleanupArchive.requestBatch}
-              renderItem={(item) => {
-                const card = item.card;
-                const isSelected = selectedEventId === item.id;
-                const isResolvedTab = activeTab === 'resolved';
-                const progressSession =
-                  available &&
-                  !isResolvedTab &&
-                  card &&
-                  card.sourceType !== 'standalone' &&
-                  trustedWorkspaceCwds.has(card.workspaceCwd) &&
-                  (card.workspaceCwd === scopedWorkspaceCwd
-                    ? !catalogError && !stale
-                    : !notReadyCwds.includes(card.workspaceCwd))
-                    ? sessionsByIdentity.get(getSessionIdentity(card))
-                    : undefined;
-                const toneClass = isResolvedTab
-                  ? styles.cardResolved
-                  : item.severity === 'p0'
-                    ? styles.cardP0
-                    : item.severity === 'p1'
-                      ? styles.cardP1
-                      : styles.cardP2;
-                const headline = formatEventHeadline(item, t);
-                const detailChip = formatEventDetailChip(item, t);
-                const caps = batch.caps(card);
-                const resolvedReason = isResolvedTab
-                  ? resolvedReasonById.get(item.id)
-                  : undefined;
-                const wsChip =
-                  card && card.sourceType === 'standalone'
-                    ? t('eventInbox.workspaceStandalone')
-                    : card?.workspaceCwd
-                      ? workspaceLabelOf(card.workspaceCwd)
-                      : undefined;
-
-                return (
-                  <div
-                    key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    className={`${styles.card} ${toneClass} ${isSelected ? styles.cardSelected : ''}`}
-                    data-testid="event-inbox-card"
-                    data-event-id={item.id}
-                    data-event-kind={item.kind}
-                    data-event-severity={item.severity}
-                    data-web-shell-inbox-active-row={
-                      isSelected ? 'true' : undefined
+            <div className={styles.inboxHeaderActions}>
+              {agent && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid={
+                      showingAgent ? undefined : 'event-inbox-ask-ai-button'
                     }
-                    onClick={(event) => {
-                      restoreOverlayFocus.current = event.currentTarget;
-                      selectEventById(item.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        restoreOverlayFocus.current = event.currentTarget;
-                        selectEventById(item.id);
-                      }
+                    onClick={() => setAskOpen(true)}
+                  >
+                    {t('eventInbox.ask.title')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('eventInbox.agent.title')}
+                    title={t('eventInbox.agent.title')}
+                    onClick={() => {
+                      setAutoOpened(false);
+                      setManualTrigger(0);
+                      setManualHandoff(undefined);
+                      void agent.refresh();
+                      revalidateDecisions();
+                      setAgentOpen('decisions');
                     }}
                   >
-                    <div className={styles.cardTop}>
-                      <div className={styles.cardTopBadges}>
-                        {!isResolvedTab && batch.checkbox(item)}
-                        <Badge
-                          variant={
-                            isResolvedTab
-                              ? 'secondary'
-                              : item.severity === 'p0'
-                                ? 'destructive'
-                                : item.severity === 'p1'
-                                  ? 'default'
-                                  : 'outline'
-                          }
-                        >
-                          {resolvedReason
-                            ? t(`eventInbox.resolved.${resolvedReason}`)
-                            : t(`eventInbox.severity.${item.severity}`)}
-                        </Badge>
-                        {item.isLiveEdge && !isResolvedTab ? (
-                          <Badge variant="secondary">
-                            {t('eventInbox.liveEdge')}
-                          </Badge>
-                        ) : null}
-                        {item.occurrences > 1 ? (
-                          <Badge variant="outline">
-                            {t('eventInbox.occurrences', {
-                              count: item.occurrences,
-                            })}
-                          </Badge>
-                        ) : null}
-                        {detailChip ? (
-                          <Badge variant="outline">{detailChip}</Badge>
-                        ) : null}
-                      </div>
-                      <span className={styles.cardTime}>
-                        {formatRelativeTime(
-                          new Date(item.occurredAt).toISOString(),
-                          t,
-                        )}
-                      </span>
-                    </div>
+                    <BotIcon size={16} aria-hidden="true" />
+                  </Button>
+                </>
+              )}
+              {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
+              {!batch.selecting && ackableVisibleCount > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={handleAckVisible}
+                  title={t('eventInbox.ackVisible')}
+                  data-testid="event-inbox-ack-visible"
+                >
+                  <CheckCheckIcon size={14} aria-hidden="true" />
+                  <span>
+                    {t('eventInbox.ackVisibleCount', {
+                      count: ackableVisibleCount,
+                    })}
+                  </span>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={handleRefreshAll}
+                aria-label={t('eventInbox.refresh')}
+                title={t('eventInbox.refresh')}
+                data-testid="event-inbox-refresh"
+              >
+                <RefreshCwIcon size={14} aria-hidden="true" />
+              </Button>
+            </div>
+          </header>
 
-                    <div className={styles.cardHeadline}>{headline}</div>
+          <div className={styles.controls}>
+            {agent && decisions.available && !showingAgent && (
+              <InboxViews
+                active="events"
+                onEvents={() => setActiveTab('all')}
+                onSelect={(key) => {
+                  setAutoOpened(false);
+                  setManualTrigger(0);
+                  setManualHandoff(undefined);
+                  revalidateDecisions();
+                  setAgentOpen(key);
+                }}
+              />
+            )}
+            <div className={styles.tabRow} role="tablist">
+              {(['inbox', 'all', 'resolved'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab}
+                  className={`${styles.tabButton} ${activeTab === tab ? styles.tabButtonActive : ''}`}
+                  onClick={() => setActiveTab(tab)}
+                  data-testid={`event-inbox-tab-${tab}`}
+                >
+                  <span>{t(`eventInbox.tab.${tab}`)}</span>
+                  <span className={styles.tabCount}>{tabCounts[tab]}</span>
+                </button>
+              ))}
+            </div>
 
-                    <div className={styles.cardSessionRow}>
-                      <span className={styles.cardSessionTitle}>
-                        {card
-                          ? card.label
-                          : (item.daemonIssue?.message ?? item.entityKey)}
-                      </span>
-                      {card && (
-                        <InboxParent
-                          card={card}
-                          relations={relations}
-                          open={onOpenSession}
-                        />
-                      )}
-                    </div>
+            <details className={styles.filters} open={!decisions.available}>
+              <summary>
+                {t('eventInbox.home.filters')}
+                {filtered && ` · ${visibleItems.length}/${tabItems.length}`}
+              </summary>
+              <div className={styles.searchRow}>
+                <div className={styles.searchBox}>
+                  <SearchIcon
+                    size={13}
+                    className={styles.searchIcon}
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder={t('eventInbox.searchPlaceholder')}
+                    className={styles.searchInput}
+                    data-testid="event-inbox-search"
+                  />
+                </div>
+                {workspaceOptions.cwds.length > 1 ||
+                workspaceOptions.hasStandalone ? (
+                  <select
+                    aria-label={t('eventInbox.workspaceAll')}
+                    value={workspaceFilter}
+                    onChange={(event) => setWorkspaceFilter(event.target.value)}
+                    className={styles.workspaceSelect}
+                    data-testid="event-inbox-workspace-filter"
+                  >
+                    <option value={ALL_WORKSPACES_FILTER}>
+                      {t('eventInbox.workspaceAll')}
+                    </option>
+                    {workspaceOptions.cwds.map((cwd) => (
+                      <option key={cwd} value={cwd}>
+                        {workspaceLabelOf(cwd)}
+                      </option>
+                    ))}
+                    {workspaceOptions.hasStandalone ? (
+                      <option value={STANDALONE_WORKSPACE_FILTER}>
+                        {t('eventInbox.workspaceStandalone')}
+                      </option>
+                    ) : null}
+                  </select>
+                ) : null}
+              </div>
 
-                    {progressSession && (
-                      <SessionProgress session={progressSession} />
-                    )}
+              <div className={styles.filterRow} role="group">
+                {EVENT_INBOX_FILTERS.map((candidate) => (
+                  <button
+                    key={candidate}
+                    type="button"
+                    aria-pressed={filter === candidate}
+                    className={`${styles.filterChip} ${filter === candidate ? styles.filterChipActive : ''}`}
+                    onClick={() => setFilter(candidate)}
+                    data-testid={`event-inbox-filter-${candidate}`}
+                  >
+                    <span>{t(`eventInbox.filter.${candidate}`)}</span>
+                    <span>{filterCounts[candidate]}</span>
+                  </button>
+                ))}
+                <InboxBindingFilter value={binding} onChange={setBinding} />
+                {filtered && (
+                  <Button size="xs" variant="ghost" onClick={clearFilters}>
+                    {t('eventInbox.home.reset')}
+                  </Button>
+                )}
+              </div>
+            </details>
+            <InboxLocalActions
+              actions={local}
+              resolved={activeTab === 'resolved'}
+              onClear={() => dismissUndoToast()}
+            />
+          </div>
 
-                    <div className={styles.cardMetaRow}>
-                      <div className={styles.cardMetaLeft}>
-                        {wsChip ? <span>{wsChip}</span> : null}
-                        {card?.gitBranch ? (
-                          <span className="inline-flex items-center gap-1">
-                            <GitBranchIcon size={11} aria-hidden="true" />
-                            {card.gitBranch}
-                          </span>
-                        ) : null}
-                        {card?.prs && card.prs.length > 0 ? (
-                          <SessionPrBadge
-                            prs={card.prs}
-                            sessionId={card.sessionId}
-                            workspaceCwd={
-                              card.sourceType === 'standalone'
-                                ? undefined
-                                : card.workspaceCwd
+          {actionError && !selectedItem ? (
+            <div className={styles.inlineActionError} role="alert">
+              {actionError}
+            </div>
+          ) : null}
+
+          <div className={styles.list} data-testid="event-inbox-list">
+            {snapshotFailure && (
+              <div
+                className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
+                role="status"
+                data-testid="event-inbox-snapshot-failure"
+              >
+                <span>{t('eventInbox.home.loadFailed')}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={handleRetryDecisions}
+                >
+                  {t('eventInbox.scheduler.retry')}
+                </Button>
+              </div>
+            )}
+            {available && activeTab === 'inbox' && !searchQuery.trim() && (
+              <InboxRecovery
+                client={workspace.client}
+                features={connection.capabilities?.features ?? []}
+                filter={filter}
+                revision={recoveryRevision}
+                sessions={sessionsByIdentity}
+                cwds={pollableLiveStateWorkspaceCwds.filter(
+                  (cwd) =>
+                    (cwd === scopedWorkspaceCwd || includeOtherWorkspaces) &&
+                    (workspaceFilter === ALL_WORKSPACES_FILTER ||
+                      workspaceFilter === cwd),
+                )}
+                ready={(cwd) =>
+                  cwd === scopedWorkspaceCwd
+                    ? !catalogError && !stale && !loading
+                    : !notReadyCwds.includes(cwd)
+                }
+              />
+            )}
+            {loading && sessionsByIdentity.size === 0 ? (
+              <div className={styles.emptyState}>
+                <Spinner />
+              </div>
+            ) : visibleItems.length === 0 ? (
+              snapshotFailure && !filtered ? null : (
+                <div
+                  className={styles.emptyState}
+                  data-testid="event-inbox-empty"
+                >
+                  <InboxIcon size={28} aria-hidden="true" />
+                  <h3 className={styles.emptyTitle}>
+                    {filtered
+                      ? t('eventInbox.scheduler.empty')
+                      : t(`eventInbox.empty.${activeTab}Title`)}
+                  </h3>
+                  {filtered ? (
+                    <Button variant="outline" size="sm" onClick={clearFilters}>
+                      {t('eventInbox.home.reset')}
+                    </Button>
+                  ) : (
+                    <p className={styles.emptyDescription}>
+                      {t(`eventInbox.empty.${activeTab}Description`)}
+                    </p>
+                  )}
+                </div>
+              )
+            ) : (
+              <EventInboxMergedList
+                items={visibleItems}
+                isResolvedTab={activeTab === 'resolved'}
+                busy={actionBusy || mergedCleanupArchive.busy}
+                canArchiveItem={(item) =>
+                  Boolean(item.card && batch.caps(item.card)?.archive)
+                }
+                onAckAll={(items) => acknowledgeItems(items, true)}
+                onBatchArchive={mergedCleanupArchive.requestBatch}
+                renderItem={(item) => {
+                  const card = item.card;
+                  const isSelected = selectedEventId === item.id;
+                  const isResolvedTab = activeTab === 'resolved';
+                  const progressSession =
+                    available &&
+                    !isResolvedTab &&
+                    card &&
+                    card.sourceType !== 'standalone' &&
+                    trustedWorkspaceCwds.has(card.workspaceCwd) &&
+                    (card.workspaceCwd === scopedWorkspaceCwd
+                      ? !catalogError && !stale
+                      : !notReadyCwds.includes(card.workspaceCwd))
+                      ? sessionsByIdentity.get(getSessionIdentity(card))
+                      : undefined;
+                  const toneClass = isResolvedTab
+                    ? styles.cardResolved
+                    : item.severity === 'p0'
+                      ? styles.cardP0
+                      : item.severity === 'p1'
+                        ? styles.cardP1
+                        : styles.cardP2;
+                  const headline = formatEventHeadline(item, t);
+                  const detailChip = formatEventDetailChip(item, t);
+                  const caps = batch.caps(card);
+                  const resolvedReason = isResolvedTab
+                    ? resolvedReasonById.get(item.id)
+                    : undefined;
+                  const wsChip =
+                    card && card.sourceType === 'standalone'
+                      ? t('eventInbox.workspaceStandalone')
+                      : card?.workspaceCwd
+                        ? workspaceLabelOf(card.workspaceCwd)
+                        : undefined;
+
+                  return (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`${styles.card} ${toneClass} ${isSelected ? styles.cardSelected : ''}`}
+                      data-testid="event-inbox-card"
+                      data-event-id={item.id}
+                      data-event-kind={item.kind}
+                      data-event-severity={item.severity}
+                      data-web-shell-inbox-active-row={
+                        isSelected ? 'true' : undefined
+                      }
+                      onClick={(event) => {
+                        restoreOverlayFocus.current = event.currentTarget;
+                        selectEventById(item.id);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          restoreOverlayFocus.current = event.currentTarget;
+                          selectEventById(item.id);
+                        }
+                      }}
+                    >
+                      <div className={styles.cardTop}>
+                        <div className={styles.cardTopBadges}>
+                          {!isResolvedTab && batch.checkbox(item)}
+                          <Badge
+                            variant={
+                              isResolvedTab
+                                ? 'secondary'
+                                : item.severity === 'p0'
+                                  ? 'destructive'
+                                  : item.severity === 'p1'
+                                    ? 'default'
+                                    : 'outline'
                             }
-                            compact
-                          />
-                        ) : null}
-                        {card?.prs?.length ? (
-                          <InboxPrCounts card={card} relations={relations} />
-                        ) : null}
-                      </div>
-
-                      {resolvedReason === 'acked' &&
-                        local.restoreButton(item, () => dismissUndoToast())}
-                      {!isResolvedTab ? (
-                        <div
-                          className={styles.cardQuickActions}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {card && caps?.cancel ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={actionBusy}
-                              aria-label={`${t('eventInbox.side.stop')} ${card.label}`}
-                              onClick={() =>
-                                void handleSessionMutation(item, 'cancel')
-                              }
-                              data-testid="event-inbox-card-stop"
-                            >
-                              <SquareIcon size={10} aria-hidden="true" />
-                              <span>{t('eventInbox.side.stop')}</span>
-                            </Button>
+                          >
+                            {resolvedReason
+                              ? t(`eventInbox.resolved.${resolvedReason}`)
+                              : t(`eventInbox.severity.${item.severity}`)}
+                          </Badge>
+                          {item.isLiveEdge && !isResolvedTab ? (
+                            <Badge variant="secondary">
+                              {t('eventInbox.liveEdge')}
+                            </Badge>
                           ) : null}
-                          {card &&
-                          caps?.release &&
-                          item.kind === 'session_idle_resident' ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={actionBusy}
-                              aria-label={`${t('eventInbox.side.release')} ${card.label}`}
-                              onClick={() =>
-                                void handleSessionMutation(item, 'release')
-                              }
-                              data-testid="event-inbox-card-release"
-                            >
-                              <PowerOffIcon size={11} aria-hidden="true" />
-                              <span>{t('eventInbox.side.release')}</span>
-                            </Button>
+                          {item.occurrences > 1 ? (
+                            <Badge variant="outline">
+                              {t('eventInbox.occurrences', {
+                                count: item.occurrences,
+                              })}
+                            </Badge>
                           ) : null}
-                          {card &&
-                          caps?.archive &&
-                          item.kind === 'pr_merged_cleanup' ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={actionBusy}
-                              aria-label={`${t('eventInbox.side.archive')} ${card.label}`}
-                              onClick={() =>
-                                void handleSessionMutation(item, 'archive')
-                              }
-                              data-testid="event-inbox-card-archive"
-                            >
-                              <ArchiveIcon size={11} aria-hidden="true" />
-                              <span>{t('eventInbox.side.archive')}</span>
-                            </Button>
-                          ) : null}
-                          {item.ackable ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              aria-label={`${t('eventInbox.side.ack')} ${headline}`}
-                              title={t('eventInbox.side.ackHint')}
-                              onClick={() => handleAckSingle(item)}
-                              data-testid="event-inbox-card-ack"
-                            >
-                              <CheckIcon size={12} aria-hidden="true" />
-                            </Button>
+                          {detailChip ? (
+                            <Badge variant="outline">{detailChip}</Badge>
                           ) : null}
                         </div>
-                      ) : null}
+                        <span className={styles.cardTime}>
+                          {formatRelativeTime(
+                            new Date(item.occurredAt).toISOString(),
+                            t,
+                          )}
+                        </span>
+                      </div>
+
+                      <div className={styles.cardHeadline}>{headline}</div>
+
+                      <div className={styles.cardSessionRow}>
+                        <span className={styles.cardSessionTitle}>
+                          {card
+                            ? card.label
+                            : (item.daemonIssue?.message ?? item.entityKey)}
+                        </span>
+                        {card && (
+                          <InboxParent
+                            card={card}
+                            relations={relations}
+                            open={onOpenSession}
+                          />
+                        )}
+                      </div>
+
+                      {progressSession && (
+                        <SessionProgress session={progressSession} />
+                      )}
+
+                      <div className={styles.cardMetaRow}>
+                        <div className={styles.cardMetaLeft}>
+                          {wsChip ? <span>{wsChip}</span> : null}
+                          {card?.gitBranch ? (
+                            <span className="inline-flex items-center gap-1">
+                              <GitBranchIcon size={11} aria-hidden="true" />
+                              {card.gitBranch}
+                            </span>
+                          ) : null}
+                          {card?.prs && card.prs.length > 0 ? (
+                            <SessionPrBadge
+                              prs={card.prs}
+                              sessionId={card.sessionId}
+                              workspaceCwd={
+                                card.sourceType === 'standalone'
+                                  ? undefined
+                                  : card.workspaceCwd
+                              }
+                              compact
+                            />
+                          ) : null}
+                          {card?.prs?.length ? (
+                            <InboxPrCounts card={card} relations={relations} />
+                          ) : null}
+                        </div>
+
+                        {resolvedReason === 'acked' &&
+                          local.restoreButton(item, () => dismissUndoToast())}
+                        {!isResolvedTab ? (
+                          <div
+                            className={styles.cardQuickActions}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {card && caps?.cancel ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={actionBusy}
+                                aria-label={`${t('eventInbox.side.stop')} ${card.label}`}
+                                onClick={() =>
+                                  void handleSessionMutation(item, 'cancel')
+                                }
+                                data-testid="event-inbox-card-stop"
+                              >
+                                <SquareIcon size={10} aria-hidden="true" />
+                                <span>{t('eventInbox.side.stop')}</span>
+                              </Button>
+                            ) : null}
+                            {card &&
+                            caps?.release &&
+                            item.kind === 'session_idle_resident' ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={actionBusy}
+                                aria-label={`${t('eventInbox.side.release')} ${card.label}`}
+                                onClick={() =>
+                                  void handleSessionMutation(item, 'release')
+                                }
+                                data-testid="event-inbox-card-release"
+                              >
+                                <PowerOffIcon size={11} aria-hidden="true" />
+                                <span>{t('eventInbox.side.release')}</span>
+                              </Button>
+                            ) : null}
+                            {card &&
+                            caps?.archive &&
+                            item.kind === 'pr_merged_cleanup' ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={actionBusy}
+                                aria-label={`${t('eventInbox.side.archive')} ${card.label}`}
+                                onClick={() =>
+                                  void handleSessionMutation(item, 'archive')
+                                }
+                                data-testid="event-inbox-card-archive"
+                              >
+                                <ArchiveIcon size={11} aria-hidden="true" />
+                                <span>{t('eventInbox.side.archive')}</span>
+                              </Button>
+                            ) : null}
+                            {item.ackable ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                aria-label={`${t('eventInbox.side.ack')} ${headline}`}
+                                title={t('eventInbox.side.ackHint')}
+                                onClick={() => handleAckSingle(item)}
+                                data-testid="event-inbox-card-ack"
+                              >
+                                <CheckIcon size={12} aria-hidden="true" />
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                );
-              }}
-            />
-          )}
+                  );
+                }}
+              />
+            )}
+          </div>
         </div>
         {!showSideOverlay ? (
           <InboxUndoToast

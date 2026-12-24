@@ -780,8 +780,21 @@ describe('EventInboxPanel module CSS', () => {
     );
     expect(css).toMatch(/\.undoToastRegion\s*\{[^}]*flex-shrink:\s*0/);
     expect(css).not.toMatch(/\.undoToastRegion\s*\{[^}]*position:\s*absolute/);
+    expect(css).toMatch(
+      /\.leftScrollRegion\s*\{[^}]*flex:\s*1 1 auto[^}]*overflow-y:\s*auto/,
+    );
     const coarse = css.slice(css.indexOf('@media (pointer: coarse)'));
     expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-height:\s*44px/);
     expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-width:\s*44px/);
+    const sidePaneCss = readFileSync(
+      resolve(
+        process.cwd(),
+        'client/components/event-inbox/EventInboxSidePane.module.css',
+      ),
+      'utf8',
+    );
+    expect(sidePaneCss).toMatch(
+      /\.bodyNarrow \[data-testid='chat-pane'\]\s*\{[^}]*overflow-y:\s*auto/,
+    );
   });
 });
