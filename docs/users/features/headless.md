@@ -236,8 +236,8 @@ Output (streaming as events occur):
 
 JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
 
-- **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`
-- **Error terminations (`is_error: true`):** `max_tokens`, `session_token_limit`, `user_prompt_blocked`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+- **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
+- **Error terminations (`is_error: true`):** `max_tokens`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
 
 For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
@@ -266,10 +266,6 @@ stdout stays empty in text mode. JSON and stream-JSON report the same
 message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
-
-A one-shot request also exits with code `1` if the session reaches its token
-limit or a prompt submission hook blocks the prompt. The error reports the
-specific reason for the stop.
 
 In a reusable stream-JSON session, truncation emits one error result for the
 affected user request or resumed turn. The session can still process the next

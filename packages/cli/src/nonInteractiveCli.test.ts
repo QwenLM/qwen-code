@@ -3372,7 +3372,6 @@ describe('runNonInteractive', () => {
       'prompt-id-1',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Test input',
@@ -4252,34 +4251,15 @@ describe('runNonInteractive', () => {
           },
         ]),
       );
-      const exitCode = await runNonInteractive(
+      await runNonInteractive(
         mockConfig,
         mockSettings,
         'private prompt',
         'denied',
       );
-      expect(exitCode).toBe(1);
-      const stderr = processStderrSpy.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(stderr).toBe('\\u001b[2JDenied by plugin\n');
-      if (format !== OutputFormat.TEXT) {
-        const stdout = processStdoutSpy.mock.calls
-          .map(([chunk]) => String(chunk))
-          .join('');
-        const frames: Array<Record<string, unknown>> =
-          format === OutputFormat.JSON
-            ? (JSON.parse(stdout) as Array<Record<string, unknown>>)
-            : stdout
-                .split('\n')
-                .filter((line) => line.trim().length > 0)
-                .map((line) => JSON.parse(line) as Record<string, unknown>);
-        expect(frames.at(-1)).toMatchObject({
-          type: 'result',
-          is_error: true,
-          error: { message: '\\u001b[2JDenied by plugin' },
-        });
-      }
+      expect(processStderrSpy).toHaveBeenCalledWith(
+        '\\u001b[2JDenied by plugin\n',
+      );
     },
   );
 
@@ -4693,7 +4673,6 @@ describe('runNonInteractive', () => {
       'prompt-id-2',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Use a tool',
@@ -4708,11 +4687,7 @@ describe('runNonInteractive', () => {
       [{ text: 'Tool response' }],
       expect.any(AbortSignal),
       'prompt-id-2',
-      {
-        type: SendMessageType.ToolResult,
-        deferTruncatedInteractionEnd: true,
-        workflowModeEligible: false,
-      },
+      { type: SendMessageType.ToolResult, workflowModeEligible: false },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Final answer\n');
     // Verify recordCompletedToolCall is called with the tool name and args.
@@ -6208,7 +6183,6 @@ describe('runNonInteractive', () => {
       'prompt-tool-image',
       {
         type: SendMessageType.ToolResult,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: model,
       },
@@ -6297,7 +6271,6 @@ describe('runNonInteractive', () => {
       'prompt-tool-image',
       {
         type: SendMessageType.ToolResult,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: first,
       },
@@ -7498,11 +7471,7 @@ describe('runNonInteractive', () => {
       ],
       expect.any(AbortSignal),
       'prompt-id-3',
-      {
-        type: SendMessageType.ToolResult,
-        deferTruncatedInteractionEnd: true,
-        workflowModeEligible: false,
-      },
+      { type: SendMessageType.ToolResult, workflowModeEligible: false },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Sorry, let me try again.\n');
   });
@@ -7713,7 +7682,6 @@ describe('runNonInteractive', () => {
       'prompt-id-7',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Summarize @file.txt',
@@ -7788,7 +7756,6 @@ describe('runNonInteractive', () => {
       'prompt-vision-route',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: selector,
         submittedPrompt: 'inspect @image.png',
@@ -7802,7 +7769,6 @@ describe('runNonInteractive', () => {
       'prompt-vision-route',
       {
         type: SendMessageType.ToolResult,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: selector,
       },
@@ -7921,7 +7887,6 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8004,7 +7969,6 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge-failed',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8044,7 +8008,6 @@ describe('runNonInteractive', () => {
       'prompt-vision-bridge-skipped',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8093,7 +8056,6 @@ describe('runNonInteractive', () => {
       'prompt-oversized-image',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'inspect @image.png',
@@ -8152,7 +8114,6 @@ describe('runNonInteractive', () => {
       'prompt-id-1',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Test input',
@@ -8314,7 +8275,6 @@ describe('runNonInteractive', () => {
       'prompt-id-empty',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Empty response test',
@@ -9401,187 +9361,6 @@ describe('runNonInteractive', () => {
       });
     });
 
-    it.each([
-      [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
-      [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
-      [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
-      [LlmEventType.SessionTokenLimitExceeded, FinishReason.STOP, 0],
-      [LlmEventType.UserPromptSubmitBlocked, FinishReason.STOP, 0],
-      [FinishReason.MAX_TOKENS, LlmEventType.SessionTokenLimitExceeded, 1],
-      [FinishReason.MAX_TOKENS, LlmEventType.UserPromptSubmitBlocked, 1],
-    ] as const)(
-      'uses the final Goal segment for truncation (first=%s, final=%s, exit=%s)',
-      async (initial, final, expected) => {
-        setupMetricsMock();
-        const { turn: modTurn } = installModTurn();
-        await prepareGoalState('active');
-        let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
-        vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
-          host = bound;
-          return goalRuntime.bindHost(bound);
-        });
-        vi.spyOn(goalRuntime, 'finishTurn')
-          .mockImplementationOnce(async () => {
-            const goal = goalRuntime.getSnapshot().goal!;
-            await host!.startGoalTurn({
-              permit: {
-                goalId: goal.goalId,
-                revision: goal.revision,
-                turnId: 'goal-next',
-              },
-              continuationContext: 'existing goal',
-            });
-          })
-          .mockResolvedValue(undefined);
-        const stream = (reason: FinishReason, text: string) => {
-          const turn = new Turn({} as LlmChat, 'goal-review-19785');
-          turn.finishReason = reason;
-          return createStreamFromEvents(
-            [
-              { type: LlmEventType.Content, value: text },
-              {
-                type: LlmEventType.Finished,
-                value: { reason, usageMetadata: undefined },
-              },
-            ],
-            turn,
-          );
-        };
-        const stopMessage =
-          final === LlmEventType.SessionTokenLimitExceeded
-            ? 'Session token limit exceeded.'
-            : 'Prompt blocked by policy.';
-        const finalStream =
-          final === LlmEventType.SessionTokenLimitExceeded
-            ? createStreamFromEvents([
-                {
-                  type: final,
-                  value: {
-                    currentTokens: 101,
-                    limit: 100,
-                    message: stopMessage,
-                  },
-                },
-              ])
-            : final === LlmEventType.UserPromptSubmitBlocked
-              ? createStreamFromEvents([
-                  {
-                    type: final,
-                    value: {
-                      reason: stopMessage,
-                      originalPrompt: 'A real user update',
-                    },
-                  },
-                ])
-              : stream(final, 'Final segment');
-        mockLlmClient.sendMessageStream
-          .mockImplementationOnce((_parts, _signal, _id, options) => {
-            if (initial !== LlmEventType.UserPromptSubmitBlocked)
-              options.onPromptAdmitted?.();
-            return initial === LlmEventType.SessionTokenLimitExceeded
-              ? createStreamFromEvents([
-                  {
-                    type: initial,
-                    value: {
-                      currentTokens: 101,
-                      limit: 100,
-                      message: 'Previous segment stopped.',
-                    },
-                  },
-                ])
-              : initial === LlmEventType.UserPromptSubmitBlocked
-                ? createStreamFromEvents([
-                    {
-                      type: initial,
-                      value: {
-                        reason: 'Previous segment stopped.',
-                        originalPrompt: 'A real user update',
-                      },
-                    },
-                  ])
-                : stream(initial, 'First segment');
-          })
-          .mockImplementationOnce(() => {
-            if (initial === FinishReason.MAX_TOKENS)
-              expect(modTurn.complete).toHaveBeenNthCalledWith(1, 'error');
-            expect(endInteractionSpanSpy.mock.calls).toEqual([
-              initial === LlmEventType.SessionTokenLimitExceeded ||
-              initial === LlmEventType.UserPromptSubmitBlocked
-                ? [
-                    'error',
-                    {
-                      promptId: 'goal-review-19785',
-                      errorMessage: 'Previous segment stopped.',
-                    },
-                  ]
-                : initial === FinishReason.MAX_TOKENS
-                  ? [
-                      'error',
-                      {
-                        promptId: 'goal-review-19785',
-                        errorType: 'max_tokens',
-                        errorMessage: 'Response truncated due to token limits.',
-                      },
-                    ]
-                  : ['ok', { promptId: 'goal-review-19785' }],
-            ]);
-            // A new Goal segment registers a fresh owner under the same id.
-            expect(
-              getActiveInteractionSpanSpy('goal-review-19785'),
-            ).toBeUndefined();
-            const nextOwner = {};
-            getActiveInteractionSpanSpy.mockImplementation((id: string) =>
-              id === 'goal-review-19785' ? nextOwner : undefined,
-            );
-            return finalStream;
-          });
-        const actual = await runNonInteractive(
-          mockConfig,
-          mockSettings,
-          'A real user update',
-          'goal-review-19785',
-        );
-        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(actual).toBe(expected);
-        if (initial === LlmEventType.UserPromptSubmitBlocked)
-          expect(processStderrSpy.mock.calls).toEqual([
-            ['Previous segment stopped.\n'],
-          ]);
-        expect(
-          endInteractionSpanSpy.mock.calls.map(([status]) => status),
-        ).not.toContain('cancelled');
-        const truncationSpanEnds = endInteractionSpanSpy.mock.calls.filter(
-          ([status, metadata]) =>
-            status === 'error' && metadata?.errorType === 'max_tokens',
-        );
-        expect(truncationSpanEnds).toHaveLength(
-          [initial, final].filter(
-            (reason) => reason === FinishReason.MAX_TOKENS,
-          ).length,
-        );
-        if (
-          final === LlmEventType.SessionTokenLimitExceeded ||
-          final === LlmEventType.UserPromptSubmitBlocked
-        ) {
-          expect(processStderrSpy).toHaveBeenCalledWith(`${stopMessage}\n`);
-          expect(endInteractionSpanSpy).toHaveBeenLastCalledWith('error', {
-            promptId: 'goal-review-19785',
-            errorMessage: stopMessage,
-          });
-          expect(processStdoutSpy).not.toHaveBeenCalled();
-        } else {
-          expect(processStdoutSpy.mock.calls).toEqual([['Final segment\n']]);
-          const successfulSpanEnds = endInteractionSpanSpy.mock.calls.filter(
-            ([status]) => status === 'ok',
-          );
-          expect(successfulSpanEnds).toHaveLength(
-            [initial, final].filter((reason) => reason === FinishReason.STOP)
-              .length,
-          );
-        }
-      },
-    );
-
     it('ends the person’s Goal turn before a Goal continuation runs', async () => {
       setupMetricsMock();
       await prepareGoalState('active');
@@ -9995,7 +9774,6 @@ describe('runNonInteractive', () => {
       'prompt-id-slash',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: undefined,
         submittedPrompt: '/testcommand',
@@ -10093,7 +9871,6 @@ describe('runNonInteractive', () => {
         'prompt-id-admit',
         {
           type: SendMessageType.UserQuery,
-          deferTruncatedInteractionEnd: true,
           workflowModeEligible: false,
           modelOverride: undefined,
           submittedPrompt: '/deploy prod',
@@ -10269,7 +10046,6 @@ describe('runNonInteractive', () => {
       'prompt-id-unknown',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: false,
         modelOverride: undefined,
         submittedPrompt: '/unknowncommand',
@@ -10710,11 +10486,6 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining('Reached max session turns'),
     );
-    expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-      promptId: 'prompt-client-turn-cap',
-      errorMessage: 'max session turns exceeded',
-      errorType: 'max_session_turns',
-    });
   });
 
   // Intended difference: headless charges a drain item one turn, while the
@@ -11396,7 +11167,6 @@ describe('runNonInteractive', () => {
       'prompt-envelope',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Message from stream-json input',
@@ -12079,7 +11849,6 @@ describe('runNonInteractive', () => {
       'prompt-string-content',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'Simple string content',
@@ -12118,7 +11887,6 @@ describe('runNonInteractive', () => {
       'prompt-blocks-content',
       {
         type: SendMessageType.UserQuery,
-        deferTruncatedInteractionEnd: true,
         workflowModeEligible: true,
         modelOverride: undefined,
         submittedPrompt: 'First part Second part',

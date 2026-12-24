@@ -251,10 +251,6 @@ import {
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
-  createRecoveryChunkBuffer,
-  recoveryTerminalChunk,
-} from './recovery-chunks.js';
-import {
   collectToolCallIdsFromHistory,
   getFunctionCallFingerprint,
   normalizeModelToolCallIds,
@@ -5880,14 +5876,9 @@ export class LlmChat {
                 refreshRetryRoute,
                 options?.onChannelSample,
               );
-              // Both escalation and continuation can roll back this attempt.
-              const deferred = createRecoveryChunkBuffer();
               for await (const chunk of stream) {
-                if (!deferred.defer(chunk))
-                  yield { type: StreamEventType.CHUNK, value: chunk };
+                yield { type: StreamEventType.CHUNK, value: chunk };
               }
-              for (const value of deferred.values)
-                yield { type: StreamEventType.CHUNK, value };
               return;
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
@@ -6168,14 +6159,21 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
+              // A failed continuation leaves the answer truncated unless the model already closed it.
               yield {
                 type: StreamEventType.CHUNK,
-                value: recoveryTerminalChunk(
-                  recoveryFinishReason &&
-                    CLOSED_FINISH_REASONS.has(recoveryFinishReason)
-                    ? recoveryFinishReason
-                    : FinishReason.MAX_TOKENS,
-                ),
+                value: {
+                  candidates: [
+                    {
+                      content: { role: 'model', parts: [] },
+                      finishReason:
+                        recoveryFinishReason &&
+                        CLOSED_FINISH_REASONS.has(recoveryFinishReason)
+                          ? recoveryFinishReason
+                          : FinishReason.MAX_TOKENS,
+                    },
+                  ],
+                } as unknown as GenerateContentResponse,
               };
               break;
             }

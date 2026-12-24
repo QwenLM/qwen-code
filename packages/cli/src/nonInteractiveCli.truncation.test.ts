@@ -6,11 +6,8 @@
 
 // Keep this import first so its mocks are registered before importing core.
 import {
-  addAgentOutputMessageAttributesSpy,
   createNonInteractiveCliTestFixture,
   createStreamFromEvents,
-  endInteractionSpanSpy,
-  getActiveInteractionSpanSpy,
   setupMetricsMock,
   useSharedLoopWithModToolHooks,
 } from './non-interactive-cli.test-support.js';
@@ -26,15 +23,8 @@ import {
 import { FinishReason } from '@google/genai';
 import type { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
-import {
-  getActiveTurnTiming,
-  startTurnTiming,
-} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { EventEmitter } from 'node:events';
-import {
-  runNonInteractive,
-  TurnInterruptedError,
-} from './nonInteractiveCli.js';
+import { runNonInteractive } from './nonInteractiveCli.js';
 import { vi, type Mock, type MockInstance } from 'vitest';
 import type { LoadedSettings } from './config/settings.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
@@ -175,25 +165,10 @@ describe('headless output truncation', () => {
     [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
     [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
     [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
-    [FinishReason.MAX_TOKENS, FinishReason.STOP, 130],
-    [FinishReason.MAX_TOKENS, LlmEventType.Error, 1],
   ] as const)(
     'uses the teammate-triggered final answer for truncation (first=%s, final=%s, exit=%s)',
     async (initial, final, expected) => {
       setupMetricsMock();
-      const complete = useSharedLoopWithModToolHooks();
-      const abortController = new AbortController();
-      const promptId = 'teammate-final-answer';
-      const openSpans = new Map([
-        [promptId, {}],
-        [`${promptId}/teammate/2`, {}],
-      ]);
-      getActiveInteractionSpanSpy.mockImplementation((id: string) =>
-        openSpans.get(id),
-      );
-      endInteractionSpanSpy.mockImplementation((_status, metadata) => {
-        openSpans.delete(metadata.promptId);
-      });
       let onLeaderMessage: ((message: string) => void) | null = null;
       const teamManager = {
         setLeaderMessageCallback: vi.fn(
@@ -223,86 +198,24 @@ describe('headless output truncation', () => {
         );
       };
       mockLlmClient.sendMessageStream
-        .mockImplementationOnce((_parts, _signal, _id, options) => {
-          options.onPromptAdmitted();
-          expect(startTurnTiming(promptId)).toBeDefined();
+        .mockImplementationOnce(() => {
           onLeaderMessage?.('The teammate finished the delegated task.');
           return stream(initial, 'Initial answer');
         })
-        .mockImplementationOnce(() => {
-          expect(complete).not.toHaveBeenCalled();
-          expect(openSpans.has(promptId)).toBe(
-            initial === FinishReason.MAX_TOKENS,
-          );
-          if (expected === 130)
-            abortController.abort(new TurnInterruptedError());
-          if (final === LlmEventType.Error)
-            return createStreamFromEvents([
-              {
-                type: final,
-                value: { error: { message: 'boom', status: 500 } },
-              },
-            ]);
-          return stream(final, 'Final leader answer');
-        });
+        .mockImplementationOnce(() => stream(final, 'Final leader answer'));
 
-      const run = runNonInteractive(
+      const exitCode = await runNonInteractive(
         mockConfig,
         mockSettings,
         'Summarize the delegated work',
         'teammate-final-answer',
-        { abortController, recoverableCancellation: true },
       );
-      if (final === LlmEventType.Error) {
-        await expect(run).rejects.toThrow('boom');
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-          promptId,
-        });
-        expect(getActiveTurnTiming(promptId)).toBeUndefined();
-        return;
-      }
-      const exitCode = await run;
-      expect(getActiveTurnTiming(promptId)).toBeUndefined();
-      if (expected === 130) {
-        expect(exitCode).toBe(130);
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('cancelled', {
-          promptId,
-        });
-        return;
-      }
-
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
       expect(mockLlmClient.sendMessageStream.mock.calls[1]?.[3]).toMatchObject({
         type: SendMessageType.Teammate,
       });
       expect(processStdoutSpy.mock.calls).toEqual([['Final leader answer\n']]);
       expect(exitCode).toBe(expected);
-      expect(complete.mock.calls[0]).toEqual(expected ? ['error'] : []);
-      if (final === FinishReason.MAX_TOKENS) {
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-          promptId: promptId + '/teammate/2',
-          errorType: 'max_tokens',
-          errorMessage: 'Response truncated due to token limits.',
-        });
-      }
-      expect(
-        endInteractionSpanSpy.mock.calls.filter(
-          ([, metadata]) => metadata.promptId === promptId,
-        ),
-      ).toEqual(
-        initial === FinishReason.MAX_TOKENS && final === FinishReason.MAX_TOKENS
-          ? [
-              [
-                'error',
-                {
-                  promptId,
-                  errorType: 'max_tokens',
-                  errorMessage: 'Response truncated due to token limits.',
-                },
-              ],
-            ]
-          : [['ok', { promptId }]],
-      );
     },
   );
 
@@ -599,7 +512,6 @@ describe('headless output truncation', () => {
     ).resolves.toBe(0);
     const options = mockLlmClient.sendMessageStream.mock.calls[0]?.[3];
     expect(options).toMatchObject({ type: SendMessageType.Notification });
-    expect(options).not.toHaveProperty('deferTruncatedInteractionEnd');
     expect(processStderrSpy).not.toHaveBeenCalledWith(
       'Response truncated due to token limits.\n',
     );
@@ -698,7 +610,7 @@ describe('headless output truncation', () => {
   );
 
   it('reports truncation when structured_output succeeds in the truncated foreground round', async () => {
-    const complete = useSharedLoopWithModToolHooks();
+    useSharedLoopWithModToolHooks();
     vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
       type: 'object',
       properties: { summary: { type: 'string' } },
@@ -751,18 +663,6 @@ describe('headless output truncation', () => {
 
     expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
-    expect(complete).toHaveBeenNthCalledWith(1, 'error');
-    expect(getActiveInteractionSpanSpy).toHaveBeenCalledWith(
-      'prompt-structured-truncated',
-    );
-    expect(
-      getActiveInteractionSpanSpy('prompt-structured-truncated'),
-    ).toBeUndefined();
-    expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-      promptId: 'prompt-structured-truncated',
-      errorType: 'max_tokens',
-      errorMessage: 'Response truncated due to token limits.',
-    });
     const frames = processStdoutSpy.mock.calls.flatMap(
       ([chunk]) => JSON.parse(String(chunk)) as CLIMessage[],
     );
@@ -790,17 +690,6 @@ describe('headless output truncation', () => {
     'drain output after foreground $reason and drain $drainReason',
     async ({ reason, drainReason, code }) => {
       useSharedLoopWithModToolHooks();
-      const drainSpan = {};
-      const openSpans = new Map([
-        ['prompt-drain-struct', {}],
-        ['prompt-drain-struct/automatic/2', drainSpan],
-      ]);
-      getActiveInteractionSpanSpy.mockImplementation((id: string) =>
-        openSpans.get(id),
-      );
-      endInteractionSpanSpy.mockImplementation((_status, { promptId }) => {
-        openSpans.delete(promptId);
-      });
       // A notification can submit structured output after the foreground
       // reply. Only a successful foreground reply can use that submission.
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
@@ -912,33 +801,6 @@ describe('headless output truncation', () => {
       // Two stream calls: main + drain reply. structured_output executed
       // exactly once (during drain).
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-      if (reason === FinishReason.MAX_TOKENS) {
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-          promptId: 'prompt-drain-struct',
-          errorType: 'max_tokens',
-          errorMessage: 'Response truncated due to token limits.',
-        });
-      }
-      const drainPromptId = mockLlmClient.sendMessageStream.mock.calls[1]?.[2];
-      expect(drainPromptId).toMatch(/^prompt-drain-struct\/automatic\//);
-      if (drainReason === FinishReason.MAX_TOKENS) {
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
-          promptId: drainPromptId,
-          errorType: 'max_tokens',
-          errorMessage: 'Response truncated due to token limits.',
-        });
-        expect(addAgentOutputMessageAttributesSpy).not.toHaveBeenCalled();
-      } else {
-        expect(endInteractionSpanSpy).toHaveBeenCalledWith('ok', {
-          promptId: drainPromptId,
-        });
-        expect(addAgentOutputMessageAttributesSpy).toHaveBeenCalledWith(
-          mockConfig,
-          drainSpan,
-          JSON.stringify(drainStructuredArgs),
-          'tool_call',
-        );
-      }
       expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
       const drainCallArg = mockCoreExecuteToolCall.mock.calls[0][1] as {
         name: string;
