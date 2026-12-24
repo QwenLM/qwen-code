@@ -281,7 +281,7 @@ describe('inspectWorktreeBaseFreshness', () => {
     });
   });
 
-  it('forces GIT_NO_LAZY_FETCH on every git probe so partial clones stay local-only', async () => {
+  it('forces GIT_NO_LAZY_FETCH on worktree base git probes so partial clones stay local-only', async () => {
     if (process.platform === 'win32') return;
     const fixture = makeRepoWithOrigin();
     const binDir = mkdtempSync(path.join(tmpRoot, 'fake-git-'));

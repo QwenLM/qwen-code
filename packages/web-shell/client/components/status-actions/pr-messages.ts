@@ -130,14 +130,19 @@ export interface PrMessages {
 function shallowFetchRemotePrefix(baseRefToken: string): string {
   const token = baseRefToken.trim();
   if (!token || token.startsWith('<')) return '';
-  const withoutRemoteRefs = token.startsWith('refs/remotes/')
-    ? token.slice('refs/remotes/'.length)
-    : token;
+  let withoutRemoteRefs = token;
+  if (token.startsWith('refs/remotes/')) {
+    withoutRemoteRefs = token.slice('refs/remotes/'.length);
+  } else if (token.startsWith('refs/')) {
+    return '';
+  }
   if (!withoutRemoteRefs || withoutRemoteRefs.startsWith('origin/')) return '';
   const slash = withoutRemoteRefs.indexOf('/');
   if (slash <= 0) return '';
   const remote = withoutRemoteRefs.slice(0, slash);
-  if (!/^[A-Za-z0-9._-]+$/.test(remote)) return '';
+  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) || remote.includes('..')) {
+    return '';
+  }
   return `${remote} `;
 }
 

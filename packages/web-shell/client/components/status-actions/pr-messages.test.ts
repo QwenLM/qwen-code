@@ -311,6 +311,36 @@ describe('pr-messages i18n catalog', () => {
       'git merge-base refs/remotes/upstream/main HEAD',
     );
 
+    const refHeadsShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'refs/heads/main',
+        baseRefResolved: true,
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(refHeadsShallow).toContain('git fetch --deepen=1000');
+    expect(refHeadsShallow).not.toContain('git fetch refs');
+
+    const optionLikeShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: '--all/main',
+        baseRefResolved: true,
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(optionLikeShallow).toContain('git fetch --deepen=1000');
+    expect(optionLikeShallow).not.toContain('git fetch --all');
+
     const minimal = prPrompt(
       prMessages.en,
       'conflict',

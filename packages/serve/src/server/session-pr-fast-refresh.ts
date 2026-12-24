@@ -223,6 +223,7 @@ export function createSessionPrFastRefreshScheduler(
         try {
           result = await deps.refreshBoundPr(runtime, sessionId, prNumber);
         } catch {
+          resetPending(key);
           return;
         } finally {
           inFlight.delete(key);

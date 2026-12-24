@@ -114,6 +114,23 @@ describe('buildPrConflictResolutionPrompt', () => {
       'git fetch upstream --no-filter --deepen=1000',
     );
     expect(shallowFork).toContain('git merge-base upstream/main HEAD');
+
+    const shallowRefHeads = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'refs/heads/main',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowRefHeads).toContain('git fetch --deepen=1000');
+    expect(shallowRefHeads).not.toContain('git fetch refs');
+
+    const shallowOptionLike = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: '--all/main',
+      baseRefResolved: true,
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowOptionLike).toContain('git fetch --deepen=1000');
+    expect(shallowOptionLike).not.toContain('git fetch --all');
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {

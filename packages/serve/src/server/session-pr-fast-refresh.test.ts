@@ -446,6 +446,37 @@ describe('createSessionPrFastRefreshScheduler', () => {
     }
   });
 
+  it('does not consume unknown retry budget when refreshBoundPr rejects', async () => {
+    vi.useFakeTimers();
+    const runtime = makeRuntime('/repo/reject-budget');
+    const refreshBoundPr = vi
+      .fn<
+        (
+          r: WorkspaceRuntime,
+          s: string,
+          n: number,
+        ) => Promise<RefreshBoundSessionPrResult>
+      >()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(
+        okPr(42, { mergeable: 'conflicting', headSha: 'h'.repeat(40) }),
+      );
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.scheduleOnUnknownMergeable(runtime, 'sess-1', 42, 'h'.repeat(40));
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+
+    scheduler.scheduleOnUnknownMergeable(runtime, 'sess-1', 42, 'h'.repeat(40));
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+    scheduler.dispose();
+  });
+
   it('deduplicates pending timers and in-flight refreshes for the same PR key', async () => {
     vi.useFakeTimers();
     let release!: (result: RefreshBoundSessionPrResult) => void;
