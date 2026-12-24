@@ -272,6 +272,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         stateDir,
         supportsCreate: restrictedRuntime.canCreate,
         createThread: restrictedRuntime.createThread,
+        supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
+        dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
+        lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
+        lookupReadOnlyFailure: restrictedRuntime.lookupReadOnlyFailure,
       }),
     };
   }
@@ -340,14 +344,25 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
         const scheduling = c.state === 'pending' || c.state === 'ready';
-        if (last && (!last.receipt || last.action === 'archive_session')) {
+        if (
+          last &&
+          ((!last.receipt && !last.failure) ||
+            last.action === 'archive_session')
+        ) {
           await execution.reconcile(c.id);
+          if (closing() || service.current().revision !== revision) continue;
+          let after;
+          try {
+            after = store.get(c.id).case;
+          } catch {
+            continue;
+          }
+          if (after.revision !== c.revision && after.state === 'running')
+            dirty = true;
           if (
             !scheduling ||
-            !last.receipt ||
-            closing() ||
-            service.current().revision !== revision ||
-            store.get(c.id).case.revision !== c.revision
+            (!last.receipt && !last.failure) ||
+            after.revision !== c.revision
           )
             continue;
         }
@@ -466,6 +481,15 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         revision,
         AbortSignal.any([signal, AbortSignal.timeout(60000)]),
       ),
+    execute: async (row, revision, signal, budget) => {
+      await execution.execute(row, revision, signal, budget);
+      if (closing()) return;
+      try {
+        if (store.get(row.key).case.state === 'running') wake();
+      } catch {
+        // Case may no longer be visible after authorization or workspace changes.
+      }
+    },
   });
   wake();
   const timer = setInterval(wake, 5000).unref();

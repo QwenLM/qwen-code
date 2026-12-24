@@ -306,7 +306,9 @@ it.each(['create_session', 'resume_session', 'dispatch_playbook'])(
     expect(supports.mock.calls[0]).toEqual(
       action === 'create_session'
         ? [f.workspaceId, action]
-        : [f.workspaceId, action, f.sessionId],
+        : action === 'dispatch_playbook'
+          ? [f.workspaceId, action, f.sessionId, 'maintain_pr']
+          : [f.workspaceId, action, f.sessionId],
     );
     expect(supports.mock.results[0]?.value).toBe(false);
     expect(complete).toHaveBeenCalledTimes(1);
@@ -752,4 +754,569 @@ it('requires the exact completed turn before another read, then validates thread
   expect(second.result(workspaceId, receipt)).toBeDefined();
   await terminal(receipt.turnId, 'cancelled');
   expect(second.result(workspaceId, receipt)).toBeUndefined();
+});
+it('accepts a cold bound session when the completed turn proof is verified', async () => {
+  const { rt, deps, sessionId, writeRec } = await setup();
+  const bound = randomUUID();
+  await writeRec(bound);
+  const ledger = runWithWorkspaceRuntimeStorage(rt, () =>
+    createWorkspaceRuntimeSessionService(rt).getPromptLedgerPath(bound),
+  );
+  await writeFile(
+    ledger,
+    `${JSON.stringify({ v: 1, promptId: 'p1', turnId: 't1', terminal: 'completed', at: 1 })}\n`,
+  );
+  const view = await sources.inspectPrSources(
+    deps,
+    rt,
+    { url: gh(7), number: 7 },
+    sessionId,
+    bound,
+    { turnId: 't1', promptId: 'p1' },
+  );
+  expect(view?.status(bound)).toBe('cold');
+});
+it('does not admit ready-to-merge events during pending planning', async () => {
+  const { e, store, c, binding, inbox, rt, sessionId } = await setup();
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId: rt.workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  expect(await e.refresh(store.get(c.id).case)).toBe(false);
+});
+it('keeps checks pending and actionable when checks pass but review requests changes', async () => {
+  const { e, store, c, binding, inbox, rt, sessionId, remote, respond } =
+    await setup();
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'blocked',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const attention = inbox.current()[0]!;
+  expect(attention.kind).toBe('pr_attention');
+  store.ingest({
+    workspaceId: rt.workspaceId,
+    source: e.source(attention)!,
+    event: { id: attention.id, version: attention.version },
+    title: 'review',
+    summary: 'changes requested',
+  });
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'BLOCKED';
+  remote.pr.reviewDecision = 'CHANGES_REQUESTED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  const current = store.get(c.id).case;
+  expect(await e.refresh(current)).toBe(true);
+  expect(inspectCaseResult(current, e.snapshot(current)!, [])).toMatchObject({
+    current: true,
+    pending: true,
+    actionable: true,
+    passed: false,
+    evidence: { signals: ['changesRequested'] },
+  });
+});
+async function setupRunningReadOnly() {
+  const f = await setup();
+  const { e, store, c, rt, ws, workspaceId, deps } = f;
+  expect(await e.refresh(c)).toBe(true);
+  const privateSessionId = randomUUID();
+  f.sessions.push(mkSum({ sessionId: privateSessionId, workspaceCwd: ws }));
+  await f.writeRec(privateSessionId);
+  const creating = store.analyze(c.id, c.revision);
+  const createDecision = store.propose(
+    c.id,
+    creating.revision,
+    {
+      settingsRevision: 1,
+      action: 'create_session',
+      reason: 'create',
+      expectedOutcome: 'create',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: ['failingCi'] },
+  );
+  const { key: createKey } = store.reserve(
+    c.id,
+    createDecision.revision,
+    createDecision.decision!.id,
+  );
+  const bound = store.acknowledge(c.id, createKey, {
+    id: randomUUID(),
+    sessionId: privateSessionId,
+  });
+  const analyzing = store.analyze(c.id, bound.revision);
+  const ready = store.propose(
+    c.id,
+    analyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'dispatch_playbook',
+      targetSessionId: privateSessionId,
+      playbookId: 'diagnose_pr_readonly',
+      reason: 'diag',
+      expectedOutcome: 'diag',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: ['failingCi'] },
+  );
+  const { key } = store.reserve(
+    c.id,
+    ready.revision,
+    ready.decision!.id,
+    privateSessionId,
+  );
+  const turns = createInboxRestrictedTurns(deps.registry, ws);
+  const row = await turns.run(
+    {
+      workspaceId,
+      sessionId: privateSessionId,
+      key,
+      caseId: c.id,
+      decisionId: ready.decision!.id,
+      action: 'dispatch_playbook',
+      ceiling: 'read-only-workspace',
+    },
+    'test',
+    rt,
+    {
+      extMethod: async (_, params) => {
+        const promptId = String(params['promptId']);
+        const turnId = 'actual-turn';
+        const path =
+          createWorkspaceRuntimeSessionService(rt).getSessionTranscriptPath(
+            privateSessionId,
+          );
+        await writeFile(
+          path,
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            version: '0.30.9',
+            sessionId: privateSessionId,
+            cwd: ws,
+            timestamp: new Date().toISOString(),
+            type: 'system',
+            subtype: 'turn_result',
+            promptId: turnId,
+            systemPayload: {
+              promptId,
+              state: 'completed',
+              stopReason: 'end_turn',
+              endedAt: Date.now(),
+            },
+          }) + '\n',
+          { flag: 'a' },
+        );
+        return {
+          sessionId: privateSessionId,
+          promptId,
+          terminal: 'completed',
+          turnId,
+        };
+      },
+    },
+    () => {},
+  );
+  const receipt = {
+    id: row.receiptId,
+    turnId: 'actual-turn',
+    sessionId: privateSessionId,
+  };
+  const running = store.acknowledge(c.id, key, receipt);
+  const reader = createInboxPrEvidence({
+    ...deps,
+    completedTurn: turns.completedTurn,
+  });
+  return {
+    ...f,
+    reader,
+    receipt,
+    running,
+    turns,
+    privateSessionId,
+  };
+}
+
+it('refreshes and verifies a running case when the PR becomes ready to merge', async () => {
+  const {
+    e,
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    remote,
+    respond,
+    workspaceId,
+    reader,
+    receipt,
+    running,
+  } = await setupRunningReadOnly();
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  const updated = store.get(c.id).case;
+  expect(updated.state).toBe(running.state);
+  expect(updated.eventRefs[0]!.version).toBe(readyEvent.version);
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'CLEAN';
+  remote.pr.reviewDecision = 'APPROVED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(
+    inspectCaseResult(updated, reader.snapshot(updated)!, []),
+  ).toMatchObject({ current: true, passed: true, actionable: false });
+  expect(reader.result(workspaceId, receipt)?.head).toBe(head);
+});
+
+it('refreshes a running read-only case when the PR merges before settlement', async () => {
+  const {
+    e,
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    workspaceId,
+    reader,
+    receipt,
+    running,
+  } = await setupRunningReadOnly();
+  inbox.observePrs(rt, sessionId, [{ ...binding, state: 'merged' }]);
+  const mergedEvent = inbox.current()[0]!;
+  expect(mergedEvent.kind).toBe('pr_merged_cleanup');
+  store.ingest({
+    workspaceId,
+    source: e.source(mergedEvent)!,
+    event: { id: mergedEvent.id, version: mergedEvent.version },
+    title: 'merged',
+    summary: 'merged',
+  });
+  const updated = store.get(c.id).case;
+  expect(updated.state).toBe(running.state);
+  expect(updated.eventRefs[0]!.version).toBe(mergedEvent.version);
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(
+    inspectCaseResult(updated, reader.snapshot(updated)!, []),
+  ).toMatchObject({ current: true, pending: true, passed: false });
+  expect(reader.result(workspaceId, receipt)?.head).toBe(head);
+});
+
+it('refreshes a running read-only case only after independently confirming the PR closed', async () => {
+  const {
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    remote,
+    respond,
+    workspaceId,
+    reader,
+    receipt,
+    running,
+    deps,
+    turns,
+    sessions,
+    writeRec,
+    ws,
+  } = await setupRunningReadOnly();
+  inbox.observePrs(rt, sessionId, [{ ...binding, state: 'closed' }]);
+  const updated = store.get(c.id).case;
+  expect(updated.state).toBe(running.state);
+  expect(inbox.current()).toEqual([]);
+  const negative = createInboxPrEvidence({
+    ...deps,
+    completedTurn: turns.completedTurn,
+  });
+  expect(await negative.refresh(updated)).toBe(false);
+  remote.pr.state = 'CLOSED';
+  await respond();
+  const ambiguous = randomUUID();
+  sessions.push(
+    mkSum({ sessionId: ambiguous, workspaceCwd: ws, prs: [binding] }),
+  );
+  await writeRec(ambiguous);
+  const blocked = createInboxPrEvidence({
+    ...deps,
+    completedTurn: turns.completedTurn,
+  });
+  expect(await blocked.refresh(updated)).toBe(false);
+  sessions.pop();
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(reader.snapshot(updated)).toMatchObject({
+    closed: true,
+    head,
+    repository: 'github.com/org/repo',
+    number: 7,
+  });
+  expect(reader.result(workspaceId, receipt)?.closed).toBe(true);
+});
+
+it('refreshes and verifies a pending archive-review case on a ready event', async () => {
+  const {
+    e,
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    remote,
+    respond,
+    workspaceId,
+    deps,
+  } = await setup();
+  const analyzing = store.analyze(c.id, c.revision);
+  const ready = store.propose(
+    c.id,
+    analyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'dispatch_playbook',
+      targetSessionId: sessionId,
+      playbookId: 'diagnose_pr_readonly',
+      reason: 'diag',
+      expectedOutcome: 'diag',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: ['failingCi'] },
+  );
+  const { key } = store.reserve(
+    c.id,
+    ready.revision,
+    ready.decision!.id,
+    sessionId,
+  );
+  store.acknowledge(c.id, key, {
+    id: randomUUID(),
+    sessionId,
+    turnId: 't1',
+  });
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  const verifying = store.verify(c.id, store.get(c.id).case.revision);
+  const cooldown = store.verified(c.id, verifying.revision, head);
+  expect(cooldown.state).toBe('verifying');
+  const pending = store.replan(c.id, cooldown.revision);
+  expect(pending.state).toBe('pending');
+  expect(store.journal(c.id).verified?.head).toBe(head);
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'CLEAN';
+  remote.pr.reviewDecision = 'APPROVED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  const updated = store.get(c.id).case;
+  const reader = createInboxPrEvidence(deps);
+  expect(await reader.refresh(updated)).toBe(true);
+  expect(
+    inspectCaseResult(updated, reader.snapshot(updated)!, [], {
+      allowReady: true,
+    }),
+  ).toMatchObject({ current: true, passed: true, actionable: false });
+
+  const archiveAnalyzing = store.analyze(c.id, updated.revision);
+  const readyDecision = store.propose(
+    c.id,
+    archiveAnalyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'archive_session',
+      targetSessionId: sessionId,
+      reason: 'archive',
+      expectedOutcome: 'archive',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: [] },
+  );
+  expect(readyDecision.state).toBe('ready');
+  expect(store.journal(c.id).verified?.head).toBe(head);
+  const readyCase = store.get(c.id).case;
+  expect(await reader.refresh(readyCase)).toBe(true);
+  expect(
+    inspectCaseResult(readyCase, reader.snapshot(readyCase)!, [], {
+      allowReady: true,
+    }),
+  ).toMatchObject({ current: true, passed: true, actionable: false });
+});
+
+it('refreshes a verified complete_case decision on the same ready event', async () => {
+  const { e, store, c, binding, inbox, rt, sessionId, remote, respond, deps } =
+    await setup();
+  const analyzing = store.analyze(c.id, c.revision);
+  const ready = store.propose(
+    c.id,
+    analyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'dispatch_playbook',
+      targetSessionId: sessionId,
+      playbookId: 'diagnose_pr_readonly',
+      reason: 'diag',
+      expectedOutcome: 'diag',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: ['failingCi'] },
+  );
+  const { key } = store.reserve(
+    c.id,
+    ready.revision,
+    ready.decision!.id,
+    sessionId,
+  );
+  store.acknowledge(c.id, key, {
+    id: randomUUID(),
+    sessionId,
+    turnId: 't1',
+  });
+  const now = new Date().toISOString();
+  inbox.observePrs(rt, sessionId, [
+    {
+      ...binding,
+      activity: {
+        ...binding.activity!,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeStateStatus: 'clean',
+        observedAt: now,
+        commentsObservedAt: now,
+      },
+    },
+  ]);
+  const readyEvent = inbox.current()[0]!;
+  expect(readyEvent.kind).toBe('pr_ready_to_merge');
+  store.ingest({
+    workspaceId: rt.workspaceId,
+    source: e.source(readyEvent)!,
+    event: { id: readyEvent.id, version: readyEvent.version },
+    title: 'ready',
+    summary: 'ready',
+  });
+  const verifying = store.verify(c.id, store.get(c.id).case.revision);
+  const cooldown = store.verified(c.id, verifying.revision, head);
+  const pending = store.replan(c.id, cooldown.revision);
+  expect(pending.state).toBe('pending');
+  expect(store.journal(c.id).verified?.head).toBe(head);
+  remote.check.conclusion = 'SUCCESS';
+  remote.rollup.state = 'SUCCESS';
+  remote.pr.mergeStateStatus = 'CLEAN';
+  remote.pr.reviewDecision = 'APPROVED';
+  remote.threads.nodes[0]!.isResolved = true;
+  await respond();
+  const readyAnalyzing = store.analyze(c.id, pending.revision);
+  const complete = store.propose(
+    c.id,
+    readyAnalyzing.revision,
+    {
+      settingsRevision: 1,
+      action: 'complete_case',
+      reason: 'done',
+      expectedOutcome: 'done',
+    },
+    ['policy'],
+    'automatic',
+    { head, threads: ['thread'], signals: [] },
+  );
+  expect(complete.state).toBe('ready');
+  const completeCase = store.get(c.id).case;
+  expect(store.journal(c.id).verified?.head).toBe(head);
+  const reader = createInboxPrEvidence(deps);
+  expect(await reader.refresh(completeCase)).toBe(true);
+  expect(
+    inspectCaseResult(completeCase, reader.snapshot(completeCase)!, [], {
+      allowReady: true,
+    }),
+  ).toMatchObject({
+    current: true,
+    passed: true,
+    actionable: false,
+    evidence: { head },
+  });
 });
