@@ -499,6 +499,13 @@ export interface ReadPromptLedgerOptions {
    * reading and while reading so concurrent growth cannot bypass the ceiling.
    */
   maxBytes?: number;
+  /**
+   * Reject truncated or unparseable non-empty lines instead of silently
+   * dropping them. Used by restricted recovery, where an unreadable tail may
+   * mean an in-flight prompt's outcome is unknown; default keeps the tolerant
+   * replay behavior.
+   */
+  strict?: boolean;
   /** Optional signal to cancel an in-progress async read. */
   signal?: AbortSignal;
 }
@@ -535,6 +542,7 @@ function createOversizedLedgerError(
 function parsePromptLedgerEntries(
   contents: string,
   dropFirstLine: boolean,
+  strict = false,
 ): PromptLedgerEntry[] {
   const entries: PromptLedgerEntry[] = [];
   const lines = contents.split('\n');
@@ -545,10 +553,12 @@ function parsePromptLedgerEntries(
     try {
       parsed = JSON.parse(line);
     } catch {
+      if (strict) throw new Error('Malformed prompt ledger record');
       continue;
     }
     const entry = coercePromptLedgerEntry(parsed);
     if (entry !== undefined) entries.push(entry);
+    else if (strict) throw new Error('Malformed prompt ledger record');
   }
   return entries;
 }
@@ -654,7 +664,10 @@ export async function readPromptLedgerEntriesAsync(
       // Closing a read-only descriptor must not replace the read result/error.
     });
   }
-  return parsePromptLedgerEntries(contents, dropFirstLine);
+  if (options?.strict && contents.length > 0 && !contents.endsWith('\n')) {
+    throw new Error('Truncated prompt ledger record');
+  }
+  return parsePromptLedgerEntries(contents, dropFirstLine, options?.strict);
 }
 
 /**

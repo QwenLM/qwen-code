@@ -530,6 +530,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/chat-noise-mode/use-chat-noise-mode-filter.transcript-stub.ts',
     ],
     [
+      './client/components/HistoryScrollSnapshot.tsx',
+      './client/components/HistoryScrollSnapshot.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-hooks-messages.ts',
       './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],
