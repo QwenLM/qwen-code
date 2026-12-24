@@ -548,44 +548,61 @@ export function useGoalStagesWorkflow({
       })
         .then(async (accepted) => {
           promptSettled = true;
-          if (accepted === false) return false;
-          if (!owner.isCurrent()) return true;
+          if (accepted === false) {
+            return { promptSucceeded: false, autoResumeFailed: false };
+          }
+          if (!owner.isCurrent()) {
+            return { promptSucceeded: true, autoResumeFailed: false };
+          }
           const [latestSnapshot, latestStagesRes] = await Promise.all([
             refreshGoal().catch(() => null),
             sessionActions.getGoalStages().catch(() => null),
           ]);
-          if (!owner.isCurrent()) return true;
+          if (!owner.isCurrent()) {
+            return { promptSucceeded: true, autoResumeFailed: false };
+          }
           if (latestStagesRes) {
             applyServerStages(latestStagesRes.stages);
           }
-          if (
+          let autoResumeFailed = false;
+          if (beforeGoal && latestStagesRes) {
+            if (
+              shouldAutoResumeGoalAfterConfirmation({
+                beforeGoal,
+                afterGoal: latestSnapshot?.goal ?? null,
+                stages: latestStagesRes.stages,
+              })
+            ) {
+              autoResumeFailed = !(await resumePinnedGoal(beforeGoal, owner));
+            }
+          } else if (
             beforeGoal &&
-            shouldAutoResumeGoalAfterConfirmation({
-              beforeGoal,
-              afterGoal: latestSnapshot?.goal ?? null,
-              stages: latestStagesRes?.stages ?? [],
-            })
+            !latestStagesRes &&
+            latestSnapshot?.goal?.goalId === beforeGoal.goalId &&
+            latestSnapshot.goal.revision === beforeGoal.revision &&
+            latestSnapshot.goal.status === 'blocked'
           ) {
-            await resumePinnedGoal(beforeGoal, owner);
+            autoResumeFailed = true;
           }
-          return true;
+          return { promptSucceeded: true, autoResumeFailed };
         })
         .catch(() => {
           promptSettled = true;
-          return false;
+          return { promptSucceeded: false, autoResumeFailed: false };
         });
 
       void Promise.all([ackPromise, promptPromise]).then(
-        ([ackSucceeded, promptSucceeded]) => {
+        ([ackSucceeded, { promptSucceeded, autoResumeFailed }]) => {
           if (!owner.isCurrent()) return;
           const rollbackToken: LocalGoalStageAckToken = {
             pendingActions:
               !ackSucceeded && !promptSucceeded
                 ? localAckToken.pendingActions
                 : {},
-            blockedGoalKey: !promptSucceeded
-              ? localAckToken.blockedGoalKey
-              : null,
+            blockedGoalKey:
+              !promptSucceeded || autoResumeFailed
+                ? localAckToken.blockedGoalKey
+                : null,
           };
           if (
             Object.keys(rollbackToken.pendingActions).length > 0 ||
