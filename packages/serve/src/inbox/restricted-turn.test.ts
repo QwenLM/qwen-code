@@ -221,14 +221,26 @@ it('requires durable terminal receipts to be present in the restored ledger', as
   const row = await run();
   const turns = open();
   expect(() =>
-    turns.assertLedgerTurnIds(input.sessionId, new Set([row.turnId!])),
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, row.promptId]]),
+    ),
   ).not.toThrow();
-  expect(() => turns.assertLedgerTurnIds(input.sessionId, new Set())).toThrow();
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, new Map())).toThrow();
   expect(() =>
-    turns.assertLedgerTurnIds(input.sessionId, new Set(['other'])),
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([['other', row.promptId]]),
+    ),
   ).toThrow();
   expect(() =>
-    turns.assertLedgerTurnIds(randomUUID(), new Set()),
+    turns.assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, randomUUID()]]),
+    ),
+  ).toThrow();
+  expect(() =>
+    turns.assertLedgerTurnIds(randomUUID(), new Map()),
   ).not.toThrow();
   const nextKey = randomUUID();
   extMethod.mockImplementationOnce(async () => ({
@@ -246,7 +258,10 @@ it('requires durable terminal receipts to be present in the restored ledger', as
   );
   expect(failed.terminal).toBe('error');
   expect(() =>
-    open().assertLedgerTurnIds(input.sessionId, new Set([row.turnId!])),
+    open().assertLedgerTurnIds(
+      input.sessionId,
+      new Map([[row.turnId!, row.promptId]]),
+    ),
   ).toThrow();
 });
 
@@ -256,7 +271,7 @@ it('fails closed on malformed, over-permissioned, or symlinked receipts', async 
   const file = path();
   const valid = readFileSync(file, 'utf8');
   const turns = open();
-  const set = new Set([row.turnId!]);
+  const set = new Map([[row.turnId!, row.promptId]]);
   writeFileSync(file, '{');
   expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
     'Restricted turn unavailable',

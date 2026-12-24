@@ -587,7 +587,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
   );
 
   it.skipIf(skipWorkerTests)(
-    'rejects restore when a persisted worktree sidecar exists for the bound session',
+    'rejects restore when a durable receipt promptId disagrees with the ledger turnId',
     async () => {
       const f = await fixture();
       try {
@@ -599,18 +599,26 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         );
         const { sessionId } = first;
         const key = f.store.journal(f.request.caseId).intents[0]!.key;
-        await first.close();
-        await writeWorktreeSession(
-          f.service.getWorktreeSessionPathForArchiveState(sessionId, 'active'),
+        const turned = await first.run(
           {
-            slug: 'restricted-wt',
-            worktreePath: join(f.root, 'restricted-wt'),
-            worktreeBranch: 'restricted-wt',
-            workspaceCwd: f.cwd,
-            originalCwd: f.cwd,
-            originalBranch: 'main',
-            originalHeadCommit: '',
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'dispatch_playbook',
           },
+          'first',
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
+        const receiptsDir = join(f.stateDir, 'restricted-turns');
+        const receiptPath = join(receiptsDir, readdirSync(receiptsDir)[0]!);
+        const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<
+          string,
+          unknown
+        >;
+        writeFileSync(
+          receiptPath,
+          JSON.stringify({ ...receipt, promptId: randomUUID() }),
         );
         await expect(
           openRestrictedThread(
@@ -633,6 +641,64 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     },
     60000,
   );
+
+  for (const archiveState of ['active', 'archived'] as const) {
+    it.skipIf(skipWorkerTests)(
+      `rejects restore before reserving a private session when a persisted ${archiveState} worktree sidecar exists`,
+      async () => {
+        const f = await fixture();
+        try {
+          const first = await openRestrictedThread(
+            f.options,
+            f.request,
+            f.store,
+            { create: 'a'.repeat(40) },
+          );
+          const { sessionId } = first;
+          const key = f.store.journal(f.request.caseId).intents[0]!.key;
+          await first.close();
+          const reserve = vi.spyOn(f.bridge, 'reservePrivateSession');
+          await writeWorktreeSession(
+            f.service.getWorktreeSessionPathForArchiveState(
+              sessionId,
+              archiveState,
+            ),
+            {
+              slug: 'restricted-wt',
+              worktreePath: join(f.root, 'restricted-wt'),
+              worktreeBranch: 'restricted-wt',
+              workspaceCwd: f.cwd,
+              originalCwd: f.cwd,
+              originalBranch: 'main',
+              originalHeadCommit: '',
+            },
+          );
+          await expect(
+            openRestrictedThread(
+              f.options,
+              {
+                ...f.request,
+                binding: { sessionId, createdByAgent: true },
+              },
+              f.store,
+              { restore: key },
+            ),
+          ).rejects.toThrow();
+          expect(reserve).not.toHaveBeenCalled();
+          expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+            'not_found',
+          );
+          expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(
+            false,
+          );
+        } finally {
+          vi.restoreAllMocks();
+          await f.close();
+        }
+      },
+      60000,
+    );
+  }
 
   it.skipIf(skipWorkerTests)(
     'rejects restore when a case-journal turn receipt is missing from the ledger even without durable turn receipts',
