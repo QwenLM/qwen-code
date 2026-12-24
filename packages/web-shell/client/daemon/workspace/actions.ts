@@ -2107,6 +2107,21 @@ export function createDaemonWorkspaceActions({
       return result as DaemonWorkspaceDirectoryPickerResult;
     },
 
+    async testCodexConnection(workspaceId) {
+      requireClient(getClient, 'Codex unavailable');
+      const url = createDaemonRequestUrl(
+        baseUrl,
+        `/workspaces/${encodeURIComponent(workspaceId)}/codex/diagnostics`,
+      );
+      const response = await requestRest(url, {
+        method: 'POST',
+        headers: createDaemonHeaders(token),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!response.ok) throw new Error('Codex unavailable');
+      return response.json();
+    },
+
     async listWorkspaceDirectories(workspaceSelector) {
       const client = requireClient(
         getClient,

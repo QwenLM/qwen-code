@@ -171,6 +171,10 @@ import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
+import {
+  createRestrictedModelSettingsReader,
+  restrictedModelFingerprint,
+} from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
@@ -270,6 +274,10 @@ import {
   type DaemonWorkspaceServiceDeps,
 } from './workspace-service/index.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import {
+  canDiagnoseCodex,
+  registerCodexDiagnostics,
+} from './routes/codex-diagnostics.js';
 import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
   createHostedHarnessContract,
@@ -645,6 +653,9 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
   restartForUpdate?: (launcher: string) => Promise<void>;
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
@@ -1952,6 +1963,10 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
+  const readRestrictedModelSettings = createRestrictedModelSettingsReader(
+    primaryBoundWorkspace,
+    deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+  );
   const loadedSettingsAtBoot = (() => {
     try {
       return loadSettings(primaryBoundWorkspace, {
@@ -3207,6 +3222,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
     startInbox: enableInbox,
@@ -3280,13 +3296,15 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const { modelProviders, providerProtocol, fastModel } =
-          loadLiveSettings();
+        const live = loadLiveSettings();
+        const { modelProviders, providerProtocol, fastModel } = live;
+        const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
           modelProviders,
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
-          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+          env,
+          restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
     };
@@ -3337,6 +3355,8 @@ export function createServeApp(
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
         isClosing: () => runtimeStopsClosing,
+        requestedSessionIdAdmission,
+        userSettings: readRestrictedModelSettings,
         bootLayers: loadedSettingsAtBoot,
         env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
       });
@@ -3357,7 +3377,21 @@ export function createServeApp(
       );
     });
   }
+  const codexDiagnostics =
+    !sandboxed && !hostedHarness && isLoopbackBind(opts.hostname)
+      ? (req: express.Request, runtime: WorkspaceRuntime) =>
+          canDiagnoseCodex(req, runtime, trustedLoopbackMode)
+      : undefined;
+  if (codexDiagnostics) {
+    registerCodexDiagnostics(app, {
+      workspaceRegistry,
+      mutate,
+      allowed: codexDiagnostics,
+      daemonEnv,
+    });
+  }
   registerCapabilitiesRoutes(app, {
+    codexDiagnostics,
     hostedHarness,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
