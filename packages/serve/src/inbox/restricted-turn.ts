@@ -31,6 +31,9 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 
 const uuid = z.uuidv4().lowercase();
+const ceilingSchema = z.enum(['deny-all-tools', 'read-only-workspace']);
+export type RestrictedTurnCeiling = z.infer<typeof ceilingSchema>;
+
 const intent = z.strictObject({
   workspaceId: z.string().min(1).max(512),
   key: uuid,
@@ -38,6 +41,7 @@ const intent = z.strictObject({
   decisionId: uuid,
   sessionId: uuid,
   action: z.enum(['dispatch_playbook', 'resume_session']),
+  ceiling: ceilingSchema.optional(),
 });
 const reply = z.strictObject({
   sessionId: uuid,
@@ -97,7 +101,11 @@ export function createInboxRestrictedTurns(
       const path = join(dir, digest(workspaceId, key));
       const file = lstatSync(path);
       check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
-      const row = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const parsed = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const row = {
+        ...parsed,
+        ceiling: parsed.ceiling ?? ('deny-all-tools' as const),
+      };
       if (
         row.key === key &&
         row.workspaceId === workspaceId &&
@@ -156,8 +164,12 @@ export function createInboxRestrictedTurns(
       connection: Pick<ClientSideConnection, 'extMethod'>,
       assertCurrent: () => void,
     ) {
+      const parsed = intent.parse(input);
+      const resolvedCeiling: RestrictedTurnCeiling =
+        parsed.ceiling ?? 'deny-all-tools';
       const claim = {
-        ...intent.parse(input),
+        ...parsed,
+        ceiling: resolvedCeiling,
         storage: storage(runtime),
         receiptId: randomUUID(),
         promptId: randomUUID(),
@@ -203,6 +215,7 @@ export function createInboxRestrictedTurns(
           cwd,
           runtimeBaseDir,
           text,
+          ceiling: resolvedCeiling,
         }),
       );
       guard();
