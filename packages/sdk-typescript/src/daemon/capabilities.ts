@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
+  'workspace_github_pr_discussion_actions' as const;
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
   'workspace_github_pr_file_diff' as const;
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
@@ -399,6 +401,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // Inline review-thread replies (`POST .../review-threads/:threadId/replies`),
+  // thread resolve/unresolve (`POST .../review-threads/:threadId/resolution`),
+  // and emoji reactions (`POST .../reactions`) for PR discussion items.
+  workspace_github_pr_discussion_actions: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/files/diff?path=...` loads
   // one changed file's bounded unified diff patch on demand so the Changes tab
   // never fetches all patches upfront for large PRs.

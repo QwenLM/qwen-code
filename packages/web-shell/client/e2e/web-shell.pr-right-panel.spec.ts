@@ -41,9 +41,14 @@ async function setupPrPanelScenario(
   baseURL: string,
   viewport: { width: number; height: number },
   extraQuery = '',
-  options: { includeFileDiffCapability?: boolean } = {},
+  options: {
+    includeFileDiffCapability?: boolean;
+    includeDiscussionActionsCapability?: boolean;
+  } = {},
 ) {
   const includeFileDiffCapability = options.includeFileDiffCapability ?? true;
+  const includeDiscussionActionsCapability =
+    options.includeDiscussionActionsCapability ?? true;
   await page.setViewportSize(viewport);
   const sessionId = 'pr-right-panel-e2e';
   const workspaceCwd = '/tmp/pr-right-panel';
@@ -85,6 +90,7 @@ async function setupPrPanelScenario(
         workspace_qualified_rest_core workspace_github_prs
         workspace_github_pr_files workspace_github_pr_decision
         workspace_github_pr_actions workspace_github_pr_discussion
+        ${includeDiscussionActionsCapability ? 'workspace_github_pr_discussion_actions' : ''}
         ${includeFileDiffCapability ? 'workspace_github_pr_file_diff' : ''}`
         .split(/\s+/)
         .filter(Boolean),
@@ -97,6 +103,15 @@ async function setupPrPanelScenario(
     files: [] as string[],
     fileDiff: [] as string[],
     commentsPost: [] as Array<{ url: string; body: Record<string, unknown> }>,
+    threadRepliesPost: [] as Array<{
+      url: string;
+      body: Record<string, unknown>;
+    }>,
+    threadResolutionPost: [] as Array<{
+      url: string;
+      body: Record<string, unknown>;
+    }>,
+    reactionsPost: [] as Array<{ url: string; body: Record<string, unknown> }>,
   };
 
   const fulfillJson = (
@@ -132,6 +147,7 @@ async function setupPrPanelScenario(
     await fulfillJson(
       route,
       makeSampleDiscussionResponse({
+        id: 'PR_21419',
         number: 21419,
         url: PR_URL,
         title: 'test(core): tolerate the fallback binary field',
@@ -143,6 +159,9 @@ async function setupPrPanelScenario(
             createdAt: '2026-12-19T11:05:00Z',
             body: LONG_BOT_COMMENT,
             url: `${PR_URL}#issuecomment-501`,
+            reactionGroups: [
+              { content: 'THUMBS_UP', count: 1, viewerHasReacted: false },
+            ],
           },
         ],
         commentsHasMore: false,
@@ -151,6 +170,9 @@ async function setupPrPanelScenario(
             id: 'rt-1',
             isResolved: false,
             isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
             path: 'packages/core/src/utils/github-pr-decision.test.ts',
             line: 42,
             diffSide: 'RIGHT',
@@ -167,6 +189,81 @@ async function setupPrPanelScenario(
         ],
       }),
     );
+  });
+  await page.route(
+    '**/github/prs/21419/review-threads/*/replies*',
+    async (route) => {
+      const payload = route.request().postDataJSON() as Record<string, unknown>;
+      hits.threadRepliesPost.push({
+        url: route.request().url(),
+        body: payload,
+      });
+      await fulfillJson(
+        route,
+        {
+          v: 1,
+          workspaceCwd,
+          prNumber: 21419,
+          threadId: 'rt-1',
+          comment: {
+            id: 'rtc-new-1',
+            author: 'wenshao',
+            createdAt: '2026-12-19T12:02:00Z',
+            body: String(payload['body'] ?? ''),
+            url: `${PR_URL}#discussion_r902`,
+          },
+        },
+        201,
+      );
+    },
+  );
+  await page.route(
+    '**/github/prs/21419/review-threads/*/resolution*',
+    async (route) => {
+      const payload = route.request().postDataJSON() as Record<string, unknown>;
+      hits.threadResolutionPost.push({
+        url: route.request().url(),
+        body: payload,
+      });
+      const resolved = payload['resolved'] === true;
+      await fulfillJson(route, {
+        v: 1,
+        workspaceCwd,
+        prNumber: 21419,
+        thread: {
+          id: 'rt-1',
+          isResolved: resolved,
+          viewerCanResolve: !resolved,
+          viewerCanUnresolve: resolved,
+        },
+      });
+    },
+  );
+  await page.route('**/github/prs/21419/reactions*', async (route) => {
+    const payload = route.request().postDataJSON() as Record<string, unknown>;
+    hits.reactionsPost.push({ url: route.request().url(), body: payload });
+    const subjectId = String(payload['subjectId'] ?? '');
+    const content = String(payload['content'] ?? 'THUMBS_UP');
+    const adding = payload['action'] === 'add';
+    await fulfillJson(route, {
+      v: 1,
+      workspaceCwd,
+      prNumber: 21419,
+      subjectId,
+      content,
+      viewerHasReacted: adding,
+      reactionGroups: adding
+        ? [
+            {
+              content,
+              count: subjectId === 'ic-501' ? 2 : 1,
+              viewerHasReacted: true,
+            },
+          ]
+        : subjectId === 'ic-501'
+          ? [{ content, count: 1, viewerHasReacted: false }]
+          : [],
+    });
   });
   await page.route('**/github/prs/21419/comments*', async (route) => {
     const payload = route.request().postDataJSON() as Record<string, unknown>;
@@ -513,4 +610,97 @@ test('derives Add to chat leading break from text before the caret on touch text
     .toMatch(
       /^PR #21419 — @qwen-code-review-bot[\s\S]*\n\nline one\nPR #21419 — @qwen-code-review-bot[\s\S]*\n\n\n$/,
     );
+});
+
+test('supports inline review-thread reply, resolve/unresolve, and emoji reactions on desktop and 390px mobile', async ({
+  page,
+}, testInfo) => {
+  const { hits } = await setupPrPanelScenario(
+    page,
+    String(testInfo.project.use.baseURL),
+    { width: 1440, height: 900 },
+  );
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+
+  // Toggle existing 👍 reaction on comment ic-501 (1 -> 2, pressed=true).
+  const thumbPill = panel.getByTestId('pr-reaction-pill-ic-501-THUMBS_UP');
+  await expect(thumbPill).toContainText('1');
+  await thumbPill.click();
+  await expect(thumbPill).toContainText('2');
+  await expect(thumbPill).toHaveAttribute('aria-pressed', 'true');
+  expect(hits.reactionsPost).toHaveLength(1);
+  expect(hits.reactionsPost[0]?.body).toEqual({
+    subjectId: 'ic-501',
+    content: 'THUMBS_UP',
+    action: 'add',
+  });
+
+  // Reply inline to review thread rt-1.
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  await panel
+    .getByTestId('pr-review-thread-reply-input-rt-1')
+    .fill('Added assertion in latest commit.');
+  await panel.getByTestId('pr-review-thread-reply-submit-rt-1').click();
+  await expect(panel).toContainText('Added assertion in latest commit.');
+  expect(hits.threadRepliesPost).toHaveLength(1);
+  expect(hits.threadRepliesPost[0]?.url).toContain(
+    'repo=github.com%2FQwenLM%2Fqwen-code',
+  );
+
+  // Resolve thread rt-1, then unresolve it.
+  await panel.getByTestId('pr-review-thread-resolve-rt-1').click();
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toHaveAttribute(
+    'data-resolved',
+    'true',
+  );
+  await expect(
+    panel.getByTestId('pr-review-thread-unresolve-rt-1'),
+  ).toBeVisible();
+  await panel.getByTestId('pr-review-thread-unresolve-rt-1').click();
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toHaveAttribute(
+    'data-resolved',
+    'false',
+  );
+  expect(hits.threadResolutionPost.map((h) => h.body)).toEqual([
+    { resolved: true },
+    { resolved: false },
+  ]);
+});
+
+test('degrades S4 inline discussion actions cleanly on older daemons without issuing action requests', async ({
+  page,
+}, testInfo) => {
+  const { hits } = await setupPrPanelScenario(
+    page,
+    String(testInfo.project.use.baseURL),
+    { width: 390, height: 844 },
+    '',
+    { includeDiscussionActionsCapability: false },
+  );
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toBeVisible();
+  await expect(panel.getByTestId('pr-review-thread-resolve-rt-1')).toHaveCount(
+    0,
+  );
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-open-rt-1'),
+  ).toHaveCount(0);
+  await expect(panel.getByTestId('pr-reaction-add-ic-501')).toHaveCount(0);
+  await expect(
+    panel.getByTestId('pr-reaction-pill-ic-501-THUMBS_UP'),
+  ).toContainText('1');
+  expect([
+    hits.threadRepliesPost.length,
+    hits.threadResolutionPost.length,
+    hits.reactionsPost.length,
+  ]).toEqual([0, 0, 0]);
 });

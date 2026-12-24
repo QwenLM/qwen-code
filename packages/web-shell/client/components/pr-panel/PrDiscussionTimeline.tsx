@@ -15,12 +15,15 @@ import {
 import type { DaemonGitHubPrRecentComment } from '@qwen-code/sdk/daemon';
 import {
   AlertCircleIcon,
+  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
   FileDiffIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
+  ReplyIcon,
+  RotateCcwIcon,
   SendIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -28,10 +31,12 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { Markdown } from '../messages/Markdown';
 import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
+import { PrReactionBar } from './PrReactionBar';
 import type {
   PrDiscussionAddToChatPayload,
   PrDiscussionComment,
   PrDiscussionData,
+  PrReactionContent,
   PrReviewThread,
 } from './pr-discussion-types.js';
 import styles from './PrDiscussionTimeline.module.css';
@@ -54,6 +59,19 @@ export interface PrDiscussionTimelineProps {
   onAddToChat?: (payload: PrDiscussionAddToChatPayload) => void;
   canComment?: boolean;
   onSubmitComment?: (body: string) => Promise<void>;
+  canReplyToThreads?: boolean;
+  onReplyToThread?: (threadId: string, body: string) => Promise<void>;
+  canResolveThreads?: boolean;
+  onSetThreadResolution?: (
+    threadId: string,
+    resolved: boolean,
+  ) => Promise<void>;
+  canReact?: boolean;
+  onToggleReaction?: (
+    subjectId: string,
+    content: PrReactionContent,
+    action: 'add' | 'remove',
+  ) => Promise<void>;
   hidden?: boolean;
 }
 
@@ -155,6 +173,12 @@ export function PrDiscussionTimeline({
   onAddToChat,
   canComment = false,
   onSubmitComment,
+  canReplyToThreads = false,
+  onReplyToThread,
+  canResolveThreads = false,
+  onSetThreadResolution,
+  canReact = false,
+  onToggleReaction,
   hidden = false,
 }: PrDiscussionTimelineProps) {
   const { t, language } = useI18n();
@@ -178,8 +202,25 @@ export function PrDiscussionTimeline({
   const [commentDraft, setCommentDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [openReplyThreads, setOpenReplyThreads] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyErrors, setReplyErrors] = useState<Record<string, string>>({});
+  const [submittingReplyThreads, setSubmittingReplyThreads] = useState<
+    Set<string>
+  >(() => new Set());
+  const [resolvingThreads, setResolvingThreads] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [threadResolutionErrors, setThreadResolutionErrors] = useState<
+    Record<string, string>
+  >({});
 
   const submittingRef = useRef(false);
+  const submittingReplyRef = useRef<Set<string>>(new Set());
+  const resolvingThreadsRef = useRef<Set<string>>(new Set());
+  const prGenRef = useRef(0);
   const aliveRef = useRef(true);
   const highlightedElRef = useRef<HTMLElement | null>(null);
   const lastScrolledTargetRef = useRef<string | null>(null);
@@ -192,14 +233,23 @@ export function PrDiscussionTimeline({
   }, []);
 
   useEffect(() => {
+    prGenRef.current += 1;
     setFilter('all');
     setExpandedBodies(new Set());
     setExpandedThreads(new Set());
     setExpandedDiffs(new Set());
     setCommentDraft('');
     setSubmitError(null);
+    setOpenReplyThreads(new Set());
+    setReplyDrafts({});
+    setReplyErrors({});
+    submittingReplyRef.current.clear();
+    setSubmittingReplyThreads(new Set());
+    resolvingThreadsRef.current.clear();
+    setResolvingThreads(new Set());
+    setThreadResolutionErrors({});
     lastScrolledTargetRef.current = null;
-  }, [prNumber]);
+  }, [prNumber, prUrl]);
 
   const effectiveAuthor = discussion?.author ?? fallbackAuthor ?? '';
   const effectiveBody = discussion ? discussion.body : (fallbackBody ?? '');
@@ -342,6 +392,92 @@ export function PrDiscussionTimeline({
       }
     },
     [handleSubmitComment],
+  );
+
+  const handleSubmitThreadReply = useCallback(
+    async (threadId: string) => {
+      if (!onReplyToThread || submittingReplyRef.current.has(threadId)) return;
+      const trimmed = (replyDrafts[threadId] ?? '').trim();
+      if (!trimmed) return;
+      const gen = prGenRef.current;
+      submittingReplyRef.current.add(threadId);
+      setSubmittingReplyThreads(new Set(submittingReplyRef.current));
+      setReplyErrors((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      try {
+        await onReplyToThread(threadId, trimmed);
+        if (aliveRef.current && prGenRef.current === gen) {
+          setReplyDrafts((prev) => {
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          setOpenReplyThreads((prev) => {
+            if (!prev.has(threadId)) return prev;
+            const next = new Set(prev);
+            next.delete(threadId);
+            return next;
+          });
+        }
+      } catch (err) {
+        if (aliveRef.current && prGenRef.current === gen) {
+          const message =
+            extractPrActionErrorMessage(err) ||
+            t('prPanel.discussion.thread.replyFailed');
+          setReplyErrors((prev) => ({ ...prev, [threadId]: message }));
+        }
+      } finally {
+        if (prGenRef.current === gen) {
+          submittingReplyRef.current.delete(threadId);
+          if (aliveRef.current) {
+            setSubmittingReplyThreads(new Set(submittingReplyRef.current));
+          }
+        }
+      }
+    },
+    [onReplyToThread, replyDrafts, t],
+  );
+
+  const handleSetThreadResolution = useCallback(
+    async (threadId: string, resolved: boolean) => {
+      if (!onSetThreadResolution || resolvingThreadsRef.current.has(threadId)) {
+        return;
+      }
+      const gen = prGenRef.current;
+      resolvingThreadsRef.current.add(threadId);
+      setResolvingThreads(new Set(resolvingThreadsRef.current));
+      setThreadResolutionErrors((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      try {
+        await onSetThreadResolution(threadId, resolved);
+      } catch (err) {
+        if (aliveRef.current && prGenRef.current === gen) {
+          const message =
+            extractPrActionErrorMessage(err) ||
+            t('prPanel.discussion.thread.resolutionFailed');
+          setThreadResolutionErrors((prev) => ({
+            ...prev,
+            [threadId]: message,
+          }));
+        }
+      } finally {
+        if (prGenRef.current === gen) {
+          resolvingThreadsRef.current.delete(threadId);
+          if (aliveRef.current) {
+            setResolvingThreads(new Set(resolvingThreadsRef.current));
+          }
+        }
+      }
+    },
+    [onSetThreadResolution, t],
   );
 
   const usingFallback =
@@ -521,6 +657,12 @@ export function PrDiscussionTimeline({
                   {t('prPanel.discussion.truncatedBody')}
                 </p>
               )}
+              <PrReactionBar
+                subjectId={discussion?.id}
+                reactionGroups={discussion?.reactionGroups}
+                canReact={canReact}
+                onToggleReaction={onToggleReaction}
+              />
               {(onAddToChat || bodyCollapsible || isSafeHttpUrl(prUrl)) && (
                 <div className={styles.cardFooter}>
                   {onAddToChat && (
@@ -666,6 +808,15 @@ export function PrDiscussionTimeline({
                 </p>
               )}
 
+              {!isMinimizedCollapsed && (
+                <PrReactionBar
+                  subjectId={comment.id}
+                  reactionGroups={comment.reactionGroups}
+                  canReact={canReact}
+                  onToggleReaction={onToggleReaction}
+                />
+              )}
+
               {((onAddToChat && hasBody && !isMinimizedCollapsed) ||
                 collapsible ||
                 comment.isMinimized ||
@@ -781,6 +932,46 @@ export function PrDiscussionTimeline({
               </div>
 
               <div className={styles.metaCluster}>
+                {canResolveThreads &&
+                  onSetThreadResolution &&
+                  (!thread.isResolved
+                    ? thread.viewerCanResolve !== false
+                    : thread.viewerCanUnresolve !== false) && (
+                    <button
+                      type="button"
+                      className={styles.footerBtn}
+                      disabled={resolvingThreads.has(thread.id)}
+                      aria-busy={resolvingThreads.has(thread.id) || undefined}
+                      data-testid={
+                        thread.isResolved
+                          ? `pr-review-thread-unresolve-${thread.id}`
+                          : `pr-review-thread-resolve-${thread.id}`
+                      }
+                      onClick={() =>
+                        void handleSetThreadResolution(
+                          thread.id,
+                          !thread.isResolved,
+                        )
+                      }
+                    >
+                      {thread.isResolved ? (
+                        <RotateCcwIcon size={13} aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2Icon size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {t(
+                          resolvingThreads.has(thread.id)
+                            ? thread.isResolved
+                              ? 'prPanel.discussion.thread.unresolving'
+                              : 'prPanel.discussion.thread.resolving'
+                            : thread.isResolved
+                              ? 'prPanel.discussion.thread.unresolve'
+                              : 'prPanel.discussion.thread.resolve',
+                        )}
+                      </span>
+                    </button>
+                  )}
                 {isThreadOpen && diffHunk && (
                   <button
                     type="button"
@@ -823,6 +1014,19 @@ export function PrDiscussionTimeline({
                 )}
               </div>
             </div>
+
+            {threadResolutionErrors[thread.id] && (
+              <div
+                className={`${styles.statusBanner} ${styles.errorBanner}`}
+                role="alert"
+                data-testid={`pr-review-thread-error-${thread.id}`}
+              >
+                <span className={styles.errorBannerContent}>
+                  <AlertCircleIcon size={14} aria-hidden="true" />
+                  <span>{threadResolutionErrors[thread.id]}</span>
+                </span>
+              </div>
+            )}
 
             {isThreadOpen && (
               <>
@@ -881,6 +1085,12 @@ export function PrDiscussionTimeline({
                             {t('prPanel.discussion.truncatedBody')}
                           </p>
                         )}
+                        <PrReactionBar
+                          subjectId={comment.id}
+                          reactionGroups={comment.reactionGroups}
+                          canReact={canReact}
+                          onToggleReaction={onToggleReaction}
+                        />
                         {(onAddToChat || collapsible || safeUrl) && (
                           <div className={styles.cardFooter}>
                             {onAddToChat && (
@@ -959,6 +1169,123 @@ export function PrDiscussionTimeline({
                     </p>
                   )}
                 </div>
+                {canReplyToThreads &&
+                  onReplyToThread &&
+                  thread.viewerCanReply !== false &&
+                  (openReplyThreads.has(thread.id) ? (
+                    <form
+                      className={styles.threadReplyForm}
+                      data-testid={`pr-review-thread-reply-form-${thread.id}`}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void handleSubmitThreadReply(thread.id);
+                      }}
+                    >
+                      <textarea
+                        className={styles.threadReplyTextarea}
+                        value={replyDrafts[thread.id] ?? ''}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setReplyDrafts((prev) => ({
+                            ...prev,
+                            [thread.id]: value,
+                          }));
+                          if (replyErrors[thread.id]) {
+                            setReplyErrors((prev) => {
+                              const next = { ...prev };
+                              delete next[thread.id];
+                              return next;
+                            });
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing) return;
+                          if (
+                            (event.metaKey || event.ctrlKey) &&
+                            event.key === 'Enter'
+                          ) {
+                            event.preventDefault();
+                            void handleSubmitThreadReply(thread.id);
+                          }
+                        }}
+                        placeholder={t(
+                          'prPanel.discussion.thread.replyPlaceholder',
+                        )}
+                        aria-label={t('prPanel.discussion.thread.replyAria', {
+                          path: locationLabel,
+                        })}
+                        disabled={submittingReplyThreads.has(thread.id)}
+                        data-testid={`pr-review-thread-reply-input-${thread.id}`}
+                      />
+                      {replyErrors[thread.id] && (
+                        <div
+                          className={`${styles.statusBanner} ${styles.errorBanner}`}
+                          role="alert"
+                          data-testid={`pr-review-thread-reply-error-${thread.id}`}
+                        >
+                          <span className={styles.errorBannerContent}>
+                            <AlertCircleIcon size={14} aria-hidden="true" />
+                            <span>{replyErrors[thread.id]}</span>
+                          </span>
+                        </div>
+                      )}
+                      <div className={styles.composerFooter}>
+                        <span className={styles.composerHint}>
+                          {t('prPanel.discussion.composer.hint')}
+                        </span>
+                        <div className={styles.metaCluster}>
+                          <button
+                            type="button"
+                            className={styles.footerBtn}
+                            disabled={submittingReplyThreads.has(thread.id)}
+                            data-testid={`pr-review-thread-reply-cancel-${thread.id}`}
+                            onClick={() =>
+                              toggleInSet(setOpenReplyThreads, thread.id)
+                            }
+                          >
+                            <span>
+                              {t('prPanel.discussion.thread.replyCancel')}
+                            </span>
+                          </button>
+                          <button
+                            type="submit"
+                            className={styles.submitBtn}
+                            disabled={
+                              submittingReplyThreads.has(thread.id) ||
+                              !(replyDrafts[thread.id] ?? '').trim()
+                            }
+                            aria-busy={
+                              submittingReplyThreads.has(thread.id) || undefined
+                            }
+                            data-testid={`pr-review-thread-reply-submit-${thread.id}`}
+                          >
+                            <SendIcon size={13} aria-hidden="true" />
+                            <span>
+                              {t(
+                                submittingReplyThreads.has(thread.id)
+                                  ? 'prPanel.discussion.thread.replySubmitting'
+                                  : 'prPanel.discussion.thread.replySubmit',
+                              )}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className={styles.threadReplyTriggerRow}>
+                      <button
+                        type="button"
+                        className={styles.footerBtn}
+                        data-testid={`pr-review-thread-reply-open-${thread.id}`}
+                        onClick={() =>
+                          toggleInSet(setOpenReplyThreads, thread.id)
+                        }
+                      >
+                        <ReplyIcon size={13} aria-hidden="true" />
+                        <span>{t('prPanel.discussion.thread.reply')}</span>
+                      </button>
+                    </div>
+                  ))}
               </>
             )}
           </div>

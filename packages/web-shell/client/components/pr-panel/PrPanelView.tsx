@@ -88,12 +88,22 @@ import {
   isSafeHttpUrl,
   type FilesLoadState,
 } from './PrPanelSections';
+import {
+  createEmptyDiscussionActionLedger,
+  reconcileDiscussionActions,
+  usePrDiscussionActions,
+  type PendingDiscussionActionLedger,
+} from './pr-discussion-reconcile.js';
 import type {
   PrCreateCommentResult,
   PrDiscussionAddToChatPayload,
   PrDiscussionComment,
   PrDiscussionData,
   PrDiscussionResponse,
+  PrReactionContent,
+  PrReactionMutationResult,
+  PrReviewThreadReplyResult,
+  PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
 import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import styles from './PrPanelView.module.css';
@@ -138,6 +148,20 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  discussionActionsSupported?: boolean;
+  replyToReviewThread?: (
+    threadId: string,
+    body: string,
+  ) => Promise<PrReviewThreadReplyResult>;
+  setReviewThreadResolution?: (
+    threadId: string,
+    resolved: boolean,
+  ) => Promise<PrReviewThreadResolutionResult>;
+  toggleReaction?: (
+    subjectId: string,
+    content: PrReactionContent,
+    action: 'add' | 'remove',
+  ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
 }
@@ -403,6 +427,10 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  discussionActionsSupported = false,
+  replyToReviewThread,
+  setReviewThreadResolution,
+  toggleReaction,
   fileDiffSupported,
   fetchFileDiff,
 }: PrPanelViewProps) {
@@ -485,6 +513,11 @@ export function PrPanelView({
   const loadingOlderRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
   const discussionEventSeqRef = useRef(0);
+  const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
+    createEmptyDiscussionActionLedger(),
+  );
+  const activePrKeyRef = useRef('');
+  activePrKeyRef.current = `${workspaceCwd}\u0000${repo ?? ''}\u0000${prNumber}`;
   const postedCommentsRef = useRef<
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
@@ -661,7 +694,7 @@ export function PrPanelView({
             !fetched.comments.some((c) => c.id === entry.comment.id),
         );
         postedCommentsRef.current = stillNewerPosted;
-        const nextDiscussion =
+        const withComments =
           stillNewerPosted.length > 0
             ? {
                 ...fetched,
@@ -675,8 +708,14 @@ export function PrPanelView({
                     : undefined,
               }
             : fetched;
-        discussionRef.current = nextDiscussion;
-        setDiscussion(nextDiscussion);
+        const reconciled = reconcileDiscussionActions(
+          withComments,
+          startedAtSeq,
+          discussionActionLedgerRef.current,
+        );
+        discussionActionLedgerRef.current = reconciled.nextLedger;
+        discussionRef.current = reconciled.discussion;
+        setDiscussion(reconciled.discussion);
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
@@ -897,6 +936,7 @@ export function PrPanelView({
     headMismatchLatchedRef.current = false;
     mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
+    discussionActionLedgerRef.current = createEmptyDiscussionActionLedger();
     setDecisionResponse(null);
     setDecisionError(null);
     discussionRef.current = null;
@@ -1173,6 +1213,25 @@ export function PrPanelView({
     },
     [createComment, loadDiscussion],
   );
+
+  const {
+    handleReplyToReviewThread,
+    handleSetReviewThreadResolution,
+    handleToggleReaction,
+  } = usePrDiscussionActions({
+    aliveRef,
+    activePrKeyRef,
+    discussionEventSeqRef,
+    discussionActionLedgerRef,
+    discussionRef,
+    fetchDiscussionRef,
+    setDiscussion,
+    loadDiscussion,
+    loadDecision,
+    replyToReviewThread,
+    setReviewThreadResolution,
+    toggleReaction,
+  });
 
   const handleRefreshAll = useCallback(() => {
     setManualRefreshEpoch((n) => n + 1);
@@ -2198,6 +2257,28 @@ export function PrPanelView({
             onSubmitComment={
               discussionSupported && createComment
                 ? handleCreateComment
+                : undefined
+            }
+            canReplyToThreads={Boolean(
+              discussionActionsSupported && replyToReviewThread,
+            )}
+            onReplyToThread={
+              discussionActionsSupported && replyToReviewThread
+                ? handleReplyToReviewThread
+                : undefined
+            }
+            canResolveThreads={Boolean(
+              discussionActionsSupported && setReviewThreadResolution,
+            )}
+            onSetThreadResolution={
+              discussionActionsSupported && setReviewThreadResolution
+                ? handleSetReviewThreadResolution
+                : undefined
+            }
+            canReact={Boolean(discussionActionsSupported && toggleReaction)}
+            onToggleReaction={
+              discussionActionsSupported && toggleReaction
+                ? handleToggleReaction
                 : undefined
             }
             hidden={activeSection !== 'summary'}

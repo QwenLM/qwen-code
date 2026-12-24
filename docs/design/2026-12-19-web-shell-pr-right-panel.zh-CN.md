@@ -1,8 +1,8 @@
-# Web Shell 右侧栏 PR 面板、完整讨论时间线与按文件 Diff 浏览（S1–S3）
+# Web Shell 右侧栏 PR 面板、完整讨论时间线、按文件 Diff 浏览与行内互动（S1–S4）
 
 [English Version](./2026-12-19-web-shell-pr-right-panel.md)
 
-状态：S1–S2 已合入 `main`（PR #21477）；S3 按文件 unified diff 浏览已在本地分支 `feat/web-shell-pr-right-panel-s3-diff` 完成实现。
+状态：S1–S3 已合入 `main`（PR #21477、#21655、#21660）；S4 行内评审线程回复、解决/重开与表情回应已在本地分支 `feat/web-shell-pr-right-panel-s4` 完成实现。
 
 ## 背景与动机
 
@@ -11,7 +11,7 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
 1. **PR 详情被锁在模态弹窗内**：`GitHubPrDetailView` / `PrDecisionConsole` 仅存在于 `GitHubPrsDialog` 中，打开即遮挡对话，无法实现类似 Codex App 的“左聊右看”。
 2. **讨论信息截断且缺乏回流对话通道**：`github-pr-decision.ts` 仅返回最多 10 条纯文本节选（`<=400` 字符），不渲染 Markdown、不展示行内 `reviewThreads`、不支持原地发表评论，也无法一键将评论或自动化报告引用回左侧输入框。
 
-## 目标（S1–S3）
+## 目标（S1–S4）
 
 - **S1（右侧栏 `pr` 标签页与多入口唤起）**：
   - 在 `ArtifactPanel` 中新增可去重、可持久化的 `kind: 'pr'` 标签页，复用 `RightPanelShell` 同时获得桌面停靠分栏与手机抽屉体验。
@@ -29,24 +29,33 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
   - 保持 `Changes` 初始文件清单轻量，不预先打包全部 patch；服务端对同 PR 分页结果提供有界 LRU + 总字节预算缓存（60 秒 TTL、上限 16 个 PR、总计 4 MiB、单 PR 1.5 MiB），支持并发请求合并、客户端断连中止，并在 `invalidatePrsCache`、PR 变更操作、`refresh=1` 或 `headSha` 变化时同步失效。
   - 在 `PrPanelFileDiff` 中复用 `parseUnifiedDiff` 渲染可展开的 unified diff，保留原有状态徽章、路径、`+N −M`、搜索过滤以及独立兄弟按钮 `加入对话`（点击 `加入对话` 不误触展开/收起）；长行横向滚动严格收敛在 diff 容器内部（桌面停靠与 390px 移动端均保持 0px 整页横向溢出）；清晰呈现二进制/空文件、纯重命名无改动、GitHub 省略或服务端截断的大 diff（附安全 GitHub 外链）、错误重试与 `headSha` 失配保护。
   - 老版本守护进程缺少 `workspace_github_pr_file_diff` 能力时优雅降级为既有纯文件清单，不发出 404 请求。
+- **S4（行内评审线程回复、Resolve/Unresolve 与评论表情回应）**：
+  - 向后兼容地扩展 `GET /workspaces/:workspace/github/prs/:number/discussion`，增量返回可选 PR 节点 `id`、PR 正文/评论/评审/线程评论上的非空 `reactionGroups`，以及评审线程的 GitHub 权限位（`viewerCanReply`、`viewerCanResolve`、`viewerCanUnresolve`）。
+  - 新增守护进程能力 `workspace_github_pr_discussion_actions` 与三条 `selected-runtime` 作用域写路由：
+    - `POST /workspaces/:workspace/github/prs/:number/review-threads/:threadId/replies` — 经 GraphQL `addPullRequestReviewThreadReply` 发表行内回复，返回新评论并同步失效 discussion/decision 缓存。
+    - `POST /workspaces/:workspace/github/prs/:number/review-threads/:threadId/resolution` — 经 `resolveReviewThread` / `unresolveReviewThread` 切换线程解决状态（`resolved: boolean`），返回最新 `isResolved` 与权限位并失效 discussion/decision 缓存。
+    - `POST /workspaces/:workspace/github/prs/:number/reactions` — 对 PR、评论、评审或线程评论增删 GitHub 8 种标准表情回应（`action: 'add' | 'remove'`），返回服务端权威 `reactionGroups` 并失效 discussion 缓存。
+  - 所有 S4 写操作执行前均做 GraphQL `node(id)` 归属校验，若目标节点不属于当前 PR 或仓库则 fail-closed 返回 `not_found`，绝不跨 PR 篡改 GitHub 状态。
+  - 前端提供紧凑表情回应条与按需展开的 8 表情选择器（`PrReactionBar`）、默认折叠的行内回复表单（点击回复后展开以保持界面紧凑），以及受 capability 与 `viewerCan*` 权限位共同控制的 `标记已解决`/`重新打开` 按钮；通过单调序号对账防止并发刷新覆盖刚落地的操作，旧版守护进程缺能力时隐藏交互按钮且零 404 请求。
 
 ## 架构与关键决策
 
 1. **共享对话层的零 daemon 隔离**：
-   - `pr-link.ts`、`pr-tab-persistence.ts`、`pr-add-to-chat.ts`、`pr-file-diff-types.ts`、`PrPanelFileDiff.tsx` 不依赖 `@qwen-code/sdk/daemon` 或 `daemon-react-sdk`，确保 `managed-host` 与只读 transcript 产物零 daemon 泄漏。
-   - `pr-panel-messages.ts` 完整覆盖 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），配套 `pr-panel-messages.transcript-stub.ts` 并在 `vite.lib.config.ts` 中注册替换。
+   - `pr-link.ts`、`pr-tab-persistence.ts`、`pr-add-to-chat.ts`、`pr-file-diff-types.ts`、`PrPanelFileDiff.tsx`、`pr-discussion-reconcile.ts`、`PrReactionBar.tsx` 不依赖 `@qwen-code/sdk/daemon` 或 `daemon-react-sdk`，确保 `managed-host` 与只读 transcript 产物零 daemon 泄漏。
+   - `pr-panel-messages.ts` 完整覆盖 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`），配套 `pr-panel-messages.transcript-stub.ts` 并在 `vite.lib.config.ts` 中注册替换。
 2. **文件体积棘轮约束**：
-   - `App.tsx` 与 `ArtifactPanel.tsx` 均超过 5,000 行硬上限（净增必须 `<= +30` 行），`packages/core/src/utils/github-prs.ts` 亦接近 5,000 行。全部宿主接线、状态同步、分区组件以及 S3 diff 拉取与渲染逻辑均放在独立兄弟模块（`packages/core/src/utils/github-pr-file-diff.ts`、`packages/serve/src/routes/workspace-github-pr-file-diff.ts`、`packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`、`packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`），宿主净增极小且新增生产文件全部远低于 2,000 行。
+   - `App.tsx` 与 `ArtifactPanel.tsx` 均超过 5,000 行硬上限（净增必须 `<= +30` 行），`packages/core/src/utils/github-prs.ts` 亦接近 5,000 行。全部宿主接线、状态同步、分区组件、S3 diff 拉取与渲染以及 S4 讨论写操作/状态对账/表情栏均放在独立兄弟模块（`packages/core/src/utils/github-pr-file-diff.ts`、`packages/core/src/utils/github-pr-discussion-actions.ts`、`packages/serve/src/routes/workspace-github-pr-file-diff.ts`、`packages/serve/src/routes/workspace-github-pr-discussion-actions.ts`、`packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`、`packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`、`PrReactionBar.tsx`、`pr-discussion-reconcile.ts`），宿主净增极小且新增生产文件全部远低于 2,000 行。
 3. **GitHub API 配额保护**：
    - 对话中出现的 PR 链接零预取；仅在用户打开右侧 PR 标签时拉取讨论，仅在切换到 `Changes` 时按需拉取变更文件清单，仅在点击展开单个文件行时拉取该文件 diff（同 PR 后续展开位于已缓存 REST 页内的文件直接命中服务端有界分页缓存，零额外 GitHub API 调用；位于后续分页的文件从已缓存的分页前沿继续翻页，仍受最多 10 页上限约束）。
-   - 跨仓库 PR 链接自动解析 `[host/]owner/repo` 并透传至 `decision`、`discussion`、`comments`、`files`、`files/diff` 与全部维护动作，受工作区主机白名单（`isAllowedPrSelectorHost`）约束。
+   - 跨仓库 PR 链接自动解析 `[host/]owner/repo` 并透传至 `decision`、`discussion`、`comments`、`review-threads/*`、`reactions`、`files`、`files/diff` 与全部维护动作，受工作区主机白名单（`isAllowedPrSelectorHost`）约束。
 4. **路由归属与信任边界**：
-   - 新增的所有 PR 讨论与单文件 diff 守护进程路由均严格属于 `selected-runtime` 作用域（`resolveWorkspaceRuntimeFromParam` + `requireTrustedWorkspaceRuntime` + `generationGuard?.assertOpen()`），绝不回退到主运行时。
-   - `workspace_github_pr_discussion` 与 `workspace_github_pr_file_diff` 在 `capability-parity.ts` 中均登记为 `NO_MANAGED_EQUIVALENT`。
+   - 新增的所有 PR 讨论、讨论写操作与单文件 diff 守护进程路由均严格属于 `selected-runtime` 作用域（`resolveWorkspaceRuntimeFromParam` + `requireTrustedWorkspaceRuntime` + `generationGuard?.assertOpen()`），绝不回退到主运行时。
+   - `workspace_github_pr_discussion`、`workspace_github_pr_discussion_actions` 与 `workspace_github_pr_file_diff` 在 `capability-parity.ts` 中均登记为 `NO_MANAGED_EQUIVALENT`。
 
 ## 非目标（延后范围）
 
-- **S4**：评论表情 Reaction、行内评审线程回复与 Resolve 操作。
+- 在 `Changes` 的单行 diff 上新建全新的行内代码评审线程（继续经既有 `Review` 对话框或 GitHub 完成）。
+- 在右侧栏编辑或删除已有 GitHub 评论。
 
 ## 验收标准
 
@@ -55,4 +64,5 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
 - `摘要` 展示完整 Markdown 评论（长评默认折叠并可展开）、未解决评审线程、自动化报告与底部发表评论框；旧版守护进程自动降级为 `decision` 节选。
 - `加入对话` 在桌面停靠与手机抽屉两种形态下均能正确插入有界引用并聚焦输入框；文件行上的 `加入对话` 不会误触发 diff 展开或收起。
 - `变更` 在切入前不请求文件清单，展开文件前不请求 diff，跨仓库 PR 正确透传 `repo` 与 `headSha`，刷新/`headSha` 变更/变更操作后缓存同步失效不展示旧 head diff，长行横向滚动严格收敛在 diff 容器内部（桌面与 390px 移动端均为 0px 页面横向溢出），旧版守护进程缺能力时平滑降级且无 404 请求。
+- 行内评审线程回复、解决/重开切换与表情回应在桌面和 390px 移动端均可端到端工作（整页 0px 横向溢出），写操作前严格校验目标 PR 归属，立即更新界面且不被并发旧刷新覆盖，遵循 `viewerCan*` 权限位，旧版守护进程缺 `workspace_github_pr_discussion_actions` 时平滑隐藏交互按钮且无 404 请求。
 - 全仓构建、类型检查、lint、`ts-file-size-ratchet.mjs`、managed-host / transcript 隔离校验、单元测试及真实 Chromium 浏览器 E2E 全部通过。
