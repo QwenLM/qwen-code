@@ -51,6 +51,7 @@ import {
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import {
+  assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
@@ -195,28 +196,6 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
     normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
     normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
   );
-}
-
-function assertWorkerGatewaySpawnPortsAvailable(
-  config: {
-    readonly publicPort: number;
-    readonly providerPort: number;
-    readonly proxyPort: number;
-  },
-  reservedPorts: ReadonlyMap<number, string>,
-): void {
-  for (const [label, port] of [
-    ['publicPort', config.publicPort],
-    ['providerPort', config.providerPort],
-    ['proxyPort', config.proxyPort],
-  ] as const) {
-    const conflict = reservedPorts.get(port);
-    if (conflict) {
-      throw new Error(
-        `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
-      );
-    }
-  }
 }
 
 export function managedLocalJavaEnvironment(
