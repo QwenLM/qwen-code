@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChartColumnIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
+import { hidden, parent } from '../../utils/dom-visibility';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
@@ -25,28 +26,6 @@ import {
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 import { TableChart } from './TableChart';
-
-function parent(element: HTMLElement) {
-  const root = element.getRootNode();
-  return (
-    element.parentElement ??
-    (root instanceof ShadowRoot && root.host instanceof HTMLElement
-      ? root.host
-      : null)
-  );
-}
-
-export function hidden(button: HTMLElement) {
-  if (!button.isConnected) return true;
-  for (let node: HTMLElement | null = button; node; node = parent(node)) {
-    if (node.matches('[hidden], [inert], [data-pane-hidden]')) return true;
-    if (!button.checkVisibility && getComputedStyle(node).display === 'none')
-      return true;
-  }
-  if (button.checkVisibility)
-    return !button.checkVisibility({ visibilityProperty: true });
-  return getComputedStyle(button).visibility === 'hidden';
-}
 
 export function TableChartAction({
   resolveSelection,
