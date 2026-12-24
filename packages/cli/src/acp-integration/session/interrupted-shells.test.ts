@@ -161,6 +161,103 @@ describe('interrupted shell restore', () => {
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
+  it('refuses a reused call id after rewind and keeps only the new launch', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_qwen_1',
+    });
+    await seed('bg_aaaa0002', 'cancelled', 'session_dispose', {
+      toolUseId: 'call_qwen_1',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: { parts: [{ functionCall: { id: 'call_qwen_1' } }] },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_qwen_1' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_qwen_1',
+                name: 'run_shell_command',
+                response: { output: '/work' },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      launchReceipt('bg_aaaa0002', 'call_qwen_1'),
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(
+      recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask
+        .taskId,
+    ).toBe('bg_aaaa0002');
+  });
+
+  it('uses the promoted receipt tail instead of an id embedded in the command', async () => {
+    const output = [
+      `Foreground command "grep -F '" promoted to background as bg_11111111.' transcript.txt" promoted to background as bg_22222222.`,
+      'Status: running. PID: 123.',
+      'Output snapshot at promote time saved to: /tmp/out',
+    ].join('\n');
+    await seed('bg_11111111', 'cancelled', 'daemon_shutdown');
+    await seed('bg_22222222', 'cancelled', 'session_dispose', {
+      toolUseId: 'call-new',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call-new' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-new',
+                name: 'run_shell_command',
+                response: { output },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(
+      recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask
+        .taskId,
+    ).toBe('bg_22222222');
+  });
+
+  it('reports daemon shutdown and session close with their own reasons', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown');
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      launchReceipt('bg_aaaa0001'),
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(
+      recorder.recordBackgroundTaskCompleted.mock.calls[0][0].displayText,
+    ).toContain('daemon shutdown');
+    recorder.recordBackgroundTaskCompleted.mockClear();
+    await seed('bg_aaaa0001', 'cancelled', 'session_dispose');
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      launchReceipt('bg_aaaa0001'),
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(
+      recorder.recordBackgroundTaskCompleted.mock.calls[0][0].displayText,
+    ).toContain('session close');
+  });
+
   it('anchors a launch without receipt text through its toolUseId', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call-1',
