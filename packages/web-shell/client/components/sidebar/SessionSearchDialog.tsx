@@ -519,9 +519,11 @@ export function SessionSearchDialog({
   }, [activeIndex, flatItems]);
 
   useEffect(() => {
-    if (activeId)
-      document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeId]);
+    if (!activeId) return;
+    panelRef.current
+      ?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeId, filter, normalizedQuery, scope]);
 
   const select = useCallback(
     (entry: SearchEntry) => {

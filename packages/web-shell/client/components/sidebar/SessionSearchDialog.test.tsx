@@ -65,6 +65,7 @@ async function key(key: string, options: KeyboardEventInit = {}) {
     dispatched = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
+      composed: true,
       cancelable: true,
       ...options,
     });
@@ -281,38 +282,55 @@ it('does not restore the trigger after opening a setting target', async () => {
 
 it('returns focus to the search input after keyboard-activating a filter tab', async () => {
   const onRunCommand = vi.fn();
-  await render({
-    commandPalette: {
-      commands: [
-        { name: 'agents', description: 'List agents', autoSubmit: true },
-        {
-          name: 'theme',
-          description: 'Switch the theme',
-          argumentHint: 'light|dark',
-        },
-      ],
-      onRunCommand,
-    },
+  const originalScroll = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
   });
-  await type('/');
-  const tab = portal.querySelector<HTMLButtonElement>(
-    '[data-palette-filter="commands"]',
-  )!;
-  tab.focus();
-  expect(document.activeElement).toBe(tab);
-  await act(async () => tab.click());
-  expect(document.activeElement).toBe(input());
-  await key('ArrowDown');
-  expect(
-    portal
-      .querySelector('[role="option"][aria-selected="true"]')
-      ?.getAttribute('data-palette-item-id'),
-  ).toBe('command:theme');
-  await key('Enter');
-  expect(onRunCommand).toHaveBeenCalledWith(
-    expect.objectContaining({ name: 'theme' }),
-    'insert',
-  );
+  try {
+    await render({
+      commandPalette: {
+        commands: [
+          { name: 'agents', description: 'List agents', autoSubmit: true },
+          {
+            name: 'theme',
+            description: 'Switch the theme',
+            argumentHint: 'light|dark',
+          },
+        ],
+        onRunCommand,
+      },
+    });
+    await type('/');
+    scrolled.length = 0;
+    const tab = portal.querySelector<HTMLButtonElement>(
+      '[data-palette-filter="commands"]',
+    )!;
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+    await act(async () => tab.click());
+    expect(document.activeElement).toBe(input());
+    const activeAfterFilter = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterFilter).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(activeAfterFilter);
+    await key('ArrowDown');
+    const activeAfterArrow = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterArrow?.getAttribute('data-palette-item-id')).toBe(
+      'command:theme',
+    );
+    expect(scrolled.at(-1)).toBe(activeAfterArrow);
+    await key('Enter');
+    expect(onRunCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'theme' }),
+      'insert',
+    );
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
 });
 
 it('carries the markers that keep the mobile drawer from swallowing gestures', async () => {
@@ -459,6 +477,26 @@ it('resets the highlight to the first result when the query changes', async () =
   rows = Array.from(portal.querySelectorAll<HTMLElement>('[role="option"]'));
   expect(rows[0].getAttribute('aria-selected')).toBe('true');
   expect(rows[1].getAttribute('aria-selected')).toBe('false');
+});
+
+it('re-scrolls the active option after a query change keeps index 0', async () => {
+  const original = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  try {
+    await render();
+    scrolled.length = 0;
+    await type('chat');
+    const active = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
 });
 
 it('suppresses the resting row hover tint while navigating by keyboard', async () => {
@@ -690,6 +728,66 @@ it('switches the workspace scope and forwards it to the hook', async () => {
   expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
   expect(document.activeElement).toBe(input());
   expect(vi.mocked(useSessionSearch).mock.lastCall?.[0].scope).toBe('current');
+});
+
+it('re-scrolls the active option after a scope change keeps index 0', async () => {
+  const original = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  try {
+    await render({ client: fakeClient });
+    scrolled.length = 0;
+    const group = portal.querySelector('[role="group"]')!;
+    const buttons = [...group.querySelectorAll('button')];
+    buttons[1]!.focus();
+    await act(async () => buttons[1]!.click());
+    const active = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+it('scrolls the active option inside a shadow-root portal', async () => {
+  const originalScroll = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  const oldPortal = portal;
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const shadowPortal = document.createElement('div');
+  shadow.append(shadowPortal);
+  document.body.append(host);
+  portal = shadowPortal;
+  try {
+    await render({
+      commandPalette: {
+        commands: [
+          { name: 'agents', description: 'List agents', autoSubmit: true },
+          { name: 'theme', description: 'Switch the theme' },
+        ],
+      },
+    });
+    scrolled.length = 0;
+    await key('ArrowDown');
+    const active = shadowPortal.querySelector<HTMLElement>(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(document.getElementById(active!.id)).toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+    portal = oldPortal;
+    host.remove();
+  }
 });
 
 it('resolves the streaming capability from capabilityFeatures and respects an explicit override', async () => {
