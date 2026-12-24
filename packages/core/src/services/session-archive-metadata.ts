@@ -935,14 +935,16 @@ export async function clearSessionArchived(
     };
 
     void enqueueQueueStep(lockBasePath, async () => {
-      sealPendingClearBatch(queueKey, batch);
       assertAnyWriter();
       if (!(await hasAnyLedgerFile(archiveChatsDir))) {
+        assertAnyWriter();
+        sealPendingClearBatch(queueKey, batch);
         return;
       }
       await withLedgerLock(
         lockBasePath,
         async (assertLockAndWriters) => {
+          sealPendingClearBatch(queueKey, batch);
           await applyClearIdsUnderLock(
             archiveChatsDir,
             () =>

@@ -175,7 +175,7 @@ export async function removeWorktreeSnapshotsForSession(
   chatsDir: string,
   sessionId: string,
   snapshotIndex?: WorktreeSnapshotDirIndex,
-  options?: { syncUnlink?: boolean },
+  options?: { syncUnlink?: boolean; assertCleanupOwned?: () => void },
 ): Promise<number> {
   if (!sessionId) return 0;
   let names: readonly string[];
@@ -198,6 +198,7 @@ export async function removeWorktreeSnapshotsForSession(
   }
   let removed = 0;
   for (const name of names) {
+    options?.assertCleanupOwned?.();
     const filePath = path.join(chatsDir, name);
     try {
       if (options?.syncUnlink) {
@@ -226,9 +227,13 @@ export async function removeWorktreeSidecarsAndSnapshots(
   sessionId: string,
   warn: (message: string) => void,
   snapshotIndex?: WorktreeSnapshotDirIndex,
-  options?: { syncSidecarUnlink?: boolean },
+  options?: {
+    syncSidecarUnlink?: boolean;
+    assertCleanupOwned?: () => void;
+  },
 ): Promise<void> {
   for (const sidecar of sidecarPaths) {
+    options?.assertCleanupOwned?.();
     let present = false;
     if (options?.syncSidecarUnlink) {
       try {
@@ -257,6 +262,7 @@ export async function removeWorktreeSidecarsAndSnapshots(
       } catch {
         present = false;
       }
+      options?.assertCleanupOwned?.();
       if (present) {
         try {
           await fsSync.promises.unlink(sidecar);
@@ -269,13 +275,19 @@ export async function removeWorktreeSidecarsAndSnapshots(
             );
           }
         }
+        options?.assertCleanupOwned?.();
       }
     }
     await removeWorktreeSnapshotsForSession(
       path.dirname(sidecar),
       sessionId,
       present ? undefined : snapshotIndex,
-      options?.syncSidecarUnlink ? { syncUnlink: true } : undefined,
+      {
+        ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
+        ...(options?.assertCleanupOwned
+          ? { assertCleanupOwned: options.assertCleanupOwned }
+          : {}),
+      },
     );
   }
 }

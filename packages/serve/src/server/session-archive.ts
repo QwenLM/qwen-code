@@ -530,7 +530,10 @@ function isPotentiallyStaleSidecarIndexRefusal(reason: string): boolean {
   return (
     reason.startsWith('checkout shared with ') ||
     reason.startsWith('unreadable sibling sidecar ') ||
-    reason.startsWith('sidecar scan failed:')
+    reason.startsWith('sidecar scan failed:') ||
+    // A stale index can still hold a sibling tombstone deleted earlier in the
+    // batch, making an older-tombstone liveness refusal depend on the index.
+    reason.startsWith('superseded session ')
   );
 }
 

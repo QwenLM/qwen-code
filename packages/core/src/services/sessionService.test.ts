@@ -2047,8 +2047,9 @@ describe('SessionService', () => {
       // One fence check per cleanup step: main's goal + artifact-summary +
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
-      // hand-off (1), plus video tasks (1) → 19.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(19);
+      // hand-off (1), plus video tasks (1), plus one re-check per active /
+      // archived worktree sidecar cleanup step (2) → 21.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(21);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });

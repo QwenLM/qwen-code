@@ -15,6 +15,7 @@ import {
   recordSessionArchived,
 } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
@@ -29,15 +30,12 @@ import {
 } from './session-archive.js';
 import * as cleanup from './worktree-orphan-cleanup.js';
 
-function writeMinimalTranscript(
-  workspaceDir: string,
+function writeTranscriptFile(
+  filePath: string,
   sessionId: string,
-  state: 'active' | 'archived' = 'active',
-): string {
-  const service = new SessionService(workspaceDir);
-  const dir = service.getChatsDirForArchiveState(state);
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = path.join(dir, `${sessionId}.jsonl`);
+  cwd: string,
+): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(
     filePath,
     `${JSON.stringify({
@@ -46,12 +44,23 @@ function writeMinimalTranscript(
       sessionId,
       timestamp: '2026-11-25T10:00:00.000Z',
       type: 'user',
-      cwd: workspaceDir,
+      cwd,
       version: '1.0.0',
       message: { role: 'user', parts: [{ text: 'hello' }] },
     })}\n`,
     'utf8',
   );
+}
+
+function writeMinimalTranscript(
+  workspaceDir: string,
+  sessionId: string,
+  state: 'active' | 'archived' = 'active',
+): string {
+  const service = new SessionService(workspaceDir);
+  const dir = service.getChatsDirForArchiveState(state);
+  const filePath = path.join(dir, `${sessionId}.jsonl`);
+  writeTranscriptFile(filePath, sessionId, workspaceDir);
   return filePath;
 }
 
@@ -360,5 +369,173 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     );
     expect(fs.existsSync(s1.worktreePath)).toBe(false);
     expect(fs.existsSync(s2.worktreePath)).toBe(false);
+  });
+
+  it('refreshes a stale sidecar index when a deleted sibling tombstone makes an older live superseded session refuse', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-batch-wt-superseded-'),
+    );
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-superseded');
+    const current = await makeRetainedSession(target, {
+      slug: 'wt-superseded',
+      dirty: false,
+    });
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const firstId = randomUUID();
+    const middleId = randomUUID();
+    const base = current.sidecar;
+    fs.writeFileSync(
+      service.getWorktreeSessionPath(firstId),
+      JSON.stringify({ ...base, supersededBy: middleId }),
+    );
+    fs.writeFileSync(
+      service.getWorktreeSessionPath(middleId),
+      JSON.stringify({
+        ...base,
+        supersedes: firstId,
+        supersededBy: current.id,
+      }),
+    );
+    writeTranscriptFile(
+      path.join(
+        service.getChatsDirForArchiveState('active'),
+        `${firstId}.jsonl`,
+      ),
+      firstId,
+      target.repo,
+    );
+
+    const actualBuild = cleanup.buildWorktreeSidecarIndex;
+    let markIndexBuilt!: () => void;
+    const indexBuilt = new Promise<void>((resolve) => {
+      markIndexBuilt = resolve;
+    });
+    const buildSpy = vi
+      .spyOn(cleanup, 'buildWorktreeSidecarIndex')
+      .mockImplementation(async (dirs) => {
+        const index = await actualBuild(dirs);
+        markIndexBuilt();
+        return index;
+      });
+    let releaseFirstDeleted!: () => void;
+    const firstDeleted = new Promise<void>((resolve) => {
+      releaseFirstDeleted = resolve;
+    });
+    const actualVerify = cleanup.verifyWorktreeCleanupOwnership;
+    const verifySpy = vi
+      .spyOn(cleanup, 'verifyWorktreeCleanupOwnership')
+      .mockImplementation(async (...args) => {
+        const plan = args[0];
+        if (args[2] !== undefined && plan.sessionId === current.id) {
+          await firstDeleted;
+        }
+        return actualVerify(...args);
+      });
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [firstId, current.id],
+        service,
+        bridge: {
+          closeSession: async (id) => {
+            if (id === firstId) await indexBuilt;
+          },
+          deleteSessionAttachments: async (id) => {
+            if (id === firstId) releaseFirstDeleted();
+          },
+          getSessionSummary: (id) => {
+            if (id === middleId) return {} as never;
+            throw new SessionNotFoundError(id);
+          },
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([firstId, current.id].sort());
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    const currentPreDeleteCalls = verifySpy.mock.calls.filter(
+      (args) => args[0].sessionId === current.id && args[5] !== true,
+    );
+    expect(currentPreDeleteCalls.some((args) => args[2] !== undefined)).toBe(
+      true,
+    );
+    expect(currentPreDeleteCalls.some((args) => args[2] === undefined)).toBe(
+      true,
+    );
+    expect(fs.existsSync(service.getWorktreeSessionPath(firstId))).toBe(false);
+    expect(fs.existsSync(service.getWorktreeSessionPath(middleId))).toBe(true);
+    expect(fs.existsSync(current.worktreePath)).toBe(false);
+  });
+
+  it('preserves a checkout when the unindexed fallback still sees a live superseded session', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-batch-wt-superseded-fail-'),
+    );
+    extraRoots.push(root);
+    const target = makeRetentionRepo(root, 'batch-superseded-fail');
+    const current = await makeRetainedSession(target, {
+      slug: 'wt-superseded-fail',
+      dirty: false,
+    });
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const firstId = randomUUID();
+    const middleId = randomUUID();
+    const otherId = randomUUID();
+    const base = current.sidecar;
+    fs.writeFileSync(
+      service.getWorktreeSessionPath(firstId),
+      JSON.stringify({ ...base, supersededBy: middleId }),
+    );
+    fs.writeFileSync(
+      service.getWorktreeSessionPath(middleId),
+      JSON.stringify({
+        ...base,
+        supersedes: firstId,
+        supersededBy: current.id,
+      }),
+    );
+    writeTranscriptFile(
+      path.join(activeDir, `${otherId}.jsonl`),
+      otherId,
+      target.repo,
+    );
+    const verifySpy = vi.spyOn(cleanup, 'verifyWorktreeCleanupOwnership');
+
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [current.id, otherId],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+          getSessionSummary: (id) => {
+            if (id === middleId) return {} as never;
+            throw new SessionNotFoundError(id);
+          },
+        },
+        coordinator: new SessionArchiveCoordinator(),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([current.id, otherId].sort());
+    const currentPreDeleteCalls = verifySpy.mock.calls.filter(
+      (args) => args[0].sessionId === current.id && args[5] !== true,
+    );
+    expect(currentPreDeleteCalls).toHaveLength(2);
+    expect(currentPreDeleteCalls.some((args) => args[2] !== undefined)).toBe(
+      true,
+    );
+    expect(currentPreDeleteCalls.some((args) => args[2] === undefined)).toBe(
+      true,
+    );
+    expect(fs.existsSync(service.getWorktreeSessionPath(middleId))).toBe(true);
+    expect(fs.existsSync(current.worktreePath)).toBe(true);
   });
 });

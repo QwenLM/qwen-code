@@ -87,7 +87,7 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     fsSync.rmSync(workspaceCwd, { recursive: true, force: true });
   });
 
-  it('scans active and archived dirs once total, batches archiveMeta + organization clears, and cleans all sidecars asynchronously', async () => {
+  it('shares one snapshot-index scan per state, batches archiveMeta + organization clears, and cleans all sidecars asynchronously', async () => {
     const activeChatsDir = service.getChatsDirForArchiveState('active');
     const archiveChatsDir = service.getChatsDirForArchiveState('archived');
     fsSync.mkdirSync(archiveChatsDir, { recursive: true });
@@ -337,5 +337,81 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
       true,
     );
     expect(await orgService.hasStoredSessionOrganization(sessionId)).toBe(true);
+  });
+
+  it('stops batch cleanup after losing ownership while awaiting worktree sidecar lstat', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const sessionId = makeUuid(301);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const prSidecar = path.join(activeChatsDir, `${sessionId}.pr.json`);
+    const titleSidecar = path.join(activeChatsDir, `${sessionId}.title.json`);
+    fsSync.writeFileSync(prSidecar, '{}');
+    fsSync.writeFileSync(titleSidecar, '{}');
+
+    const worktreeSidecar = path.join(
+      activeChatsDir,
+      `${sessionId}.worktree.json`,
+    );
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      if (String(target) === worktreeSidecar) {
+        owned = false;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+      return realLstat(target, options);
+    });
+
+    const batchCleanup = service.createDeleteBatchContext();
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup,
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(prSidecar)).toBe(true);
+    expect(fsSync.existsSync(titleSidecar)).toBe(true);
+  });
+
+  it('surfaces non-ENOENT video-tasks lstat errors per session instead of reporting success', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const ids = [makeUuid(310), makeUuid(311)];
+    for (const id of ids) {
+      writeMinimalTranscript(
+        path.join(activeChatsDir, `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+    }
+
+    const ioError = Object.assign(new Error('video-tasks lstat EIO'), {
+      code: 'EIO',
+    });
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      if (path.basename(String(target)) === 'video-tasks') {
+        throw ioError;
+      }
+      return realLstat(target, options);
+    });
+
+    const result = await service.removeSessions(ids);
+
+    expect(result.removed).toEqual([]);
+    expect(result.notFound).toEqual([]);
+    expect(result.errors.map((entry) => entry.sessionId).sort()).toEqual(
+      ids.sort(),
+    );
+    for (const entry of result.errors) {
+      expect(entry.error).toBe(ioError);
+    }
   });
 });

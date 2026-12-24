@@ -188,4 +188,64 @@ describe('worktree-snapshot-prune batch indexing and async cleanup', () => {
     expect(warnings[0]).toContain('permission denied');
     await expect(fs.lstat(archivedSidecar)).rejects.toThrow();
   });
+
+  it('re-checks cleanup ownership after awaiting lstat before deleting sidecars or snapshots', async () => {
+    const sidecarPath = path.join(activeDir, 'lost-lstat.worktree.json');
+    await fs.writeFile(sidecarPath, '{}');
+    const snap = await writeSnapshotPair(activeDir, 'lost-lstat', '400.1');
+
+    const ownershipLost = new Error('writer ownership lost');
+    let owned = true;
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      const result = await realLstat(target, options);
+      if (String(target) === sidecarPath) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      removeWorktreeSidecarsAndSnapshots(
+        [sidecarPath],
+        'lost-lstat',
+        () => undefined,
+        undefined,
+        {
+          assertCleanupOwned: () => {
+            if (!owned) throw ownershipLost;
+          },
+        },
+      ),
+    ).rejects.toBe(ownershipLost);
+
+    await expect(fs.lstat(sidecarPath)).resolves.toBeDefined();
+    await expect(fs.access(snap.tarPath)).resolves.toBeUndefined();
+    await expect(fs.access(snap.metaPath)).resolves.toBeUndefined();
+  });
+
+  it('re-checks cleanup ownership after awaiting a fresh snapshot readdir before unlinking', async () => {
+    const snap = await writeSnapshotPair(activeDir, 'lost-readdir', '401.1');
+    const ownershipLost = new Error('writer ownership lost');
+    let owned = true;
+    const realReaddir = fs.readdir;
+    vi.spyOn(fs, 'readdir').mockImplementation(async (dir, ...rest) => {
+      const entries = await realReaddir(dir, ...rest);
+      if (String(dir) === activeDir) {
+        owned = false;
+      }
+      return entries;
+    });
+
+    await expect(
+      removeWorktreeSnapshotsForSession(activeDir, 'lost-readdir', undefined, {
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    await expect(fs.access(snap.tarPath)).resolves.toBeUndefined();
+    await expect(fs.access(snap.metaPath)).resolves.toBeUndefined();
+  });
 });

@@ -19,12 +19,21 @@ import {
 } from './session-archive-metadata.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
 
-const appendCalls = vi.hoisted(() => ({ count: 0 }));
+const appendCalls = vi.hoisted(() => ({
+  count: 0,
+  beforeAccess: undefined as (() => Promise<void>) | undefined,
+  onAccess: undefined as (() => void) | undefined,
+}));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    access: async (...args: Parameters<typeof actual.access>) => {
+      appendCalls.onAccess?.();
+      await appendCalls.beforeAccess?.();
+      return actual.access(...args);
+    },
     appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
       appendCalls.count += 1;
       return actual.appendFile(...args);
@@ -237,6 +246,62 @@ describe('session-archive-metadata batch clear and coalescing', () => {
 
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.get(id)).toBe('2026-11-25T12:00:00.000Z');
+  });
+
+  it('seals a pending clear batch on recordSessionArchived for same-tick clear → record → clear ordering', async () => {
+    const id = makeUuid('61');
+    await recordSessionArchived(archiveDir, id, {
+      archivedAt: '2026-11-25T09:00:00.000Z',
+    });
+
+    const clearFirst = clearSessionArchived(archiveDir, id);
+    const rearchiveSecond = recordSessionArchived(archiveDir, id, {
+      archivedAt: '2026-11-25T12:00:00.000Z',
+    });
+    const clearLast = clearSessionArchived(archiveDir, id);
+    await Promise.all([clearFirst, rearchiveSecond, clearLast]);
+
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.has(id)).toBe(false);
+  });
+
+  it('coalesces a single clear that arrives while the first clear is awaiting ledger discovery', async () => {
+    const idA = makeUuid('62');
+    const idB = makeUuid('63');
+    for (const id of [idA, idB]) {
+      await recordSessionArchived(archiveDir, id, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+    }
+    appendCalls.count = 0;
+
+    let releaseAccess!: () => void;
+    const accessGate = new Promise<void>((resolve) => {
+      releaseAccess = resolve;
+    });
+    let notifyAccess!: () => void;
+    const accessEntered = new Promise<void>((resolve) => {
+      notifyAccess = resolve;
+    });
+    appendCalls.beforeAccess = async () => {
+      await accessGate;
+    };
+    appendCalls.onAccess = () => notifyAccess();
+    try {
+      const first = clearSessionArchived(archiveDir, idA);
+      await accessEntered;
+      const second = clearSessionArchived(archiveDir, idB);
+      releaseAccess();
+      await Promise.all([first, second]);
+    } finally {
+      appendCalls.beforeAccess = undefined;
+      appendCalls.onAccess = undefined;
+    }
+
+    expect(appendCalls.count).toBe(1);
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.has(idA)).toBe(false);
+    expect(map.has(idB)).toBe(false);
   });
 
   it('exposes delMany on createSessionArchiveMetaHelper with best-effort warnings and writer-error propagation', async () => {

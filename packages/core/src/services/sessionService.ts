@@ -5444,9 +5444,13 @@ export class SessionService {
       for (const s of states) {
         const p = pathFor(s);
         if (batch) {
-          await fs.promises.unlink(p).catch((e: NodeJS.ErrnoException) => {
-            if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
-          });
+          try {
+            await fs.promises.unlink(p);
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+          }
+          assertOwned?.();
         } else if (fs.existsSync(p)) this.removeFileIfExists(p);
       }
     };
@@ -5460,7 +5464,10 @@ export class SessionService {
       sessionId,
       (message) => this.warn(message),
       snapshotIndex,
-      batch ? undefined : { syncSidecarUnlink: true },
+      {
+        ...(batch ? {} : { syncSidecarUnlink: true }),
+        ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+      },
     );
     await unlinkBoth((s) => this.getPrSessionPathForState(sessionId, s));
     await unlinkBoth((s) => this.getGoalSessionPathForState(sessionId, s));
@@ -5493,7 +5500,12 @@ export class SessionService {
         for (const [toPath, syncRm] of group) {
           const p = toPath(d, sessionId);
           if (batch && syncRm !== removeSessionTelemetrySidecar) {
-            await fs.promises.rm(p, { force: true }).catch(() => undefined);
+            try {
+              await fs.promises.rm(p, { force: true });
+            } catch {
+              // Sidecar cleanup is best-effort.
+            }
+            assertOwned?.();
           } else syncRm(p);
         }
       }
@@ -5505,11 +5517,20 @@ export class SessionService {
     );
     assertOwned?.();
     const videoRoot = path.join(this.storage.getProjectDir(), 'video-tasks');
-    const hasVideoRoot = batch
-      ? (
-          await fs.promises.lstat(videoRoot).catch(() => undefined)
-        )?.isDirectory()
-      : fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory();
+    let hasVideoRoot: boolean;
+    if (batch) {
+      try {
+        hasVideoRoot = (await fs.promises.lstat(videoRoot)).isDirectory();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        hasVideoRoot = false;
+      }
+      assertOwned?.();
+    } else {
+      hasVideoRoot =
+        fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory() ??
+        false;
+    }
     if (hasVideoRoot) {
       const videoJobs = path.join(
         videoRoot,
