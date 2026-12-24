@@ -54,7 +54,6 @@ import {
 import {
   hasDisableEscalation,
   hasEffectiveAccessEscalation,
-  replaySummaryImpactsDiffer,
 } from './policy-proposal-scope.js';
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
@@ -283,6 +282,7 @@ export const inboxProposalDecideRequestSchema = z.union([
     settingsRevision: countSchema,
     choice: z.literal('accept'),
     editedPolicy: inboxAgentPolicySchema.optional(),
+    expectedReplayId: opaqueId,
   }),
   z.strictObject({
     settingsRevision: countSchema,
@@ -1796,6 +1796,12 @@ export function createInboxPolicyProposalService(
         if (req.settingsRevision !== activeView.revision) {
           throw new InboxProposalError(409, 'Inbox Agent settings changed');
         }
+        if (req.expectedReplayId !== existing.replaySummary.id) {
+          throw new InboxProposalError(
+            409,
+            'Proposal replay changed; review and confirm again',
+          );
+        }
         assertSafeTargetPath(deps.file);
         let createdId: string | undefined;
         try {
@@ -1879,27 +1885,23 @@ export function createInboxPolicyProposalService(
         workspaceIds: [existing.workspaceId],
         now: nowMs,
       });
-      if (
-        req.editedPolicy === undefined &&
-        replaySummaryImpactsDiffer(existing.replaySummary, freshReplaySummary)
-      ) {
-        saveProposal(
-          inboxPolicyProposalSchema.parse({
-            ...rest,
-            replaySummary: freshReplaySummary,
-            settingsRevision: activeView.revision,
-            updatedAt: Math.max(existing.updatedAt, nowMs),
-          }),
-        );
+      if (req.expectedReplayId !== freshReplaySummary.id) {
+        if (req.editedPolicy === undefined) {
+          saveProposal(
+            inboxPolicyProposalSchema.parse({
+              ...rest,
+              replaySummary: freshReplaySummary,
+              settingsRevision: activeView.revision,
+              updatedAt: Math.max(existing.updatedAt, nowMs),
+            }),
+          );
+        }
         throw new InboxProposalError(
           409,
           'Proposal replay changed; review and confirm again',
         );
       }
-      const replaySummary =
-        req.editedPolicy !== undefined
-          ? freshReplaySummary
-          : existing.replaySummary;
+      const replaySummary = freshReplaySummary;
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,

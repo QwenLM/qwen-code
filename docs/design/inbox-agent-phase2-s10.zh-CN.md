@@ -10,7 +10,7 @@
   - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
   - `packages/serve/src/routes/inbox-agent-learning-proposals.ts` + `inbox-agent-learning-proposals.test.ts`
   - `docs/design/inbox-agent-phase2-s10.md` + `docs/design/inbox-agent-phase2-s10.zh-CN.md`
-- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts`、`packages/settings/` 与 `packages/sdk-typescript/` 保持零修改。`policy.ts` 仅将零命中匹配改为返回 `mode: 'off'` 且 `allows() === false`；`packages/web-shell/client/components/event-inbox/InboxLearningPanel.tsx` 仅在编辑确认前运行候选回放。
+- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts` 与 `packages/settings/` 保持零修改。`policy.ts` 仅将零命中匹配改为返回 `mode: 'off'` 且 `allows() === false`；`packages/sdk-typescript/src/daemon/inbox-learning.ts` 仅在采纳请求类型中增加 `expectedReplayId`；`packages/web-shell/client/components/event-inbox/InboxLearningPanel.tsx` 仅重新核验候选回放、在回填或清空后清空缓存，并在新增误判风险时要求二次确认。
 - **SDK 严格对齐**：提案与响应沿用 `learningValidators()` 在 `packages/sdk-typescript/src/daemon/inbox-learning.ts` 中定义的字段与类型约束（`DaemonInboxPolicyProposal`、`DaemonInboxProposalList`、`DaemonInboxMineProposalsResult`、`DaemonInboxProposalDecideResult`、`DaemonInboxProposalRollbackResult`），零多余字段。
 
 ## 私有原子存储与生命周期对账
@@ -49,9 +49,10 @@
 
 ## 原子 CAS 采纳与一键回滚
 
-- **`decide(id, { settingsRevision, choice, editedPolicy?, snoozeDays? })`**：
+- **`decide(id, { settingsRevision, choice, editedPolicy?, expectedReplayId?, snoozeDays? })`**：
+  - 采纳请求必须携带 `expectedReplayId`；`experience_candidate` 采纳会将其与提案已保存的 `replaySummary` 标识核对。
   - 对账后校验提案可见性（缺失或不可见返回 `404`）与 `pending` 状态（已处理、已 `superseded` 或未到期 `snoozed` 返回 `409`）。
-  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。采纳时总会针对当前设置与工作区样本，对实际候选重新执行 S11 回放。直接采纳时若重算回放影响与已保存 `replaySummary` 不同，则待审提案更新为最新 `replaySummary` 与当前 `settingsRevision` 并返回 `409`，要求评审者核对新结果后再次确认；基准策略变化以及回填或清空样本都会触发该检查。携带 `editedPolicy` 采纳时会把新计算报告写入 `replaySummary`。Web Shell 在回填或清空后使已缓存回放失效，确认编辑时重新核对当前候选回放，并在出现误判警示时要求再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
+  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。每次策略采纳请求都必须携带 `expectedReplayId`：直接采纳使用提案展示的 `replaySummary` 标识，携带 `editedPolicy` 的采纳使用候选回放报告标识。服务端总会针对当前设置与工作区样本，对实际候选重新执行 S11 回放，并将确定性标识与 `expectedReplayId` 比较；任何不一致都会保持提案 `pending` 并返回 `409`。直接采纳时，待审提案会更新为最新 `replaySummary` 与当前 `settingsRevision`，迫使另一个未刷新的页面先重新读取确认；编辑采纳不会覆盖提案原保存报告。成功采纳后会持久化新计算的报告到 `replaySummary`。Web Shell 在回填或清空后使已缓存回放失效，确认编辑时重新拉取并核对当前候选回放，将其标识作为 `expectedReplayId` 发送，并在出现误判警示时要求再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
   - 以 `choice: 'accept'` 采纳 `experience_candidate` 时拒绝携带 `editedPolicy`（`400`），校验工作区授权（`403`）与 `settingsRevision`（`409`）后写入 `experienceStore.upsert(...)`，更新为 `status: 'accepted'` 并返回 `{ proposal }`。若提案落盘失败，使用完整 S9 存储时通过 `delete` 尽力移除刚创建的经验。两份文件不共享事务。
   - `choice: 'dismiss'` 校验 `settingsRevision`（`409`）并落盘 `status: 'dismissed'`。
   - `choice: 'snooze'` 校验 `settingsRevision`（`409`）与 `snoozeDays`（`1..30`，默认 `7`），落盘 `status: 'snoozed'` 与 `snoozeUntil`。

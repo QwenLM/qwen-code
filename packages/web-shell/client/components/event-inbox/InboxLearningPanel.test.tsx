@@ -141,6 +141,7 @@ const pendingProposal: DaemonInboxPolicyProposal = {
   agreementRate: 0.83,
   contradictionCount: 1,
   replaySummary: {
+    id: sampleReplay.id,
     corpusDigest: sampleReplay.corpusDigest,
     sampleCount: sampleReplay.sampleCount,
     matchedCount: sampleReplay.matchedCount,
@@ -488,13 +489,11 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     const manageBar = await screen.findByTestId('inbox-manage-bar');
     const input = within(manageBar).getByLabelText(
       'Manage policies and learning',
     );
     const sendBtn = within(manageBar).getByRole('button', { name: 'Send' });
-
     // Read-only cited answer
     fireEvent.change(input, { target: { value: 'Why did p1 fire?' } });
     fireEvent.click(sendBtn);
@@ -504,7 +503,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       within(answerBox).getByTestId('inbox-manage-citations').textContent,
     ).toContain('case:case-1');
     expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
-
     // Two-step proposal with S11 replay; bound revision differs from view revision
     const proposalReply = {
       kind: 'proposal' as const,
@@ -529,21 +527,18 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       within(proposalBox).getByTestId('inbox-learning-fp-badge').textContent,
     ).toContain('2');
     expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
-
     // Cancel never sends the apply request
     fireEvent.click(
       within(proposalBox).getByRole('button', { name: 'Cancel' }),
     );
     expect(inboxLearning.applyInboxAgentProposal).not.toHaveBeenCalled();
     expect(screen.queryByTestId('inbox-manage-proposal')).toBeNull();
-
     vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce(
       proposalReply,
     );
     fireEvent.change(input, { target: { value: 'Tighten p1 to observe' } });
     fireEvent.click(sendBtn);
     proposalBox = await screen.findByTestId('inbox-manage-proposal');
-
     // Confirm apply -> 409 conflict does NOT replay and refreshes settings
     const settingsCallsBefore = vi.mocked(client.getInboxAgentSettings).mock
       .calls.length;
@@ -570,7 +565,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     );
     expect(screen.queryByTestId('inbox-manage-proposal')).toBeNull();
   });
-
   it('validates optional Phase 2 learning settings block in InboxSchedulerSettings', () => {
     const onSave = vi.fn();
     render(
@@ -585,10 +579,8 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     const save = () =>
       fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
-
     fireEvent.change(screen.getByLabelText('Max episodes (1–10000)'), {
       target: { value: '10001' },
     });
@@ -603,7 +595,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         learning: expect.objectContaining({ maxEpisodes: 1500 }),
       }),
     );
-
     onSave.mockClear();
     fireEvent.change(screen.getByLabelText('Retention days (1–365)'), {
       target: { value: '366' },
@@ -619,7 +610,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         learning: expect.objectContaining({ retentionDays: 365 }),
       }),
     );
-
     onSave.mockClear();
     fireEvent.change(screen.getByLabelText('Min pattern support (>= 3)'), {
       target: { value: '2' },
@@ -635,7 +625,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         learning: expect.objectContaining({ minPatternSupport: 3 }),
       }),
     );
-
     onSave.mockClear();
     fireEvent.change(screen.getByLabelText('Min agreement rate (0.5–1.0)'), {
       target: { value: '1.5' },
@@ -652,7 +641,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       }),
     );
   });
-
   it('binds replay details to the edited candidate and restores original warning after cancel', async () => {
     const { client, inboxLearning } = createMockClient();
     render(
@@ -665,13 +653,11 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     expect(
       within(card).getByTestId('inbox-learning-fp-badge').textContent,
     ).toContain('2');
-
     fireEvent.click(
       within(card).getByRole('button', { name: 'Edit & accept' }),
     );
@@ -716,14 +702,12 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
       'False-positive risk',
     );
-
     fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByTestId('inbox-proposal-editor-prop-1')).toBeNull();
     expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
     expect(
       within(card).getByTestId('inbox-learning-fp-badge').textContent,
     ).toContain('2');
-
     fireEvent.click(
       within(card).getByRole('button', { name: 'Edit & accept' }),
     );
@@ -733,7 +717,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         .value,
     ).toBe('CI triage');
   });
-
   it('shows draft experience title, guidance, and scope before accepting a candidate', async () => {
     const candidate: DaemonInboxPolicyProposal = {
       ...pendingProposal,
@@ -766,7 +749,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-proposal-card-prop-exp');
     const draft = within(card).getByTestId(
@@ -780,7 +762,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(draft.textContent).toContain('pr_attention');
     expect(card.textContent).toContain('Support rationale only');
   });
-
   it('binds clear confirmation to the first-click workspace and resets on filter change', async () => {
     const { client, inboxLearning } = createMockClient();
     vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
@@ -797,11 +778,9 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const filter = await screen.findByLabelText('Filter by project');
     const backfill = screen.getByTestId('inbox-backfill-panel');
-
     fireEvent.click(
       within(backfill).getByRole('button', { name: 'Clear samples' }),
     );
@@ -810,7 +789,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     ).toContain('All authorized projects');
     fireEvent.click(within(backfill).getByRole('button', { name: 'Cancel' }));
     expect(inboxLearning.clearInboxEpisodes).not.toHaveBeenCalled();
-
     fireEvent.change(filter, { target: { value: 'alpha' } });
     await waitFor(() => {
       expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
@@ -829,7 +807,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       within(backfill).queryByRole('button', { name: 'Confirm clear' }),
     ).toBeNull();
     expect(inboxLearning.clearInboxEpisodes).not.toHaveBeenCalled();
-
     await waitFor(() => {
       expect(inboxLearning.listInboxProposals).toHaveBeenLastCalledWith(
         expect.objectContaining({ workspaceId: 'beta' }),
@@ -856,7 +833,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
-
   it('shows and submits every allowed action in the proposal editor', async () => {
     const proposal: DaemonInboxPolicyProposal = {
       ...pendingProposal,
@@ -879,7 +855,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     fireEvent.click(
@@ -896,7 +871,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         .getByRole('checkbox', { name: 'complete_case' })
         .getAttribute('aria-checked'),
     ).toBe('true');
-
     fireEvent.click(
       within(editor).getByRole('checkbox', { name: 'resume_session' }),
     );
@@ -927,7 +901,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     });
     expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(2);
   });
-
   it('updates the scheduler top bar with the committed mode after a manage apply', async () => {
     const { client, inboxLearning } = createMockClient();
     vi.mocked(inboxLearning.askInboxAgentManager).mockResolvedValueOnce({
@@ -959,7 +932,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     const status = await screen.findByTestId('inbox-scheduler-status');
     expect(status.textContent).toContain('Require confirmation');
     const manageBar = await screen.findByTestId('inbox-manage-bar');
@@ -981,7 +953,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       'Automatic within grants',
     );
   });
-
   it('invalidates cached replay details when the proposal replay summary changes', async () => {
     const originalProposal: DaemonInboxPolicyProposal = {
       ...pendingProposal,
@@ -1029,7 +1000,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     expect(within(card).queryByTestId('inbox-learning-fp-badge')).toBeNull();
@@ -1043,7 +1013,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(
       within(card).queryByTestId('inbox-learning-replay-samples'),
     ).toBeNull();
-
     listInboxProposals.mockResolvedValue({ items: [refreshedProposal] });
     fireEvent.change(screen.getByLabelText('Filter by project'), {
       target: { value: 'alpha' },
@@ -1063,7 +1032,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       within(card).queryByTestId('inbox-learning-replay-samples'),
     ).toBeNull();
   });
-
   it('locks status changes and deletion for the experience entry currently being edited', async () => {
     const { client, inboxLearning } = createMockClient();
     render(
@@ -1076,7 +1044,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-experience-card-exp-1');
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
@@ -1097,7 +1064,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     fireEvent.click(del);
     expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
     expect(inboxLearning.deleteInboxExperience).not.toHaveBeenCalled();
-
     fireEvent.change(within(form).getByLabelText('Title'), {
       target: { value: 'Updated while active' },
     });
@@ -1117,7 +1083,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
     });
-
     fireEvent.click(within(card).getByRole('button', { name: 'Delete' }));
     expect(
       (
@@ -1127,7 +1092,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       ).disabled,
     ).toBe(true);
   });
-
   it('syncs the edited experience status when a manage proposal changes it before save', async () => {
     const listInboxExperience = vi
       .fn()
@@ -1159,7 +1123,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-experience-card-exp-1');
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
@@ -1167,7 +1130,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     fireEvent.change(within(form).getByLabelText('Title'), {
       target: { value: 'New title' },
     });
-
     const manageBar = screen.getByTestId('inbox-manage-bar');
     fireEvent.change(
       within(manageBar).getByLabelText('Manage policies and learning'),
@@ -1181,7 +1143,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     await waitFor(() => {
       expect(card.textContent).toContain('Disabled');
     });
-
     fireEvent.click(
       within(form).getByRole('button', { name: 'Save experience' }),
     );
@@ -1196,7 +1157,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
-
   it('keeps fresh experience fields when the episode request fails during refresh', async () => {
     const listInboxExperience = vi
       .fn()
@@ -1240,7 +1200,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-experience-card-exp-1');
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
@@ -1248,7 +1207,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     fireEvent.change(within(form).getByLabelText('Title'), {
       target: { value: 'New title' },
     });
-
     const manageBar = screen.getByTestId('inbox-manage-bar');
     fireEvent.change(
       within(manageBar).getByLabelText('Manage policies and learning'),
@@ -1265,7 +1223,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('inbox-learning-notice')).toBeTruthy();
     });
-
     fireEvent.click(
       within(form).getByRole('button', { name: 'Save experience' }),
     );
@@ -1281,7 +1238,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
-
   it('blocks stale saves after failed refresh and server-side guidance changes until reopened', async () => {
     const latestExperience = {
       ...sampleExperience,
@@ -1318,7 +1274,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-experience-card-exp-1');
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
@@ -1326,7 +1281,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     fireEvent.change(within(form).getByLabelText('Title'), {
       target: { value: 'Draft title' },
     });
-
     const manageBar = screen.getByTestId('inbox-manage-bar');
     fireEvent.change(
       within(manageBar).getByLabelText('Manage policies and learning'),
@@ -1350,7 +1304,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
-
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => {
       expect(card.textContent).toContain(
@@ -1366,7 +1319,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       ).disabled,
     ).toBe(true);
     expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
-
     fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
     const reopened = await screen.findByTestId('inbox-experience-form');
@@ -1393,7 +1345,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
-
   it('disables experience card actions when the post-save refresh fails', async () => {
     const updatedExperience = { ...sampleExperience, title: 'New title' };
     const listInboxExperience = vi
@@ -1414,7 +1365,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const card = await screen.findByTestId('inbox-experience-card-exp-1');
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
@@ -1432,7 +1382,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       expect(screen.getByTestId('inbox-learning-notice')).toBeTruthy();
     });
     expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
-
     const staleDisable = within(card).getByRole('button', {
       name: 'Disable',
     }) as HTMLButtonElement;
@@ -1446,7 +1395,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     ).toBe(true);
     fireEvent.click(staleDisable);
     expect(inboxLearning.upsertInboxExperience).toHaveBeenCalledTimes(1);
-
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => {
       expect(card.textContent).toContain('New title');
