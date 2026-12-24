@@ -533,38 +533,16 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenantId, String storageId,
+            String afterBindingId, int limit) {
+        return JdbcActiveBindingQuery.findActiveByStorage(dataSource, tenantId, storageId,
+                afterBindingId, limit, this::mapBinding);
+    }
+
+    @Override
     public Optional<RuntimeBindingRecord> findActiveByLeaseId(String tenantId, String storageId, String leaseId) {
-        if (tenantId == null || storageId == null || leaseId == null) {
-            return Optional.empty();
-        }
-        return JdbcRepositorySupport.read(dataSource, connection -> {
-            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
-                    + " FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?"
-                    + " AND (runtime_lease_id = ? OR runtime_lease_id IS NULL)"
-                    + " AND binding_state NOT IN ('FAILED','RELEASED')"
-                    + " AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048))"
-                    + " AND CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048))")) {
-                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
-                JdbcRepositorySupport.setIdentity(statement, 2, storageId);
-                JdbcRepositorySupport.setIdentity(statement, 3, leaseId);
-                JdbcRepositorySupport.setIdentity(statement, 4, tenantId);
-                JdbcRepositorySupport.setIdentity(statement, 5, storageId);
-                RuntimeBindingRecord match = null;
-                try (ResultSet rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        RuntimeBindingRecord r = mapBinding(rows);
-                        if ((r.getLease() != null && leaseId.equals(r.getLease().getLeaseId()))
-                                || (r.getProvisionSeed() != null && leaseId.equals(r.getProvisionSeed().getLeaseId()))) {
-                            if (match != null) {
-                                return Optional.empty();
-                            }
-                            match = r;
-                        }
-                    }
-                }
-                return Optional.ofNullable(match);
-            }
-        });
+        return JdbcActiveBindingQuery.findActiveByLeaseId(dataSource, tenantId, storageId,
+                leaseId, this::mapBinding);
     }
 
     /** Read the registered storage's original generations on the caller's placement transaction. */

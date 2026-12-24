@@ -94,7 +94,10 @@ export interface AutoResumeGoalAfterConfirmationInput {
  * Decides whether the client should resume a `blocked`/`paused` Goal after a
  * user's confirmation prompt settles. Resumes only when the model did not
  * advance/complete/re-block the Goal itself (identical `goalId` + `revision`),
- * incomplete stages remain, and no stage carries a new `pendingAction`.
+ * at least one stage exists, and no stage carries a new `pendingAction`.
+ * This includes the final-stage confirmation case where all stages are now
+ * `completed` so the Goal runtime can grant a permitted continuation turn to
+ * verify and complete the Goal instead of leaving it stuck in `blocked`.
  */
 export function shouldAutoResumeGoalAfterConfirmation({
   beforeGoal,
@@ -111,10 +114,13 @@ export function shouldAutoResumeGoalAfterConfirmation({
   if (afterGoal.status !== 'blocked' && afterGoal.status !== 'paused') {
     return false;
   }
-  return (
-    stages.some((stage) => stage.status !== 'completed') &&
-    !stages.some((stage) => Boolean(stage.pendingAction?.trim()))
-  );
+  if (stages.length === 0) {
+    return false;
+  }
+  if (stages.some((stage) => Boolean(stage.pendingAction?.trim()))) {
+    return false;
+  }
+  return true;
 }
 
 const normalizeRef = (value: string) => value.trim().replace(/^\.\//, '');
@@ -142,16 +148,129 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
 }
 
 type UniqueArtifactMap = Map<string, DaemonSessionArtifact | null>;
+type LookupPair = {
+  exact: UniqueArtifactMap;
+  folded: UniqueArtifactMap;
+};
+
+const PUBLISHED_ARTIFACT_URL_ID_PATTERN = /\/([0-9a-f]{16})\/index\.html$/i;
+const PUBLISHED_SOURCE_ARTIFACT_ID_KEY = 'qwen.published.sourceArtifactId';
+const PUBLISHED_SOURCE_WORKSPACE_PATH_KEY =
+  'qwen.published.sourceWorkspacePath';
+
+function extractPublishedArtifactIdFromUrl(
+  rawUrl: string | undefined,
+): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'file:' &&
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:'
+    ) {
+      return undefined;
+    }
+    return PUBLISHED_ARTIFACT_URL_ID_PATTERN.exec(parsed.pathname)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function getMetadataString(
+  artifact: DaemonSessionArtifact,
+  key: string,
+): string {
+  const raw = artifact.metadata?.[key];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function isTrustedWebPreviewSnapshot(artifact: DaemonSessionArtifact): boolean {
+  return (
+    artifact.storage === 'published' &&
+    (artifact.source === undefined || artifact.source === 'tool') &&
+    (artifact.kind === undefined || artifact.kind === 'html') &&
+    (artifact.toolName === undefined ||
+      artifact.toolName.toLowerCase() === 'artifact') &&
+    artifact.metadata?.['artifactType'] === 'web_preview_snapshot'
+  );
+}
+
+function getWebPreviewPublishedUrl(artifact: DaemonSessionArtifact): string {
+  if (!isTrustedWebPreviewSnapshot(artifact)) {
+    return '';
+  }
+  return getMetadataString(artifact, 'publishedUrl');
+}
+
+function isNewerSnapshot(
+  candidate: DaemonSessionArtifact,
+  current: DaemonSessionArtifact,
+): boolean {
+  const candidateMs = Date.parse(candidate.updatedAt || candidate.createdAt);
+  const currentMs = Date.parse(current.updatedAt || current.createdAt);
+  if (Number.isFinite(candidateMs) && Number.isFinite(currentMs)) {
+    return candidateMs >= currentMs;
+  }
+  return true;
+}
+
+function createLookupPair(): LookupPair {
+  return { exact: new Map(), folded: new Map() };
+}
 
 function recordUnique(
   map: UniqueArtifactMap,
   key: string | undefined,
   artifact: DaemonSessionArtifact,
+  preferLatestSamePublishedUrl = false,
 ): void {
   if (!key) return;
   const existing = map.get(key);
-  if (existing === undefined) map.set(key, artifact);
-  else if (existing !== null && existing.id !== artifact.id) map.set(key, null);
+  if (existing === undefined) {
+    map.set(key, artifact);
+  } else if (existing !== null && existing.id !== artifact.id) {
+    if (preferLatestSamePublishedUrl) {
+      const existingUrl = getWebPreviewPublishedUrl(existing);
+      const candidateUrl = getWebPreviewPublishedUrl(artifact);
+      if (existingUrl && candidateUrl && existingUrl === candidateUrl) {
+        if (isNewerSnapshot(artifact, existing)) {
+          map.set(key, artifact);
+        }
+        return;
+      }
+    }
+    map.set(key, null);
+  }
+}
+
+function addPairedArtifactKey(
+  pair: LookupPair,
+  key: string | undefined,
+  artifact: DaemonSessionArtifact,
+  preferLatestSamePublishedUrl = false,
+): void {
+  if (!key) return;
+  recordUnique(pair.exact, key, artifact, preferLatestSamePublishedUrl);
+  recordUnique(
+    pair.folded,
+    key.toLowerCase(),
+    artifact,
+    preferLatestSamePublishedUrl,
+  );
+}
+
+function resolveUniqueLookup(
+  lookups: readonly [UniqueArtifactMap, string | undefined][],
+): { artifact?: DaemonSessionArtifact; ambiguous: boolean } {
+  for (const [map, key] of lookups) {
+    if (!key) continue;
+    const hit = map.get(key);
+    if (hit === null) return { ambiguous: true };
+    if (hit !== undefined) return { artifact: hit, ambiguous: false };
+  }
+  return { ambiguous: false };
 }
 
 /**
@@ -165,35 +284,90 @@ export function matchStageArtifacts(
 ): DaemonSessionArtifact[] {
   if (artifactRefs.length === 0 || artifacts.length === 0) return [];
 
-  // Tiers 0..2: exact id/path/label; 3..5: folded id/path/label;
-  // 6..7: exact/folded workspace basename.
-  const tiers: UniqueArtifactMap[] = Array.from({ length: 8 }, () => new Map());
-  const indexKey = (
-    exactTier: number,
-    foldedTier: number,
-    key: string | undefined,
-    artifact: DaemonSessionArtifact,
-  ) => {
-    if (!key) return;
-    recordUnique(tiers[exactTier]!, key, artifact);
-    recordUnique(tiers[foldedTier]!, key.toLowerCase(), artifact);
-  };
+  const byId = createLookupPair();
+  const byManagedId = createLookupPair();
+  const byUrl = createLookupPair();
+  const byUrlId = createLookupPair();
+  const byPath = createLookupPair();
+  const byLabel = createLookupPair();
+  const byPublishedUrl = createLookupPair();
+  const byPublishedId = createLookupPair();
+  const bySourceArtifactId = createLookupPair();
+  const bySourcePath = createLookupPair();
+  const byBasename = createLookupPair();
+  const bySourceBasename = createLookupPair();
+  const searchableTexts: Array<{
+    artifact: DaemonSessionArtifact;
+    exactDisplayName: string;
+    exactTitle: string;
+    foldedDisplayName: string;
+    foldedTitle: string;
+  }> = [];
 
-  const labels = artifacts.map((artifact) => {
-    const display = normalizeRef(artifactDisplayName(artifact));
-    const title = normalizeRef(artifact.title ?? '');
-    const path = normalizeRef(artifact.workspacePath ?? '');
-    indexKey(0, 3, artifact.id.trim(), artifact);
-    indexKey(1, 4, path, artifact);
-    indexKey(2, 5, display, artifact);
-    indexKey(2, 5, title, artifact);
-    indexKey(6, 7, basenameOf(path), artifact);
-    return {
+  for (const artifact of artifacts) {
+    addPairedArtifactKey(byId, artifact.id.trim(), artifact);
+    addPairedArtifactKey(byManagedId, artifact.managedId?.trim(), artifact);
+
+    const exactUrl = artifact.url?.trim() ?? '';
+    addPairedArtifactKey(byUrl, exactUrl, artifact);
+    addPairedArtifactKey(
+      byUrlId,
+      extractPublishedArtifactIdFromUrl(exactUrl),
       artifact,
-      exact: [display, title],
-      folded: [display.toLowerCase(), title.toLowerCase()],
-    };
-  });
+    );
+
+    if (isTrustedWebPreviewSnapshot(artifact)) {
+      const exactPublishedUrl = getMetadataString(artifact, 'publishedUrl');
+      if (exactPublishedUrl) {
+        addPairedArtifactKey(byPublishedUrl, exactPublishedUrl, artifact, true);
+        addPairedArtifactKey(
+          byPublishedId,
+          extractPublishedArtifactIdFromUrl(exactPublishedUrl),
+          artifact,
+          true,
+        );
+      }
+
+      addPairedArtifactKey(
+        bySourceArtifactId,
+        getMetadataString(artifact, PUBLISHED_SOURCE_ARTIFACT_ID_KEY),
+        artifact,
+        true,
+      );
+
+      const exactSourcePath = normalizeRef(
+        getMetadataString(artifact, PUBLISHED_SOURCE_WORKSPACE_PATH_KEY),
+      );
+      if (exactSourcePath) {
+        addPairedArtifactKey(bySourcePath, exactSourcePath, artifact, true);
+        const exactSourceBasename = basenameOf(exactSourcePath);
+        addPairedArtifactKey(
+          bySourceBasename,
+          exactSourceBasename,
+          artifact,
+          true,
+        );
+      }
+    }
+
+    const exactDisplayName = normalizeRef(artifactDisplayName(artifact));
+    const exactTitle = normalizeRef(artifact.title ?? '');
+    const exactWorkspacePath = normalizeRef(artifact.workspacePath ?? '');
+    const exactWorkspaceBasename = basenameOf(exactWorkspacePath);
+
+    addPairedArtifactKey(byPath, exactWorkspacePath, artifact);
+    addPairedArtifactKey(byLabel, exactDisplayName, artifact);
+    addPairedArtifactKey(byLabel, exactTitle, artifact);
+    addPairedArtifactKey(byBasename, exactWorkspaceBasename, artifact);
+
+    searchableTexts.push({
+      artifact,
+      exactDisplayName,
+      exactTitle,
+      foldedDisplayName: exactDisplayName.toLowerCase(),
+      foldedTitle: exactTitle.toLowerCase(),
+    });
+  }
 
   const matched: DaemonSessionArtifact[] = [];
   const seenIds = new Set<string>();
@@ -202,55 +376,75 @@ export function matchStageArtifacts(
     const exact = normalizeRef(ref);
     if (!exact) continue;
     const folded = exact.toLowerCase();
-    const exactBase = basenameOf(exact);
-    const foldedBase = exactBase?.toLowerCase();
+    const refPublishedId = extractPublishedArtifactIdFromUrl(exact);
+    const foldedRefPublishedId = refPublishedId?.toLowerCase();
+    const exactBasename = basenameOf(exact);
+    const foldedBasename = exactBasename?.toLowerCase();
 
-    let artifact: DaemonSessionArtifact | undefined;
-    let ambiguous = false;
-    const probes: readonly [number, string | undefined][] = [
-      [0, exact],
-      [1, exact],
-      [2, exact],
-      [3, folded],
-      [4, folded],
-      [5, folded],
-      [6, exact],
-      [6, exactBase],
-      [7, folded],
-      [7, foldedBase],
-    ];
-    for (const [tier, key] of probes) {
-      if (!key) continue;
-      const hit = tiers[tier]!.get(key);
-      if (hit === null) {
-        ambiguous = true;
-        break;
-      }
-      if (hit !== undefined) {
-        artifact = hit;
-        break;
-      }
-    }
+    const lookup = resolveUniqueLookup([
+      [byId.exact, exact],
+      [byManagedId.exact, exact],
+      [byUrl.exact, exact],
+      [byPath.exact, exact],
+      [byLabel.exact, exact],
+      [byId.folded, folded],
+      [byManagedId.folded, folded],
+      [byUrl.folded, folded],
+      [byPath.folded, folded],
+      [byLabel.folded, folded],
+      [byPublishedUrl.exact, exact],
+      [byPublishedId.exact, exact],
+      [bySourceArtifactId.exact, exact],
+      [bySourcePath.exact, exact],
+      [byPublishedUrl.folded, folded],
+      [byPublishedId.folded, folded],
+      [bySourceArtifactId.folded, folded],
+      [bySourcePath.folded, folded],
+      [byManagedId.exact, refPublishedId],
+      [byUrlId.exact, exact],
+      [byUrlId.exact, refPublishedId],
+      [byPublishedId.exact, refPublishedId],
+      [byManagedId.folded, foldedRefPublishedId],
+      [byUrlId.folded, folded],
+      [byUrlId.folded, foldedRefPublishedId],
+      [byPublishedId.folded, foldedRefPublishedId],
+      [byBasename.exact, exact],
+      [byBasename.exact, exactBasename],
+      [byBasename.folded, folded],
+      [byBasename.folded, foldedBasename],
+      [bySourceBasename.exact, exact],
+      [bySourceBasename.exact, exactBasename],
+      [bySourceBasename.folded, folded],
+      [bySourceBasename.folded, foldedBasename],
+    ]);
 
-    if (!artifact && !ambiguous) {
-      const token =
-        exactBase && isFilenameRef(exactBase)
-          ? exactBase
+    let artifact = lookup.artifact;
+    if (!artifact && !lookup.ambiguous) {
+      const exactToken =
+        exactBasename && isFilenameRef(exactBasename)
+          ? exactBasename
           : isFilenameRef(exact)
             ? exact
             : undefined;
-      if (token) {
-        const findUnique = (foldedMode: boolean) => {
-          const needle = foldedMode ? token.toLowerCase() : token;
-          return labels.filter((entry) =>
-            (foldedMode ? entry.folded : entry.exact).some((text) =>
-              containsFilenameToken(text, needle),
-            ),
+      if (exactToken) {
+        const exactMatches = searchableTexts.filter(
+          (entry) =>
+            containsFilenameToken(entry.exactDisplayName, exactToken) ||
+            containsFilenameToken(entry.exactTitle, exactToken),
+        );
+        if (exactMatches.length === 1) {
+          artifact = exactMatches[0]!.artifact;
+        } else if (exactMatches.length === 0) {
+          const foldedToken = exactToken.toLowerCase();
+          const foldedMatches = searchableTexts.filter(
+            (entry) =>
+              containsFilenameToken(entry.foldedDisplayName, foldedToken) ||
+              containsFilenameToken(entry.foldedTitle, foldedToken),
           );
-        };
-        const hits = findUnique(false);
-        const resolved = hits.length > 0 ? hits : findUnique(true);
-        if (resolved.length === 1) artifact = resolved[0]!.artifact;
+          if (foldedMatches.length === 1) {
+            artifact = foldedMatches[0]!.artifact;
+          }
+        }
       }
     }
 

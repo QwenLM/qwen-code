@@ -113,10 +113,11 @@ const sampleReplay: DaemonInboxReplayReport = {
   estimatedHumanDelta: -3,
   estimatedCallsSaved: 1,
   modeShiftCounts: {
+    toOff: 1,
     toObserve: 2,
     toAssist: 1,
     toAutomatic: 0,
-    unchanged: 3,
+    unchanged: 2,
   },
   samples: [
     {
@@ -323,6 +324,9 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(
       within(card).getByTestId('inbox-learning-replay-samples').textContent,
     ).toContain('False positive');
+    expect(
+      within(card).getByTestId('inbox-learning-replay-summary').textContent,
+    ).toContain('Off 1');
 
     // Edit & accept with 409 conflict: must refresh and NOT replay
     vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(

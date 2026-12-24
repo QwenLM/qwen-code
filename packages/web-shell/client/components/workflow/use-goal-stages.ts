@@ -510,18 +510,24 @@ export function useGoalStagesWorkflow({
           );
         })
         .catch(() => false);
-      const settleLocalAck = (actionPromise: Promise<boolean>) => {
+      const settleLocalAck = (
+        actionPromise: Promise<{
+          actionSucceeded: boolean;
+          autoResumeFailed: boolean;
+        }>,
+      ) => {
         void Promise.all([ackPromise, actionPromise]).then(
-          ([ackSucceeded, actionSucceeded]) => {
+          ([ackSucceeded, { actionSucceeded, autoResumeFailed }]) => {
             if (!owner.isCurrent()) return;
             const rollbackToken: LocalGoalStageAckToken = {
               pendingActions:
                 !ackSucceeded && !actionSucceeded
                   ? localAckToken.pendingActions
                   : {},
-              blockedGoalKey: !actionSucceeded
-                ? localAckToken.blockedGoalKey
-                : null,
+              blockedGoalKey:
+                !actionSucceeded || autoResumeFailed
+                  ? localAckToken.blockedGoalKey
+                  : null,
             };
             if (
               Object.keys(rollbackToken.pendingActions).length > 0 ||
@@ -538,7 +544,12 @@ export function useGoalStagesWorkflow({
         beforeGoal.status !== 'blocked' &&
         canResumeGoal(beforeGoal)
       ) {
-        settleLocalAck(resumePinnedGoal(beforeGoal, owner));
+        settleLocalAck(
+          resumePinnedGoal(beforeGoal, owner).then((actionSucceeded) => ({
+            actionSucceeded,
+            autoResumeFailed: false,
+          })),
+        );
         return;
       }
       const prompt = t(
@@ -550,31 +561,50 @@ export function useGoalStagesWorkflow({
       })
         .then(async (accepted) => {
           promptSettled = true;
-          if (accepted === false) return false;
-          if (!owner.isCurrent()) return true;
+          if (accepted === false) {
+            return { actionSucceeded: false, autoResumeFailed: false };
+          }
+          if (!owner.isCurrent()) {
+            return { actionSucceeded: true, autoResumeFailed: false };
+          }
           const [latestSnapshot, latestStagesRes] = await Promise.all([
             refreshGoal().catch(() => null),
             sessionActions.getGoalStages().catch(() => null),
           ]);
-          if (!owner.isCurrent()) return true;
+          if (!owner.isCurrent()) {
+            return { actionSucceeded: true, autoResumeFailed: false };
+          }
           if (latestStagesRes) {
             applyServerStages(latestStagesRes.stages);
           }
-          if (
+          let autoResumeFailed = false;
+          if (beforeGoal && !latestSnapshot) {
+            // A failed snapshot refresh cannot prove the Goal left `blocked`.
+            autoResumeFailed = true;
+          } else if (beforeGoal && latestStagesRes) {
+            if (
+              shouldAutoResumeGoalAfterConfirmation({
+                beforeGoal,
+                afterGoal: latestSnapshot?.goal ?? null,
+                stages: latestStagesRes.stages,
+              })
+            ) {
+              autoResumeFailed = !(await resumePinnedGoal(beforeGoal, owner));
+            }
+          } else if (
             beforeGoal &&
-            shouldAutoResumeGoalAfterConfirmation({
-              beforeGoal,
-              afterGoal: latestSnapshot?.goal ?? null,
-              stages: latestStagesRes?.stages ?? [],
-            })
+            !latestStagesRes &&
+            latestSnapshot?.goal?.goalId === beforeGoal.goalId &&
+            latestSnapshot.goal.revision === beforeGoal.revision &&
+            latestSnapshot.goal.status === 'blocked'
           ) {
-            await resumePinnedGoal(beforeGoal, owner);
+            autoResumeFailed = true;
           }
-          return true;
+          return { actionSucceeded: true, autoResumeFailed };
         })
         .catch(() => {
           promptSettled = true;
-          return false;
+          return { actionSucceeded: false, autoResumeFailed: false };
         });
 
       settleLocalAck(promptPromise);

@@ -2893,8 +2893,7 @@ export function createServeApp(
     });
   }
 
-  // Sub-sessions started by another daemon. Before the bearer gate: these
-  // routes accept only a link grant this daemon's operator issued.
+  // Before the bearer gate. Each protocol accepts only its own link grants.
   if (!sandboxed && deps.subSessionWorkspaces) {
     const subSessionWorkspaces = deps.subSessionWorkspaces;
     mountLazyRoutes(app, {
@@ -2902,27 +2901,48 @@ export function createServeApp(
       register: async (router) => {
         const [
           { registerDaemonLinkRoutes },
-          { createDaemonLinkGrantAuthenticator, daemonLinkGrantsPath },
+          {
+            createDaemonLinkGrantAuthenticator,
+            daemonLinkGrantsPath,
+            sessionTransferGrantsPath,
+          },
         ] = await Promise.all([
           import('./routes/daemon-link.js'),
           import('./daemon-link-grants.js'),
         ]);
-        registerDaemonLinkRoutes(router, {
-          authenticator: createDaemonLinkGrantAuthenticator(() =>
-            daemonLinkGrantsPath({
-              port: getPort(),
-              hostname: opts.hostname,
-              primaryWorkspace: boundWorkspace,
-            }),
-          ),
-          workspaces: subSessionWorkspaces,
+        const binding = () => ({
+          port: getPort(),
+          hostname: opts.hostname,
+          primaryWorkspace: boundWorkspace,
+        });
+        const linkDeps = {
           workspaceRegistry,
           ...(rateLimiter ? { rateLimiter } : {}),
-          sseAdmissionCaps,
           ...(deps.isChannelControlDraining
             ? { isDaemonDraining: deps.isChannelControlDraining }
             : {}),
+        };
+        registerDaemonLinkRoutes(router, {
+          ...linkDeps,
+          authenticator: createDaemonLinkGrantAuthenticator(() =>
+            daemonLinkGrantsPath(binding()),
+          ),
+          workspaces: subSessionWorkspaces,
+          sseAdmissionCaps,
         });
+        if (opts.profile !== 'hosted-harness' && !deps.managedLocalWeb) {
+          const { registerTransferReceiver } = await import(
+            './session-portability/receive-transfer.js'
+          );
+          registerTransferReceiver(router, {
+            ...linkDeps,
+            authenticator: createDaemonLinkGrantAuthenticator(() =>
+              sessionTransferGrantsPath(binding()),
+            ),
+            archiveCoordinator,
+            requestedSessionIdAdmission,
+          });
+        }
       },
     });
   }

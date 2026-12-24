@@ -1061,6 +1061,10 @@ export async function executeHostedTurn(
                   hooks: session.hooks,
                   skills: session.skills,
                   skillGrants: await refreshHostedSkillGrants(session),
+                  restorePackages: async () =>
+                    session.extensions?.restoreRuntime(() =>
+                      session.hooks?.workerRestarted(),
+                    ),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
