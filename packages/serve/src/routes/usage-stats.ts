@@ -35,6 +35,7 @@ import {
   type UsageHourly,
   localDateKey,
   type UsageDashboard,
+  type UsageDashboardProgress,
   type UsageDashboardSources,
 } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
@@ -52,7 +53,14 @@ type UsageRange = (typeof USAGE_RANGES)[number];
 
 export interface RegisterUsageStatsRoutesDeps {
   /** Injectable for tests; defaults to core's disk-backed source loader. */
-  loadSources?: () => Promise<UsageDashboardSources>;
+  loadSources?: (
+    onProgress?: (progress: UsageDashboardProgress) => void,
+  ) => Promise<UsageDashboardSources>;
+  /** Injectable for tests; defaults to core's hourly ledger aggregator. */
+  loadHourly?: (
+    sources: UsageDashboardSources,
+    dashboard: UsageDashboard,
+  ) => Promise<UsageHourly>;
   /** Coalescing/refresh window for the cached sources. Defaults to 60s. */
   cacheTtlMs?: number;
   /**
@@ -141,11 +149,22 @@ export function registerUsageStatsRoutes(
   interface InFlightRefresh {
     promise: Promise<SettledSources>;
     rootsKey: string | null;
+    startedAt: number;
+    progress: UsageDashboardProgress;
   }
   let settled: SettledSources | null = null;
   let settledSeq = 0;
   let nextLoadSeq = 0;
+  let activeHourlyCount = 0;
+  let activeHourlyStartedAt = 0;
   const inFlightByRootsKey = new Map<string | null, InFlightRefresh>();
+
+  const currentRootsKey = () => {
+    const roots = deps.getLedgerRuntimeBaseDirs?.();
+    // The ledger window moves at local midnight, even while a load is in flight.
+    const rootsKey = `${localDateKey(Date.now())}:${serializeRootsKey(roots)}`;
+    return { roots, rootsKey };
+  };
 
   const startRefresh = (
     background: boolean,
@@ -155,9 +174,21 @@ export function registerUsageStatsRoutes(
     const existing = inFlightByRootsKey.get(rootsKey);
     if (existing) return existing.promise;
     const seq = ++nextLoadSeq;
+    const entryRef: InFlightRefresh = {
+      promise: undefined as unknown as Promise<SettledSources>,
+      rootsKey,
+      startedAt: Date.now(),
+      progress: { stage: 'history' },
+    };
+    const onProgress = (progress: UsageDashboardProgress) => {
+      entryRef.progress = progress;
+    };
     const loadPromise = deps.loadSources
-      ? deps.loadSources()
-      : loadUsageDashboardSources(roots, { persistCacheInBackground: true });
+      ? deps.loadSources(onProgress)
+      : loadUsageDashboardSources(roots, {
+          persistCacheInBackground: true,
+          onProgress,
+        });
     const pending = loadPromise.then((sources) => {
       const entry: SettledSources = {
         sources,
@@ -172,7 +203,6 @@ export function registerUsageStatsRoutes(
       }
       return entry;
     });
-    const entryRef: InFlightRefresh = { promise: pending, rootsKey };
     const tracked = pending.finally(() => {
       if (inFlightByRootsKey.get(rootsKey) === entryRef) {
         inFlightByRootsKey.delete(rootsKey);
@@ -193,9 +223,7 @@ export function registerUsageStatsRoutes(
   };
 
   const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
-    const roots = deps.getLedgerRuntimeBaseDirs?.();
-    // The ledger window moves at local midnight, even while a load is in flight.
-    const rootsKey = `${localDateKey(Date.now())}:${serializeRootsKey(roots)}`;
+    const { roots, rootsKey } = currentRootsKey();
     if (forceRefresh) {
       return startRefresh(false, roots, rootsKey);
     }
@@ -215,6 +243,33 @@ export function registerUsageStatsRoutes(
     }
     return startRefresh(false, roots, rootsKey);
   };
+
+  app.get('/usage/dashboard/progress', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { rootsKey } = currentRootsKey();
+    const inFlight = inFlightByRootsKey.get(rootsKey);
+    if (inFlight) {
+      res.status(200).json({
+        active: true,
+        progress: {
+          ...inFlight.progress,
+          elapsedMs: Math.max(0, Date.now() - inFlight.startedAt),
+        },
+      });
+      return;
+    }
+    if (activeHourlyCount > 0) {
+      res.status(200).json({
+        active: true,
+        progress: {
+          stage: 'aggregating' as const,
+          elapsedMs: Math.max(0, Date.now() - activeHourlyStartedAt),
+        },
+      });
+      return;
+    }
+    res.status(200).json({ active: false });
+  });
 
   app.get('/usage/dashboard', async (req, res) => {
     const rawRange = req.query['range'];
@@ -282,7 +337,12 @@ export function registerUsageStatsRoutes(
           const key = `${snapshot}:${day}`;
           let hourly = entry.hourly.get(key);
           if (!hourly) {
-            hourly = loadUsageHourly(entry.sources, dashboard);
+            if (activeHourlyCount === 0) activeHourlyStartedAt = Date.now();
+            activeHourlyCount += 1;
+            const loadHourlyFn = deps.loadHourly ?? loadUsageHourly;
+            hourly = loadHourlyFn(entry.sources, dashboard).finally(() => {
+              activeHourlyCount = Math.max(0, activeHourlyCount - 1);
+            });
             if (entry.hourly.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
               entry.hourly.delete(entry.hourly.keys().next().value!);
             }
