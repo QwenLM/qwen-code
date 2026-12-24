@@ -189,6 +189,7 @@ for (const mobile of [false, true]) {
         } else
           expect(requests.some((path) => path.endsWith('/file'))).toBe(true);
         const panel = page.locator('[data-web-shell-analysis-panel]');
+        const preview = page.locator('[data-web-shell-delimited-preview]');
         const trigger = page.locator('[data-web-shell-table-chart-trigger]');
         await expect(panel).toHaveCount(0);
         await expect(trigger).toBeVisible();
@@ -238,15 +239,14 @@ for (const mobile of [false, true]) {
           if (file) {
             await expect(grid).toBeAttached();
             await expect(grid).toBeHidden();
+            await expect(preview).toHaveCSS('display', 'grid');
+            await expect(preview).toHaveCSS('overflow-y', 'auto');
           }
         };
         await move();
         if (mobile) {
           const close = panel.locator('[data-web-shell-analysis-close]');
           if (file) {
-            await page.evaluate(() =>
-              Reflect.deleteProperty(Element.prototype, 'checkVisibility'),
-            );
             await page.keyboard.press('Shift+Tab');
             await expect(trigger).toBeFocused();
             await page.keyboard.press('Tab');
