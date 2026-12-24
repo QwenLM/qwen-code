@@ -46,7 +46,7 @@ function nextSummaryTurnId(
   return summaryTurnId(summary) ?? previous;
 }
 
-function recoveryTurnId(recovery: ManagedSessionRecovery): string {
+function recoveryTurnId(recovery: ManagedSessionRecovery): string | undefined {
   return recovery.reasonCode === 'session_not_active'
     ? 'closed'
     : recovery.turnId;
