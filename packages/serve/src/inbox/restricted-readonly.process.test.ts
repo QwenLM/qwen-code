@@ -39,7 +39,12 @@ const bundle = resolve('../../dist/cli.js');
 interface OpenAiRequestLog {
   model: string;
   tools: Array<{ function?: { name?: string } }>;
-  messages: Array<{ role: string; content?: unknown; tool_calls?: unknown[] }>;
+  messages: Array<{
+    role: string;
+    content?: unknown;
+    tool_calls?: unknown[];
+    reasoning_content?: unknown;
+  }>;
 }
 
 type MockResponder = (req: OpenAiRequestLog) => Record<string, unknown>;
@@ -67,6 +72,7 @@ function textCompletion(
 
 function toolCompletion(
   calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+  reasoningContent?: string,
 ) {
   return {
     id: `cmpl-${randomUUID().slice(0, 8)}`,
@@ -79,6 +85,9 @@ function toolCompletion(
         message: {
           role: 'assistant',
           content: null,
+          ...(reasoningContent !== undefined
+            ? { reasoning_content: reasoningContent }
+            : {}),
           tool_calls: calls.map((call) => ({
             id: call.id,
             type: 'function',
@@ -286,10 +295,17 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       // 2. Run read-only-workspace investigation turn using all 4 read-only tools.
       queue.push(
         () =>
-          toolCompletion([
-            { id: 'call_ls', name: 'list_directory', args: { path: '.' } },
-            { id: 'call_glob', name: 'glob', args: { pattern: 'src/**/*.ts' } },
-          ]),
+          toolCompletion(
+            [
+              { id: 'call_ls', name: 'list_directory', args: { path: '.' } },
+              {
+                id: 'call_glob',
+                name: 'glob',
+                args: { pattern: 'src/**/*.ts' },
+              },
+            ],
+            'V2E2_REASONING_MARKER',
+          ),
         () =>
           toolCompletion([
             {
@@ -337,6 +353,13 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(roResult.turnId).toBeTruthy();
       expect(roResult.turnId).not.toBe(roResult.promptId);
       expect(requests).toHaveLength(3);
+      expect(
+        requests[1]!.messages.some(
+          (m) =>
+            m.role === 'assistant' &&
+            m.reasoning_content === 'V2E2_REASONING_MARKER',
+        ),
+      ).toBe(true);
 
       // Verify all 4 read-only tools returned accurate workspace evidence without leaking secrets.
       const finalToolPayload = requests[2]!.messages
@@ -377,6 +400,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(transcriptBeforeRestore).toContain('computeRetryLimit returns 7');
       expect(transcriptBeforeRestore).not.toContain('tool_result');
       expect(transcriptBeforeRestore).not.toContain('functionCall');
+      expect(transcriptBeforeRestore).not.toContain('V2E2_REASONING_MARKER');
       expect(transcriptBeforeRestore).not.toContain(apiKey);
 
       // 3. Shutdown and cold restore cleanly with ZERO model calls.

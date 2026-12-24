@@ -543,6 +543,7 @@ function walkWorkspaceFiles(
     try {
       read = readDirectoryEntriesBounded(current.dir, limit);
     } catch {
+      truncated = true;
       continue;
     }
     visitedEntries += read.entries.length + (read.hasMore ? 1 : 0);
@@ -854,7 +855,23 @@ function runGrepSearch(
         candidate.realPath,
         RESTRICTED_READONLY_LIMITS.maxFileBytes,
       );
-    } catch {
+    } catch (error) {
+      if (resolved.kind === 'file') {
+        return {
+          path: resolved.relPath || '.',
+          pattern: parsed.data.pattern,
+          matches: [],
+          truncated: true,
+          skippedBinaryFiles: 0,
+          skippedLargeFiles: 0,
+          skippedLargeDirs: 0,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Unable to read workspace file',
+        };
+      }
+      truncated = true;
       continue;
     }
     if (read.kind === 'too_large') {
@@ -972,6 +989,7 @@ function mergeUsageMetadata(
 interface ExtractedStepCalls {
   calls: Array<{ call: FunctionCall; thoughtSignature?: string }>;
   textParts: Part[];
+  candidateParts: Part[];
 }
 
 function assertCompletionFinishReason(
@@ -1021,7 +1039,7 @@ function extractStepCalls(
       calls.push({ call });
     }
   }
-  return { calls, textParts };
+  return { calls, textParts, candidateParts };
 }
 
 export async function runReadOnlyWorkspacePrompt(
@@ -1065,7 +1083,7 @@ export async function runReadOnlyWorkspacePrompt(
     mergedTokens = mergeUsageMetadata(mergedTokens, response.usageMetadata);
     assertCompletionFinishReason(response);
 
-    const { calls, textParts } = extractStepCalls(response);
+    const { calls, textParts, candidateParts } = extractStepCalls(response);
     if (
       response.providerCompletion?.hiddenToolCallOutput === true ||
       response.providerCompletion?.unparsedToolCallArguments === true ||
@@ -1155,7 +1173,29 @@ export async function runReadOnlyWorkspacePrompt(
       };
     });
 
-    const modelParts: Part[] = [...textParts];
+    const modelParts: Part[] = [];
+    const toModelCallPart = (call: (typeof preparedCalls)[number]): Part => ({
+      functionCall: { id: call.id, name: call.name, args: call.args },
+      ...(call.thoughtSignature !== undefined
+        ? { thoughtSignature: call.thoughtSignature }
+        : {}),
+    });
+    let orderedCallIndex = 0;
+    for (const part of candidateParts) {
+      if (part.functionCall) {
+        const call = preparedCalls[orderedCallIndex++];
+        if (call) modelParts.push(toModelCallPart(call));
+      } else if (part.thought) {
+        modelParts.push(part);
+      } else if (typeof part.text === 'string') {
+        modelParts.push({ text: part.text });
+      }
+    }
+    if (orderedCallIndex === 0) {
+      for (const call of preparedCalls) {
+        modelParts.push(toModelCallPart(call));
+      }
+    }
     const responseParts: Part[] = [];
     for (const call of preparedCalls) {
       if (signal.aborted) return { stopReason: 'cancelled' };
@@ -1176,12 +1216,6 @@ export async function runReadOnlyWorkspacePrompt(
           'Restricted read-only cumulative tool result byte limit exceeded',
         );
       }
-      modelParts.push({
-        functionCall: { id: call.id, name: call.name, args: call.args },
-        ...(call.thoughtSignature !== undefined
-          ? { thoughtSignature: call.thoughtSignature }
-          : {}),
-      });
       responseParts.push({
         functionResponse: {
           id: call.id,
