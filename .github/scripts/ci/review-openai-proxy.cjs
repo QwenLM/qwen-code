@@ -287,17 +287,19 @@ if (!token || allUpstreams.length === 0) {
   );
   process.exit(1);
 }
+const perRequestSeed = process.env.OPENAI_PROXY_PER_REQUEST_SEED === '1';
 const initialPoolIndex = pickInitialStickyIndex(
   allUpstreams,
   process.env.UPSTREAM_POOL_SEED,
   process.env.UPSTREAM_POOL_OFFSET,
 );
 const initialSlot = allUpstreams[initialPoolIndex];
-const upstreams = allUpstreams.filter((u) => u.model === initialSlot.model);
+const upstreams = perRequestSeed
+  ? allUpstreams
+  : allUpstreams.filter((u) => u.model === initialSlot.model);
 let stickyIndex = upstreams.indexOf(initialSlot);
 const weightedCycle =
   upstreams.length > 1 ? buildInterleavedCycle(upstreams) : [0];
-const perRequestSeed = process.env.OPENAI_PROXY_PER_REQUEST_SEED === '1';
 const forwardPoolSeed =
   process.env.OPENAI_PROXY_FORWARD_SEED === '1' &&
   typeof process.env.UPSTREAM_POOL_SEED === 'string' &&
@@ -433,10 +435,12 @@ function sanitizeRequestId(value) {
 
 function buildAttemptOrder(startIndex = stickyIndex) {
   const now = Date.now();
+  const targetModel = upstreams[startIndex].model;
   const ready = [];
   const cooling = [];
   for (let step = 0; step < upstreams.length; step++) {
     const idx = (startIndex + step) % upstreams.length;
+    if (upstreams[idx].model !== targetModel) continue;
     if (upstreams[idx].cooldownUntil <= now) {
       ready.push(idx);
     } else {

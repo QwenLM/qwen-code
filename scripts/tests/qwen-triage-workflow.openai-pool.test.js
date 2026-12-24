@@ -428,7 +428,15 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
         'PB="$(cat "$1/px-b.port")"',
         'echo "model_b=$(cat "$1/model-b")"',
         'echo "resp_b=$(curl -sS -X POST -H "authorization: Bearer t1" -H "content-type: application/json" -d \'{"model":"deepseek-v4.1-flash-1214","messages":[]}\' "http://127.0.0.1:$PB/v1/chat/completions")"',
-        'kill $U0 $U1 $U2 $PXB 2>/dev/null || true',
+        'kill $PXB 2>/dev/null || true',
+        // Run C (per_request_seed=1): keeps all model cohorts in shared daemon, still scopes failover per seed's model.
+        'UPSTREAM_POOL_FILE="$1/pool.json" OPENAI_PROXY_PER_REQUEST_SEED=1 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n3 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px-c.port" 2>"$1/px-c.err" & PXC=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px-c.port" ] && break; sleep 0.2; done',
+        'PC="$(cat "$1/px-c.port")"',
+        'echo "code_c0=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -H "x-qwen-pool-seed: 0" -H "content-type: application/json" -d \'{"model":"client-default","messages":[]}\' "http://127.0.0.1:$PC/v1/chat/completions")"',
+        'echo "resp_c1=$(curl -sS -X POST -H "authorization: Bearer t1" -H "x-qwen-pool-seed: 1" -H "content-type: application/json" -d \'{"model":"deepseek-v4.1-flash-1214","messages":[]}\' "http://127.0.0.1:$PC/v1/chat/completions")"',
+        'kill $U0 $U1 $U2 $PXC 2>/dev/null || true',
       ].join('\n');
       const out = spawnSync('bash', ['-c', driver, '_', dir], {
         encoding: 'utf8',
@@ -438,6 +446,11 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       expect(out).toContain('code_a=429');
       expect(out).toContain('model_b=deepseek-v4.1-flash-1214');
       expect(out).toContain('resp_b={"ok":"pai-ds-2"}');
+      expect(out).toContain('code_c0=429');
+      expect(out).toContain('resp_c1={"ok":"pai-ds-2"}');
+      expect(readFileSync(join(dir, 'px-c.err'), 'utf8')).toContain(
+        'upstreams=3 (pai-qwen4,pai-ds-1,pai-ds-2) per_request_seed=1',
+      );
       expect(readFileSync(join(dir, 'info-a'), 'utf8')).toContain(
         'pool:pai-qwen4(1/3)@127.0.0.1 model=qwen4-35b-a3b',
       );
@@ -454,6 +467,9 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
         .split('\n')
         .map((line) => JSON.parse(line));
       expect(hits).toEqual([
+        { label: 'pai-qwen4', model: 'qwen4-35b-a3b' },
+        { label: 'pai-ds-1', model: 'deepseek-v4.1-flash-1214' },
+        { label: 'pai-ds-2', model: 'deepseek-v4.1-flash-1214' },
         { label: 'pai-qwen4', model: 'qwen4-35b-a3b' },
         { label: 'pai-ds-1', model: 'deepseek-v4.1-flash-1214' },
         { label: 'pai-ds-2', model: 'deepseek-v4.1-flash-1214' },
