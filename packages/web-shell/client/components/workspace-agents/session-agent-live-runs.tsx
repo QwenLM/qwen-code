@@ -383,6 +383,9 @@ function LiveRun({
           </Button>
         )}
       </div>
+      {!terminal && run.author.program === 'codex' && run.thoughtText && (
+        <div className={detailStyles.details}>{run.thoughtText}</div>
+      )}
       {run.outputText && !isBlankAgentText(run.outputText) && (
         <div className={assistantStyles.content}>
           <div className={assistantStyles.contentBody}>

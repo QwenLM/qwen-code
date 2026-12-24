@@ -612,12 +612,21 @@ export function SubagentDetail({
             markCancelled();
           };
 
+  // A streamed round suppresses its canonical replay on the live connection.
+  // Codex uses one round for all commentary, tools and the final answer.
+  const settledCodex =
+    rootTool.args?.subagent_type === 'codex' &&
+    resolution.status !== 'running' &&
+    resolution.status !== 'paused';
+  const clientId = settledCodex
+    ? `${instance.clientId}-final`
+    : instance.clientId;
   return (
     <DaemonSessionProvider
-      key={`${instance.key}:${resolution.sessionId}`}
+      key={`${clientId}:${resolution.sessionId}`}
       sessionId={resolution.sessionId}
       workspaceCwd={workspaceCwd}
-      clientId={instance.clientId}
+      clientId={clientId}
       maxQueued={256}
       maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
       subagentTranscriptMode="full"

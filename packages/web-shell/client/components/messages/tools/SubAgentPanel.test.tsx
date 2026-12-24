@@ -182,6 +182,8 @@ describe('SubAgentPanel sub-tool timestamps', () => {
       callId: 'agent-1',
       toolName: 'Task',
       status: 'completed',
+      args: { subagent_type: 'codex' },
+      subContent: 'public summary and partial output',
       rawOutput: { type: 'task_execution', result: 'all references found' },
       subTools: [{ callId: 'sub-1', toolName: 'Grep', status: 'completed' }],
     });

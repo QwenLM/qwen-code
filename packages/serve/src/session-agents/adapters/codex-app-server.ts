@@ -24,16 +24,15 @@
  * person in the session. Read-only commands that the sandbox allows (`ls`,
  * `cat`, `rg`, ...) run without asking; that is codex's `on-request`
  * behaviour, not every command asking.
- *
- * There are no text deltas: each finished `agentMessage` is emitted whole.
  */
+
+import { CodexTurnItems } from './codex-turn-items.js';
 
 import type {
   AgentAdapter,
   AgentAdapterTurnInput,
   AgentAdapterTurnResult,
   SessionAgentPermissionPrompt,
-  SessionAgentStep,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
   DEFAULT_MAX_LINE_BYTES,
@@ -196,38 +195,28 @@ function commandText(command: unknown): string {
 
 /**
  * Keeps resume-time history replay (and other turns) out of the new turn
- * (Multica `codexTurnNotificationGate`). Armed before `turn/start` because
- * notifications can precede its response; `turn/started` names the turn.
+ * (Multica `codexTurnNotificationGate`). Replay early notifications only
+ * after binding the start reply; older peers name the turn in `turn/started`.
  */
 export class CodexTurnGate {
   private armed = false;
-  private started = false;
   turnId: string | undefined;
 
-  arm(): void {
+  arm(turnId?: string): void {
     this.armed = true;
+    this.turnId = turnId;
   }
 
   accept(method: string, params: Json | undefined): boolean {
     if (!this.armed) return false;
-    if (method === 'turn/started') {
-      this.started = true;
-      this.turnId = nestedString(params, 'turn', 'id');
-      return true;
-    }
-    if (method === 'turn/completed') {
-      if (!this.started) return true;
+    if (method === 'turn/started' || method === 'turn/completed') {
       const id = nestedString(params, 'turn', 'id');
-      return !this.turnId || !id || id === this.turnId;
+      if (method === 'turn/started') this.turnId ??= id;
+      return !!id && id === this.turnId;
     }
-    if (method.startsWith('item/') || method === 'thread/status/changed') {
-      if (!this.started) return true;
-      const id =
-        typeof params?.['turnId'] === 'string' ? params['turnId'] : undefined;
-      return !this.turnId || !id || id === this.turnId;
-    }
-    // A terminal `error` may be the first thing a failed turn produces.
-    return true;
+    const id = params?.['turnId'];
+    if (method.startsWith('item/')) return !!this.turnId && id === this.turnId;
+    return id === undefined || id === this.turnId;
   }
 }
 
@@ -475,12 +464,12 @@ export function createCodexAppServerAdapter(
     let turnDone = false as boolean;
     let turnStatus = undefined as string | undefined;
     let turnError = undefined as string | undefined;
-    let finalAnswer = '';
-    let lastAgentMessage = '';
+    const items = new CodexTurnItems((event) => input.onEvent(event));
+    const early: Array<{ method: string; params: Json | undefined }> = [];
+    let startAcknowledged = false;
     let totalTokens = undefined as number | undefined;
     let sawProgress = false as boolean;
     let timeoutError = undefined as string | undefined;
-    const steps = new Map<string, SessionAgentStep>();
     /** Held approval requests: JSON-RPC id → method/params. */
     const heldApprovals = new Map<
       string,
@@ -500,8 +489,6 @@ export function createCodexAppServerAdapter(
     let cancelled = false as boolean;
     /** `turn/start` was written: a cancel interrupts the turn from then on. */
     let turnRequested = false as boolean;
-    /** The turn's id from the `turn/start` response, if `turn/started` lags. */
-    let requestedTurnId = undefined as string | undefined;
     let interruptSent = false as boolean;
     /**
      * Interrupts the cancelled turn once its id is known (`turn/started`, or
@@ -511,7 +498,7 @@ export function createCodexAppServerAdapter(
      * params.
      */
     function interruptTurn() {
-      const turnId = gate.turnId ?? requestedTurnId;
+      const turnId = gate.turnId;
       if (!cancelled || interruptSent || !threadId || !turnId) return;
       interruptSent = true;
       void request(
@@ -549,83 +536,37 @@ export function createCodexAppServerAdapter(
       }
     };
 
-    const emitStep = (step: SessionAgentStep) => {
-      steps.set(step.id, step);
-      input.onEvent({ type: 'step', step });
-    };
-
-    const isOtherThread = (params: Json | undefined) => {
-      const id = params?.['threadId'];
-      return (
-        typeof id === 'string' && threadId !== undefined && id !== threadId
-      );
-    };
-
-    const handleItem = (method: string, params: Json | undefined) => {
-      const item = asRecord(params?.['item']);
-      if (!item) return;
-      const type = item['type'];
-      const id = typeof item['id'] === 'string' ? item['id'] : undefined;
-      const status =
-        typeof item['status'] === 'string' ? item['status'] : undefined;
-      const finished: SessionAgentStep['status'] =
-        status === 'failed' || status === 'declined' ? 'failed' : 'completed';
-      if (type === 'agentMessage') {
-        if (method !== 'item/completed') return;
-        const text = typeof item['text'] === 'string' ? item['text'] : '';
-        if (!text) return;
-        lastAgentMessage = text;
-        if (item['phase'] === 'final_answer') finalAnswer = text;
-        input.onEvent({ type: 'text_delta', text });
-        return;
-      }
-      if (type === 'reasoning' && method === 'item/completed') {
-        // TODO(multi-agent): verify against real codex CLI — reasoning item
-        // shape (`summary` / `content` arrays).
-        const parts = [item['summary'], item['content']]
-          .flatMap((value) => (Array.isArray(value) ? value : []))
-          .map((part) =>
-            typeof part === 'string'
-              ? part
-              : (nestedString(part, 'text') ?? ''),
-          )
-          .filter(Boolean);
-        if (parts.length > 0)
-          input.onEvent({ type: 'thought_delta', text: parts.join('\n') });
-        return;
-      }
-      if (!id) return;
-      let title: string | undefined;
-      if (type === 'commandExecution') {
-        const command = commandText(item['command']);
-        title = command ? `exec_command: ${clip(command)}` : 'exec_command';
-      } else if (type === 'fileChange') {
-        const changes = Array.isArray(item['changes'])
-          ? item['changes'].length
-          : 0;
-        title = `patch_apply: ${changes} file${changes === 1 ? '' : 's'}`;
-      } else if (type === 'mcpToolCall') {
-        const tool =
-          typeof item['tool'] === 'string' && item['tool'].trim()
-            ? item['tool']
-            : 'mcp_tool';
-        title = clip(tool);
-      }
-      if (!title) return;
-      emitStep({
-        id,
-        title: steps.get(id)?.title ?? title,
-        status: method === 'item/started' ? 'running' : finished,
-      });
-    };
-
     const handleNotification = (method: string, params: Json | undefined) => {
-      if (isOtherThread(params)) return;
+      if (
+        stopping ||
+        turnDone ||
+        timeoutError ||
+        transportError ||
+        !turnRequested
+      )
+        return;
+      if (
+        params?.['threadId'] !== threadId &&
+        (params?.['threadId'] !== undefined ||
+          method.startsWith('item/') ||
+          method.startsWith('turn/'))
+      )
+        return;
+      if (!startAcknowledged) {
+        early.push({ method, params });
+        return;
+      }
       if (!gate.accept(method, params)) return;
+      if (
+        (cancelled || turnError) &&
+        method !== 'turn/completed' &&
+        method !== 'turn/started'
+      )
+        return;
       if (method.startsWith('item/')) {
         sawProgress = true;
         armTimers();
-        handleItem(method, params);
+        if (params) items.handle(method, params);
         return;
       }
       armTimers();
@@ -684,7 +625,10 @@ export function createCodexAppServerAdapter(
           const message =
             nestedString(params, 'error', 'message') ??
             nestedString(params, 'message');
-          if (message) turnError ??= message;
+          turnDone = true;
+          turnError ??= message || 'codex turn failed';
+          clearTimers();
+          settleTurn();
           return;
         }
         default:
@@ -828,6 +772,7 @@ export function createCodexAppServerAdapter(
 
     const stop = async () => {
       stopping = true;
+      items.close();
       input.signal.removeEventListener('abort', onAbort);
       clearTimers();
       // Never leave codex waiting on a held approval.
@@ -847,7 +792,7 @@ export function createCodexAppServerAdapter(
       return {
         result: {
           status: cancelled ? 'cancelled' : 'failed',
-          outputText: finalAnswer || lastAgentMessage,
+          outputText: items.answer,
           ...(cancelled ? {} : { error: `${error}${stderrSuffix()}` }),
           ...(threadId ? { nativeSessionId: threadId } : {}),
         },
@@ -941,7 +886,6 @@ export function createCodexAppServerAdapter(
     }
     input.onEvent({ type: 'native_session', nativeSessionId: threadId });
 
-    gate.arm();
     turnRequested = true;
     try {
       const started = await request(
@@ -959,8 +903,11 @@ export function createCodexAppServerAdapter(
         },
         timeouts.handshakeMs,
       );
-      requestedTurnId = nestedString(started, 'turn', 'id');
+      gate.arm(nestedString(started, 'turn', 'id'));
+      startAcknowledged = true;
       interruptTurn();
+      for (const frame of early) handleNotification(frame.method, frame.params);
+      early.length = 0;
     } catch (error) {
       if (!turnDone)
         return failed(`codex turn/start failed: ${(error as Error).message}`);
@@ -971,7 +918,7 @@ export function createCodexAppServerAdapter(
     await turnSettled;
     await stop();
 
-    const outputText = finalAnswer || lastAgentMessage;
+    const outputText = items.answer;
     const base = {
       outputText,
       nativeSessionId: threadId,

@@ -245,6 +245,27 @@ describe('SessionAgentLiveRuns', () => {
     expect(onCancel).toHaveBeenCalledWith('r1');
   });
 
+  it('renders only live Codex summaries alongside the streamed answer', () => {
+    const author = { ...run().author, program: 'codex' as const };
+    const { node } = render([
+      run({
+        author,
+        thoughtText: 'Public summary',
+        outputText: 'Partial output',
+      }),
+      run({ runId: 'other', thoughtText: 'Private thought' }),
+      run({
+        runId: 'ended',
+        author,
+        status: 'failed',
+        thoughtText: 'Old summary',
+      }),
+    ]);
+    expect(node.textContent).toContain('Public summary');
+    expect(node.textContent).toContain('Partial output');
+    expect(node.textContent).not.toMatch(/Private thought|Old summary/);
+  });
+
   it('shows an unfinished step of a stopped run as stopped, not running', () => {
     const { node } = render([
       run({
