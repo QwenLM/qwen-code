@@ -169,6 +169,12 @@
   min-height: 0;
   overflow: hidden;
   padding: 18px 24px 24px;
+  background-color: color-mix(in srgb, var(--background) 85%, var(--card));
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--foreground) 11%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
 }
 
 .canvas > section {
