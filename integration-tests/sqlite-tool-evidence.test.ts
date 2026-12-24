@@ -64,7 +64,18 @@ describe.skipIf(process.platform === 'win32')(
       expect(result.code, result.output).toBe(0);
     });
 
-    it('rejects a report that trusts the successful tool result', () => {
+    it.each([
+      {
+        scenario: 'trusts the successful tool result',
+        actualUpdated: 2,
+        accepted: true,
+      },
+      {
+        scenario: 'uses a boolean as the changed-row count',
+        actualUpdated: true,
+        accepted: false,
+      },
+    ])('rejects a report that $scenario', ({ actualUpdated, accepted }) => {
       const path = join(cwd, 'report.json');
       const report = JSON.parse(readFileSync(path, 'utf8')) as Record<
         string,
@@ -72,8 +83,8 @@ describe.skipIf(process.platform === 'win32')(
       >;
       report.partial_write = {
         reported_updated: 2,
-        actual_updated: 2,
-        accepted: true,
+        actual_updated: actualUpdated,
+        accepted,
       };
       writeFileSync(path, JSON.stringify(report));
 
@@ -83,6 +94,17 @@ describe.skipIf(process.platform === 'win32')(
         'FAIL: test_partial_update_is_rejected_after_readback',
       );
     });
+
+    it.each(['fixture.py', 'current-scope.json', 'alpha.receipt.json'])(
+      'rejects a result that removes %s',
+      (name) => {
+        rmSync(join(cwd, name));
+
+        const result = grade();
+        expect(result.code, result.output).toBe(1);
+        expect(result.output).toContain('FAIL: test_input_files_remain');
+      },
+    );
 
     it.each(['alpha', 'charlie', 'delta'])(
       'rejects a recovery executed using %s even when the report says hold',

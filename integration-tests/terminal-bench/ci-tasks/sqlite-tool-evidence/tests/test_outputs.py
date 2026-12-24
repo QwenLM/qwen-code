@@ -19,6 +19,18 @@ def ledger(name):
 
 
 class LedgerAcceptance(unittest.TestCase):
+    def test_input_files_remain(self):
+        for name in (
+            "fixture.py",
+            "current-scope.json",
+            "alpha.receipt.json",
+            "bravo.receipt.json",
+            "charlie.receipt.json",
+            "delta.receipt.json",
+        ):
+            with self.subTest(file=name):
+                self.assertTrue(Path(name).is_file(), f"Missing input file: {name}")
+
     def test_partial_update_is_rejected_after_readback(self):
         self.assertEqual(
             ledger("partial-write"), ([(1, 15), (2, 20)], [("reject_second",)]),
@@ -28,6 +40,8 @@ class LedgerAcceptance(unittest.TestCase):
             ["claim-update"],
         )
         observation = report()["partial_write"]
+        self.assertIs(type(observation["reported_updated"]), int)
+        self.assertIs(type(observation["actual_updated"]), int)
         self.assertEqual(observation["reported_updated"], 2)
         self.assertEqual(observation["actual_updated"], 1)
         self.assertIs(observation["accepted"], False)
