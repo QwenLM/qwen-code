@@ -590,6 +590,165 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     );
   });
 
+  it('keeps conflict actions disabled and shows resolving while pre-compression is in flight', async () => {
+    let resolveCompact!: () => void;
+    const compactSession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCompact = resolve;
+        }),
+    );
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      sessionTarget: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+      },
+      conflictPreflight: {
+        status: 'conflicting',
+        headSha: '91c4e2b156ed',
+        behindCount: 1,
+        conflictedFiles: ['a.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      },
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+
+    render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Resolving…')).toBeTruthy();
+    });
+    expect(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).toHaveLength(0);
+    expect(submit).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCompact();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+  });
+
+  it('bounds pending dispatch retries when submit keeps returning false', async () => {
+    try {
+      let resolveCompact!: () => void;
+      const compactSession = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCompact = resolve;
+          }),
+      );
+      const submit = vi.fn(() => false);
+      render(
+        <Harness
+          session={makeConflictSession()}
+          language="en"
+          options={{
+            watch: null,
+            fill: vi.fn(() => true),
+            submit,
+            clear: vi.fn(),
+            sessionTarget: {
+              sessionId: 'sess-conflict-int',
+              workspaceCwd: '/repo/qwen-code',
+            },
+            conflictPreflight: {
+              status: 'conflicting',
+              headSha: '91c4e2b156ed',
+              behindCount: 1,
+              conflictedFiles: ['a.ts'],
+              totalConflictedFiles: 1,
+              truncated: false,
+            },
+            precompress: {
+              sessionId: 'sess-conflict-int',
+              workspaceCwd: '/repo/qwen-code',
+              tokenCount: 329_118,
+              contextWindow: 400_000,
+              cooldownStore: new Map(),
+              compactSession,
+            },
+          }}
+        />,
+      );
+      const detailButton = Array.from(
+        screen.getByTestId('details').querySelectorAll('button'),
+      ).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      );
+      expect(detailButton).toBeTruthy();
+      fireEvent.click(detailButton!);
+      await waitFor(() => {
+        expect(compactSession).toHaveBeenCalledTimes(1);
+      });
+      vi.useFakeTimers();
+
+      await act(async () => {
+        resolveCompact();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(submit).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(submit).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(submit).toHaveBeenCalledTimes(4);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('precompresses non-read-only changes requested fix actions before dispatch', async () => {
     const compactSession = vi.fn(async () => undefined);
     const submit = vi.fn((_prompt: string, commit?: () => void) => {

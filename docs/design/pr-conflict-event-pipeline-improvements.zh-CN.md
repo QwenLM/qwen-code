@@ -64,7 +64,7 @@
 - `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.35`）时触发，遵守 5 分钟同会话冷却与空闲检查。
 - `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）。
 - 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
-- 已通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径，并在 SDK 补齐类型化 `compactSession` 封装。预压缩期间的待提交动作独立跟踪真实活跃 session/workspace（不随 `/compress` 后忙态导致胶囊条短暂隐藏而丢失），并在同一目标可接收时只派发一次；进行中的预压缩按会话隔离，切换会话即中止旧会话任务，且 `/compress` 携带 `suppressInputHistory: true`。
+- 已通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径，并在 SDK 补齐类型化 `compactSession` 封装。预压缩期间的待提交动作独立跟踪真实活跃 session/workspace（不随 `/compress` 后忙态导致胶囊条短暂隐藏而丢失），并在同一目标可接收时只派发一次；当输入框拒绝提交时采用有界退避重试；进行中的预压缩按会话隔离，切换会话或预压缩配置消失即中止旧会话任务，期间以 resolving 忙碌态禁用该目标的其他 PR 动作，且 `/compress` 携带 `suppressInputHistory: true`。
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
 
