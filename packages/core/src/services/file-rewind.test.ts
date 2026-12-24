@@ -10,6 +10,7 @@ import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import * as atomic from '../utils/atomicFileWrite.js';
 import * as rewind from './file-rewind.js';
 import {
   FileHistoryService,
@@ -74,6 +75,25 @@ describe('local file rewind', () => {
     resume();
     await pending;
     expect(await readdir(history)).toEqual(files);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('keeps an in-flight edit rewindable when an older output save fails', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    await writeFile(file, after);
+    let pending!: Promise<void>;
+    vi.spyOn(atomic, 'atomicWriteFile').mockImplementationOnce(async () => {
+      await writeFile(file, other);
+      pending = second!(original, other, undefined);
+      throw new Error('Failed to save older output');
+    });
+    await first!(original, after, undefined);
+    await expect(pending).resolves.toBeUndefined();
+
+    expect((await service.getDiffStats('first'))?.filesChanged).toEqual([file]);
     expect((await service.rewind('first', false)).filesFailed).toEqual([]);
     expect(await readFile(file, 'utf8')).toBe(original);
   });
