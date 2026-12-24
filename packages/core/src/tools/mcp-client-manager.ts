@@ -704,10 +704,13 @@ export class McpClientManager {
     const budget = this.pool?.getBudget();
     const runtimeServer = this.cliConfig.getRuntimeMcpServers?.()[serverName];
     if (budget && runtimeServer && isSdkMcpServerConfig(runtimeServer)) {
-      const reservation = budget.tryReserve(serverName);
-      if (reservation === 'refused') budget.recordRefusal(serverName, 'sdk');
-      else this.useSdkSlot(budget, serverName);
-      return reservation;
+      if (budget.tryReserve(serverName) === 'refused') {
+        budget.recordRefusal(serverName, 'sdk');
+        return 'refused';
+      }
+      if (this.sdkSlots.has(serverName)) return 'already_held';
+      this.useSdkSlot(budget, serverName);
+      return 'reserved';
     }
     if (this.reservedSlots.has(serverName)) return 'already_held';
     if (this.clientBudget === undefined || this.budgetMode === 'off') {

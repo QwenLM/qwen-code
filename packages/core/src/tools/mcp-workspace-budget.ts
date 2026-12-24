@@ -175,6 +175,11 @@ export class WorkspaceMcpBudget {
       return 'refused';
     }
     this.reservedSlots.add(serverName);
+    // An admitted server is no longer a refused one.
+    this.pendingRefusalNames.delete(serverName);
+    this.lastRefusedServerNames = this.lastRefusedServerNames.filter(
+      (name) => name !== serverName,
+    );
     // Mirror manager's fix #4: drive hysteresis on every
     // upward mutation so a 75% crossing during bulk discovery fires
     // inline, not at end-of-pass.

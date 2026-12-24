@@ -142,6 +142,22 @@ describe('WorkspaceMcpBudget', () => {
       expect(batch.refusedServers.map((r) => r.name)).toEqual(['b', 'c', 'd']);
     });
 
+    it('drops a refused name once it is admitted', () => {
+      const budget = mk(1, 'enforce');
+      budget.tryReserve('a');
+      budget.beginBulkPass();
+      budget.recordRefusal('b', 'stdio');
+      budget.recordRefusal('c', 'stdio');
+      budget.release('a');
+      budget.tryReserve('b');
+      budget.endBulkPass();
+      expect(budget.getRefusedServerNames()).toEqual(['c']);
+
+      budget.release('b');
+      budget.tryReserve('c');
+      expect(budget.getRefusedServerNames()).toEqual([]);
+    });
+
     it('exposes refused names via getRefusedServerNames', () => {
       const budget = mk(1, 'enforce');
       budget.beginBulkPass();

@@ -444,6 +444,36 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       await enable();
       expect(b.hasTool()).toBe(true);
       expect(budget.getReservedSlots()).toEqual(['two', 'srv']);
+      expect(budget.getRefusedServerNames()).toEqual([]);
+    });
+
+    it.each(['enable', 'resource read'])(
+      'does not keep the slot of another session when %s fails',
+      async (attempt) => {
+        const [a, b] = [openSession('a'), openSession('b')];
+        await a.add(sdk);
+        await b.add(sdk);
+        await b.registry.disableMcpServer('srv');
+        b.config.setExcludedMcpServers([]);
+        connect.mockRejectedValueOnce(new Error('server is down'));
+        await (attempt === 'enable'
+          ? b.registry.discoverToolsForServer('srv')
+          : expect(
+              b.manager.readResource('srv', 'test://resource'),
+            ).rejects.toThrow('server is down'));
+        expect(budget.getReservedSlots()).toEqual(['srv']);
+        expect(a.hasTool()).toBe(true);
+        await a.remove();
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
+
+    it('keeps the slot when a reconnect fails', async () => {
+      const session = openSession();
+      await session.add(sdk);
+      connect.mockRejectedValueOnce(new Error('server is down'));
+      await session.registry.discoverToolsForServer('srv');
+      expect(budget.getReservedSlots()).toEqual(['srv']);
     });
 
     it('releases the slot when a connect fails', async () => {
