@@ -162,8 +162,10 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeBlocked': 'Blocked by merge rules',
   'sidebar.sessionPrApproved': 'Approved',
   'sidebar.sessionPrApprovedCount': (v) => `Approved (${v?.['count'] ?? 0})`,
-  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} more`,
+  'sidebar.sessionPrMore': (v) => `+${v?.['count'] ?? 0} more`,
   'sidebar.sessionPrChangesRequested': 'Changes requested',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `Changes requested (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'Review required',
   'sidebar.sessionPrNewComment': 'New comment',
   'sidebar.sessionPrNewCommentAt': (v) => `New comment · ${v?.['time'] ?? ''}`,
@@ -368,8 +370,10 @@ export const PR_ATTENTION_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeBlocked': 'マージルールによりブロック',
   'sidebar.sessionPrApproved': '承認済み',
   'sidebar.sessionPrApprovedCount': (v) => `承認済み (${v?.['count'] ?? 0})`,
-  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} 件追加`,
+  'sidebar.sessionPrMore': (v) => `+${v?.['count'] ?? 0} 名`,
   'sidebar.sessionPrChangesRequested': '変更要求あり',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `変更要求あり (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'レビューが必要',
   'sidebar.sessionPrNewComment': '新しいコメント',
   'sidebar.sessionPrNewCommentAt': (v) =>
@@ -557,8 +561,10 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeBlocked': '被合并规则阻断',
   'sidebar.sessionPrApproved': '已批准',
   'sidebar.sessionPrApprovedCount': (v) => `已批准（${v?.['count'] ?? 0}）`,
-  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.['count'] ?? 0} 人`,
+  'sidebar.sessionPrMore': (v) => `另有 ${v?.['count'] ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `需要修改（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrReviewRequired': '待评审',
   'sidebar.sessionPrNewComment': '有新评论',
   'sidebar.sessionPrNewCommentAt': (v) => `有新评论 · ${v?.['time'] ?? ''}`,
@@ -753,8 +759,10 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeBlocked': 'Заблокировано правилами слияния',
   'sidebar.sessionPrApproved': 'Одобрено',
   'sidebar.sessionPrApprovedCount': (v) => `Одобрено (${v?.['count'] ?? 0})`,
-  'sidebar.sessionPrApprovedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrChangesRequested': 'Требуются правки',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `Требуются правки (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'Требуется ревью',
   'sidebar.sessionPrNewComment': 'Новый комментарий',
   'sidebar.sessionPrNewCommentAt': (v) =>

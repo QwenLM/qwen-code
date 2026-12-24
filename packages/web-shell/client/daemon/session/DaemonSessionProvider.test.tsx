@@ -9884,7 +9884,8 @@ describe('DaemonSessionProvider', () => {
       v: 1,
       sessionId: session.sessionId,
       events: [],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'before:older',
     });
     let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
 
@@ -9918,8 +9919,15 @@ describe('DaemonSessionProvider', () => {
     // ...and the pagination state initialized by the replay injection
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
-    await act(async () => history?.loadMore());
-    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await history?.loadMore();
+      // The next read starts before React flushes the new list to the screen.
+      expect(sdkMocks.getSessionTranscriptPage).toHaveBeenLastCalledWith(
+        session.sessionId,
+        { cursor: 'before:older', limit: 100, clientId: session.clientId },
+      );
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(2);
     expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,

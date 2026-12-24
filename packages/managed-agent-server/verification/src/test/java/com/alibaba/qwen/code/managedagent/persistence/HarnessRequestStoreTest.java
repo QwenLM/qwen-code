@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Key;
@@ -9,7 +13,9 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
+import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +25,7 @@ import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.SqlProvider;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -33,9 +40,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 public class HarnessRequestStoreTest {
     private static final String TENANT = "tenant";
@@ -113,6 +122,32 @@ public class HarnessRequestStoreTest {
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
                 .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(5)
                 .allMatch(StoreLockTrace.Event::autoCommit);
+    }
+
+    @Test
+    void oneWorkPollTakesAHundredItemsOfABacklogInOrder() throws Exception {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        List<String> queued = IntStream.rangeClosed(1, 101).mapToObj(index -> "request-" + index).toList();
+        tx.executeWithoutResult(status -> queued.forEach(
+                id -> requests.enqueue(owner, id, exchange("/session/session/" + id), 60_000)));
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setToken("test-token");
+        String digest = "sha256:" + "a".repeat(64);
+        properties.getHarness().setCapabilityDigest(digest);
+        var work = new HarnessWorkPoll(mock(HarnessPlacementStore.class),
+                AgentLockContractTest.transactional(requests, source), mock(HarnessBootLeaseStore.class),
+                mock(HarnessConnector.class), properties);
+        var poll = new HarnessWorkPoll.Poll("pod-a", "boot-a", digest, List.of("work-pull/1",
+                "harness-pool-owner/1", "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1",
+                "first-placement/1"), 0, 20_000, JsonNodeFactory.instance.objectNode().put("v", 1));
+        try {
+            assertThat(work.poll("test-token", poll).get(10, TimeUnit.SECONDS).requests())
+                    .extracting(HarnessWorkPoll.RequestItem::requestId).isEqualTo(queued.subList(0, 100));
+            assertThat(work.poll("test-token", poll).get(10, TimeUnit.SECONDS).requests())
+                    .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-101");
+        } finally {
+            ReflectionTestUtils.invokeMethod(work, "shutdown");
+        }
     }
 
     @Test
