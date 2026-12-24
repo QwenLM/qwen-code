@@ -70,6 +70,37 @@ function writePrSidecar(
   }
   return prPath;
 }
+const prKey = (pr: number) =>
+  JSON.stringify(['ws-a', 'pr', 'github.com/org/repo-a', pr]);
+const mergedPr = (number: number, createdAt: number) => ({
+  number,
+  url: `https://github.com/org/repo-a/pull/${number}`,
+  createdAt: new Date(createdAt).toISOString(),
+  state: 'merged' as const,
+  source: 'create' as const,
+});
+const caseWinFeedback = (
+  decisionId: string,
+  feedback: string,
+  outcome: string,
+  at: number,
+) => ({ caseId: 'case-win', decisionId, feedback, outcome, at });
+const historyRow = (
+  at: number,
+  reason: string,
+  decisionId: string,
+  state = 'awaiting_user',
+) => ({ at, state, reason, decisionId });
+const auditRow = (id: string, title: string, executedAt: number) => ({
+  executionId: id,
+  kind: 'dispatch_playbook' as const,
+  workspaceId: 'ws-a',
+  sessionId: `sess-${id}`,
+  eventId: `evt-${id}`,
+  title,
+  status: 'succeeded' as const,
+  executedAt,
+});
 const ZERO = counts(0, 0, 0);
 function counts(
   scannedSessions: number,
@@ -318,15 +349,7 @@ describe('episode-backfill edge cases', () => {
       runtimeA,
       '77777777-7777-4777-8777-777777777777',
       'active',
-      [
-        {
-          number: 501,
-          url: 'https://github.com/org/repo-a/pull/501',
-          createdAt: new Date(nowMs - 30 * dayMs).toISOString(),
-          state: 'merged',
-          source: 'create',
-        },
-      ],
+      [mergedPr(501, nowMs - 30 * dayMs), mergedPr(504, nowMs + dayMs)],
       nowMs - 1000,
     );
     const auditFilePath = join(dir, 'inbox.audit.json');
@@ -335,26 +358,9 @@ describe('episode-backfill edge cases', () => {
       JSON.stringify({
         version: 1,
         entries: [
-          {
-            executionId: 'exec-old',
-            kind: 'dispatch_playbook',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-old',
-            eventId: 'evt-old',
-            title: 'Old audit',
-            status: 'succeeded',
-            executedAt: nowMs - 30 * dayMs,
-          },
-          {
-            executionId: 'exec-new',
-            kind: 'dispatch_playbook',
-            workspaceId: 'ws-a',
-            sessionId: 'sess-new',
-            eventId: 'evt-new',
-            title: 'Recent audit',
-            status: 'succeeded',
-            executedAt: nowMs - dayMs,
-          },
+          auditRow('exec-old', 'Old audit', nowMs - 30 * dayMs),
+          auditRow('exec-new', 'Recent audit', nowMs - dayMs),
+          auditRow('exec-future', 'Future audit', nowMs + dayMs),
         ],
       }),
       { mode: 0o600 },
@@ -367,12 +373,7 @@ describe('episode-backfill edge cases', () => {
           evidence: { signals: ['failingCi'] },
           case: {
             id: 'case-win',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              502,
-            ]),
+            correlationKey: prKey(502),
             workspaceId: 'ws-a',
             policyIds: [],
             state: 'awaiting_user',
@@ -385,39 +386,32 @@ describe('episode-backfill edge cases', () => {
             },
           },
           history: [
-            {
-              at: nowMs - 30 * dayMs,
-              state: 'awaiting_user',
-              reason: 'readonly_diagnosis_ready',
-              decisionId: 'dec-new',
-            },
+            historyRow(
+              nowMs - 30 * dayMs,
+              'readonly_diagnosis_ready',
+              'dec-new',
+            ),
           ],
           feedback: [
-            {
-              caseId: 'case-win',
-              decisionId: 'dec-old',
-              feedback: 'accept',
-              outcome: 'completed',
-              at: nowMs - 30 * dayMs,
-            },
-            {
-              caseId: 'case-win',
-              decisionId: 'dec-new',
-              feedback: 'reject',
-              outcome: 'awaiting_user',
-              at: nowMs - dayMs,
-            },
+            caseWinFeedback(
+              'dec-old',
+              'accept',
+              'completed',
+              nowMs - 30 * dayMs,
+            ),
+            caseWinFeedback(
+              'dec-new',
+              'reject',
+              'awaiting_user',
+              nowMs - dayMs,
+            ),
+            caseWinFeedback('dec-new', 'accept', 'completed', nowMs + dayMs),
           ],
         },
         {
           case: {
             id: 'case-cleared',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              503,
-            ]),
+            correlationKey: prKey(503),
             workspaceId: 'ws-a',
             policyIds: [],
             state: 'pending',
@@ -425,18 +419,13 @@ describe('episode-backfill edge cases', () => {
             updatedAt: nowMs - dayMs,
           },
           history: [
-            {
-              at: nowMs - 2 * dayMs,
-              state: 'pending',
-              reason: 'redirect',
-              decisionId: 'dec-cleared',
-            },
-            {
-              at: nowMs - dayMs,
-              state: 'pending',
-              reason: 'readonly_diagnosis_ready',
-              decisionId: 'dec-cleared',
-            },
+            historyRow(nowMs - 2 * dayMs, 'redirect', 'dec-cleared', 'pending'),
+            historyRow(
+              nowMs - dayMs,
+              'readonly_diagnosis_ready',
+              'dec-cleared',
+              'pending',
+            ),
           ],
           feedback: [],
         },
@@ -520,12 +509,7 @@ describe('episode-backfill edge cases', () => {
           evidence: { signals: ['failingCi'] },
           case: {
             id: 'case-perm',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              601,
-            ]),
+            correlationKey: prKey(601),
             workspaceId: 'ws-a',
             policyIds: [],
             state: 'awaiting_user',
@@ -683,12 +667,7 @@ describe('episode-backfill edge cases', () => {
       humanAction: 'reject',
       outcome: 'escalated',
       summary: 'Pull request needs attention #701',
-      correlationKey: JSON.stringify([
-        'ws-a',
-        'pr',
-        'github.com/org/repo-a',
-        701,
-      ]),
+      correlationKey: prKey(701),
     });
     expect(items.some((e) => e.caseId === turnCase.id)).toBe(false);
   });

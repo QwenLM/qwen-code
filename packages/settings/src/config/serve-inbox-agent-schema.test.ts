@@ -100,21 +100,14 @@ it('accepts optional learning settings, resolves defaults when omitted, and enfo
   expect(resolveInboxAgentLearningSettings(withLearning)).toEqual(
     withLearning.learning,
   );
-  expect(
-    inboxAgentLearningSchema.parse({
-      enabled: false,
-      maxEpisodes: 1,
-      retentionDays: 1,
-      minPatternSupport: 10,
-      minAgreementRate: 1.0,
-    }),
-  ).toEqual({
+  const bounds = {
     enabled: false,
     maxEpisodes: 1,
     retentionDays: 1,
     minPatternSupport: 10,
     minAgreementRate: 1.0,
-  });
+  };
+  expect(inboxAgentLearningSchema.parse(bounds)).toEqual(bounds);
 });
 
 it.each([
@@ -127,30 +120,24 @@ it.each([
   { limits: { ...defaults.limits, maxConcurrentTasks: 0 } },
   { limits: { ...defaults.limits, maxAttemptsPerCase: 1.5 } },
   { learning: {} },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, extra: true } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: 'yes' } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, maxEpisodes: 0 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, maxEpisodes: 10_001 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, maxEpisodes: 10.5 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, retentionDays: 0 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, retentionDays: 366 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, retentionDays: 30.5 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, minPatternSupport: 2 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, minPatternSupport: 3.5 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, minAgreementRate: 0.49 } },
-  { learning: { ...DEFAULT_INBOX_AGENT_LEARNING, minAgreementRate: 1.01 } },
-  {
-    learning: {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      minAgreementRate: Number.NaN,
-    },
-  },
-  {
-    learning: {
-      ...DEFAULT_INBOX_AGENT_LEARNING,
-      minAgreementRate: Number.POSITIVE_INFINITY,
-    },
-  },
+  ...[
+    { extra: true },
+    { enabled: 'yes' },
+    { maxEpisodes: 0 },
+    { maxEpisodes: 10_001 },
+    { maxEpisodes: 10.5 },
+    { retentionDays: 0 },
+    { retentionDays: 366 },
+    { retentionDays: 30.5 },
+    { minPatternSupport: 2 },
+    { minPatternSupport: 3.5 },
+    { minAgreementRate: 0.49 },
+    { minAgreementRate: 1.01 },
+    { minAgreementRate: Number.NaN },
+    { minAgreementRate: Number.POSITIVE_INFINITY },
+  ].map((change) => ({
+    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, ...change },
+  })),
   { policies: [policy, policy] },
   ...[
     { workspaceIds: [] },

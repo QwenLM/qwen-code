@@ -58,12 +58,7 @@ function caseUndoRow() {
     evidence: { signals: ['merged'] },
     case: {
       id: 'case-undo',
-      correlationKey: JSON.stringify([
-        'ws-a',
-        'pr',
-        'github.com/org/repo-a',
-        612,
-      ]),
+      correlationKey: prKey(612),
       workspaceId: 'ws-a',
       policyIds: [],
       state: 'completed',
@@ -154,6 +149,8 @@ function counts(
 ) {
   return { scannedSessions, addedEpisodes, skippedDuplicates };
 }
+const prKey = (pr: number) =>
+  JSON.stringify(['ws-a', 'pr', 'github.com/org/repo-a', pr]);
 describe('episode-backfill archive receipt merge', () => {
   it('imports one undo when audit and case journal share an archive receipt', async () => {
     const fixture = makeFixture(

@@ -144,6 +144,8 @@ function auditBackfill(
       backfill({ workspaceIds: ids, sinceDays: 1, maxSessions: 1 }),
   };
 }
+const prKey = (pr: number) =>
+  JSON.stringify(['ws-a', 'pr', 'github.com/org/repo-a', pr]);
 const ZERO = counts(0, 0, 0);
 const ONE = counts(1, 1, 0);
 function counts(
@@ -372,12 +374,7 @@ describe('episode-backfill', () => {
           },
           case: {
             id: 'case-1',
-            correlationKey: JSON.stringify([
-              'ws-a',
-              'pr',
-              'github.com/org/repo-a',
-              101,
-            ]),
+            correlationKey: prKey(101),
             workspaceId: 'ws-a',
             policyIds: ['pol-ci'],
             state: 'awaiting_user',
@@ -618,25 +615,33 @@ describe('episode-backfill', () => {
       actionId: string,
       sessionId: string,
       source: 'manual' | 'autopilot',
+      kind: 'archive_session' | 'dispatch_playbook' = 'archive_session',
     ) => ({
       actionId,
-      kind: 'archive_session' as const,
+      kind,
       workspaceId: 'ws-a',
       sessionId,
       eventId: `evt-${actionId}`,
       eventVersion: 'v1',
-      title: `${sessionId} archive`,
+      title: `${sessionId} ${kind === 'archive_session' ? 'archive' : 'dispatch'}`,
       reason: 'Session completed',
       issuedAt: nowMs,
       source,
+      ...(kind === 'dispatch_playbook' ? { promptText: 'diagnose' } : {}),
     });
     executor.registerCandidates([
       candidate('manual-1', 'sess-manual', 'manual'),
       candidate('auto-1', 'sess-auto', 'autopilot'),
       candidate('auto-2', 'sess-undo', 'autopilot'),
+      candidate(
+        'dispatch-auto',
+        'sess-dispatch',
+        'autopilot',
+        'dispatch_playbook',
+      ),
     ]);
     const results = await executor.execute({
-      actionIds: ['manual-1', 'auto-1', 'auto-2'],
+      actionIds: ['manual-1', 'auto-1', 'auto-2', 'dispatch-auto'],
       confirmed: true,
     });
     const undoId = results.find((r) => r.actionId === 'auto-2')!.executionId;
@@ -658,7 +663,7 @@ describe('episode-backfill', () => {
     });
     expect(
       await backfill({ workspaceIds: ['ws-a'], sinceDays: 1, maxSessions: 1 }),
-    ).toEqual(counts(0, 3, 0));
+    ).toEqual(counts(0, 4, 0));
     expect(
       store
         .list()
@@ -666,6 +671,7 @@ describe('episode-backfill', () => {
         .sort(),
     ).toEqual([
       ['sess-auto archive', 'none', 'completed'],
+      ['sess-dispatch dispatch', 'none', 'completed'],
       ['sess-manual archive', 'manual_archive', 'completed'],
       ['sess-undo archive', 'undo', 'reverted'],
     ]);

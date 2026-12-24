@@ -35,6 +35,7 @@ const MAX_EPISODE_FILE_BYTES = 16 * 1024 * 1024;
 const CURSOR_PREFIX = 'v1:';
 const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const STRIP_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const STRIP_FORMAT_CHAR_RE = /\p{Cf}/gu;
 const WHITESPACE_RE = /\s+/g;
 const SENSITIVE_SUMMARY_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
@@ -183,6 +184,7 @@ export function resolveInboxEpisodesFilePath(auditFilePath: string): string {
 export function sanitizeInboxEpisodeSummary(raw: string | undefined): string {
   if (typeof raw !== 'string') return '';
   let text = raw
+    .replace(STRIP_FORMAT_CHAR_RE, '')
     .replace(STRIP_CONTROL_CHAR_RE, ' ')
     .replace(WHITESPACE_RE, ' ')
     .trim();

@@ -25,15 +25,19 @@ import { MANUAL_INBOX_PLAYBOOK_IDS, playbookIdSchema } from './plan.js';
 
 it('keeps serve and settings inbox-agent vocabularies aligned', () => {
   expect(playbookIdSchema.options).toEqual([...INBOX_AGENT_PLAYBOOK_IDS]);
-  expect(inboxAgentModeSchema.options).toEqual([...INBOX_AGENT_MODES]);
-  expect(inboxAgentEventKindSchema.options).toEqual([
-    ...INBOX_AGENT_EVENT_KINDS,
+  expect([
+    inboxAgentModeSchema.options,
+    inboxAgentEventKindSchema.options,
+    inboxAgentPrSignalSchema.options,
+    inboxAgentPlaybookSchema.options,
+    inboxAgentActionSchema.options,
+  ]).toEqual([
+    [...INBOX_AGENT_MODES],
+    [...INBOX_AGENT_EVENT_KINDS],
+    [...INBOX_AGENT_PR_SIGNALS],
+    [...INBOX_AGENT_PLAYBOOK_IDS],
+    [...INBOX_AGENT_ACTION_IDS],
   ]);
-  expect(inboxAgentPrSignalSchema.options).toEqual([...INBOX_AGENT_PR_SIGNALS]);
-  expect(inboxAgentPlaybookSchema.options).toEqual([
-    ...INBOX_AGENT_PLAYBOOK_IDS,
-  ]);
-  expect(inboxAgentActionSchema.options).toEqual([...INBOX_AGENT_ACTION_IDS]);
   expect(resolveInboxAgentLearningSettings()).toEqual(
     DEFAULT_INBOX_AGENT_LEARNING,
   );

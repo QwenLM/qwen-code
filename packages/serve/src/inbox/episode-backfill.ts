@@ -54,6 +54,7 @@ export const MIN_BACKFILL_MAX_SESSIONS = 1;
 export const MAX_BACKFILL_MAX_SESSIONS = 200;
 
 const DAY_MS = 86_400_000;
+const MAX_FUTURE_RECORDED_AT_SKEW_MS = 5 * 60_000;
 const MAX_WORKSPACES_PER_REQUEST = 64;
 const MAX_SIDECAR_FILE_BYTES = 1024 * 1024;
 // Matches SESSION_PR_URL_MAX_LENGTH in core's session-pr-service.
@@ -556,6 +557,7 @@ function scanAuditLog(
   auditFilePath: string | undefined,
   authorizedWorkspaceIds: ReadonlySet<string>,
   sinceMs: number,
+  untilMs: number,
   consumedUndoKeys: ReadonlySet<string>,
 ): InboxEpisodeInput[] {
   if (!auditFilePath) return [];
@@ -599,17 +601,17 @@ function scanAuditLog(
     if (seen.has(key)) continue;
     seen.add(key);
     const recordedAt = Math.floor(entry.undoneAt ?? entry.executedAt);
-    if (recordedAt < sinceMs) continue;
+    if (recordedAt < sinceMs || recordedAt > untilMs) continue;
     const humanAction: InboxEpisodeHumanAction =
       entry.status === 'undone'
         ? 'undo'
-        : entry.kind === 'archive_session' && entry.status === 'succeeded'
-          ? entry.source === 'autopilot'
+        : entry.status !== 'succeeded'
+          ? 'none'
+          : entry.source === 'autopilot'
             ? 'none'
-            : 'manual_archive'
-          : entry.status === 'succeeded'
-            ? 'accept'
-            : 'none';
+            : entry.kind === 'archive_session'
+              ? 'manual_archive'
+              : 'accept';
     const outcome: InboxEpisodeOutcome =
       entry.status === 'undone'
         ? 'reverted'
@@ -733,6 +735,7 @@ function scanCaseJournal(
   caseFilePath: string | undefined,
   authorizedWorkspaceIds: ReadonlySet<string>,
   sinceMs: number,
+  untilMs: number,
 ): CaseJournalScan {
   const consumedUndoKeys = new Set<string>();
   if (!caseFilePath) return { episodes: [], consumedUndoKeys };
@@ -788,7 +791,13 @@ function scanCaseJournal(
     );
 
     for (const fb of row.feedback) {
-      if (fb.at < sinceMs || fb.decisionId !== attributedDecisionId) continue;
+      if (
+        fb.at < sinceMs ||
+        fb.at > untilMs ||
+        fb.decisionId !== attributedDecisionId
+      ) {
+        continue;
+      }
       const humanAction = mapFeedbackHumanAction(fb.feedback);
       if (!humanAction) continue;
       const intent = intentsByDecision.get(fb.decisionId);
@@ -834,6 +843,7 @@ function scanCaseJournal(
     for (const hist of history) {
       if (
         hist.at < sinceMs ||
+        hist.at > untilMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
         hist.decisionId !== currentDecision.id
       ) {
@@ -944,6 +954,7 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
 
     const nowMs = now();
     const sinceMs = nowMs - sinceDays * DAY_MS;
+    const untilMs = nowMs + MAX_FUTURE_RECORDED_AT_SKEW_MS;
     const repoKeys = new Map<string, string | undefined>();
     if (deps.resolveWorkspaceRepoUrl) {
       for (const [workspaceId, runtime] of runtimes) {
@@ -1053,7 +1064,7 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
           parseTimestampMs(pr.activity?.observedAt) ??
           parseTimestampMs(pr.createdAt) ??
           sidecar.mtimeMs;
-        if (recordedAt < sinceMs) continue;
+        if (recordedAt < sinceMs || recordedAt > untilMs) continue;
         const repoSegment = prRepoKey ?? pr.url;
         const correlationKeyParts: Array<string | number> = [
           sidecar.workspaceId,
@@ -1084,12 +1095,18 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     }
 
     const authorizedSet = new Set(workspaceIds);
-    const caseScan = scanCaseJournal(deps.caseFilePath, authorizedSet, sinceMs);
+    const caseScan = scanCaseJournal(
+      deps.caseFilePath,
+      authorizedSet,
+      sinceMs,
+      untilMs,
+    );
     candidates.push(
       ...scanAuditLog(
         deps.auditFilePath,
         authorizedSet,
         sinceMs,
+        untilMs,
         caseScan.consumedUndoKeys,
       ),
     );

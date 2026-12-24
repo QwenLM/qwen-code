@@ -97,7 +97,7 @@ describe('episode-store', () => {
   });
   it('sanitizes control characters, redacts credentials, and truncates by Unicode code points <= 256', () => {
     const raw =
-      'Line1\r\n\tLine2\u0000\u001b[31m Bearer secret_token_1234567890 ghp_abcdefghijklmnopqrstuvwxyz123456 sk-proj-abcdefghijklmnop AKIAIOSFODNN7EXAMPLE';
+      'Line1\r\n\tLine2\u0000\u001b[31m Bearer secret_token_1234567890 ghp_abcdefghij\u200Bklmnopqrstuvwxyz123456 sk-proj-abcdefghijklmnop AKIAIOSFODNN7EXAMPLE';
     const sanitized = sanitizeInboxEpisodeSummary(raw);
     expect(/\p{Cc}/u.test(sanitized)).toBe(false);
     expect(sanitized).not.toContain('secret_token_1234567890');
@@ -445,8 +445,11 @@ describe('episode-store', () => {
       { length: 10 },
       (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
     );
+    const episodeId = (i: number) =>
+      `ep-${String(i).padStart(5, '0')}-${'0'.repeat(27)}`;
     const episode = (i: number) =>
       baseEpisode({
+        id: episodeId(i),
         correlationKey: JSON.stringify(['ws-a', 'pr', 'github.com/o/r', i + 1]),
         summary: '汉'.repeat(256),
         policyIds,
@@ -465,9 +468,42 @@ describe('episode-store', () => {
     expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024);
     expect(bytes).toBeGreaterThan(4 * 1024 * 1024);
     expect(store.size()).toBeLessThan(10000);
+    const stored = JSON.parse(readFileSync(file, 'utf8')) as {
+      episodes: Array<{ id: string }>;
+    };
+    const ids = stored.episodes.map((e) => e.id).sort();
+    expect(ids).toEqual(ids.map((_, i) => episodeId(10000 - ids.length + i)));
     const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.size()).toBe(store.size());
     expect(reloaded.list({ limit: 1 }).items).toHaveLength(1);
+  });
+  it('retains live episodes before same-timestamp backfill under byte pressure', () => {
+    const dir = makeTempDir('episodes-byte-source-');
+    const file = join(dir, 'episodes.json');
+    const nowMs = 1_800_000_000_000;
+    const learning = enabledLearning({
+      maxEpisodes: 10000,
+      retentionDays: 365,
+    });
+    const store = openStore(file, learning, () => nowMs);
+    const policyIds = Array.from({ length: 100 }, (_, i) =>
+      String(i).padEnd(512, 'a'),
+    );
+    const inputs = Array.from({ length: 380 }, (_, i) => {
+      const source = i < 360 ? 'backfill' : 'live';
+      return baseEpisode({
+        id: `${source}-${i}`,
+        source,
+        correlationKey: `k-${i}`,
+        summary: '汉'.repeat(256),
+        policyIds,
+        recordedAt: nowMs,
+      });
+    });
+    expect(store.appendBatch(inputs).addedEpisodes).toBeLessThan(380);
+    expect(
+      store.list({ limit: 20 }).items.every((e) => e.source === 'live'),
+    ).toBe(true);
   });
   it('rejects a single oversized episode without rewriting the store', () => {
     const dir = makeTempDir('episodes-single-oversized-');
