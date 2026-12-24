@@ -50,7 +50,7 @@ async function historyScenario(
   page: import('@playwright/test').Page,
   baseURL: string | undefined,
   pageRecords: number,
-  splitTools?: 'plain' | 'virtual',
+  splitTools?: 'plain' | 'virtual' | 'reverse' | 'regroup',
   longPromptAt?: number,
 ) {
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -61,7 +61,18 @@ async function historyScenario(
       return recordEvent(id, 'Compare weekly totals.\n'.repeat(32));
     }
     const record = recordEvent(id, id >= count ? `LIVE ${id}` : undefined);
-    if (!splitTools || id < count - 1 || id > count + 1) return record;
+    if (splitTools === 'regroup') {
+      // Four tools between each question and answer. The second page starts
+      // inside a group that gets a new key when the first page returns.
+      if (id >= count || id % 6 === 0 || id % 6 === 5) return record;
+    } else if (splitTools === 'reverse') {
+      // The second page begins with an intermediate answer to prompt 14.
+      if (id === pageRecords || id === pageRecords + 2) {
+        record.data.update.sessionUpdate = 'agent_message_chunk';
+        return record;
+      }
+      if (id !== pageRecords - 1 && id !== pageRecords + 1) return record;
+    } else if (!splitTools || id < count - 1 || id > count + 1) return record;
     return sessionUpdateEvent(
       {
         sessionUpdate: 'tool_call',
@@ -86,7 +97,7 @@ async function historyScenario(
   );
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const requests: Array<{ limit: number; anchored: boolean }> = [];
-  let hold = !!splitTools;
+  let hold = splitTools === 'plain' || splitTools === 'virtual';
   let release: (() => void) | undefined;
   await page.route(`${baseURL}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -181,6 +192,7 @@ async function historyScenario(
     sessionId,
     daemon,
     requests,
+    held: () => !!release,
     hold: () => {
       hold = true;
     },
@@ -437,6 +449,75 @@ test('keeps the answer below a long prompt still when scrolling down from the fi
   });
   expect(peak).toBeLessThanOrEqual(2);
 });
+
+for (const [mode, size, answer] of [
+  ['reverse', 16, 16],
+  ['regroup', 200, 203],
+] as const) {
+  test(`keeps split steps in place without a locate flash when reversing direction across ${size}-record pages @smoke`, async ({
+    page,
+    baseURL,
+  }) => {
+    const fixture = await historyScenario(
+      page,
+      baseURL,
+      size,
+      mode,
+      mode === 'reverse' ? 0 : undefined,
+    );
+    const rail = page.locator('[data-global-turn-navigation]');
+    await rail
+      .locator('div')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await rail.locator('[data-turn-ordinal="0"]').click();
+    const history = page.locator('[data-history-viewport="historical"]');
+    const list = history.locator('[data-web-shell-message-list]');
+    await expect(list).toContainText(
+      mode === 'reverse' ? 'Compare weekly totals.' : 'HISTORY 0',
+    );
+    await list.hover();
+    for (let i = 1; i <= 5; i++) {
+      fixture.hold();
+      await page.mouse.wheel(0, 100000);
+      await expect.poll(fixture.held).toBe(true);
+      fixture.release();
+      await expect(history.locator('[role="status"]')).toHaveCount(0);
+    }
+    fixture.hold();
+    await page.mouse.wheel(0, -100000);
+    await expect.poll(fixture.held).toBe(true);
+    const step = list.getByText(`HISTORY ${answer}`, { exact: true });
+    await expect(step).toBeInViewport();
+    const measure = await observeRowPosition(step);
+    const flashes = await list.evaluateHandle((el) => {
+      let count = 0;
+      el.addEventListener('animationstart', (event) => {
+        if (
+          event instanceof AnimationEvent &&
+          event.animationName.includes('message-locate-flash')
+        )
+          count++;
+      });
+      return () => count;
+    });
+    fixture.release();
+    await expect(history.locator('[role="status"]')).toHaveCount(0);
+    await expect(history.locator('[role="alert"]')).toHaveCount(0);
+    const peak = await measure.evaluate(async (stop) => {
+      for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+      return stop();
+    });
+    expect.soft(await flashes.evaluate((read) => read())).toBe(0);
+    expect(peak).toBeLessThanOrEqual(2);
+    await page.mouse.wheel(0, -100000);
+    await expect(list).toContainText(
+      mode === 'reverse' ? 'Compare weekly totals.' : 'HISTORY 0',
+    );
+  });
+}
 
 for (const pageRecords of [16, 200]) {
   test(`global turn navigation preserves the reading row across bounded ${pageRecords}-record pages @smoke`, async ({

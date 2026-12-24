@@ -92,6 +92,7 @@ interface UserMessageFile {
 interface UserMessageProps {
   content: string;
   overflowKey?: object;
+  measureBeforePaint?: boolean;
   source?: string;
   images?: UserMessageImage[];
   files?: UserMessageFile[];
@@ -445,6 +446,7 @@ function SenderLine({
 export const UserMessage = memo(function UserMessage({
   content,
   overflowKey,
+  measureBeforePaint,
   source,
   images,
   files,
@@ -716,7 +718,12 @@ export const UserMessage = memo(function UserMessage({
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      if (!summarizedCommand && typeof ResizeObserver === 'undefined') {
+      // An evicted history page can return with a fresh measurement key.
+      // Fold it before the next wheel event releases the reading anchor.
+      if (
+        !summarizedCommand &&
+        (measureBeforePaint || typeof ResizeObserver === 'undefined')
+      ) {
         measureOverflow();
       }
     }
@@ -729,6 +736,7 @@ export const UserMessage = memo(function UserMessage({
     editing,
     automaticTriggerSource,
     summarizedCommand,
+    measureBeforePaint,
     measureOverflow,
   ]);
 

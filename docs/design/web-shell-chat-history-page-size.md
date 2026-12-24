@@ -119,16 +119,32 @@ settles and that widening the view can still remove the collapse control.
 The historical view reads 200 records at a time. On downward wheel input,
 it can load the next cursor within one viewport of the end, with a minimum
 distance of 200 CSS pixels. This lets a split turn finish before the reader
-reaches it. Keep the 200-pixel threshold for gaps, switching ranges and
-returning to live messages. Keep the existing five-page and byte limits.
+reaches it. The same read-ahead applies to a gap with a saved forward cursor.
+Keep the 200-pixel threshold for other gaps, switching ranges and returning to
+live messages. Keep the existing five-page and byte limits.
 
 As the window moves, retain the default expansion state and prompt measurement
 key for each remaining turn. Explicit toggles still take precedence. Recompute
 which edge turns may have incomplete totals. The historical view restores the
-source row itself, with browser scroll anchoring disabled. Stop restoring if
-the scroll position changes after the initial correction.
+source row itself, with browser scroll anchoring disabled. A new scroll gesture
+cancels the correction.
+
+When scrolling back to an evicted page, keep any previously visible steps
+expanded as their prompt returns. Preserve the visible tool call or an unchanged
+neighbour if a tool group changes its key. Keep those rows mounted while the
+virtualizer measures them and correct late layout changes before paint.
+Paging and continuing into live messages must not flash a search highlight.
+Explicit timeline and search jumps retain their location feedback.
+
+When the first page leaves the window, keep its forward cursor in the range
+budget. A later reversal can then recover the next records from that cursor
+even when the initial timeline target precedes the entire window. If the
+reader is still on the oldest of five pages, defer forward read-ahead until
+it can release that page.
 
 Jump from the latest turn to the first one. Scroll down across five or more
 pages. Check the answer below a long prompt on every frame as the list starts
 virtualizing. Verify that eviction neither expands an interior turn nor folds
-steps the reader can see. Continue to the live messages.
+steps the reader can see. Reverse direction across the evicted page, then
+continue to the live messages. Check that the original answer stays visible
+within two CSS pixels of its prior position when each page arrives.

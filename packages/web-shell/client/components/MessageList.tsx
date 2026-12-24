@@ -7,7 +7,7 @@ import {
   restoreHistoryPosition,
   waitForHistoryRow,
 } from './HistoryScrollSnapshot';
-import { useHistoricalTurns } from './useHistoricalTurns';
+import { splitTurnIds, useHistoricalTurns } from './useHistoricalTurns';
 import {
   forwardRef,
   memo,
@@ -171,6 +171,9 @@ export interface MessageListProps {
   trajectorySessionId?: string;
   trajectoryOpenFromChat?: (target: ChatTarget) => void;
   frozenViewport?: boolean;
+  historicalAnchor?: MutableRefObject<
+    { position?: HistoryPosition } | undefined
+  >;
   hookStatisticsSessionId?: string;
   activeHookPromptBlockId?: string;
   terminalBackgroundShellTaskIds?: ReadonlySet<string>;
@@ -2931,6 +2934,7 @@ export interface MessageListHandle {
     callId?: string,
     searchMatch?: ConversationSearchMatch,
     records?: readonly string[],
+    passive?: boolean,
   ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
@@ -3668,6 +3672,7 @@ export const MessageList = memo(
       trajectorySessionId,
       trajectoryOpenFromChat,
       frozenViewport = false,
+      historicalAnchor,
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
@@ -3755,6 +3760,7 @@ export const MessageList = memo(
       return { lastId, turnIndexById };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
+      messages,
       frozenViewport ? editableUserTurn.turnIndexById : undefined,
     );
     // Render-phase caches below are reusable only against this post-commit
@@ -4369,7 +4375,7 @@ export const MessageList = memo(
     // answer the usual footer space before its prompt arrives. Turn-specific
     // controls still require the actual prompt.
     const splitAnswerId = useMemo(() => {
-      if (!hasOlderHistory) return;
+      if (!hasOlderHistory && !frozenViewport) return;
       const next = displayItems.findIndex(
         (item) => item.type === 'message' && isTurnStartMessage(item.message),
       );
@@ -4382,7 +4388,12 @@ export const MessageList = memo(
       const answer =
         displayItems[findFinalAnswerIndex(displayItems, -1, next - 1, false)];
       return answer?.type === 'message' ? answer.message.id : undefined;
-    }, [displayItems, hasOlderHistory, gateBackgroundAgentStatus]);
+    }, [
+      displayItems,
+      hasOlderHistory,
+      frozenViewport,
+      gateBackgroundAgentStatus,
+    ]);
     const latestFinalAssistantTurnId = useMemo(() => {
       let latest: string | undefined;
       for (const turnId of finalAssistantTurnIdByAssistantId.values()) {
@@ -5418,22 +5429,17 @@ export const MessageList = memo(
     const virtualScrollActive = useRef(useVirtualScroll);
     const prepended =
       !!olderHistoryAnchor && historyHead !== olderHistoryAnchor.head;
+    const pagePosition = prepended
+      ? olderHistoryAnchor.position
+      : historicalAnchor?.current?.position;
     const historyRowIndex = useMemo(() => {
-      if (!useVirtualScroll || !prepended || !olderHistoryAnchor) return -1;
-      const keys = new Set(
-        olderHistoryAnchor.position.rows.map((row) => row.key),
-      );
+      if (!useVirtualScroll || !pagePosition) return -1;
+      const keys = new Set(pagePosition.rows.map((row) => row.key));
       const index = virtualizerItems.findIndex((item) =>
         keys.has(getDisplayItemVirtualKey(item)),
       );
       return index < 0 ? -1 : index + headerOffset;
-    }, [
-      useVirtualScroll,
-      prepended,
-      olderHistoryAnchor,
-      virtualizerItems,
-      headerOffset,
-    ]);
+    }, [useVirtualScroll, pagePosition, virtualizerItems, headerOffset]);
     const virtualizer = useVirtualizer({
       ...initialReading,
       initialOffset: () =>
@@ -5466,7 +5472,15 @@ export const MessageList = memo(
       },
       overscan,
       ...(historyRowIndex >= 0
-        ? { rangeExtractor: (range) => historyRange(range, historyRowIndex) }
+        ? {
+            rangeExtractor: (range) =>
+              historyRange(
+                range,
+                historicalAnchor && !historicalAnchor.current?.position
+                  ? -1
+                  : historyRowIndex,
+              ),
+          }
         : {}),
       anchorTo: 'end',
       useFlushSync: false,
@@ -5495,19 +5509,21 @@ export const MessageList = memo(
         virtualizer.measureElement(node);
         if (
           !node ||
-          (!olderHistoryLoadInFlight.current &&
+          (!pagePosition &&
+            !olderHistoryLoadInFlight.current &&
             !restoringOlderHistoryRef.current)
         )
           return;
         const index = Number(node.dataset.index);
         if (
           Number.isFinite(index) &&
-          !virtualizer.itemSizeCache.has(getItemKey(index))
+          (historicalAnchor?.current?.position ||
+            !virtualizer.itemSizeCache.has(getItemKey(index)))
         ) {
           virtualizer.resizeItem(index, node.offsetHeight);
         }
       },
-      [getItemKey, virtualizer],
+      [getItemKey, pagePosition, virtualizer, historicalAnchor],
     );
     useLayoutEffect(() => {
       if (
@@ -5873,7 +5889,8 @@ export const MessageList = memo(
             ?.scrollIntoView({ block: 'center' });
         }
         scheduleLocateRelease(gen);
-        flashMessage(target, getItemKey(rowIndex), gen, userGen);
+        if (!target.passive)
+          flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
         useVirtualScroll,
@@ -5911,10 +5928,11 @@ export const MessageList = memo(
         callId?: string,
         searchMatch?: ConversationSearchMatch,
         records?: readonly string[],
+        passive = false,
       ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
-        const target = { messageId, callId, searchMatch, records };
+        const target = { messageId, callId, searchMatch, records, passive };
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
@@ -6178,27 +6196,7 @@ export const MessageList = memo(
       // that extends an aggregated run re-keys the synthetic summary id, but
       // the run members keep their daemon ids.
       if (compare.ids.has(historyHead)) return;
-      const newTurnIds: string[] = [];
-      for (let i = 0; i < messages.length; i++) {
-        const message = messages[i];
-        if (
-          !message ||
-          !isTurnStartMessage(message) ||
-          compare.ids.has(message.id)
-        ) {
-          continue;
-        }
-        let tailShown = false;
-        for (let j = i + 1; j < messages.length; j++) {
-          const next = messages[j];
-          if (isTurnStartMessage(next)) break;
-          if (compare.ids.has(next.id)) {
-            tailShown = true;
-            break;
-          }
-        }
-        if (tailShown) newTurnIds.push(message.id);
-      }
+      const newTurnIds = splitTurnIds(messages, compare.ids);
       if (newTurnIds.length === 0) {
         // A changed head while the load is resolved is the page landing, so
         // consume the snapshot even when it completed no split turn —

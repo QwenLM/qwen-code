@@ -15,6 +15,11 @@ import {
   useState,
 } from 'react';
 import { MessageList, type MessageListHandle } from './MessageList';
+import {
+  captureHistoryPosition,
+  type HistoryPosition,
+  readingRowDelta,
+} from './HistoryScrollSnapshot';
 import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
@@ -48,6 +53,7 @@ interface ReadingAnchor {
   rowKey?: string;
   offset: number;
   callId?: string;
+  position?: HistoryPosition;
 }
 
 const HISTORY_EDGE_PX = 200;
@@ -215,7 +221,11 @@ const DaemonSessionTranscriptViewport = forwardRef<
   captureRef.current = capture;
   const refreshAnchor = () => {
     // Virtual rows may not exist when the scroll event starts the request.
-    anchor.current = captureRef.current() ?? anchor.current;
+    const saved = captureRef.current() ?? anchor.current;
+    const scroll = scroller();
+    if (saved && scroll) {
+      anchor.current = { ...saved, position: captureHistoryPosition(scroll) };
+    }
   };
 
   const blockOrdinal = useMemo(() => {
@@ -426,13 +436,24 @@ const DaemonSessionTranscriptViewport = forwardRef<
     restoring.current = true;
     let frame = 0;
     let remaining = 8;
-    let searchJumpStarted = false;
+    let jumpStarted = false;
     let restoredTop: number | undefined;
     const intent = scrollIntent.current;
-    const restore = () => {
-      if (intent !== scrollIntent.current) return;
+    let observer: MutationObserver | undefined;
+    const finish = () => {
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      anchor.current = undefined;
+      restoring.current = false;
+      updateFollowRef.current();
+    };
+    const restore = (onMutation = false) => {
+      if (intent !== scrollIntent.current) {
+        observer?.disconnect();
+        return;
+      }
       const scroll = scroller();
-      if (!scroll) return;
+      if (!scroll) return finish();
       const saved = anchor.current;
       const targetMessage =
         target &&
@@ -440,25 +461,20 @@ const DaemonSessionTranscriptViewport = forwardRef<
           message.sourceBlockIds?.includes(target.blockId),
         );
       if (targetMessage) {
-        if (!searchJumpStarted) {
+        if (!jumpStarted) {
           const located = list.current?.scrollToMessage(
             targetMessage.id,
             undefined,
             target.searchMatch,
+            undefined,
+            target.passive,
           );
           // Keep edge loading paused while the list finishes the search jump.
-          searchJumpStarted = Boolean(located && target.searchMatch);
+          jumpStarted = Boolean(
+            located && (target.searchMatch || target.passive),
+          );
         }
       } else if (saved) {
-        // A wheel event can precede the page commit while its scroll lands
-        // after it. Never replay the old offset over that later movement.
-        if (restoredTop !== undefined && scroll.scrollTop !== restoredTop) {
-          anchor.current = undefined;
-          restoring.current = false;
-          capture();
-          updateFollowRef.current();
-          return;
-        }
         const child = saved.callId
           ? [
               ...(root.current?.querySelectorAll<HTMLElement>(
@@ -478,32 +494,65 @@ const DaemonSessionTranscriptViewport = forwardRef<
           rows().find((row) =>
             row.dataset.sourceBlockIds?.split(',').includes(saved.source),
           );
-        if (row) {
-          scroll.scrollTop +=
-            row.getBoundingClientRect().top -
-            scroll.getBoundingClientRect().top -
-            saved.offset;
+        // A regrouped tool row can change identity and height. Preserve a
+        // surviving neighbour instead of centering and flashing a search hit.
+        const shift =
+          !child &&
+          saved.position &&
+          saved.position.rows[0]?.key === saved.rowKey
+            ? readingRowDelta(scroll, saved.position.rows)
+            : undefined;
+        const delta =
+          shift ??
+          (row
+            ? row.getBoundingClientRect().top -
+              scroll.getBoundingClientRect().top -
+              saved.offset
+            : undefined);
+        if (delta !== undefined) {
+          const nextTop = scroll.scrollTop + delta;
+          // A wheel event can land after the first correction. Stop when
+          // only the scroll offset changed, but allow virtual rows to resize.
+          if (
+            restoredTop !== undefined &&
+            scroll.scrollTop !== restoredTop &&
+            Math.abs(nextTop - restoredTop) < 1
+          ) {
+            capture();
+            return finish();
+          }
+          if (Math.abs(delta) >= 0.5) scroll.scrollTop = nextTop;
           restoredTop = scroll.scrollTop;
-        } else {
-          const message = messages.find((message) =>
-            message.sourceBlockIds?.includes(saved.source),
-          );
-          if (message) list.current?.scrollToMessage(message.id, saved.callId);
         }
       } else if (changedView) {
         scroll.scrollTop =
           entryDirection.current === 'newer' ? 0 : scroll.scrollHeight;
       }
+      if (onMutation) return;
       capture();
-      if (--remaining > 0) frame = requestAnimationFrame(restore);
-      else {
-        anchor.current = undefined;
-        restoring.current = false;
-        updateFollowRef.current();
-      }
+      if (--remaining > 0) frame = requestAnimationFrame(() => restore());
+      else finish();
     };
+    // The virtualizer can reposition rows again after our layout effect.
+    // A long prompt can also fold above the reader. Correct these commits
+    // before paint, only during the bounded page restoration.
+    const scroll = scroller();
+    if (
+      !target &&
+      anchor.current?.position &&
+      scroll &&
+      typeof MutationObserver !== 'undefined'
+    ) {
+      observer = new MutationObserver(() => restore(true));
+      observer.observe(scroll, {
+        subtree: true,
+        childList: true,
+        attributeFilter: ['style', 'class'],
+      });
+    }
     restore();
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       restoring.current = false;
     };
@@ -556,11 +605,17 @@ const DaemonSessionTranscriptViewport = forwardRef<
       direction ?? (scroll.scrollTop < HISTORY_EDGE_PX ? 'older' : 'newer');
     const boundary = viewport.range?.[edge];
     // Resolve a split turn before its last rows enter view. Only read ahead
-    // on downward input within this range, never across a gap or back to live.
+    // on downward input, including pages we can re-open from a saved cursor.
+    // Keep explicit range and live transitions at the original threshold.
     const threshold =
       direction === 'newer' &&
       boundary?.kind === 'loadable' &&
-      boundary.request.kind === 'cursor'
+      (boundary.request.kind === 'cursor' ||
+        (boundary.request.kind === 'gap' &&
+          !boundary.request.beforeAnchor &&
+          viewport.range &&
+          'gapCursor' in viewport.range &&
+          viewport.range.gapCursor))
         ? Math.max(HISTORY_EDGE_PX, scroll.clientHeight)
         : HISTORY_EDGE_PX;
     if (distanceToEdge(scroll, edge) >= threshold) return;
@@ -575,6 +630,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
         );
       viewport.continueLive(
         overlap ? source : props.messages[0]?.sourceBlockIds?.[0],
+        undefined,
+        true,
       );
     } else if (boundary?.kind === 'loadable' || boundary?.kind === 'cached')
       load(edge, threshold);
@@ -707,6 +764,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                   {...(viewport.historical
                     ? {
                         frozenViewport: true,
+                        historicalAnchor: anchor,
                         hasOlderHistory: false,
                         onLoadOlderHistory: undefined,
                         historyCapacityReached: false,

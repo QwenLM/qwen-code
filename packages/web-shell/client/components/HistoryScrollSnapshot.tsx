@@ -68,7 +68,9 @@ export class HistoryScrollSnapshot extends Component<SnapshotProps> {
 // The virtualizer follows the first row by key. When a tool group rekeys,
 // keep the surviving rows mounted even for pages larger than the overscan.
 export function historyRange(range: Range, index: number) {
-  if (index <= range.endIndex) return defaultRangeExtractor(range);
+  if (index < 0 || (index >= range.startIndex && index <= range.endIndex)) {
+    return defaultRangeExtractor(range);
+  }
   return defaultRangeExtractor({
     ...range,
     startIndex: index,
@@ -126,7 +128,7 @@ export function restoreHistoryPosition(
       : list.scrollTop + delta;
 }
 
-function readingRowDelta(list: HTMLElement, rows: ReadingRow[]) {
+export function readingRowDelta(list: HTMLElement, rows: ReadingRow[]) {
   const top = list.getBoundingClientRect().top;
   const mounted = new Map(
     Array.from(list.querySelectorAll<HTMLElement>(messageRows), (row) => [

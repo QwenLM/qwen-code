@@ -243,6 +243,7 @@ export const MessageItem = memo(function MessageItem({
           <UserMessage
             content={message.content}
             overflowKey={overflowKey ?? message}
+            measureBeforePaint={!!overflowKey}
             source={message.source}
             images={message.images}
             files={message.files}
