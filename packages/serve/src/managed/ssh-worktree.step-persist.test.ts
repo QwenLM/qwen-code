@@ -860,5 +860,130 @@ describe.skipIf(process.platform === 'win32')(
       await gen2.result;
       expect(await fs.readFile(gen2Result, 'utf8')).toBe('ok');
     });
+    it.each(['unlink-failure', 'kill-after-fence'] as const)(
+      'keeps retryable stop evidence across %s and lifts occupancy on a clean retry',
+      async (interrupt) => {
+        const worktreeId = `wt_stop_${interrupt === 'unlink-failure' ? 'unlink' : 'fence'}`;
+        const { base, rootsDir, baseRequest, plan, entry } =
+          await createStepRepo(`qwen-ssh-stop-${interrupt}-`, worktreeId);
+        const step = {
+          operationId: worktreeId,
+          generation: 1,
+          execution: 'exec-stop-1',
+        };
+        const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
+        await fs.mkdir(containerDir, { recursive: true, mode: 0o700 });
+        const recordFile = stepRecordPath(containerDir, worktreeId, step);
+        const leaseFile = stepLeasePath(containerDir, worktreeId);
+        const recordBase = {
+          version: 1,
+          worktreeId,
+          operationId: worktreeId,
+          generation: 1,
+          execution: step.execution,
+          pid: 99999999,
+          bootId: null,
+          processStart: null,
+          gitStart: null,
+        };
+        const recordText = JSON.stringify({
+          ...recordBase,
+          state: 'active',
+          gitState: 'running',
+          gitPid: 99999999,
+          gitPgid: 99999999,
+        });
+        const leaseText = JSON.stringify({
+          ...recordBase,
+          state: 'active',
+          gitState: 'spawning',
+          gitPid: null,
+          gitPgid: null,
+        });
+        await fs.writeFile(recordFile, recordText);
+        await fs.writeFile(leaseFile, leaseText);
+        const marker = path.join(base, 'interrupted');
+        const preload = path.join(base, 'interrupt.mjs');
+        await fs.writeFile(
+          preload,
+          interrupt === 'unlink-failure'
+            ? `import { createRequire, syncBuiltinESMExports } from 'node:module';\nconst req = createRequire(import.meta.url);\nconst fs = req('node:fs'); const fsp = req('node:fs/promises');\nconst orig = fsp.unlink; let fired = false;\nfsp.unlink = async function(file, ...args) { if (!fired && String(file) === ${JSON.stringify(leaseFile)}) { fired = true; fs.writeFileSync(${JSON.stringify(marker)}, '1'); throw Object.assign(new Error('injected EIO'), { code: 'EIO' }); } return orig.call(fsp, file, ...args); };\nsyncBuiltinESMExports();\n`
+            : `import { createRequire, syncBuiltinESMExports } from 'node:module';\nconst req = createRequire(import.meta.url);\nconst fs = req('node:fs'); const orig = fs.renameSync; let killed = false;\nfs.renameSync = function(src, dst) { const out = orig.call(fs, src, dst); if (!killed && String(dst) === ${JSON.stringify(recordFile)} && fs.readFileSync(dst, 'utf8').includes('"state":"fenced"')) { killed = true; fs.writeFileSync(${JSON.stringify(marker)}, '1'); process.kill(process.pid, 'SIGKILL'); } return out; };\nsyncBuiltinESMExports();\n`,
+        );
+        const request = {
+          ...baseRequest,
+          operation: 'worktree-stop-proof',
+          plan,
+          step,
+        };
+        const child = spawnBootstrap(
+          entry,
+          request,
+          {},
+          pathToFileURL(preload).href,
+        );
+        await waitForFile(marker);
+        const interrupted = parseBootstrapEnvelope(
+          (await child.result).stdout || '{}',
+        );
+        if (interrupt === 'unlink-failure') {
+          expect(interrupted['ok']).toBe(true);
+          expect(interrupted['result']).toMatchObject({
+            stopped: false,
+            reason: 'unreadable-lease',
+          });
+          expect(await fs.readFile(recordFile, 'utf8')).toBe(recordText);
+          expect(await fs.readFile(leaseFile, 'utf8')).toBe(leaseText);
+        } else {
+          await expectAbsent(leaseFile);
+          expect(await readJson(recordFile)).toMatchObject({
+            state: 'fenced',
+            gitState: 'exited',
+            gitPgid: null,
+          });
+        }
+        const retried = await stopProof(baseRequest, plan, step);
+        expect(retried).toMatchObject({
+          stopped: true,
+          reason: interrupt === 'unlink-failure' ? 'process-gone' : 'fenced',
+        });
+        await expectAbsent(leaseFile);
+        expect(await readJson(recordFile)).toMatchObject({
+          state: 'fenced',
+          gitState: 'exited',
+          gitPgid: null,
+        });
+        const step2 = {
+          operationId: worktreeId,
+          generation: 2,
+          execution: 'exec-stop-2',
+        };
+        await expect(
+          withWorktreeStepLease(
+            containerDir,
+            worktreeId,
+            step2,
+            (code, message) => Object.assign(new Error(message), { code }),
+            async () => 'next-ok',
+          ),
+        ).resolves.toBe('next-ok');
+        const lease2 = JSON.stringify({
+          ...recordBase,
+          generation: 2,
+          execution: step2.execution,
+          state: 'active',
+          gitState: 'spawning',
+          gitPid: null,
+          gitPgid: null,
+        });
+        await fs.writeFile(leaseFile, lease2);
+        const otherGeneration = await stopProof(baseRequest, plan, step);
+        expect(otherGeneration).toMatchObject({
+          stopped: false,
+          reason: 'unbound-lease',
+        });
+        expect(await fs.readFile(leaseFile, 'utf8')).toBe(lease2);
+      },
+    );
   },
 );

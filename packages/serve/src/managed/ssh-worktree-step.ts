@@ -281,6 +281,15 @@ async function removeIfPresent(file: string): Promise<void> {
   }
 }
 
+async function removeIfPresentStrict(file: string): Promise<boolean> {
+  try {
+    await fs.unlink(file);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
 function fsyncDirectorySync(dir: string): void {
   let fd: number | undefined;
   try {
@@ -1258,8 +1267,11 @@ export async function evaluateWorktreeStopProof(options: {
       ) {
         return buildProof(false, 'unbound-lease', current.record);
       }
-      if (current.record !== null) {
-        await removeIfPresent(leaseFile);
+      if (
+        current.record !== null &&
+        !(await removeIfPresentStrict(leaseFile))
+      ) {
+        return buildProof(false, 'unreadable-lease', null);
       }
       return buildProof(true, activeLiveness.reason, activeLiveness.record);
     };
@@ -1308,6 +1320,16 @@ export async function evaluateWorktreeStopProof(options: {
           if (lease.present && lease.record === null) {
             return buildProof(false, 'unreadable-lease', null);
           }
+          // Remove the matching lease while the record still holds the
+          // evidence that proves the step stopped. A failed removal must not
+          // clear that evidence, or retries can no longer resolve the lease.
+          if (
+            lease.record !== null &&
+            matchesStep(lease.record, worktreeId, step) &&
+            !(await removeIfPresentStrict(leaseFile))
+          ) {
+            return buildProof(false, 'unreadable-lease', null);
+          }
           const settled: StepRecord = {
             ...liveness.record,
             state: 'fenced',
@@ -1317,16 +1339,6 @@ export async function evaluateWorktreeStopProof(options: {
             gitStart: null,
           };
           writeFileAtomicReplaceSync(recordFile, JSON.stringify(settled));
-          const current = await readStepRecordIfPresent(leaseFile);
-          if (current.present && current.record === null) {
-            return buildProof(false, 'unreadable-lease', null);
-          }
-          if (
-            current.record !== null &&
-            matchesStep(current.record, worktreeId, step)
-          ) {
-            await removeIfPresent(leaseFile);
-          }
           return null;
         },
       );
