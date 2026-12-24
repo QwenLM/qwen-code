@@ -11,6 +11,7 @@ import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { derivePrAttention } from '../../utils/prAttention';
 import {
   formatPrReasonSummary,
+  prActionTemplateStarter,
   prMessages,
   prPrompt,
   type PrMessages,
@@ -25,6 +26,7 @@ const kinds: readonly PrSuggestionKind[] = [
   'changes',
   'behind',
   'comment',
+  'handoff',
   'all',
   'analyze',
   'deep',
@@ -39,6 +41,19 @@ function collectReasonEntries(
   ]);
 }
 
+function collectBarEntries(bar: PrMessages['bar']): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(bar)) {
+    if (typeof value === 'function') {
+      entries.push([`bar.${key}(1)`, value(1)]);
+      entries.push([`bar.${key}(3)`, value(3)]);
+    } else {
+      entries.push([`bar.${key}`, value]);
+    }
+  }
+  return entries;
+}
+
 describe('pr-messages i18n catalog', () => {
   it('defines every label, short label, reason, bar copy, and prompt field for every locale', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
@@ -51,7 +66,7 @@ describe('pr-messages i18n catalog', () => {
         ...Object.values(messages.labels),
         ...Object.values(messages.shortLabels),
         ...Object.values(messages.clues),
-        ...Object.values(messages.bar),
+        ...collectBarEntries(messages.bar).map(([, text]) => text),
         ...collectReasonEntries(messages.reasons).map(([, text]) => text),
       ]) {
         expect(value.trim()).not.toBe('');
@@ -64,9 +79,11 @@ describe('pr-messages i18n catalog', () => {
         'deep',
         'verify',
         'behind',
+        'handoff',
       ] as const) {
         expect(messages[field].trim()).not.toBe('');
       }
+      expect(messages.bar.openPrPanel).not.toBe(messages.bar.inspectPr);
       for (const kind of kinds) {
         const prompt = prPrompt(
           messages,
@@ -75,7 +92,33 @@ describe('pr-messages i18n catalog', () => {
         );
         expect(prompt).toContain(messages.labels[kind]);
         expect(prompt).toContain('https://github.com/o/r/pull/1');
+        const starter = prActionTemplateStarter(messages, kind);
+        expect(starter).toContain('%url%');
+        expect(starter).not.toContain('https://github.com');
+        expect(
+          starter.endsWith(
+            kind === 'comment' || kind === 'analyze'
+              ? messages.read
+              : messages.push,
+          ),
+        ).toBe(true);
       }
+      const handoffPrompt = prPrompt(
+        messages,
+        'handoff',
+        'https://github.com/o/r/pull/1',
+        undefined,
+        { kind: 'watchNeedsHuman', count: 2 },
+      );
+      expect(handoffPrompt).toContain(messages.handoff);
+      expect(handoffPrompt).toContain(`${messages.clues.watchNeedsHuman}: 2`);
+      expect(
+        formatPrReasonSummary(messages, [
+          { kind: 'watchNeedsHuman', count: 2 },
+          { kind: 'conflict' },
+          { kind: 'ci', count: 2, names: ['Lint', 'Build'] },
+        ]),
+      ).toContain('+1');
       expect(
         formatPrReasonSummary(messages, [
           { kind: 'conflict' },
@@ -167,9 +210,18 @@ describe('pr-messages i18n catalog', () => {
       ...Object.entries(zhTW.labels),
       ...Object.entries(zhTW.shortLabels),
       ...Object.entries(zhTW.clues),
-      ...Object.entries(zhTW.bar),
+      ...collectBarEntries(zhTW.bar),
       ...(
-        ['check', 'push', 'read', 'all', 'deep', 'verify', 'behind'] as const
+        [
+          'check',
+          'push',
+          'read',
+          'all',
+          'deep',
+          'verify',
+          'behind',
+          'handoff',
+        ] as const
       ).map((field) => [field, zhTW[field]] as [string, string]),
       ...collectReasonEntries(zhTW.reasons),
     ];
