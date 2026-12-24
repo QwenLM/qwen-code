@@ -27,7 +27,7 @@ import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
 import {
   TableSelectionAction,
-  useTableSelectionScope,
+  useTableSelectionReset,
 } from '../table-selection/TableSelectionAction';
 import { selectionMessages } from '../table-selection/messages';
 import {
@@ -1366,7 +1366,6 @@ export function EnhancedMarkdownTable({
   toolbarExtra,
 }: EnhancedMarkdownTableProps) {
   const { t } = useI18n();
-  const scope = useTableSelectionScope();
   const table = useMemo(
     () =>
       parseTable(children, (columnIndex) =>
@@ -1384,9 +1383,7 @@ export function EnhancedMarkdownTable({
     return <>{fallback ?? <table>{children}</table>}</>;
   }
 
-  return (
-    <EnhancedTable key={scope} table={table} toolbarExtra={toolbarExtra} />
-  );
+  return <EnhancedTable table={table} toolbarExtra={toolbarExtra} />;
 }
 
 interface TableOverflowTooltipData {
@@ -2093,7 +2090,6 @@ export function EnhancedTable({
 }) {
   const { language, isRtl, t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
-  const scope = useTableSelectionScope();
   const focusComposer = useRef<(() => void) | undefined>(undefined);
   const portalRoot = useWebShellPortalRoot();
   const appTheme = useTheme();
@@ -2454,6 +2450,12 @@ export function EnhancedTable({
     flushPendingSelection,
     stopAutoScroll,
   ]);
+
+  const scope = useTableSelectionReset(() => {
+    stopDragging();
+    resetCopiedSelection();
+    setSelection(null);
+  });
 
   const attachTouchDragMoveListener = useCallback(() => {
     if (touchDragCleanupRef.current) return;

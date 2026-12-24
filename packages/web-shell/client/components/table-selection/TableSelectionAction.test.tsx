@@ -165,6 +165,24 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('keeps Markdown sorting but clears the selection when the composer returns', async () => {
+    await render(markdown);
+    const sort = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sort by Sales"]',
+    )!;
+    act(() => sort.click());
+    const scroller = container.querySelector('[aria-description]')!;
+    key(scroller, 'Enter');
+    expect(button()).toBeDefined();
+    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+
+    await render(markdown, 'interactive', false);
+    await render(markdown);
+    expect(button()).toBeUndefined();
+    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+    expect(container.querySelector('[aria-description]')).toBe(scroller);
+  });
+
   it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
     await render(markdown);
     const fullscreen = container.querySelector<HTMLButtonElement>(

@@ -599,6 +599,9 @@ describe('SpreadsheetPreview UX upgrades', () => {
     await renderScope('two');
     expect(container.querySelector('[data-selected="true"]')).toBeNull();
     expect(container.querySelector('[data-table-add]')).toBeNull();
+    await renderScope('one');
+    expect(container.querySelector('[data-selected="true"]')).toBeNull();
+    expect(container.querySelector('[data-table-add]')).toBeNull();
   });
 
   it.each([

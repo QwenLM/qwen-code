@@ -7,6 +7,8 @@
 import {
   createContext,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -58,9 +60,20 @@ export function TableComposerProvider({
   );
 }
 
-export function useTableSelectionScope() {
+function useTableSelectionScope() {
   const scope = useContext(TableScopeContext);
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
+}
+
+export function useTableSelectionReset(reset: () => void) {
+  const scope = useTableSelectionScope();
+  const previous = useRef(scope);
+  useLayoutEffect(() => {
+    if (previous.current === scope) return;
+    previous.current = scope;
+    reset();
+  }, [scope, reset]);
+  return scope;
 }
 
 export function TableSelectionAction({
