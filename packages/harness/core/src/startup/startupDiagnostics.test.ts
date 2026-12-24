@@ -13,6 +13,11 @@ import {
   StartupDiagnostics,
   startupPathKind,
 } from './startupDiagnostics.js';
+import {
+  beginPluginLoadDiagnosticScope,
+  IO_QUEUE_SNAPSHOT_COOLDOWN_MS,
+  resetStartupIoQueueSnapshotForTesting,
+} from './startupIoQueueDiagnostics.js';
 
 vi.mock('../utils/runLogger.js', () => ({ runLogger: { log: vi.fn() } }));
 
@@ -38,8 +43,10 @@ describe('StartupDiagnostics', () => {
     vi.useFakeTimers();
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
     vi.mocked(runLogger.log).mockReset();
+    resetStartupIoQueueSnapshotForTesting();
   });
   afterEach(() => {
+    resetStartupIoQueueSnapshotForTesting();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -227,6 +234,91 @@ describe('StartupDiagnostics', () => {
       diagnostics.phase('mcp.wait', () => Promise.reject(error), describe),
     ).rejects.toBe(error);
     expect(describe).not.toHaveBeenCalled();
+  });
+
+  it('samples I/O queue snapshot only on still_pending with cooldown throttling and zero path leaks', async () => {
+    const activeInfoSpy = vi
+      .spyOn(process, 'getActiveResourcesInfo')
+      .mockReturnValue([
+        'StatWatcher',
+        'StatWatcher',
+        'StatWatcher',
+        'FSReqPromise',
+      ]);
+
+    // Fast phases never invoke active-resource introspection.
+    await diagnostics.phase('memory.refresh', () => Promise.resolve());
+    expect(activeInfoSpy).not.toHaveBeenCalled();
+    vi.mocked(runLogger.log).mockReset();
+
+    const pluginScope = beginPluginLoadDiagnosticScope();
+    pluginScope.update({
+      stage: 'installed',
+      completedPlugins: 2,
+      totalCandidates: 7,
+      currentPath: String.raw`\\secret-host\private-share\plugin`,
+    });
+
+    const firstTask = deferred<void>();
+    const secondTask = deferred<void>();
+    try {
+      void diagnostics.operation('skills.discover', () => firstTask.promise);
+      await vi.advanceTimersByTimeAsync(STARTUP_SLOW_THRESHOLD_MS);
+      expect(activeInfoSpy).toHaveBeenCalledTimes(1);
+
+      // Concurrent slow phase within cooldown reuses cached resource counts
+      // while keeping live in-flight plugin load progress.
+      void diagnostics.operation('config.agents', () => secondTask.promise);
+      await vi.advanceTimersByTimeAsync(STARTUP_SLOW_THRESHOLD_MS);
+      expect(activeInfoSpy).toHaveBeenCalledTimes(1);
+
+      const logged = events() as Array<Record<string, unknown>>;
+      expect(logged).toHaveLength(2);
+      expect(logged[0]).toMatchObject({
+        event: 'still_pending',
+        name: 'skills.discover',
+        io_queue_snapshot: {
+          cached_age_ms: 0,
+          active_resources_supported: true,
+          active_resources_total: 4,
+          active_resources: {
+            StatWatcher: 3,
+            FSReqPromise: 1,
+          },
+          plugins_load_in_flight: [
+            {
+              stage: 'installed',
+              completed_plugins: 2,
+              total_candidates: 7,
+              current_path_kind: 'unc',
+            },
+          ],
+        },
+      });
+      expect(logged[1]).toMatchObject({
+        event: 'still_pending',
+        name: 'config.agents',
+        io_queue_snapshot: {
+          cached_age_ms: STARTUP_SLOW_THRESHOLD_MS,
+        },
+      });
+      expect(JSON.stringify(logged)).not.toContain('secret-host');
+      expect(JSON.stringify(logged)).not.toContain('private-share');
+
+      // After cooldown expires, a new slow phase refreshes active resource counts.
+      await vi.advanceTimersByTimeAsync(IO_QUEUE_SNAPSHOT_COOLDOWN_MS);
+      const thirdTask = deferred<void>();
+      void diagnostics.operation('memory.refresh', () => thirdTask.promise);
+      await vi.advanceTimersByTimeAsync(STARTUP_SLOW_THRESHOLD_MS);
+      expect(activeInfoSpy).toHaveBeenCalledTimes(2);
+      thirdTask.resolve();
+      await thirdTask.promise;
+    } finally {
+      pluginScope.dispose();
+      firstTask.resolve();
+      secondTask.resolve();
+      await Promise.all([firstTask.promise, secondTask.promise]);
+    }
   });
 });
 

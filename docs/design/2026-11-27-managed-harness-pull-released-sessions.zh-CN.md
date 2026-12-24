@@ -129,7 +129,7 @@
 - 每个认领的 `load` 请求体交给现有的 load 处理逻辑执行，就像 Java 发来的一样：Harness 把它提交到自己 loopback 监听器上的 `/session/{sessionId}/load`。它像任何 load 一样占用一个冷启动槽位。load 会像现在一样拒绝没有把本进程列为 writer 和 placement owner 的描述符。这项检查只保护这条 load 路径（§15）。
 - load 中的 writer 获取会消费预留。load 失败时，Harness 记录日志，让预留自然过期。
 - 带有认领的应答会列出本进程的全部有效预留，所以只有上一次这样的应答没有带上的认领才是新的。空应答不改变任何记录，因为 poll 的截止时间可能在某个认领提交的过程中到达，下一次 poll 会重提供它。对加载中或已失败的认领的重提供不会再次加载。应答只带这类重提供时，Harness 先暂停一秒再 poll，而不是立即 poll，因为不支持 `startedClaims` 的控制面在 writer 获取之前会立即应答。poll 会在 `startedClaims` 中列出已开始加载的认领，Java 不会因它们立即应答（[2026-12-04 修订](2026-12-04-hosted-harness-started-claims.zh-CN.md)）。
-- Harness 只在有空闲冷启动槽位时 poll，排空中的 Harness 没有空闲槽位：没有槽位，收到的重提供本来也加载不了。上报的槽位已扣除在途冷启动（包括认领的 load），所以认领的 load 占到槽位之后、writer 获取之前，这个认领被计了两次，这段时间 Harness 少认领一个；这是安全的方向。Java 只能从下一次 poll 得知槽位空出，所以认领的 load 占满槽位期间，Harness 以 250 ms 而非 20 s 的等待时间 poll（#19580）。
+- Harness 只在有空闲冷启动槽位时 poll，排空中的 Harness 没有空闲槽位：没有槽位，收到的重提供本来也加载不了。上报的槽位已扣除在途冷启动（包括认领的 load），所以认领的 load 占到槽位之后、writer 获取之前，这个认领被计了两次，这段时间 Harness 少认领一个；这是安全的方向。Java 只能从下一次 poll 得知槽位空出，所以认领的 load，或作为请求投递的 create 和 load 占满槽位期间，Harness 以 250 ms 而非 20 s 的等待时间 poll（#19580、#21906）。
 - 每个请求在进程内交给 Harness 自己的 HTTP 处理逻辑执行。Harness 用请求项的方法、路径、请求头和请求体构造请求，加上用自己的 `QWEN_SERVER_TOKEN`（即现在 Java 发给成员的 token）生成的 `Authorization: Bearer`，并重新计算分帧头。它把状态码、固定白名单内（SDK 客户端会读取的）响应头（其中包括 `X-Qwen-Harness-Boot-Id`）、响应体、请求项的 `tenantId` 以及自己的 `instanceId` 和 `bootId` 提交到 `POST /internal/managed-harness-work/v1/requests/{requestId}:reply`。应答路由像 poll 一样校验 bearer token（第 1 步）。应答落地时返回 204；请求项因迟到、重复或已过期而不再接受应答时返回 409 `harness_request_not_open`，Harness 丢弃这类应答。
 - 传输失败和其他失败的 poll（例如控制面开关关闭时的 404）从一秒开始退避，每次翻倍，最多五秒，远小于兜底窗口。收到 403 时退避一分钟并记录日志，因为这说明 Harness 与 Java 对契约的认识不一致。失败在首次出现或变化时记录一次，恢复时记录一次。
 
@@ -162,7 +162,7 @@
 
 预留在获取 writer 之前就过期的认领不会再等第二次。在 P1.1 中，认领者的 placement 是 `ACTIVE`，不在闸门范围内。在 P1.2 中，需求早于认领，因此已经超过兜底时长。无论哪种情况，发现认领者不可达的推送路径都会立即接管，所走的正是放行 poller 的同一个 CAS（§5）。预留有效期间，这次接管以 `harness_owner_still_live` 被拒绝，而 `HarnessCoordinator` 已经把它当作池等待。
 
-`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。
+`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。Action 应答与 Turn 一样，在同一次投递尝试内继续等待，直到有 poller 认领该 Session 或该 Action 到期。
 
 认领之后，各推送路径的下一次尝试会看到属于认领者的 `ACTIVE` placement。推送放置的 owner 像现在一样经 HTTP 调用。pull-held 的 owner 经持有者通道调用（§7）。认领者自己的 load 尚未结束时到达的调用，会在同一套 attachment 规则（#17521）下收敛到同一个驻留实例；正是这套规则让现在的决定投递 load 与派发 load 收敛。
 

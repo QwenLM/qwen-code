@@ -416,6 +416,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   `${QWEN_METHOD_NS}session/agent_trace`,
   `${QWEN_METHOD_NS}session/attachments`,
   `${QWEN_METHOD_NS}session/tasks/cancel`,
+  `${QWEN_METHOD_NS}session/tasks/retry_download`,
   `${QWEN_METHOD_NS}session/tasks/workflow_action`,
   `${QWEN_METHOD_NS}session/lsp`,
   `${QWEN_METHOD_NS}session/saved_workflow`,
@@ -1363,6 +1364,7 @@ export class AcpDispatcher {
     ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
+    private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1563,7 +1565,9 @@ export class AcpDispatcher {
         '`sessionIds` must be non-empty string array (max 100)',
       );
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   }
 
   private parseResolveConflicts(params: Record<string, unknown>): boolean {
@@ -1584,6 +1588,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeChildren(params: Record<string, unknown>): boolean {
+    const value = params['includeChildren'];
+    if (value === undefined) return false;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeChildren` must be a boolean');
+    }
+    return value;
+  }
+
   private parseIncludeModels(params: Record<string, unknown>): boolean {
     const value = params['includeModels'];
     if (value === undefined) return true;
@@ -1599,7 +1612,7 @@ export class AcpDispatcher {
     sessionIds: readonly string[],
   ): boolean {
     const activeSessionId = sessionIds.find((sessionId) =>
-      this.liveSessionIsolation?.isSessionActive?.(sessionId),
+      this.isLiveSessionActive?.(sessionId),
     );
     if (!activeSessionId) return false;
     if (id !== undefined) {
@@ -4559,6 +4572,32 @@ export class AcpDispatcher {
           return;
         }
 
+        case `${QWEN_METHOD_NS}session/tasks/retry_download`: {
+          const sessionId = String(params['sessionId'] ?? '');
+          await this.withMutableOwned(conn, sessionId, id, async () => {
+            const taskId = params['taskId'];
+            if (
+              typeof taskId !== 'string' ||
+              !taskId ||
+              !this.isWorkspaceTrusted() ||
+              !this.bridge.retryVideoDownload
+            ) {
+              this.replyConn(conn, id, { retried: false });
+              return;
+            }
+            this.replyConn(
+              conn,
+              id,
+              await this.bridge.retryVideoDownload(
+                sessionId,
+                taskId,
+                this.sessionCtx(conn, sessionId, loopback),
+              ),
+            );
+          });
+          return;
+        }
+
         case `${QWEN_METHOD_NS}session/tasks/workflow_action`: {
           const sessionId = String(params['sessionId'] ?? '');
           await this.withMutableOwned(conn, sessionId, id, async () => {
@@ -5677,6 +5716,7 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}sessions/delete`: {
           const ids = this.parseSessionIds(params);
           const requireIdle = this.parseRequireIdle(params);
+          const includeChildren = this.parseIncludeChildren(params);
           if (this.rejectActiveLiveSessionMutation(conn, id, ids)) return;
           const svc = new SessionService(this.boundWorkspace, {
             onWarning: logSessionArchiveWarning,
@@ -5691,6 +5731,8 @@ export class AcpDispatcher {
                 bridge: this.bridge,
                 coordinator: this.archiveCoordinator,
                 requireIdle,
+                includeChildren,
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
                 isClaimWorkspaceActive: this.isClaimWorkspaceActive,

@@ -12,16 +12,19 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type {
-  DaemonClient,
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
+import {
+  DaemonHttpError,
+  type DaemonClient,
+  type DaemonSessionSummary,
+  type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { RunningRingIcon } from './SessionStatusIcon';
 import {
   getSessionCatalogStore,
+  isSessionCatalogDeleted,
+  markSessionCatalogDeleted,
   peekSessionCatalogSummary,
 } from '../../session-catalog/session-catalog-store';
 import {
@@ -209,6 +212,28 @@ export interface ResolvedParentSession {
  * already-loaded session lists or the shared catalog cache without issuing a
  * network request.
  */
+export function isPermanentlyMissingSessionError(error: unknown): boolean {
+  if (error instanceof DaemonHttpError && error.status === 404) {
+    const body =
+      error.body && typeof error.body === 'object'
+        ? (error.body as Record<string, unknown>)
+        : undefined;
+    return body?.['code'] === 'session_not_found';
+  }
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>;
+    if (record['code'] === 'session_not_found') return true;
+    const body =
+      record['body'] && typeof record['body'] === 'object'
+        ? (record['body'] as Record<string, unknown>)
+        : undefined;
+    if (record['status'] === 404 && body?.['code'] === 'session_not_found') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveParentSessionInfo(options: {
   parentSessionId: string | undefined;
   workspaceCwd: string | undefined;
@@ -218,20 +243,30 @@ export function resolveParentSessionInfo(options: {
 }): ResolvedParentSession | undefined {
   const { parentSessionId, workspaceCwd, client, t, knownSessions } = options;
   if (!parentSessionId) return undefined;
+  const isDeleted = (candidateCwd: string | undefined): boolean =>
+    Boolean(
+      client && isSessionCatalogDeleted(client, parentSessionId, candidateCwd),
+    );
   const fallbackLabel = t('sidebar.parentSession');
   const fromSameWorkspace = knownSessions?.find(
     (candidate) =>
       candidate.sessionId === parentSessionId &&
       (!workspaceCwd ||
         !candidate.workspaceCwd ||
-        candidate.workspaceCwd === workspaceCwd),
+        candidate.workspaceCwd === workspaceCwd) &&
+      !isDeleted(candidate.workspaceCwd ?? workspaceCwd),
   );
   const fromCache =
     fromSameWorkspace ??
     (client
       ? peekSessionCatalogSummary(client, parentSessionId, workspaceCwd)
       : undefined) ??
-    knownSessions?.find((candidate) => candidate.sessionId === parentSessionId);
+    knownSessions?.find(
+      (candidate) =>
+        candidate.sessionId === parentSessionId &&
+        !isDeleted(candidate.workspaceCwd ?? workspaceCwd),
+    );
+  if (!fromCache && isDeleted(workspaceCwd)) return undefined;
   const resolvedName = fromCache?.displayName?.trim();
   return {
     sessionId: parentSessionId,
@@ -410,9 +445,20 @@ export function useParentSessionDetails(options: {
     lockedWorkspaceCwd,
     onOpenSession,
   } = options;
+  const catalog = client ? getSessionCatalogStore(client) : undefined;
+  const catalogRevision = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        catalog ? catalog.subscribeCatalog(listener) : () => undefined,
+      [catalog],
+    ),
+    () => (catalog ? catalog.getCatalogRevision() : 0),
+    () => 0,
+  );
   return useCallback(
-    (s: DaemonSessionSummary, cwd: string | undefined, readOnly: boolean) =>
-      buildParentSessionDetails({
+    (s: DaemonSessionSummary, cwd: string | undefined, readOnly: boolean) => {
+      void catalogRevision;
+      return buildParentSessionDetails({
         session: s,
         workspaceCwd: cwd,
         client,
@@ -438,9 +484,33 @@ export function useParentSessionDetails(options: {
             })
           );
         },
-        onOpenSession,
-      }),
+        onOpenSession: (targetId, targetCwd, artifactCount) => {
+          try {
+            const result = onOpenSession(
+              targetId,
+              targetCwd,
+              artifactCount,
+            ) as unknown;
+            if (
+              result &&
+              typeof (result as PromiseLike<unknown>).then === 'function'
+            ) {
+              void Promise.resolve(result).catch((error: unknown) => {
+                if (client && isPermanentlyMissingSessionError(error)) {
+                  markSessionCatalogDeleted(client, [targetId], targetCwd);
+                }
+              });
+            }
+          } catch (error) {
+            if (client && isPermanentlyMissingSessionError(error)) {
+              markSessionCatalogDeleted(client, [targetId], targetCwd);
+            }
+          }
+        },
+      });
+    },
     [
+      catalogRevision,
       client,
       knownSessions,
       lockedWorkspaceCwd,
@@ -731,6 +801,9 @@ export function useHeaderParentSession(
         void Promise.resolve()
           .then(() => onOpenRef.current(sessionId, workspaceCwd, artifactCount))
           .catch((error: unknown) => {
+            if (client && isPermanentlyMissingSessionError(error)) {
+              markSessionCatalogDeleted(client, [sessionId], workspaceCwd);
+            }
             onErrorRef.current?.(error);
           });
       },

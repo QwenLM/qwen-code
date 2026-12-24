@@ -34,6 +34,7 @@ import {
 } from '../../session-tool-calls.js';
 import type {
   WorkspaceEntry,
+  WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
 import type { SendBridgeError } from '../../server/error-response.js';
@@ -46,6 +47,14 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../../workspace-runtime-storage.js';
+import {
+  sendHistoryAccessError,
+  verifyHistorySession,
+  type PersistedWorkspaceHistory,
+  type ResolveHistory,
+} from '../../persisted-workspace-history.js';
+import { assertSessionArchiveReadIdentity } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import * as crypto from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import {
@@ -118,7 +127,11 @@ export function workspaceTranscriptCursorExceedsLimit(
   return Buffer.byteLength(cursor) > maxBytes;
 }
 
+type TranscriptSource = WorkspaceRuntime | PersistedWorkspaceHistory;
+
 export interface SessionTranscriptRouteDeps {
+  resolveHistory?: ResolveHistory;
+  workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   exportChannel?: string;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -154,6 +167,7 @@ export function registerSessionTranscriptRoutes(
   deps: SessionTranscriptRouteDeps,
 ): void {
   const {
+    workspaceRegistry,
     archiveCoordinator,
     exportChannel,
     mutate,
@@ -192,16 +206,19 @@ export function registerSessionTranscriptRoutes(
   >();
 
   const transcriptCursorCodecByRuntime = new WeakMap<
-    WorkspaceRuntime,
+    TranscriptSource,
     SessionTranscriptCursorCodec
   >();
 
   const getTranscriptCursorCodec = async (
-    runtime: WorkspaceRuntime,
+    runtime: TranscriptSource,
   ): Promise<SessionTranscriptCursorCodec> => {
     const byRuntime = transcriptCursorCodecByRuntime.get(runtime);
     if (byRuntime) return byRuntime;
-    const canonicalCwd = await canonicalizeWorkspaceAsync(runtime.workspaceCwd);
+    const canonicalCwd =
+      'bridge' in runtime
+        ? await canonicalizeWorkspaceAsync(runtime.workspaceCwd)
+        : runtime.workspaceCwd;
     const cacheKey = `${runtime.workspaceId}\0${canonicalCwd}`;
     const cached = transcriptCursorCodecs.get(cacheKey);
     if (cached) {
@@ -256,6 +273,33 @@ export function registerSessionTranscriptRoutes(
   };
 
   const transcriptResponseCache = new TranscriptResponseCache();
+  const MAX_VALIDATED_TRANSCRIPT_ETAGS = 2048;
+  const validatedTranscriptEtags = new Set<string>();
+  const recordValidatedTranscriptEtag = (etag: string): void => {
+    if (validatedTranscriptEtags.has(etag)) {
+      validatedTranscriptEtags.delete(etag);
+    } else if (
+      validatedTranscriptEtags.size >= MAX_VALIDATED_TRANSCRIPT_ETAGS
+    ) {
+      const oldest = validatedTranscriptEtags.values().next().value;
+      if (oldest !== undefined) validatedTranscriptEtags.delete(oldest);
+    }
+    validatedTranscriptEtags.add(etag);
+  };
+  const touchValidatedTranscriptEtag = (etag: string): boolean => {
+    if (!validatedTranscriptEtags.has(etag)) return false;
+    validatedTranscriptEtags.delete(etag);
+    validatedTranscriptEtags.add(etag);
+    return true;
+  };
+  const toTranscriptEtagLiveState = (
+    state: TranscriptLiveSummaryState,
+  ): TranscriptLiveSummaryState => ({
+    live: false,
+    active: state.activePrompt,
+    activePrompt: state.activePrompt,
+    summaryStamp: state.activePrompt ? 'active' : 'idle',
+  });
   const transcriptSingleFlight = new TranscriptSingleFlight<{
     serialized: string;
     cacheable: boolean;
@@ -285,9 +329,10 @@ export function registerSessionTranscriptRoutes(
   };
 
   const readLiveSummaryState = (
-    runtime: WorkspaceRuntime,
+    runtime: TranscriptSource,
     sessionId: string,
   ): TranscriptLiveSummaryState => {
+    if (!('bridge' in runtime)) return NO_LIVE_SUMMARY_STATE;
     try {
       const summary = runtime.bridge.getSessionSummary(sessionId);
       if (!summary) {
@@ -370,7 +415,7 @@ export function registerSessionTranscriptRoutes(
 
   const buildTranscriptEtagMaterial = (params: {
     routeKind: string;
-    runtime: WorkspaceRuntime;
+    runtime: TranscriptSource;
     sessionId: string;
     query: readonly unknown[];
     stamp: TranscriptFileStamp;
@@ -380,7 +425,9 @@ export function registerSessionTranscriptRoutes(
       1,
       transcriptEtagNonce,
       params.routeKind,
-      getTranscriptRuntimeCacheId(params.runtime),
+      'bridge' in params.runtime
+        ? getTranscriptRuntimeCacheId(params.runtime)
+        : 'history:' + params.runtime.workspaceId,
       params.runtime.trusted ? 1 : 0,
       params.sessionId,
       params.query,
@@ -479,7 +526,7 @@ export function registerSessionTranscriptRoutes(
   };
 
   const readTranscriptPageResult = async (params: {
-    runtime: WorkspaceRuntime;
+    runtime: TranscriptSource;
     sessionId: string;
     opts: {
       limit?: number;
@@ -537,6 +584,7 @@ export function registerSessionTranscriptRoutes(
       if (cursor !== undefined || snapshot !== undefined) {
         throw new SessionTranscriptSnapshotUnavailableError(sessionId);
       }
+      if (!('bridge' in runtime)) throw new SessionNotFoundError(sessionId);
       const location =
         await createWorkspaceRuntimeSessionService(runtime).getSessionLocation(
           sessionId,
@@ -709,6 +757,39 @@ export function registerSessionTranscriptRoutes(
     });
   };
 
+  const readFrom = async <T>(
+    source: TranscriptSource,
+    id: string,
+    read: (sessionId: string, assertOpen?: () => void) => Promise<T>,
+  ) => {
+    if ('bridge' in source) {
+      const assertOpen = captureRuntimeGenerationAssertion(source);
+      assertOpen?.();
+      return runWithWorkspaceRuntimeStorage(source, () => read(id, assertOpen));
+    }
+    const selected = await source.assertCurrent(id);
+    if (!selected) throw new SessionNotFoundError(id);
+    const { storedId, state } = selected;
+    if (state === 'archived') {
+      await verifyHistorySession(source, storedId, 'archived');
+      throw new SessionArchivedError(id);
+    }
+    const { file, identity } = await verifyHistorySession(
+      source,
+      storedId,
+      'active',
+    );
+    const result = await runWithWorkspaceRuntimeStorage(source, () =>
+      read(storedId, source.assertAvailable),
+    );
+    const latest = await source.assertCurrent(id);
+    if (latest?.storedId !== storedId || latest.state !== 'active') {
+      throw new SessionTranscriptChangedError();
+    }
+    assertSessionArchiveReadIdentity(file, identity, true);
+    return result;
+  };
+
   const handleTranscriptRequest = async (
     req: Request,
     res: Response,
@@ -723,9 +804,9 @@ export function registerSessionTranscriptRoutes(
       beforeRecordId?: string;
       atRecordId?: string;
       snapshot?: string;
-      resolveRuntime: () => Promise<WorkspaceRuntime | undefined>;
+      resolveRuntime: () => Promise<TranscriptSource | undefined>;
       resolveReaderCodec: (
-        runtime: WorkspaceRuntime,
+        runtime: TranscriptSource,
       ) =>
         | SessionTranscriptCursorCodec
         | undefined
@@ -756,15 +837,12 @@ export function registerSessionTranscriptRoutes(
             const runtime = await resolveRuntime();
             if (!runtime) return undefined;
             signal.throwIfAborted();
-            const assertRuntimeGenerationOpen =
-              captureRuntimeGenerationAssertion(runtime);
-            assertRuntimeGenerationOpen?.();
-            return runWithWorkspaceRuntimeStorage(runtime, async () => {
+            return readFrom(runtime, sessionId, async (id, assertOpen) => {
               signal.throwIfAborted();
-              if (recheckLoadable) {
+              if (recheckLoadable && 'bridge' in runtime) {
                 await assertWorkspaceTranscript(
                   runtime,
-                  sessionId,
+                  id,
                   cursor !== undefined || snapshot !== undefined,
                 );
                 signal.throwIfAborted();
@@ -780,16 +858,19 @@ export function registerSessionTranscriptRoutes(
                 runtime.workspaceCwd,
                 readerCodec,
                 undefined,
-                { allowPersistedIndexCache: runtime.trusted },
+                {
+                  allowPersistedIndexCache:
+                    'bridge' in runtime && runtime.trusted,
+                },
               );
               const getLivePromptState = (): {
                 live: boolean;
                 activePrompt: boolean;
               } => {
-                const state = readLiveSummaryState(runtime, sessionId);
+                const state = readLiveSummaryState(runtime, id);
                 return { live: state.live, activePrompt: state.activePrompt };
               };
-              const liveStateBefore = readLiveSummaryState(runtime, sessionId);
+              const liveStateBefore = readLiveSummaryState(runtime, id);
               const promptStateBeforeRead = {
                 live: liveStateBefore.live,
                 activePrompt: liveStateBefore.activePrompt,
@@ -798,21 +879,22 @@ export function registerSessionTranscriptRoutes(
               if (
                 cursor === undefined &&
                 direction === 'backward' &&
+                'bridge' in runtime &&
                 promptStateBeforeRead.live
               ) {
                 signal.throwIfAborted();
                 try {
                   await coalesceTranscriptFlush(
                     runtime,
-                    sessionId,
+                    id,
                     liveStateBefore,
                     signal,
                     async () => {
                       if (runtime.bridge.flushSessionTranscript) {
-                        await runtime.bridge.flushSessionTranscript(sessionId);
+                        await runtime.bridge.flushSessionTranscript(id);
                       } else {
                         await runtime.bridge.getSessionTranscriptPage({
-                          sessionId,
+                          sessionId: id,
                           direction,
                           limit: 1,
                         });
@@ -823,9 +905,9 @@ export function registerSessionTranscriptRoutes(
                   if (!(error instanceof SessionNotFoundError)) throw error;
                 }
                 signal.throwIfAborted();
-                liveStateAfterFlush = readLiveSummaryState(runtime, sessionId);
+                liveStateAfterFlush = readLiveSummaryState(runtime, id);
               }
-              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const filePath = tryGetSessionFilePath(reader, id);
               const sidecarPath = filePath
                 ? sessionTelemetrySidecarPathForTranscript(filePath)
                 : undefined;
@@ -841,7 +923,7 @@ export function registerSessionTranscriptRoutes(
                   ? buildTranscriptEtagMaterial({
                       routeKind,
                       runtime,
-                      sessionId,
+                      sessionId: id,
                       query: [
                         telemetryStamp,
                         limit ?? null,
@@ -853,7 +935,10 @@ export function registerSessionTranscriptRoutes(
                         compactedReplayMode ?? null,
                       ],
                       stamp,
-                      liveStates: [liveStateBefore, liveStateAfterFlush],
+                      liveStates: [
+                        toTranscriptEtagLiveState(liveStateBefore),
+                        toTranscriptEtagLiveState(liveStateAfterFlush),
+                      ],
                     })
                   : undefined;
               const etag = material
@@ -861,7 +946,7 @@ export function registerSessionTranscriptRoutes(
                 : undefined;
               if (material !== undefined && etag !== undefined) {
                 signal.throwIfAborted();
-                assertRuntimeGenerationOpen?.();
+                assertOpen?.();
                 const ifNoneMatch = req.header('if-none-match');
                 if (
                   ifNoneMatch !== undefined &&
@@ -873,10 +958,10 @@ export function registerSessionTranscriptRoutes(
                     snapshot !== undefined ||
                     beforeRecordId !== undefined ||
                     atRecordId !== undefined;
-                  if (
-                    (!contentDependent && !isWildcard) ||
-                    transcriptResponseCache.has(material)
-                  ) {
+                  const validated =
+                    transcriptResponseCache.has(material) ||
+                    touchValidatedTranscriptEtag(etag);
+                  if ((!contentDependent && !isWildcard) || validated) {
                     return { notModified: true, etag };
                   }
                 }
@@ -905,7 +990,7 @@ export function registerSessionTranscriptRoutes(
                 async (computeSignal) => {
                   const result = await readTranscriptPageResult({
                     runtime,
-                    sessionId,
+                    sessionId: id,
                     opts: {
                       limit,
                       cursor,
@@ -919,7 +1004,7 @@ export function registerSessionTranscriptRoutes(
                     encodeCursor,
                     promptStateBeforeRead,
                     getLivePromptState: getLivePromptStateForRead,
-                    assertRuntimeGenerationOpen,
+                    assertRuntimeGenerationOpen: assertOpen,
                   });
                   computeSignal.throwIfAborted();
                   return serializeWorkspaceTranscriptResponse(
@@ -929,7 +1014,7 @@ export function registerSessionTranscriptRoutes(
                           events: summarizeReplay(result.events),
                         }
                       : result,
-                    sessionId,
+                    id,
                   );
                 },
                 async (computeSignal) => {
@@ -959,7 +1044,10 @@ export function registerSessionTranscriptRoutes(
                   );
                 },
               );
-              assertRuntimeGenerationOpen?.();
+              assertOpen?.();
+              if (etag !== undefined && computed.cacheable) {
+                recordValidatedTranscriptEtag(etag);
+              }
               return {
                 notModified: false,
                 ...(etag !== undefined && computed.cacheable ? { etag } : {}),
@@ -972,6 +1060,7 @@ export function registerSessionTranscriptRoutes(
       if (payload === undefined) return;
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
+      if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
       sendBridgeError(res, err, {
         route,
         sessionId,
@@ -991,9 +1080,9 @@ export function registerSessionTranscriptRoutes(
       start?: number;
       chapterTimeZone?: string;
       includeBookmarks?: boolean;
-      resolveRuntime: () => Promise<WorkspaceRuntime | undefined>;
+      resolveRuntime: () => Promise<TranscriptSource | undefined>;
       resolveReaderCodec: (
-        runtime: WorkspaceRuntime,
+        runtime: TranscriptSource,
       ) => Promise<SessionTranscriptCursorCodec | undefined>;
       flushLive: boolean;
       recheckLoadable: boolean;
@@ -1021,28 +1110,23 @@ export function registerSessionTranscriptRoutes(
             const runtime = await resolveRuntime();
             if (!runtime) return undefined;
             signal.throwIfAborted();
-            const assertRuntimeGenerationOpen =
-              captureRuntimeGenerationAssertion(runtime);
-            assertRuntimeGenerationOpen?.();
-            return runWithWorkspaceRuntimeStorage(runtime, async () => {
+            return readFrom(runtime, sessionId, async (id, assertOpen) => {
               signal.throwIfAborted();
               let liveState = NO_LIVE_SUMMARY_STATE;
-              if (flushLive && snapshot === undefined) {
-                liveState = readLiveSummaryState(runtime, sessionId);
+              if ('bridge' in runtime && flushLive && snapshot === undefined) {
+                liveState = readLiveSummaryState(runtime, id);
                 signal.throwIfAborted();
                 if (liveState.live) {
                   signal.throwIfAborted();
                   try {
                     await coalesceTranscriptFlush(
                       runtime,
-                      sessionId,
+                      id,
                       liveState,
                       signal,
                       async () => {
                         if (runtime.bridge.flushSessionTranscript) {
-                          await runtime.bridge.flushSessionTranscript(
-                            sessionId,
-                          );
+                          await runtime.bridge.flushSessionTranscript(id);
                         }
                       },
                     );
@@ -1052,17 +1136,17 @@ export function registerSessionTranscriptRoutes(
                   signal.throwIfAborted();
                 }
               }
-              if (recheckLoadable) {
+              if (recheckLoadable && 'bridge' in runtime) {
                 await assertWorkspaceTranscript(
                   runtime,
-                  sessionId,
+                  id,
                   snapshot !== undefined,
                 );
                 signal.throwIfAborted();
               }
               const liveStateAfterFlush =
                 flushLive && snapshot === undefined && liveState.live
-                  ? readLiveSummaryState(runtime, sessionId)
+                  ? readLiveSummaryState(runtime, id)
                   : liveState;
               const readerCodec = await resolveReaderCodec(runtime);
               signal.throwIfAborted();
@@ -1070,9 +1154,12 @@ export function registerSessionTranscriptRoutes(
                 runtime.workspaceCwd,
                 readerCodec,
                 undefined,
-                { allowPersistedIndexCache: runtime.trusted },
+                {
+                  allowPersistedIndexCache:
+                    'bridge' in runtime && runtime.trusted,
+                },
               );
-              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const filePath = tryGetSessionFilePath(reader, id);
               const stamp = filePath
                 ? await readTranscriptFileStamp(filePath)
                 : undefined;
@@ -1090,7 +1177,7 @@ export function registerSessionTranscriptRoutes(
                   ? buildTranscriptEtagMaterial({
                       routeKind,
                       runtime,
-                      sessionId,
+                      sessionId: id,
                       query: [
                         limit ?? null,
                         snapshot ?? null,
@@ -1108,7 +1195,7 @@ export function registerSessionTranscriptRoutes(
                 : undefined;
               if (material !== undefined && etag !== undefined) {
                 signal.throwIfAborted();
-                assertRuntimeGenerationOpen?.();
+                assertOpen?.();
                 const ifNoneMatch = req.header('if-none-match');
                 if (
                   ifNoneMatch !== undefined &&
@@ -1139,7 +1226,7 @@ export function registerSessionTranscriptRoutes(
                 signal,
                 async (computeSignal) => {
                   try {
-                    const page = await reader.readTurnIndexPage(sessionId, {
+                    const page = await reader.readTurnIndexPage(id, {
                       ...(snapshot !== undefined ? { snapshot } : {}),
                       ...(start !== undefined ? { start } : {}),
                       ...(limit !== undefined ? { limit } : {}),
@@ -1148,11 +1235,8 @@ export function registerSessionTranscriptRoutes(
                       signal: computeSignal,
                     });
                     computeSignal.throwIfAborted();
-                    assertRuntimeGenerationOpen?.();
-                    return serializeWorkspaceTranscriptResponse(
-                      page,
-                      sessionId,
-                    );
+                    assertOpen?.();
+                    return serializeWorkspaceTranscriptResponse(page, id);
                   } catch (error) {
                     if (computeSignal.aborted) {
                       throw error;
@@ -1161,21 +1245,21 @@ export function registerSessionTranscriptRoutes(
                       throw error;
                     }
                     if (snapshot !== undefined) {
-                      throw new SessionTranscriptSnapshotUnavailableError(
-                        sessionId,
-                      );
+                      throw new SessionTranscriptSnapshotUnavailableError(id);
                     }
+                    if (!('bridge' in runtime))
+                      throw new SessionNotFoundError(id);
                     const location =
                       await createWorkspaceRuntimeSessionService(
                         runtime,
-                      ).getSessionLocation(sessionId);
+                      ).getSessionLocation(id);
                     if (location === 'archived') {
-                      throw new SessionArchivedError(sessionId);
+                      throw new SessionArchivedError(id);
                     }
                     if (location === 'conflict') {
-                      throw new SessionConflictError(sessionId);
+                      throw new SessionConflictError(id);
                     }
-                    throw new SessionNotFoundError(sessionId);
+                    throw new SessionNotFoundError(id);
                   }
                 },
                 async (computeSignal) => {
@@ -1186,7 +1270,7 @@ export function registerSessionTranscriptRoutes(
                   return transcriptFileStampsEqual(stamp, postStamp);
                 },
               );
-              assertRuntimeGenerationOpen?.();
+              assertOpen?.();
               return {
                 notModified: false,
                 ...(etag !== undefined && computed.cacheable ? { etag } : {}),
@@ -1199,6 +1283,7 @@ export function registerSessionTranscriptRoutes(
       if (payload === undefined) return;
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
+      if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
       sendBridgeError(res, err, { route, sessionId });
     }
   };
@@ -1473,16 +1558,25 @@ export function registerSessionTranscriptRoutes(
     sendBridgeError,
   });
 
+  const resolveTranscriptSource = async (req: Request, res: Response) => {
+    const history = await deps.resolveHistory?.(
+      req.params['workspace'] ?? '',
+      res,
+    );
+    if (history !== undefined) return history;
+    const target = resolveQualifiedSessionTarget(req, res, {
+      allowUntrustedSecondary: true,
+    });
+    if (!target) return null;
+    return target.kind === 'ordinary' ? target.runtime : undefined;
+  };
+
   app.get('/workspaces/:workspace/session/:id/transcript', async (req, res) => {
     const route = 'GET /workspaces/:workspace/session/:id/transcript';
     const sessionId = requireSessionId(req, res);
     if (sessionId === null) return;
-    const qualifiedTarget = resolveQualifiedSessionTarget(req, res, {
-      allowUntrustedSecondary: true,
-    });
-    if (!qualifiedTarget) return;
-    const preResolvedRuntime =
-      qualifiedTarget.kind === 'ordinary' ? qualifiedTarget.runtime : undefined;
+    const preResolvedRuntime = await resolveTranscriptSource(req, res);
+    if (preResolvedRuntime === null) return;
     const compactedReplayMode = parseReplayMode(
       req.query,
       res,
@@ -1912,12 +2006,8 @@ export function registerSessionTranscriptRoutes(
     const route = 'GET /workspaces/:workspace/session/:id/turn-index';
     const sessionId = requireSessionId(req, res);
     if (sessionId === null) return;
-    const qualifiedTarget = resolveQualifiedSessionTarget(req, res, {
-      allowUntrustedSecondary: true,
-    });
-    if (!qualifiedTarget) return;
-    const preResolvedRuntime =
-      qualifiedTarget.kind === 'ordinary' ? qualifiedTarget.runtime : undefined;
+    const preResolvedRuntime = await resolveTranscriptSource(req, res);
+    if (preResolvedRuntime === null) return;
     const limit = parseTranscriptLimitQuery(req.query['limit'], res);
     if (limit === null) return;
     const snapshot = parseTranscriptSnapshotQuery(req.query['snapshot'], res);

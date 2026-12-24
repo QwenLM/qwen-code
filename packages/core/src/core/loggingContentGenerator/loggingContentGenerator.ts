@@ -276,14 +276,16 @@ export class LoggingContentGenerator implements ContentGenerator {
 
   private logApiRequest(
     executionId: string,
-    contents: Content[],
+    contents: ContentListUnion,
     model: string,
     promptId: string,
     sessionId: string,
   ): void {
-    const requestText = this.config.getTelemetryLogPromptsEnabled()
-      ? JSON.stringify(contents)
-      : undefined;
+    // Without the SDK the event is dropped, so skip serializing the history.
+    const requestText =
+      isTelemetrySdkInitialized() && this.config.getTelemetryLogPromptsEnabled()
+        ? JSON.stringify(this.toContents(contents))
+        : undefined;
     logApiRequest(
       this.config,
       new ApiRequestEvent(
@@ -422,6 +424,30 @@ export class LoggingContentGenerator implements ContentGenerator {
           authType,
         )
       : undefined;
+    const rawPromptTokens = usageMetadata?.promptTokenCount;
+    const promptTokens =
+      typeof rawPromptTokens === 'number' &&
+      Number.isFinite(rawPromptTokens) &&
+      rawPromptTokens >= 0
+        ? Math.floor(rawPromptTokens)
+        : undefined;
+    const usageProvenance = getGenAiUsageProvenance(usageMetadata);
+    const cachedTokensReported =
+      usageProvenance?.cachedInputTokensReported ??
+      usageMetadata?.cachedContentTokenCount !== undefined;
+    const rawCachedTokens = cachedTokensReported
+      ? usageMetadata?.cachedContentTokenCount
+      : undefined;
+    const normalizedCachedTokens =
+      typeof rawCachedTokens === 'number' &&
+      Number.isFinite(rawCachedTokens) &&
+      rawCachedTokens >= 0
+        ? Math.floor(rawCachedTokens)
+        : undefined;
+    const cachedTokens =
+      normalizedCachedTokens !== undefined && promptTokens !== undefined
+        ? Math.min(normalizedCachedTokens, promptTokens)
+        : normalizedCachedTokens;
     emitModelRouteHealthEvent({
       kind: 'success',
       routeKey: resolveModelRouteKey(authType, modelId, baseUrl),
@@ -436,6 +462,8 @@ export class LoggingContentGenerator implements ContentGenerator {
       ...(outputTokens !== undefined && outputTokens > 0
         ? { outputTokens }
         : {}),
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
       ...(isRetry ? { isRetry: true } : {}),
     });
   }
@@ -668,7 +696,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
@@ -681,7 +709,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           ),
         );
         responseCompleted = true;
-        observation?.update(result.usageMetadata, result.modelVersion);
+        observation?.update(result.usageMetadata);
         observation?.finish(
           abortedBeforeResponseCompletion ? 'cancelled' : 'success',
         );
@@ -889,7 +917,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
@@ -1321,7 +1349,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           generationMs = now - firstVisibleAt;
         }
         resetSpanTimeout?.();
-        observation?.update(lastUsageMetadata, firstModelVersion, {
+        observation?.update(lastUsageMetadata, {
           ttftMs,
           generationMs,
         });
@@ -1332,7 +1360,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       streamCompleted = true;
       lifecycle.finish(abortedBeforeStreamCompletion ? 'cancelled' : 'success');
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1401,7 +1429,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       errorOccurred = true;
       lastError = error;
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1465,7 +1493,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         clearTimeout(spanEndTimeout);
       }
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });

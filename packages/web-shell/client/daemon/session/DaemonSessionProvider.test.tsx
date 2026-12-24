@@ -2874,6 +2874,7 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.daemonClientOptions).toContainEqual({
       baseUrl: 'http://127.0.0.1:4171',
       token: undefined,
+      clientType: 'unknown',
     });
     expect(
       sdkMocks.MockDaemonSessionClient.createStandalone,

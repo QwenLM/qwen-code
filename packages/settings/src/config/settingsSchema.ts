@@ -14,8 +14,10 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SESSION_POLICY_EFFORT_SETTINGS } from './session-policy-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AGENT_SETTING } from './serve-inbox-agent-schema.js';
 import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
@@ -54,6 +56,7 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
+  SERVE_RESTART_RECOVERY_SETTING,
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
@@ -427,7 +430,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Default model channel for new Web Shell workspace threads without a model selection.',
+          'Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).',
         showInDialog: false,
       },
       subSessionModel: {
@@ -440,6 +443,7 @@ const SETTINGS_SCHEMA = {
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
+      ...SESSION_POLICY_EFFORT_SETTINGS,
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',
@@ -480,6 +484,8 @@ const SETTINGS_SCHEMA = {
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
+      inboxAgent: SERVE_INBOX_AGENT_SETTING,
+      restartRecovery: SERVE_RESTART_RECOVERY_SETTING,
     },
   },
 
@@ -4746,16 +4752,6 @@ const SETTINGS_SCHEMA = {
         description:
           'Enable in-session cron/loop tools. When enabled, the model can create recurring prompts using cron_create, cron_list, and cron_delete tools. Can be disabled via QWEN_CODE_DISABLE_CRON=1 environment variable.',
         showInDialog: true,
-      },
-      todoStopGuard: {
-        type: 'boolean',
-        label: 'Enable Daemon Todo Stop Guard',
-        category: 'Experimental',
-        requiresRestart: true,
-        default: false,
-        description:
-          'Allow daemon and ACP sessions to continue an unfinished top-level Todo list for at most two consecutive primary-model calls without new user input. Requires tools.todoWrite.enabled. Mid-turn user input starts a fresh two-attempt stage. Disabled in safe, bare, and Approval plan modes.',
-        showInDialog: false,
       },
       sessionWriterLease: {
         type: 'boolean',

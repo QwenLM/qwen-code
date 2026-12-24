@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 
 import type { ArtifactPanel } from '../components/artifacts/ArtifactPanel';
+import type { RestoredPromptLinkAttribution } from '../utils/prompt-link-restore';
 import type { WebShellSettingsOptions } from '../settings';
 import type { WebShellModelManagementOptions } from '../modelManagement';
 import type { WebShellModelPickerOptions } from '../model-picker';
@@ -103,6 +104,9 @@ const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
   const { createPortal } = await import('react-dom');
+  const { ModelHealthEnabledContext } = await import(
+    '../ModelHealthEnabledContext'
+  );
   return {
     ManagedSessionsPage: (props: {
       sessionId?: string;
@@ -134,10 +138,12 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreated?: (workspaceId: string) => void;
     }) => {
       const [draft, setDraft] = React.useState('');
+      const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
         <section
           data-testid="managed-conversation"
           data-session={props.sessionId ?? 'new'}
+          data-model-health-enabled={String(modelHealthEnabled)}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
           data-enable-upgrade={String(props.enableDeploymentUpgrade)}
@@ -362,6 +368,7 @@ function activeGoalSnapshot(
 
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
+  onDraftReplaced?: () => void;
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
@@ -401,6 +408,9 @@ type ChatEditorTestProps = {
     text?: string;
   }) => void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (
+    markers: readonly { token: string; active: boolean }[],
+  ) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
@@ -424,6 +434,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  modelPolicyHint?: string;
   onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -509,7 +520,10 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
-  setText: (text: string) => void;
+  setText: (
+    text: string,
+    options?: { isolateHistory?: boolean; fillToken?: string },
+  ) => void;
   isShellMode: () => boolean;
   editShellCommand: (command: string) => void;
   saveCurrentDraftToHistory: () => void;
@@ -1119,6 +1133,9 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      lastChatEditorSetTextOptions: undefined as
+        | { isolateHistory?: boolean; fillToken?: string }
+        | undefined,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -1542,6 +1559,9 @@ const {
     queuedTexts: [] as string[],
     editLastQueuedPrompt: vi.fn(() => false),
     clearQueuedPrompts: vi.fn(() => false),
+    onRestorePromptLink: undefined as
+      | ((restore: RestoredPromptLinkAttribution) => void)
+      | undefined,
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
@@ -1809,7 +1829,6 @@ vi.mock('../components/ConversationSearch', () => ({
 }));
 
 vi.mock('../hooks/useMessages', () => ({
-  projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
   useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
     blocks === testState.liveBlocks && testState.streamingTailMessages
@@ -1896,6 +1915,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     writeBlocked?: boolean;
     streamingState: string;
     sessionHasActivePrompt?: boolean;
+    onRestorePromptLink?: (restore: RestoredPromptLinkAttribution) => void;
   }) => {
     testState.queuedPromptDispatchError = args.getPromptDispatchError;
     testState.queuedPromptWriteBlocked = args.writeBlocked === true;
@@ -1905,6 +1925,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     testState.queuedPromptStreamingState = args.streamingState;
     testState.queuedPromptSessionHasActivePrompt =
       args.sessionHasActivePrompt === true;
+    testState.onRestorePromptLink = args.onRestorePromptLink;
     return {
       queuedPrompts: testState.queuedPrompts,
       queuedTexts,
@@ -2070,11 +2091,18 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
-            setText: (text) => {
+            setText: (text, options) => {
               testState.prompt = text;
+              testState.lastChatEditorSetTextOptions = options;
+              if (options?.fillToken) {
+                latestPropsRef.current.onPromptLinkFillMarkers?.([
+                  { token: options.fillToken, active: true },
+                ]);
+              }
             },
             isShellMode: () => testState.chatEditorShellMode,
             editShellCommand: (command) => {
+              latestPropsRef.current.onDraftReplaced?.();
               editorSaveDraftHistory();
               const draft = testState.prompt.trim();
               if (draft) {

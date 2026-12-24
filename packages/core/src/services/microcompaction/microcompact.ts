@@ -169,7 +169,7 @@ function memoryBodyVersionKey(body: MemoryBodyVersion): string {
 }
 
 export function collectResidentMemoryBodies(
-  history: Content[],
+  history: readonly Content[],
 ): MemoryBodyVersion[] {
   const slicesByVersion = new Map<string, MemoryBodySlice[]>();
   const callIdentityById = buildToolCallIdentityById(history);
@@ -272,7 +272,9 @@ const UNPARSEABLE_CALL_IDENTITY: ToolCallIdentity = {
   args: {},
 };
 
-function buildToolCallIdentityById(history: Content[]): ToolCallIdentityById {
+function buildToolCallIdentityById(
+  history: readonly Content[],
+): ToolCallIdentityById {
   const map: ToolCallIdentityById = new Map();
   for (const content of history) {
     if (content.role !== 'model' || !content.parts) continue;

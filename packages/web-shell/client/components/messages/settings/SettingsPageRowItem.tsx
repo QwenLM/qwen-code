@@ -17,6 +17,7 @@ import {
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -49,9 +50,12 @@ import { Switch } from '../../ui/switch';
 import { CareModeSettingsRow } from '../../../care-mode';
 import {
   OUTPUT_LANGUAGE_SETTING_KEY,
+  PR_WATCH_ACTIONS_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
+import { PrActionTemplatesEditor } from '../../settings/PrActionTemplatesEditor';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
+import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
   formatDefaultSettingValue,
   isSettingHonoredInScope,
@@ -259,11 +263,12 @@ function SettingControl({
   }
 
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY) {
-    // Model output language is a user-level preference applied by the
-    // language command (which rewrites output-language.md and refreshes
-    // running sessions); an empty value means follow the user's input. The
-    // combobox offers the supported names but still accepts any language.
-    const effective = String(value ?? '').trim();
+    // Only user preferences go through the session's language command.
+    const scopedValue =
+      scope === 'user'
+        ? (setting.values.user ?? setting.values.userEffective ?? value)
+        : value;
+    const effective = String(scopedValue ?? '').trim();
     return (
       <OutputLanguageCombobox
         name={setting.key}
@@ -272,7 +277,12 @@ function SettingControl({
         options={setting.options ?? []}
         placeholder={t('settings.placeholder.general.outputLanguage')}
         disabled={disabled}
-        onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        onCommit={(next) => {
+          const language = String(next ?? '').trim();
+          return scope === 'workspace'
+            ? onSetValue(setting.key, language || 'auto')
+            : onOutputLanguageChange(language);
+        }}
       />
     );
   }
@@ -586,11 +596,27 @@ export function SettingsPageRowItem({
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <ChatNoiseModeSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local' && item.localKey === 'readAloud') {
     return (
       <div key={item.localKey}>
         {separator}
         <ReadAloudSettingsRow />
+      </div>
+    );
+  }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
       </div>
     );
   }
@@ -788,6 +814,59 @@ export function SettingsPageRowItem({
     </Badge>
   ) : null;
 
+  if (setting.key === PR_WATCH_ACTIONS_SETTING_KEY) {
+    const rowError = fieldErrors[`${scope}:${setting.key}`]?.message;
+    return (
+      <div key={`${scope}:${setting.key}`}>
+        {separator}
+        <div className="space-y-2.5 px-5 py-3 max-md:px-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{label}</span>
+                {primaryBadge}
+                {restartHintBadge}
+              </div>
+              {description && (
+                <p className="text-xs text-muted-foreground">{description}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {isBusy && <Spinner />}
+              {canReset && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-reset-setting={setting.key}
+                  aria-label={t('settings.reset.ariaLabel', { label })}
+                  className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => onUnsetValue(setting.key)}
+                >
+                  <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+                  {t('settings.action.reset')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {rowError && (
+            <p role="alert" className="text-xs text-destructive">
+              {rowError}
+            </p>
+          )}
+          <PrActionTemplatesEditor
+            value={resolveValue(setting, scope)}
+            disabled={disabled || !isSettingWritableInScope(setting, scope)}
+            onCommit={(next) => onSetValue(setting.key, next)}
+            onUnset={canUnset ? () => onUnsetValue(setting.key) : undefined}
+            modeSwitchConfirmationRequired={!scopeHasValue(setting, scope)}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     // Scope-keyed so a scope switch remounts the row: a rollback restores the
     // snapshot of the scope that started the write, and reusing the input
@@ -814,7 +893,7 @@ export function SettingsPageRowItem({
         control={
           // Keep the control mounted while saving: unmounting it would drop
           // the draft and defeat the rollback on a rejected write.
-          <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+          <div className="flex max-w-full flex-wrap items-center justify-start gap-2 @xl/field-group:justify-end">
             {isBusy && <Spinner />}
             <SettingControl
               setting={setting}

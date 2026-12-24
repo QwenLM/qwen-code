@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
@@ -49,6 +50,8 @@ import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
+import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 
 type MessageValue =
   | string
@@ -829,6 +832,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.record_artifact': '記錄產物',
   'toolName.record_source': '記錄來源',
   'toolName.report_findings': '上報評審發現',
+  'toolName.video_gen': '生成影片',
   'toolName.image_gen': '生成圖片',
   'toolName.omni_downsample_image': '降取樣影像',
   'toolName.omni_downscale_video': '降取樣影片',
@@ -1114,6 +1118,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'docx.tooLarge': 'DOCX 預覽支援最大 10 MiB 的檔案，請下載原檔案開啟。',
   'docx.invalid': '無法預覽此 DOCX 文件，你可以下載原檔案。',
   'docx.timeout': '文件預覽超時，你可以下載原檔案或重試。',
+  'artifact.openWith': '打開方式',
+  'artifact.openFolder': '打開所在資料夾',
+  'artifact.saveAs': '另存為…',
+  'artifact.videoDecodeFailed': '瀏覽器無法播放此影片。',
   'artifact.openLink': '開啟連結',
   'artifact.longDocument': '檔案過大，預設展示原始碼。',
   'artifact.renderFullPreview': '完整排版預覽',
@@ -1252,6 +1260,45 @@ export const ZH_TW: Record<string, MessageValue> = {
   'assistant.copyPlainText': '複製純文字',
   'assistant.copyMarkdown': '複製 Markdown',
   'assistant.copyMarkdownSource': '複製 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '針對選中內容向 Qwen 提問…',
+  'artifact.selectionPromptLabel': '對選中文字的指令',
+  'artifact.selectionMenuLabel': '選區操作',
+  'artifact.selectionAddToChat': '新增到對話',
+  'artifact.selectionAddNote': '儲存批註',
+  'artifact.selectionAddNoteHint': '請先輸入批註內容，再儲存以便批次提交',
+  'artifact.selectionNotesCountOne': '1 則批註',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} 則批註`,
+  'artifact.selectionNotesShow': '展開批註',
+  'artifact.selectionNotesHide': '收合批註',
+  'artifact.selectionNotesInsertAll': '全部插入對話',
+  'artifact.selectionNotesClearAll': '清除全部',
+  'artifact.selectionNoteOutdated': '已變更',
+  'artifact.selectionNoteOutdatedTitle': '該段落在文件中已變更',
+  'artifact.selectionNoteLocate': '定位到段落',
+  'artifact.selectionNoteInsert': '插入對話',
+  'artifact.selectionNoteEdit': '編輯批註',
+  'artifact.selectionNoteSave': '儲存',
+  'artifact.selectionNoteCancel': '取消',
+  'artifact.selectionNoteDelete': '刪除批註',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除這段內容：',
+  'artifact.selectionActionGoDeeper': '展開說明',
+  'artifact.selectionActionGoDeeperPrefix': '進一步展開說明：',
+  'artifact.selectionActionRephrase': '換種說法',
+  'artifact.selectionActionRephrasePrefix': '重新表述這段內容：',
+  'settings.markdownSelectionActions.title': 'Markdown 選取快捷動作',
+  'settings.markdownSelectionActions.description':
+    '自訂在 Markdown 預覽中選取文字時顯示的快捷按鈕。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按鈕名稱（如：精簡）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前綴（如：精簡這段內容：）',
+  'settings.markdownSelectionActions.add': '新增動作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除動作',
+  'settings.markdownSelectionActions.reset': '重設為預設值',
+  'settings.markdownSelectionActions.empty':
+    '未設定快捷動作，仍可直接使用選取輸入框。',
   'assistant.dissatisfied': '不滿意',
   'assistant.satisfied': '滿意',
   'agentMessage.status.failed': '失敗',
@@ -1402,6 +1449,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.inFlight': '處理程序中斷',
   'restartRecovery.daemonShutdown': 'Daemon 重新啟動',
   'restartRecovery.interrupted': '已中斷',
+  'restartRecovery.circuitBroken':
+    '連續異常崩潰已觸發熔斷，自動續跑已暫停；請人工確認後再繼續或忽略。',
   'restartRecovery.cancellationNeedsConversation': '請開啟會話確認這次取消。',
   'restartRecovery.notContinuable': '此任務已不再等待恢復。',
   'restartRecovery.failed': '無法繼續',
@@ -2682,6 +2731,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
+  'turnOutputs.sourceChanged': '原始檔案發佈後已修改',
+  'turnOutputs.sourceMissing': '原始檔案已不存在',
+  'turnOutputs.sourceUnavailable': '原始檔案無法使用',
+  'turnOutputs.downloadCurrentSource': '下載目前原始檔案',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `下載 ${v?.name ?? ''}（工作區原始檔案在發佈後已修改）`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path ? `工作區中未找到原始檔案：${v.path}` : '工作區中未找到原始檔案',
   'sidebar.label': '工作區側邊欄',
   'sidebar.home': '首頁',
   'sidebar.channelSettings': '設定',
@@ -3052,6 +3109,19 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.deleteConfirmWorktreeHint':
     '乾淨的託管 worktree 會自動刪除；有未提交改動的 worktree 會保留在磁碟上。',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個未選取的子會話`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown': '同時刪除子會話（探索未完成）',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個活躍或受保護的子會話將被略過，不會被刪除。`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    '包含目前正在檢視的子會話，刪除後將關閉該會話。',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `已刪除父會話，略過 ${v?.count ?? 0} 個活躍或受保護的子會話。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
@@ -3539,7 +3609,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'slash.category.system': '系統',
   'language.changed': (v) => `UI 語言已切換為 ${v?.language ?? ''}`,
   'language.current': (v) => `當前 UI 語言：${v?.language ?? ''}`,
-  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar',
+  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
   'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
@@ -3547,7 +3617,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
-    '用法：/language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    '用法：/language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     '當前還沒有會話。請先傳送第一條訊息，再使用這個命令。',
   'localCommand.diffNoWorkspace': '當前還沒有可用於檢視變更的工作區。',
@@ -4253,6 +4323,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.unavailable': '模型列表暫不可用，將使用守護程序預設模型。',
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',
@@ -4753,6 +4824,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     `預算剩餘 ${v?.remaining ?? 0}，預留 ${v?.reserve ?? 0}`,
   'channelEvents.openTarget': (v) => `在 GitHub 上開啟 ${v?.target ?? ''}`,
   'channelEvents.openSession': '開啟會話',
+  'channelEvents.copySenderId': '複製發信人 ID',
+  'channelEvents.senderIdCopied': '已複製發信人 ID',
   'trajectory.title': '軌跡',
   'trajectory.description': '檢視時間和 token',
   'trajectory.empty': '這個會話還沒有記錄。',
@@ -5125,6 +5198,25 @@ export const ZH_TW: Record<string, MessageValue> = {
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'tasks.video': '影片',
+        'tasks.lastFrame': '尾幀',
+        'tasks.submitting': '提交中',
+        'tasks.submission_unknown': '未啟動背景追蹤，請向供應商確認任務狀態',
+        'tasks.queued': '已排隊',
+        'tasks.downloading': '下載中',
+        'tasks.partial': '部分完成',
+        'tasks.download_failed': '下載失敗',
+        'tasks.publishing': '正在登錄檔案',
+        'tasks.unavailable': '無法使用',
+        'tasks.pending': '等待中',
+        'tasks.saved': '已儲存',
+        'tasks.registered': '已登錄',
+        'tasks.retryDownloadFailed': '下載重試失敗',
+        'tasks.retryDownload': '重試下載',
+      }),
   'tasks.refreshStale': '任務狀態可能已過期，正在重連...',
   'tasks.cancelFailed': '取消任務失敗',
   'tasks.alreadyStopped': '任務已停止',
@@ -6246,7 +6338,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'browserNotifications.requesting': '等待你的授權…',
   'browserNotifications.error': '無法啟用或顯示通知，請檢查瀏覽器及系統設定。',
   'browserNotifications.temporary': '設定僅在當前頁面有效。',
-  'mcpApp.generatedUi.reset': '重新開啟並重置',
+  'mcpApp.generatedUi.reset': '重置檢視',
   'mcpApp.generatedUi.reopen': '重新開啟互動檢視',
   'mcpApp.generatedUi.openElsewhere': '已在另一處開啟。',
   'mcpApp.generatedUi.reopenNotice':
@@ -6256,6 +6348,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `來自卡片：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
   'mcpApp.loading': '正在載入 MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': '互動檢視',
@@ -6367,6 +6460,18 @@ export const ZH_TW: Record<string, MessageValue> = {
     '另一個 Web Shell 標籤頁已接管實時語音。',
   'live.browser.closed.refused': '實時語音未開啟，或此工作區不受信任。',
   'live.browser.closed.microphone': '無法開啟麥克風。',
+  'live.browser.mic.blocked':
+    '麥克風存取遭封鎖。請在瀏覽器的網站權限中允許使用麥克風，並在系統設定中允許瀏覽器使用麥克風，然後重試。',
+  'live.browser.mic.missing': '找不到可用的麥克風。請連接或選擇麥克風後重試。',
+  'live.browser.mic.busy':
+    '麥克風可能被佔用。請關閉正在使用麥克風的其他應用程式或分頁後重試。',
+  'live.browser.mic.insecure':
+    '麥克風需要安全連線。請透過 HTTPS 開啟 Web Shell；在本機也可使用 localhost 或 127.0.0.1。',
+  'live.browser.mic.unsupported':
+    '目前的瀏覽器不支援麥克風輸入。請更新或更換瀏覽器後重試。',
+  'live.browser.mic.sampleRate': (v) =>
+    `瀏覽器音訊取樣率為 ${v?.actual} Hz，實時語音需要 ${v?.required} Hz。請嘗試更換瀏覽器或音訊裝置。`,
+  'live.browser.mic.audioInit': '音訊初始化失敗。請檢查音訊裝置後重試。',
   'live.browser.closed.lost': '實時語音連線已斷開。',
   'settings.liveShortcut.capture': '請按下快捷鍵',
   'settings.liveShortcut.clear': '清除',
@@ -6435,6 +6540,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.liveSetup.undoRemoveKey': '撤銷移除',
   'settings.liveSetup.cancel': '取消',
   'settings.liveSetup.confirm': '啟用並安裝',
+  'live.providerConfig': '請先在 Live 設定中檢查模型和 API 金鑰，再開始通話。',
   'live.refresh': '重新整理狀態',
   'live.startOrResume': '開始或繼續',
   'live.newConversation': '新建對話',
@@ -7202,12 +7308,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.serve.maxSessions': '最大併發會話數',
   'settings.description.serve.maxSessions':
     '單個工作區同時存活的會話數上限；超出的新會話請求返回 503，接入已有會話不受影響。設為 0 表示不限制。僅在使用者、系統、系統預設作用域生效；傳入 qwen serve --max-sessions 時以命令列參數為準。修改後需要重啟 daemon。',
+  'settings.label.serve.sessionPrWatch.actions': 'PR 動作提示詞範本',
+  'settings.description.serve.sessionPrWatch.actions':
+    '依 PR 事件與角色自訂提示詞範本；同時用於自動投遞與輸入框上方 PR 建議條，修改後立即生效。僅在使用者作用域生效。',
   'settings.label.experimental.cron': '啟用 Cron/Loop 工具',
   'settings.description.experimental.cron':
     '啟用會話內 cron/loop 工具。啟用後，模型可以用 cron_create、cron_list 和 cron_delete 建立週期性提示。也可透過 QWEN_CODE_DISABLE_CRON=1 環境變數禁用。',
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 計劃並審閱',
   'settings.description.experimental.sessionWorkflow':
     '顯示 Session Workflow DAG，並將 Plan 模式展示為計劃並審閱。',
+  'settings.label.experimental.goalStages': 'Goal 階段化工作流',
+  'settings.description.experimental.goalStages':
+    '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
@@ -7724,6 +7836,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     : BACKGROUND_STATUS_MESSAGES_ZH_TW),
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
@@ -7783,6 +7896,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
+  ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,

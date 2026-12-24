@@ -387,7 +387,11 @@ export function shouldRetryStreamEstablishmentError(
   }
   const status = getErrorStatus(error);
   if (status === 400) {
-    return classifyRetryError(error, context).kind === 'transport';
+    const classification = classifyRetryError(error, context);
+    return (
+      classification.kind === 'transport' ||
+      classification.reason === 'upstream-model-output-error'
+    );
   }
   if (status === 429) return true;
   if (status && status >= 500 && status < 600) return true;

@@ -6227,6 +6227,8 @@ exec /usr/bin/find "$@"
       MYSQL_CONTAINER:
         'qwen-code-reference-mysql-${{ github.run_id }}-${{ github.run_attempt }}',
     });
+    expect(bodies[0]).toContain('/opt/maven/${MAVEN_VERSION}');
+    expect(bodies[0]).toContain('${preinstalled}/.sha512');
     expect(bodies[0]).toContain('sha512sum --check');
     expect(bodies[0]).toContain('>> "${GITHUB_PATH}"');
   });

@@ -329,7 +329,7 @@ describe('ContentGenerationPipeline', () => {
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    mockCliConfig = {} as Config;
+    mockCliConfig = { getUsageStatisticsEnabled: () => false } as Config;
     mockContentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
@@ -949,6 +949,13 @@ describe('ContentGenerationPipeline', () => {
             expectedReasoningEffort: 'none',
             expectedToolChoice: 'required',
           },
+        'disable thinking on a namespaced tiered Qwen route': {
+          model: 'vendor/qwen3.8-flash',
+          includeThoughts: false,
+          expectedThinking: undefined,
+          expectedReasoningEffort: 'none',
+          expectedToolChoice: 'required',
+        },
         'emit the tier-native disable shape for unconfigured qwen3.8-flash side queries':
           {
             model: 'qwen3.8-flash',
@@ -1099,27 +1106,30 @@ describe('ContentGenerationPipeline', () => {
       },
     );
 
-    it('clamps qwen4 non-thinking output to the 131072 range', async () => {
-      // The auto budget is sized for thinking mode (262144, ceiling-exempt).
-      // With thinking disabled the non-thinking cap is 131072, so a short
-      // prompt must not ship the thinking-sized max_tokens (400 range error).
-      const apiCall = await executeWith(
-        {
-          baseUrl: DASHSCOPE_URL,
-          model: 'qwen4-max',
-          authType: AuthType.QWEN_OAUTH,
-          samplingParams: undefined,
-          reasoning: false,
-        },
-        userRequest('qwen4-max'),
-        'prompt-id',
-        DashScopeOpenAICompatibleProvider,
-      );
-      expectFields(apiCall, {
-        reasoning_effort: 'none',
-        max_tokens: 131072,
-      });
-    });
+    it.each(['qwen4-max', 'vendor/qwen4-max'])(
+      'clamps %s non-thinking output to the 131072 range',
+      async (model) => {
+        // The auto budget is sized for thinking mode (262144, ceiling-exempt).
+        // With thinking disabled the non-thinking cap is 131072, so a short
+        // prompt must not ship the thinking-sized max_tokens (400 range error).
+        const apiCall = await executeWith(
+          {
+            baseUrl: DASHSCOPE_URL,
+            model,
+            authType: AuthType.QWEN_OAUTH,
+            samplingParams: undefined,
+            reasoning: false,
+          },
+          userRequest(model),
+          'prompt-id',
+          DashScopeOpenAICompatibleProvider,
+        );
+        expectFields(apiCall, {
+          reasoning_effort: 'none',
+          max_tokens: 131072,
+        });
+      },
+    );
 
     it('keeps the qwen4 thinking-mode output budget above the non-thinking cap', async () => {
       const apiCall = await executeWith(

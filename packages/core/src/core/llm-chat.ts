@@ -249,6 +249,7 @@ import {
   isFlushedToolCallPark,
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
+  isRetryableUpstreamModelOutputError,
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
@@ -3914,7 +3915,9 @@ export class LlmChat {
                 )
               : [];
           return estimatePromptTokens(
-            this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
+            this.lastPromptTokenCount > 0
+              ? []
+              : extractCuratedHistory(this.curatedBaseHistory()),
             withReplNotice(
               [visiblePendingContent],
               compressionInfo?.compressionStatus ===
@@ -5139,7 +5142,9 @@ export class LlmChat {
             // verdict it had before this branch existed.
             const isContinuableStreamCut =
               isRetryableStreamTransportError(classification) ||
-              (isRetryableStatuslessUpstreamError(classification) &&
+              ((isRetryableStatuslessUpstreamError(classification) ||
+                (streamEstablished &&
+                  isRetryableUpstreamModelOutputError(classification))) &&
                 !contextOverflow.isExceeded &&
                 !requestPayloadOverflow.isTooLarge &&
                 !repetitiveToolCalls.isRepetitiveToolCalls);
@@ -6962,6 +6967,15 @@ export class LlmChat {
    */
   peekLastHistoryEntry(): Content | undefined {
     return this.history.at(-1);
+  }
+
+  /**
+   * Returns the raw history itself for read-only scans on hot per-send paths.
+   * Callers must finish with it synchronously: they must not mutate it, or
+   * keep it across an await.
+   */
+  peekHistory(): readonly Content[] {
+    return this.history;
   }
 
   /**

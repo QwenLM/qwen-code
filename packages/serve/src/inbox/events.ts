@@ -9,6 +9,7 @@ import type {
   BridgeSessionSummary,
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
@@ -33,7 +34,7 @@ const labels = {
   pr_ready_to_merge: 'Pull request ready to merge',
   pr_merged_cleanup: 'Pull request merged',
   daemon_issue: 'Daemon health issue',
-};
+} satisfies Record<(typeof INBOX_AGENT_EVENT_KINDS)[number], string>;
 
 type Kind = keyof typeof labels;
 const identifier = z.string().regex(/^[\w.-]{1,160}$/);
@@ -69,17 +70,37 @@ function hash(value: unknown): string {
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  private readonly closed = new Set<string>();
+  readonly restored: boolean;
   revision = 0;
 
   constructor(saved?: unknown) {
+    this.restored = false;
     if (!Array.isArray(saved) || saved.length > limit) return;
     const parsed = snapshot.safeParse(saved);
-    if (parsed.success)
+    if (parsed.success) {
       for (const row of parsed.data) this.rows.set(row.id, row);
+      this.restored = true;
+    }
   }
 
   serialize(): string {
     return JSON.stringify([...this.rows.values()]);
+  }
+
+  fingerprintOf(id: string): string | undefined {
+    return this.rows.get(id)?.fingerprint;
+  }
+
+  refs(): Array<Pick<InboxEvent, 'id' | 'version'>> {
+    return [...this.rows.values()].map(({ id, version }) => ({
+      id,
+      version,
+    }));
+  }
+
+  closedIds(): string[] {
+    return [...this.closed];
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
@@ -250,22 +271,55 @@ export class InboxEvents {
     }
   }
 
+  private readonly observed = new WeakMap<
+    Row,
+    { owner: object; pr: SessionPrInfo }
+  >();
+
+  prBinding(event: InboxEvent, owner: object) {
+    const row = this.rows.get(event.id);
+    if (
+      !row ||
+      row.version !== event.version ||
+      row.kind !== event.kind ||
+      row.workspaceId !== event.workspaceId ||
+      row.sessionId !== event.sessionId
+    )
+      return;
+    const match = this.observed.get(row);
+    return match?.owner === owner ? structuredClone(match.pr) : undefined;
+  }
+
   prs(
     workspaceId: string,
     sessionId: string,
     prs: readonly SessionPrInfo[],
+    owner?: object,
   ): void {
     if (
       !identifier.safeParse(sessionId).success ||
       !identifier.safeParse(workspaceId).success
     )
       return;
-    for (const { url, number, state, activity: a, source } of prs) {
+    for (const pr of prs) {
+      const { url, number, state, activity: a, source } = pr;
       const id = hash([workspaceId, sessionId, 'pr', url]);
+      const previous = this.rows.get(id);
+      if (previous) this.observed.delete(previous);
       const fields = { workspaceId, sessionId, pr: number };
-      if (source === 'review' || state === 'closed') this.remove(id);
-      else if (state === 'merged')
-        this.put(id, 'pr_merged_cleanup', number, fields);
+      if (source === 'review' || state === 'closed') {
+        const had = this.rows.has(id);
+        this.remove(id);
+        if (!this.closed.has(id)) {
+          if (this.closed.size >= limit)
+            this.closed.delete(this.closed.values().next().value!);
+          this.closed.add(id);
+          if (!had) this.revision++;
+        }
+        continue;
+      }
+      if (this.closed.delete(id)) this.revision++;
+      if (state === 'merged') this.put(id, 'pr_merged_cleanup', number, fields);
       else if (state === 'open' && a) {
         const threads = a.unresolvedReviewThreads ?? 0;
         const fresh =
@@ -301,9 +355,19 @@ export class InboxEvents {
           (a.mergeStateStatus === 'clean' || a.mergeStateStatus === 'has_hooks')
         ) {
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
-        } else if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
-          this.remove(id);
-      }
+        } else {
+          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
+            this.remove(id);
+          continue;
+        }
+      } else continue;
+      const row = this.rows.get(id);
+      if (
+        owner &&
+        row?.pr === number &&
+        prs.filter((p) => p.url === url).length === 1
+      )
+        this.observed.set(row, { owner, pr: structuredClone(pr) });
     }
   }
 }
