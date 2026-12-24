@@ -30532,7 +30532,10 @@ export function App({
                     onSelectedTodoIdChange={setSelectedWorkflowTodoId}
                     onBackToChat={closeCockpit}
                     onOpenSubagent={openSubagentPanel}
-                    showStepDetails={!artifactPanelOpen}
+                    goalStagesMode={goalStagesState.usingGoalStages}
+                    showStepDetails={
+                      goalStagesState.usingGoalStages && !artifactPanelOpen
+                    }
                     {...(sessionDisplayName
                       ? { sessionName: sessionDisplayName }
                       : {})}

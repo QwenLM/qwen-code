@@ -902,18 +902,6 @@
   margin: 0;
 }
 
-.attentionCard {
-  display: grid;
-  gap: 6px;
-  padding: 6px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--status-attention-bg) 55%, transparent);
-}
-
-.attentionCard + .attentionCard {
-  margin-top: 6px;
-}
-
 .attentionSelectButton {
   display: grid;
   width: 100%;
@@ -2313,9 +2301,6 @@ button.memberRow:not([aria-disabled='true']):hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.memberRow strong {
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
@@ -2324,10 +2309,6 @@ button.memberRow:not([aria-disabled='true']):hover {
 
 .memberRow small {
   color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
 }
 
 .memberAvatar {
