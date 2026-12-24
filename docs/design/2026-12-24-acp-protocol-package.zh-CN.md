@@ -259,14 +259,14 @@ conformance.daemonToChildRequest(
 
 // cases/turn.conformance.ts
 conformance.childToDaemonNotification(
-  CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+  CHILD_NOTIFICATIONS.lastUserPrompt,
   async ({ daemon, model }) => {
     model.script([reply('ok')]);
     const { sessionId } = await daemon.newSession();
     await daemon.prompt(sessionId, 'hello');
 
     const params = await daemon.nextNotification(
-      CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+      CHILD_NOTIFICATIONS.lastUserPrompt,
     );
     // 和 bridge 接收时的检查一样严格：不满足的通知 bridge 会丢弃。
     expect(params).toMatchObject({ v: 1, sessionId });
