@@ -3564,6 +3564,55 @@ function requestIdsPartiallyOverlap(
   );
 }
 
+function requestIdsStrictlyContain(
+  superset: UsageSummaryRecord,
+  subset: UsageSummaryRecord,
+): boolean {
+  const supersetIds = superset.requestExecutionIds;
+  const subsetIds = subset.requestExecutionIds;
+  if (
+    !Array.isArray(supersetIds) ||
+    !Array.isArray(subsetIds) ||
+    subsetIds.length === 0 ||
+    !supersetIds.every((id) => typeof id === 'string' && id.length > 0) ||
+    !subsetIds.every((id) => typeof id === 'string' && id.length > 0)
+  ) {
+    return false;
+  }
+  const supersetSet = new Set(supersetIds);
+  const subsetSet = new Set(subsetIds);
+  return (
+    supersetSet.size > subsetSet.size &&
+    [...subsetSet].every((id) => supersetSet.has(id))
+  );
+}
+
+function preferEqualTimestampRecord(
+  candidate: UsageSummaryRecord,
+  current: UsageSummaryRecord,
+): boolean {
+  if (
+    Number.isFinite(candidate.startTime) &&
+    Number.isFinite(current.startTime)
+  ) {
+    if (
+      candidate.startTime <= current.startTime &&
+      requestIdsStrictlyContain(candidate, current)
+    ) {
+      return true;
+    }
+    if (
+      current.startTime <= candidate.startTime &&
+      requestIdsStrictlyContain(current, candidate)
+    ) {
+      return false;
+    }
+  }
+  return (
+    current.salvageUnverified === true && candidate.salvageUnverified !== true
+  );
+}
+
 function withCoveredRunSkills(
   winner: UsageSummaryRecord,
   covered: UsageSummaryRecord,
@@ -3688,7 +3737,10 @@ function isShadowedSalvageUnverified(
     ) {
       if (requestIdsOverlap(other, record) === false) return false;
       const otherSet = new Set(otherIds);
-      return recordIds.every((id) => otherSet.has(id));
+      return (
+        recordIds.every((id) => otherSet.has(id)) &&
+        toolsAndFilesCoverRun(other, record)
+      );
     }
     return true;
   });
@@ -3742,8 +3794,7 @@ export function dedupBySessionId(
         ? rebuilt.reduce((latest, record) =>
             record.timestamp > latest.timestamp ||
             (record.timestamp === latest.timestamp &&
-              latest.salvageUnverified === true &&
-              record.salvageUnverified !== true)
+              preferEqualTimestampRecord(record, latest))
               ? record
               : latest,
           )
@@ -3765,8 +3816,7 @@ export function dedupBySessionId(
         (newestRebuild.timestamp > last.timestamp ||
           coversSupplement ||
           (newestRebuild.timestamp === last.timestamp &&
-            last.salvageUnverified === true &&
-            newestRebuild.salvageUnverified !== true))
+            preferEqualTimestampRecord(newestRebuild, last)))
       ) {
         out.push(newestRebuild);
       } else {

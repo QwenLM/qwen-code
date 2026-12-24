@@ -150,6 +150,20 @@ function tokensModel(totalTokens: number, cachedTokens = 0) {
   };
 }
 
+function sessionTokens(
+  records: UsageSummaryRecord[],
+  sessionId: string,
+  project: string,
+): number {
+  return records
+    .filter((r) => r.sessionId === sessionId && r.project === project)
+    .reduce((sum, r) => sum + (r.models['qwen-max']?.totalTokens ?? 0), 0);
+}
+
+async function loadLiveHistory(home: string): Promise<UsageSummaryRecord[]> {
+  return loadUsageHistoryWithLive({ qwenHomeDir: home, sinceMs: 0 });
+}
+
 describe('usageHistoryService deletion salvage (incremental coverage index)', () => {
   let tmpHome: string;
   let usagePath: string;
@@ -1382,10 +1396,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
         entry.sessionId === existingSessionId && entry.project === project,
     );
     expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
+    const live = await loadLiveHistory(tmpHome);
     const liveRecord = live.find(
       (entry) =>
         entry.sessionId === existingSessionId && entry.project === project,
@@ -1443,10 +1454,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
     expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
+    const live = await loadLiveHistory(tmpHome);
     const liveRecord = live.find(
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
@@ -1507,10 +1515,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
     expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
+    const live = await loadLiveHistory(tmpHome);
     const liveRecord = live.find(
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
@@ -1550,19 +1555,14 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       requestExecutionIds: ['request-Y'],
       models: tokensModel(5_000),
     });
-    const sumTokens = (records: UsageSummaryRecord[]) =>
-      records.reduce(
-        (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-        0,
-      );
     const disjoint = dedupBySessionId([unverified, disjointRun]);
     expect(disjoint).toHaveLength(2);
-    expect(sumTokens(disjoint)).toBe(5_777);
+    expect(sessionTokens(disjoint, 'sess-disjoint', project)).toBe(5_777);
     const overlapping = dedupBySessionId([
       unverified,
       { ...disjointRun, requestExecutionIds: ['request-X'] },
     ]);
-    expect(sumTokens(overlapping)).toBe(5_000);
+    expect(sessionTokens(overlapping, 'sess-disjoint', project)).toBe(5_000);
 
     const supersetRebuild = {
       ...makeUsageRecord({
@@ -1588,7 +1588,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       { ...disjointRun, requestExecutionIds: ['request-X'] },
     ]);
     expect(subsetRun).toHaveLength(1);
-    expect(sumTokens(subsetRun)).toBe(5_777);
+    expect(sessionTokens(subsetRun, 'sess-disjoint', project)).toBe(5_777);
 
     const rebuildX = makeUsageRecord({
       sessionId: 'sess-disjoint',
@@ -1612,7 +1612,92 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       rebuildYUnverified,
     ]);
     expect(sameTimestampRebuilds).toHaveLength(1);
-    expect(sumTokens(sameTimestampRebuilds)).toBe(5_000);
+    expect(sessionTokens(sameTimestampRebuilds, 'sess-disjoint', project)).toBe(
+      5_000,
+    );
+  });
+
+  it('keeps a longer strict-superset rebuild when end times tie', async () => {
+    const end = Date.parse('2026-07-01T00:00:10.000Z');
+    const common = {
+      sessionId: 'sess-equal-end',
+      project: '/salvage/equal-end',
+      timestamp: end,
+      transcriptRebuild: true,
+    };
+    const old = makeUsageRecord({
+      ...common,
+      startTime: end - 5_000,
+      requestExecutionIds: ['request-Y'],
+      models: tokensModel(777),
+    });
+    const full = {
+      ...makeUsageRecord({
+        ...common,
+        startTime: end - 10_000,
+        requestExecutionIds: ['request-X', 'request-Y'],
+        models: tokensModel(5_777),
+      }),
+      salvageUnverified: true,
+    };
+    expect(dedupBySessionId([old, full])).toEqual([full]);
+    expect(dedupBySessionId([full, old])).toEqual([full]);
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(old)}\n${JSON.stringify(full)}\n`,
+    );
+    expect(
+      sessionTokens(await loadUsageHistory(), full.sessionId, full.project),
+    ).toBe(5_777);
+  });
+
+  it('keeps salvage tool and file stats when an identical run lacks them', async () => {
+    const project = '/salvage/tool-cover';
+    const sessionId = 'sess-tool-cover';
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const common = {
+      sessionId,
+      project,
+      startTime: base,
+      timestamp: base + 10_000,
+      requestExecutionIds: ['request-Y'],
+      models: tokensModel(777),
+    };
+    const salvage = {
+      ...makeUsageRecord({
+        ...common,
+        transcriptRebuild: true,
+        tools: {
+          totalCalls: 1,
+          totalSuccess: 1,
+          totalFail: 0,
+          byName: { edit: { count: 1, success: 1, fail: 0 } },
+        },
+        files: { linesAdded: 9, linesRemoved: 4 },
+      }),
+      salvageUnverified: true,
+    };
+    const run = makeUsageRecord({ ...common, runScoped: true });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(salvage)}\n${JSON.stringify(run)}\n`,
+    );
+    expect(await loadUsageHistory()).toMatchObject([salvage]);
+    expect(await loadLiveHistory(tmpHome)).toMatchObject([salvage]);
+    const sources = await loadUsageDashboardSources([tmpHome]);
+    const dashboard = buildUsageDashboard(
+      sources.records,
+      { range: 'all' },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(dashboard.summary).toMatchObject({
+      requests: 1,
+      totalTokens: 777,
+      toolCalls: 1,
+      linesAdded: 9,
+      linesRemoved: 4,
+    });
   });
 
   it('preserves a multi-request transcript rebuild against a subset run', async () => {
@@ -1662,30 +1747,11 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
         }),
       ) + '\n',
     );
-    const history = await loadUsageHistory();
-    const forSession = history.filter(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_777,
     );
-    expect(
-      forSession.reduce(
-        (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-        0,
-      ),
-    ).toBe(5_777);
-    const live = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
-    expect(
-      live
-        .filter(
-          (entry) => entry.sessionId === sessionId && entry.project === project,
-        )
-        .reduce(
-          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-          0,
-        ),
-    ).toBe(5_777);
+    const live = await loadLiveHistory(tmpHome);
+    expect(sessionTokens(live, sessionId, project)).toBe(5_777);
   });
 
   it('prefers an existing rebuild snapshot when a disjoint >1MiB append arrives before commit', async () => {
@@ -1727,31 +1793,11 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     fs.appendFileSync(usagePath, hugeAppend);
     fs.rmSync(transcriptPath, { force: true });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
-    const history = await loadUsageHistory();
-    expect(
-      history
-        .filter(
-          (entry) => entry.sessionId === sessionId && entry.project === project,
-        )
-        .reduce(
-          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-          0,
-        ),
-    ).toBe(5_000);
-    const liveHistory = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
-    expect(
-      liveHistory
-        .filter(
-          (entry) => entry.sessionId === sessionId && entry.project === project,
-        )
-        .reduce(
-          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-          0,
-        ),
-    ).toBe(5_000);
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
+    );
+    const liveHistory = await loadLiveHistory(tmpHome);
+    expect(sessionTokens(liveHistory, sessionId, project)).toBe(5_000);
   });
 
   it('dedupes covered unverified salvage before dashboard conflict classification', async () => {
@@ -1857,15 +1903,12 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       ) + '\n',
     );
     const history = await loadUsageHistory();
-    const forSession = history.filter(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
-    );
-    expect(forSession).toHaveLength(2);
-    const total = forSession.reduce(
-      (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
-      0,
-    );
-    expect(total).toBe(5_777);
+    expect(
+      history.filter(
+        (entry) => entry.sessionId === sessionId && entry.project === project,
+      ),
+    ).toHaveLength(2);
+    expect(sessionTokens(history, sessionId, project)).toBe(5_777);
   });
 
   it('preserves legacy cumulative usage when unverified salvage covers a later window', async () => {
@@ -1908,10 +1951,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
     expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadUsageHistoryWithLive({
-      qwenHomeDir: tmpHome,
-      sinceMs: 0,
-    });
+    const live = await loadLiveHistory(tmpHome);
     const liveRecord = live.find(
       (entry) => entry.sessionId === sessionId && entry.project === project,
     );
