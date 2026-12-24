@@ -321,6 +321,7 @@ import type {
   PendingQuestion,
 } from './chat-core/contract';
 import { ChatSurface } from './chat-core/ChatSurface';
+import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import { TranscriptTooLargeNotice } from './components/TranscriptTooLargeNotice';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
@@ -886,8 +887,16 @@ import {
   TasksStatusMessage,
   type SerializedTasksMessage,
 } from './components/messages/TasksStatusMessage';
+import {
+  GoalStagesInlineCard,
+  GoalWorkflowButtonLabel,
+} from './components/workflow/GoalStagesInlineCard';
 import { SessionWorkflowCockpit } from './components/workflow/SessionWorkflowCockpit';
-import { buildSessionWorkflowProjection } from './components/workflow/session-workflow-model';
+import {
+  useGoalStages,
+  useGoalStagesProjection,
+  useGoalStagesWorkflow,
+} from './components/workflow/use-goal-stages';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
 import {
   createStatsMessageData,
@@ -16938,6 +16947,20 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'experimental.sessionWorkflow',
     )?.values.effective === true;
+  const goalStagesState = useGoalStages({
+    workspaceSettings,
+    workspaceSettingsState,
+    sessionWorkflowEnabled,
+    connection,
+    logicalSessionKey,
+    goalSnapshot,
+    toolActivityMessages,
+    sessionActions,
+    sessionOwnerGuard,
+    streamingState,
+    sessionHasActivePrompt,
+  });
+  const { workflowSurfaceEnabled, workflowFeatureEnabled } = goalStagesState;
   const sessionWorkflowSettingsResolved =
     workspaceSettingsState.status !== undefined ||
     workspaceSettingsState.error !== undefined;
@@ -16972,7 +16995,7 @@ export function App({
   useEffect(() => {
     if (
       approvalOverlayActive ||
-      sessionWorkflowEnabled ||
+      workflowFeatureEnabled ||
       !sessionWorkflowSettingsResolved ||
       !artifactPanelTabs.some((tab) => tab.kind === 'workflow')
     ) {
@@ -16983,7 +17006,7 @@ export function App({
     artifactPanelTabs,
     approvalOverlayActive,
     closeArtifactPanelTab,
-    sessionWorkflowEnabled,
+    workflowFeatureEnabled,
     sessionWorkflowSettingsResolved,
   ]);
   const planAgentTools = useMemo(() => {
@@ -17023,22 +17046,13 @@ export function App({
   // cockpit each used to derive their own copy of the same projection; they
   // now share this one, which also carries the single task-execution index
   // they all read from.
-  const sessionWorkflowProjection = useMemo(
-    () =>
-      sessionWorkflowEnabled
-        ? buildSessionWorkflowProjection(
-            sessionWorkflowTodos,
-            planAgentTools,
-            environmentAgentTasks,
-          )
-        : undefined,
-    [
-      environmentAgentTasks,
-      planAgentTools,
-      sessionWorkflowEnabled,
-      sessionWorkflowTodos,
-    ],
+  const workflow = useGoalStagesProjection(
+    goalStagesState,
+    sessionWorkflowTodos,
+    planAgentTools,
+    environmentAgentTasks,
   );
+  const sessionWorkflowProjection = workflow.projection;
   const reloadTargetedWorkspaceSettings = useCallback(async () => {
     const status = await reloadWorkspaceSettings();
     if (mainVoiceTarget?.route === 'workspace-qualified') {
@@ -21853,7 +21867,7 @@ export function App({
     ],
   );
   const openCockpit = useCallback((): boolean => {
-    if (!sessionWorkflowEnabled || approvalOverlayActive) return false;
+    if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
@@ -21864,10 +21878,10 @@ export function App({
     approvalOverlayActive,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
-    sessionWorkflowEnabled,
+    workflowSurfaceEnabled,
   ]);
   const openWorkflowInspector = useCallback(() => {
-    if (!sessionWorkflowEnabled || approvalOverlayActive) return;
+    if (!workflowSurfaceEnabled || approvalOverlayActive) return;
     if (!requireActiveSessionForLocalCommand()) return;
     rememberArtifactPanelTrigger();
     const tab: ArtifactPanelTab = {
@@ -21890,7 +21904,7 @@ export function App({
     getDefaultReviewPanelWidth,
     rememberArtifactPanelTrigger,
     requireActiveSessionForLocalCommand,
-    sessionWorkflowEnabled,
+    workflowSurfaceEnabled,
     t,
   ]);
   const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
@@ -21938,7 +21952,7 @@ export function App({
   useEffect(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat')
       return;
-    if (!sessionWorkflowEnabled) {
+    if (!workflowFeatureEnabled) {
       if (mainView !== 'cockpit') return;
       if (cockpitViewRequested()) {
         if (sessionWorkflowSettingsResolved) {
@@ -21960,7 +21974,7 @@ export function App({
     approvalOverlayActive,
     mainView,
     navigation?.revision,
-    sessionWorkflowEnabled,
+    workflowFeatureEnabled,
     sessionWorkflowSettingsResolved,
   ]);
   useEffect(() => {
@@ -21968,7 +21982,7 @@ export function App({
       if (navigationRef.current && navigationRef.current.route.page !== 'chat')
         return;
       if (cockpitViewRequested()) {
-        if (sessionWorkflowEnabled && !approvalOverlayActive) {
+        if (workflowFeatureEnabled && !approvalOverlayActive) {
           setMainView('cockpit');
         } else {
           setMainView('chat');
@@ -21987,7 +22001,7 @@ export function App({
     return () => window.removeEventListener('popstate', handlePopState);
   }, [
     approvalOverlayActive,
-    sessionWorkflowEnabled,
+    workflowFeatureEnabled,
     sessionWorkflowSettingsResolved,
   ]);
   useEffect(() => {
@@ -21995,19 +22009,19 @@ export function App({
       return;
     if (
       mainView === 'cockpit' &&
-      sessionWorkflowEnabled &&
+      workflowFeatureEnabled &&
       !cockpitViewRequested()
     ) {
       updateCockpitLocation(true, true);
     } else if (
       mainView !== 'cockpit' &&
       cockpitViewRequested() &&
-      !sessionWorkflowEnabled &&
+      !workflowFeatureEnabled &&
       sessionWorkflowSettingsResolved
     ) {
       updateCockpitLocation(false, true);
     }
-  }, [mainView, sessionWorkflowEnabled, sessionWorkflowSettingsResolved]);
+  }, [mainView, workflowFeatureEnabled, sessionWorkflowSettingsResolved]);
   const openEnvironmentTasksPanel = useCallback(() => {
     if (!supportsTasks) return;
     if (!requireActiveSessionForLocalCommand()) return;
@@ -22769,6 +22783,26 @@ export function App({
     },
     [controlCurrentGoal, reportError, t],
   );
+
+  const goalStagesWorkflow = useGoalStagesWorkflow({
+    state: goalStagesState,
+    workflow,
+    goalSnapshotRef,
+    goalControlBusy,
+    approvalOverlayActive,
+    artifacts,
+    selectedWorkflowTodoId,
+    setSelectedWorkflowTodoId,
+    mainView,
+    refreshGoal,
+    runGoalControl,
+    sendPrompt,
+    openWorkflowInspector,
+    expandWorkflowGraph,
+    openSubagentPanel,
+    openArtifactPanel,
+    t,
+  });
 
   const handleGoalEditSave = useCallback(
     (objective: string) => {
@@ -26895,13 +26929,13 @@ export function App({
     workspacesByOrigin,
   });
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
-  const tailDisabled =
-    composerSubmitBlocked ||
+  const composerUnavailable =
     isDisabled ||
-    interactionBlocked ||
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const tailDisabled =
+    composerSubmitBlocked || interactionBlocked || composerUnavailable;
   const recoveryModels = buildRecoveryModels(
     !tailDisabled &&
       !modelActionBusy &&
@@ -27775,9 +27809,48 @@ export function App({
       onRestoreLayout: () => setArtifactPanelFullscreen(false),
       onOpenTrajectory: openTrajectoryPanel,
     });
+  const tableComposer: TableComposer | undefined =
+    !managedMode && mainView === 'chat' && panelStateKey
+      ? {
+          scope: panelStateKey,
+          editor: editorRef,
+          enabled:
+            connected &&
+            !activePanel &&
+            !composerUnavailable &&
+            !composerShellMode &&
+            !pendingSessionContext &&
+            !sidebarSwitchingSessionId &&
+            !connection.loadingTranscript &&
+            !connection.catchingUp &&
+            !connection.runtimeStopped &&
+            !showMissingSessionState &&
+            !projectHooksApprovalActive &&
+            (!workspaceContextActive ||
+              panelWorkspaceCwd === composerWorkspaceCwd),
+          isCurrent: sessionOwnerGuard.capture().isCurrent,
+          reveal: expandMobileComposerIfCollapsed,
+        }
+      : undefined;
+  const revealPanelComposer = () => {
+    if (useFloatingArtifactPanel) {
+      focusComposerAfterArtifactPanelCloseRef.current = true;
+      closeArtifactPanel();
+    } else {
+      setArtifactPanelFullscreen(false);
+    }
+    expandMobileComposerIfCollapsed();
+  };
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    tableComposer:
+      tableComposer &&
+      workspaceContextActive &&
+      !dialogOpen &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? { ...tableComposer, reveal: revealPanelComposer }
+        : undefined,
     trajectoryNavigation,
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
@@ -27814,13 +27887,7 @@ export function App({
               fileReferenceInsertText(path),
             );
             if (!tag) return;
-            if (useFloatingArtifactPanel) {
-              focusComposerAfterArtifactPanelCloseRef.current = true;
-              closeArtifactPanel();
-            } else {
-              setArtifactPanelFullscreen(false);
-            }
-            expandMobileComposerIfCollapsed();
+            revealPanelComposer();
             editorRef.current?.addTags([tag], {
               placement: 'inline',
               position: 'end',
@@ -27833,13 +27900,7 @@ export function App({
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string) => {
-            if (useFloatingArtifactPanel) {
-              focusComposerAfterArtifactPanelCloseRef.current = true;
-              closeArtifactPanel();
-            } else {
-              setArtifactPanelFullscreen(false);
-            }
-            expandMobileComposerIfCollapsed();
+            revealPanelComposer();
             editorRef.current?.insertText(text);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
@@ -27932,21 +27993,7 @@ export function App({
     modelManagement,
     unavailableModels,
     mountUnavailableModelTooltip,
-    workflow: sessionWorkflowEnabled
-      ? {
-          todos: sessionWorkflowTodos,
-          tools: planAgentTools,
-          tasks: environmentAgentTasks,
-          projection: sessionWorkflowProjection,
-          artifacts,
-          selectedTodoId: selectedWorkflowTodoId,
-          onSelectedTodoIdChange: setSelectedWorkflowTodoId,
-          onExpandGraph: expandWorkflowGraph,
-          onOpenSubagent: openSubagentPanel,
-          onOpenArtifact: openArtifactPanel,
-          canvasMode: mainView === 'cockpit',
-        }
-      : undefined,
+    workflow: goalStagesWorkflow.panelWorkflow,
     onImageIngestionNotice: pushToast,
     deferSubagentMount,
     onClose: closeArtifactPanel,
@@ -29904,20 +29951,21 @@ export function App({
                   {chatActive && !showMissingSessionState && !renderChatHeader && (
                     <div className="flex shrink-0 empty:hidden" ref={setOutlineSlot} />
                   )}
-                  {sessionWorkflowEnabled &&
-                    (sessionWorkflowTodos.length > 0 ||
-                      mainView === 'cockpit') && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="me-3"
-                        data-testid="open-workflow"
-                        disabled={approvalOverlayActive}
-                        onClick={openWorkflowInspector}
-                      >
-                        {t('workflow.title')}
-                      </Button>
-                    )}
+                  {goalStagesWorkflow.showWorkflowButton && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="me-3"
+                      data-testid="open-workflow"
+                      disabled={approvalOverlayActive}
+                      onClick={openWorkflowInspector}
+                    >
+                      <GoalWorkflowButtonLabel
+                        label={goalStagesWorkflow.workflowButtonLabel}
+                        showAttentionDot={goalStagesWorkflow.showAttentionDot}
+                      />
+                    </Button>
+                  )}
                   {!renderChatHeader && (
                     <CareModeQuickToggle showWhenOff={false} className="me-3" />
                   )}
@@ -30522,14 +30570,15 @@ export function App({
                   <SessionWorkflowCockpit
                     sessionId={connection.sessionId ?? ''}
                     connected={connected}
-                    todos={sessionWorkflowTodos}
-                    tools={planAgentTools}
+                    todos={workflow.todos}
+                    tools={workflow.tools}
                     tasks={environmentAgentTasks}
                     projection={sessionWorkflowProjection}
                     selectedTodoId={selectedWorkflowTodoId}
                     onSelectedTodoIdChange={setSelectedWorkflowTodoId}
                     onBackToChat={closeCockpit}
                     onOpenSubagent={openSubagentPanel}
+                    showStepDetails={!artifactPanelOpen}
                     {...(sessionDisplayName
                       ? { sessionName: sessionDisplayName }
                       : {})}
@@ -30737,6 +30786,7 @@ export function App({
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
                       <ChatSurface
                         controller={mainSurfaceController}
+                        tableComposer={tableComposer}
                         className={styles.chatSurface}
                         onError={handleSurfaceError}
                         decisionClassName={styles.approvalOverlay}
@@ -31459,6 +31509,11 @@ export function App({
                           )}
                         </div>
                         {prBar}
+                        {goalStagesWorkflow.inlineCardProps && (
+                          <GoalStagesInlineCard
+                            {...goalStagesWorkflow.inlineCardProps}
+                          />
+                        )}
                         {(queuedPrompts.length > 0 ||
                           queuedShellCommands.length > 0 ||
                           liveGoalSnapshot?.goal ||
@@ -31499,6 +31554,9 @@ export function App({
                                     onClear: () => runGoalControl('clear'),
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
+                                      : undefined,
+                                    onOpenStages: goalStagesState.enabled
+                                      ? openWorkflowInspector
                                       : undefined,
                                   }
                                 : undefined
