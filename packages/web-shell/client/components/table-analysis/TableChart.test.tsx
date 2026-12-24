@@ -538,6 +538,8 @@ describe('table chart', () => {
     const value = vi.fn(selection.value);
     await render(<TableSelectionAction selection={{ ...selection, value }} />);
     expect(value).not.toHaveBeenCalled();
+    expect(trigger()!.getAttribute('aria-label')).toBe('Chart');
+    expect(trigger()!.querySelector('span')?.textContent).toBe('Chart');
     await open();
     expect(marks()).toEqual([
       ['0', '7'],
