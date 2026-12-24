@@ -59,6 +59,15 @@ afterEach(() => {
 });
 
 describe('isUnpromptedShellRead', () => {
+  it('checks a single hyphen used as a file operand', async () => {
+    const fileOperand = path.join(workspace, '-');
+    const canRead = vi.fn((file: string) => file !== fileOperand);
+    expect(await isUnpromptedShellRead('column -', workspace, canRead)).toBe(
+      false,
+    );
+    expect(canRead).toHaveBeenCalledWith(fileOperand);
+  });
+
   it.each([
     'ls',
     'pwd',
@@ -315,6 +324,69 @@ describe('isUnpromptedShellRead', () => {
       expect(await runs('cat src/notes.txt')).toBe(true);
     },
   );
+
+  it('checks Unix device spellings as paths under native PowerShell', async () => {
+    shell.type = 'powershell';
+    shell.windows = true;
+    const entry = fs.lstatSync(workspace, { bigint: true });
+    const lstat = vi.spyOn(fs, 'lstatSync').mockReturnValue(entry);
+    try {
+      const filePath = path.resolve(workspace, '/dev/null');
+      const canRead = vi.fn((file: string) => file !== filePath);
+      expect(
+        await isUnpromptedShellRead('cat /dev/null', workspace, canRead),
+      ).toBe(false);
+      expect(canRead).toHaveBeenCalledWith(filePath);
+    } finally {
+      lstat.mockRestore();
+    }
+  });
+
+  it('asks for a Windows share before resolving it or following a link to it', async () => {
+    shell.type = 'powershell';
+    shell.windows = true;
+    const share = ['', '', 'example.invalid', 'fixtures'].join('/');
+    const link = path.join(workspace, 'linked-notes');
+    const entry = fs.lstatSync(workspace, { bigint: true });
+    const linkEntry = Object.assign(fs.lstatSync(workspace, { bigint: true }), {
+      isSymbolicLink: () => true,
+    });
+    const lstat = vi
+      .spyOn(fs, 'lstatSync')
+      .mockImplementation((file) => (file === link ? linkEntry : entry));
+    const readlink = vi.spyOn(fs, 'readlinkSync').mockReturnValue(share);
+    const realpath = vi
+      .spyOn(fs.realpathSync, 'native')
+      .mockImplementation((file) => String(file));
+    const canRead = vi.fn(() => true);
+    try {
+      expect(await isUnpromptedShellRead('pwd', share, canRead)).toBe(false);
+      expect(lstat).not.toHaveBeenCalled();
+      expect(
+        await isUnpromptedShellRead(
+          `cat ${share}/notes.txt`,
+          workspace,
+          canRead,
+        ),
+      ).toBe(false);
+      expect(
+        await isUnpromptedShellRead('cat linked-notes', workspace, canRead),
+      ).toBe(false);
+      expect(readlink).toHaveBeenCalledWith(link);
+      expect(
+        lstat.mock.calls.every(
+          ([file]) =>
+            path.isAbsolute(file.toString()) &&
+            !/^[\\/]{2}/.test(file.toString()),
+        ),
+      ).toBe(true);
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      lstat.mockRestore();
+      readlink.mockRestore();
+      realpath.mockRestore();
+    }
+  });
 
   // Creating a link needs extra rights on Windows.
   describe.skipIf(process.platform === 'win32')('links', () => {

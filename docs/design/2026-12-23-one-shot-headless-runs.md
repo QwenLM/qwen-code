@@ -149,13 +149,14 @@ A command runs without approval when it passes three checks. Otherwise the resul
 - Links are followed first, in the order in which the operating system does it.
 - For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`, `*/../x`) ask.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
+- A standalone `-` is checked as a file operand when a command can open it. The device path exceptions are Unix-only. Windows paths with network or device prefixes, including link targets, ask before the permission check follows them.
 - After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. For a target such as `link/..` that is both the directory without the link, where bash goes first, and the one behind it, where bash goes if the first does not exist. While `CDPATH` is set, a `cd` to a plain name asks.
 - What cannot be resolved without running the command asks. This includes variable expansions, brace lists, `$"..."`, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`. The exit status can appear in `echo` arguments and here-string or here-document content. File operands and redirection targets still need to be known before execution. If the shell parser is unavailable, every command asks.
 - The words are read as bash reads them. Under cmd and PowerShell, a command asks if it contains a character that they read differently, such as `\`, `%`, `,` or `'`.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. A later step without a rule asks when an allowed step's effect on the working directory cannot be determined. Shell and Monitor commands run through a shell wrapper ask by default because the wrapper can change the script's shell or environment.
 
 ### Who uses the checks
 

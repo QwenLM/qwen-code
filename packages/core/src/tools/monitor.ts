@@ -56,7 +56,10 @@ import {
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
 import { extractCommandRules } from '../utils/shellAstParser.js';
-import { isUnpromptedShellRead } from '../permissions/shell-read-scope.js';
+import {
+  canInspectShellDirectory,
+  isUnpromptedShellRead,
+} from '../permissions/shell-read-scope.js';
 import { canReadWithoutApproval } from './file-read-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
@@ -124,11 +127,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
   }
 
   private isDirectoryOutsideWorkspace(): boolean {
+    const { directory } = this.params;
     return (
-      !!this.params.directory &&
-      !this.config
-        .getWorkspaceContext()
-        .isPathWithinWorkspace(this.params.directory)
+      !!directory &&
+      (!canInspectShellDirectory(directory) ||
+        !this.config.getWorkspaceContext().isPathWithinWorkspace(directory))
     );
   }
 
@@ -137,8 +140,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const normalized = normalizeMonitorShellCommand(this.params.command);
-    const command = normalized.safetyCommand;
+    const { spawnCommand: command } = normalizeMonitorShellCommand(
+      this.params.command,
+    );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
 

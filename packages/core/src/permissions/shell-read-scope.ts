@@ -296,6 +296,7 @@ const OPTION_REPLACING_PATTERN =
 
 /** Each `cd` can double the directories that a relative path is tried from. */
 const MAX_DIRECTORIES = 32;
+const MAX_LINK_HOPS = 32;
 
 const SEPARATOR = process.platform === 'win32' ? /[\\/]/ : '/';
 
@@ -319,7 +320,47 @@ function readWord(node: Parameters<typeof getWordValue>[0]): Word | null {
   };
 }
 
+function hasWindowsNetworkOrDevicePrefix(filePath: string): boolean {
+  return /^[\\/]{2}/.test(filePath) || /^\\\?\?\\/.test(filePath);
+}
+
+function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
+  if (hasWindowsNetworkOrDevicePrefix(filePath) || hops > MAX_LINK_HOPS)
+    return null;
+  const absolutePath = path.resolve(filePath);
+  const { root } = path.parse(absolutePath);
+  if (hasWindowsNetworkOrDevicePrefix(root)) return null;
+
+  // Inspect each link before following it. A realpath call can open a
+  // network share before the permission manager gets to decide.
+  let current = root;
+  for (const part of absolutePath.slice(root.length).split(SEPARATOR)) {
+    current = path.join(current, part);
+    try {
+      const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!entry && hops > 0) return null;
+      if (!entry?.isSymbolicLink()) continue;
+      const target = fs.readlinkSync(current);
+      if (hasWindowsNetworkOrDevicePrefix(target)) return null;
+      const resolved = resolveLocalWindowsPath(
+        path.resolve(path.dirname(current), target),
+        hops + 1,
+      );
+      if (resolved === null) return null;
+      current = resolved;
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
+export function canInspectShellDirectory(directory: string): boolean {
+  return !isWindows() || resolveLocalWindowsPath(directory) !== null;
+}
+
 function resolveShellPath(filePath: string): string | null {
+  if (isWindows()) return resolveLocalWindowsPath(filePath);
   try {
     return fs.realpathSync.native(filePath);
   } catch (error) {
@@ -337,6 +378,7 @@ function resolveShellPath(filePath: string): string | null {
 
 /** Follows links in the order of the operating system: before each `..`. */
 function followLinks(directory: string, target: string): string | null {
+  if (isWindows() && hasWindowsNetworkOrDevicePrefix(target)) return null;
   const { root } = path.parse(target);
   if (root && !path.isAbsolute(target)) return null;
   let current = root
@@ -490,7 +532,7 @@ async function namesOnlyReadablePaths(
       if (windows && !windowsBash && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) {
         return false;
       }
-      if (value === '-' || /^\/dev\/(?:null|stdin)$/.test(value)) return true;
+      if (!windows && /^\/dev\/(?:null|stdin)$/.test(value)) return true;
       // `*/..` leaves what the wildcard matched, and `.*` can match `..`.
       if (
         wildcard &&
@@ -608,6 +650,7 @@ export async function isUnpromptedShellRead(
   cwd: string,
   canRead: (filePath: string) => boolean,
 ): Promise<boolean> {
+  if (!canInspectShellDirectory(cwd)) return false;
   if (!(await isShellCommandReadOnlyASTInDirectory(command, cwd))) return false;
   // The words are read as bash reads them. cmd and PowerShell give other
   // characters a meaning, such as `\`, `%`, `,` and `'`.

@@ -29,9 +29,11 @@ import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
+  classifyShellCommandSafety,
   classifyShellCommandSafetyInDirectory,
   collectDescendants,
   getCommandName,
+  isKnownExternalBashCommand,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import {
@@ -187,7 +189,7 @@ async function mayChangeDirectory(command: string): Promise<boolean> {
         tree.rootNode.hasError ||
         collectDescendants(tree.rootNode, new Set(['command'])).some((node) => {
           const name = getCommandName(node);
-          return name === 'cd' || name === 'pushd';
+          return name === 'cd' || name === 'pushd' || name === 'popd';
         })
       );
     } finally {
@@ -449,8 +451,17 @@ export class PermissionManager {
    * @returns A PermissionDecision indicating how to handle this tool call.
    */
   async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
-    ctx = this.normalizePermissionContext(ctx);
+    const monitorCommand = this.getMonitorCommand(ctx);
+    ctx = this.normalizePermissionContext(ctx, monitorCommand);
     const { command, toolName } = ctx;
+    const resolveDefault = (subCommand: string): Promise<'allow' | 'ask'> =>
+      monitorCommand &&
+      monitorCommand.safetyCommand !== monitorCommand.spawnCommand
+        ? Promise.resolve('ask')
+        : this.resolveDefaultPermission(
+            subCommand,
+            ctx.cwd ?? this.config.getCwd?.(),
+          );
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
     const pathCtx: PathMatchContext | undefined =
@@ -507,6 +518,7 @@ export class PermissionManager {
         bashDecision = await this.evaluateCompoundCommand(
           { ...ctx, command: partition.outerWithoutBodies },
           partition.outerCommands,
+          resolveDefault,
         );
       } else {
         bashDecision = this.evaluateSingle({
@@ -514,10 +526,7 @@ export class PermissionManager {
           command: partition.outerCommands[0]!,
         });
         if (bashDecision === 'default') {
-          bashDecision = await this.resolveDefaultPermission(
-            partition.outerWithoutBodies,
-            ctx.cwd ?? this.config.getCwd?.(),
-          );
+          bashDecision = await resolveDefault(partition.outerWithoutBodies);
         }
       }
 
@@ -548,7 +557,11 @@ export class PermissionManager {
     } else if (command !== undefined) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        bashDecision = await this.evaluateCompoundCommand(ctx, subCommands);
+        bashDecision = await this.evaluateCompoundCommand(
+          ctx,
+          subCommands,
+          resolveDefault,
+        );
       } else {
         bashDecision = this.evaluateSingle(ctx);
         // For shell commands, resolve 'default' to actual permission via AST
@@ -558,10 +571,7 @@ export class PermissionManager {
           SHELL_TOOL_NAMES.has(toolName) &&
           command !== undefined
         ) {
-          bashDecision = await this.resolveDefaultPermission(
-            command,
-            ctx.cwd ?? this.config.getCwd?.(),
-          );
+          bashDecision = await resolveDefault(command);
         }
       }
     } else {
@@ -810,6 +820,7 @@ export class PermissionManager {
   private async evaluateCompoundCommand(
     ctx: PermissionCheckContext,
     subCommands: string[],
+    resolveDefault: (command: string) => Promise<'allow' | 'ask'>,
   ): Promise<PermissionDecision> {
     // Type for resolved decisions (excludes 'default' since it's resolved)
     type ResolvedDecision = 'allow' | 'ask' | 'deny';
@@ -821,9 +832,11 @@ export class PermissionManager {
 
     let mostRestrictive: ResolvedDecision = 'allow';
     let changesDirectory: boolean | undefined =
-      subCommands.some((command) => /^\s*(?:cd|pushd)(?:\s|$)/.test(command)) ||
-      undefined;
+      subCommands.some((command) =>
+        /^\s*(?:cd|pushd|popd)(?:\s|$)/.test(command),
+      ) || undefined;
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    const uncheckedAllowedCommands: string[] = [];
 
     for (const subCmd of subCommands) {
       const subCtx: PermissionCheckContext = {
@@ -831,6 +844,23 @@ export class PermissionManager {
         command: subCmd,
       };
       const rawDecision = this.evaluateSingle(subCtx);
+      if (rawDecision === 'allow') uncheckedAllowedCommands.push(subCmd);
+
+      // An allowed step with unknown effects may leave a different working
+      // directory for a later step that has no rule of its own.
+      if (rawDecision === 'default' && mostRestrictive === 'allow') {
+        for (const earlier of uncheckedAllowedCommands) {
+          if (
+            (await classifyShellCommandSafety(earlier)) !== 'read-only' &&
+            (getShellConfiguration().shell !== 'bash' ||
+              !(await isKnownExternalBashCommand(earlier)))
+          ) {
+            mostRestrictive = 'ask';
+            break;
+          }
+        }
+        uncheckedAllowedCommands.length = 0;
+      }
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
@@ -844,16 +874,10 @@ export class PermissionManager {
         } else if (
           (changesDirectory ??= await mayChangeDirectory(ctx.command!))
         ) {
-          fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
-            ctx.command!,
-            ctx.cwd ?? this.config.getCwd?.(),
-          );
+          fullCommandDefaultDecision ??= await resolveDefault(ctx.command!);
           decision = fullCommandDefaultDecision;
         } else {
-          decision = await this.resolveDefaultPermission(
-            subCmd,
-            ctx.cwd ?? this.config.getCwd?.(),
-          );
+          decision = await resolveDefault(subCmd);
         }
       } else {
         decision = rawDecision as ResolvedDecision;
@@ -1237,12 +1261,18 @@ export class PermissionManager {
     return 'ask';
   }
 
+  private getMonitorCommand(ctx: PermissionCheckContext) {
+    if (ctx.toolName === 'monitor' && ctx.command !== undefined) {
+      return normalizeMonitorCommand(ctx.command);
+    }
+    return undefined;
+  }
+
   private normalizePermissionContext(
     ctx: PermissionCheckContext,
+    monitorCommand = this.getMonitorCommand(ctx),
   ): PermissionCheckContext {
-    if (ctx.toolName !== 'monitor' || ctx.command === undefined) {
-      return ctx;
-    }
+    if (!monitorCommand) return ctx;
 
     // Note on cwd: callers wired through `buildPermissionCheckContext`
     // already populate `ctx.cwd` from the monitor's `directory` parameter
@@ -1253,7 +1283,7 @@ export class PermissionManager {
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: monitorCommand.safetyCommand,
     };
   }
 

@@ -585,6 +585,12 @@ describe('MonitorTool', () => {
       expect(details).toMatchObject({ rootCommand: 'head' });
     });
 
+    it('asks when a monitor reads through a shell wrapper', async () => {
+      mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
+      const monitor = createInvocation({ command: "bash -c 'tail app.log'" });
+      await expect(monitor.getDefaultPermission()).resolves.toBe('ask');
+    });
+
     it('asks for a read-only command in a directory outside the workspace', async () => {
       mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
       mockIsPathWithinWorkspace.mockReturnValue(false);

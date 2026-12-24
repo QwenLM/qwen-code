@@ -330,20 +330,9 @@ describe('evaluatePermissionFlow', () => {
     expect(result.denyMessage).toContain('denied by permission rules');
   });
 
-  // The deny-only criterion in docs/design/safe-bash-comment-splitting.md is
-  // pinned one layer below where production decides it: `evaluatePermissionRules`
-  // calls `pm.evaluate()` only when `pm.hasRelevantRules()` is true, and the
-  // comment fast path makes that false for a comment-bearing command, so the
-  // shipped verdict is L3's `ShellToolInvocation.getDefaultPermission()`. It
-  // gates substitution on the raw command but classifies
-  // `stripShellWrapper(command)`, which for a wrapper shape discards the comment
-  // too: `bash -c "ls" # ; rm -rf /tmp/x` strips to `ls`, read-only, so L3
-  // returns `allow` where the merge base returned `deny` citing `Bash(rm *)`.
-  // Not a bypass (Bash never executes the post-`#` text), but this layer
-  // decides and `pm.evaluate` structurally cannot observe it. Reverting
-  // `splitCommandForRules` to `splitCompoundCommand` restores `deny` and reds
-  // this test.
-  it('collapses a wrapper-shaped commented command to the L3 read-only allow under a deny rule', async () => {
+  // Bash never executes the trailing comment, so its deny rule cannot match.
+  // The wrapper still needs approval under the tool's default permission.
+  it('asks for a wrapper and ignores a deny rule that only matches its trailing comment', async () => {
     const command = 'bash -c "ls" # ; rm -rf /tmp/x';
     const pm = new PermissionManager({
       getPermissionsAllow: () => undefined,
@@ -368,8 +357,8 @@ describe('evaluatePermissionFlow', () => {
       { command },
     );
 
-    expect(result.defaultPermission).toBe('allow');
-    expect(result.finalPermission).toBe('allow');
+    expect(result.defaultPermission).toBe('ask');
+    expect(result.finalPermission).toBe('ask');
   });
 });
 

@@ -706,6 +706,46 @@ export function getCommandName(commandNode: SyntaxNode): string | null {
   return nameNode.text.toLowerCase();
 }
 
+const EXTERNAL_COMMAND_CONTEXT_NODES = new Set([
+  ...SHELL_EXPANSION_TYPES,
+  'command_substitution',
+  'process_substitution',
+  'variable_assignment',
+]);
+
+/** A known external program invoked directly by Bash with literal arguments. */
+export async function isKnownExternalBashCommand(
+  command: string,
+): Promise<boolean> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      const root = tree.rootNode;
+      const statements = root.namedChildren.filter(
+        (node) => node.type !== 'comment',
+      );
+      const node = statements[0];
+      if (
+        root.hasError ||
+        statements.length !== 1 ||
+        node?.type !== 'command'
+      ) {
+        return false;
+      }
+      const name = node.childForFieldName('name')?.text;
+      return (
+        name !== undefined &&
+        Object.hasOwn(KNOWN_SUBCOMMANDS, name) &&
+        collectDescendants(node, EXTERNAL_COMMAND_CONTEXT_NODES).length === 0
+      );
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Argument node extraction using field name iteration.
  */
