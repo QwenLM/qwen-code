@@ -320,11 +320,11 @@ it('keeps project MCP approvals across a restart', async () => {
 
   const first = resolveLoaded();
   expect(
-    Object.keys(getPendingProjectMcpServers(first, project)).sort(),
+    Object.keys(getPendingProjectMcpServers(first, project, true)).sort(),
   ).toEqual(['alpha', 'beta']);
   expect(approveAllProjectMcpServers(first)).toBe(true);
 
   // A restart resolves a fresh settings projection from the same files.
   const second = resolveLoaded();
-  expect(getPendingProjectMcpServers(second, project)).toEqual({});
+  expect(getPendingProjectMcpServers(second, project, true)).toEqual({});
 });

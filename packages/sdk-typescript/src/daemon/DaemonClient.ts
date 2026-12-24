@@ -33,10 +33,17 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
+import {
+  requestWorkspaceGitHubPrFileViewed,
+  type DaemonWorkspacePrFileViewedOptions,
+  type DaemonWorkspacePrFileViewedRequest,
+  type DaemonWorkspacePrFileViewedResult,
+} from './workspace-pr-viewed-files.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
+import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
@@ -219,6 +226,7 @@ import type {
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionStatsStatus,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonStatusReport,
   DaemonStatusHealthReport,
@@ -1801,6 +1809,7 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
+  readonly inboxLearning = makeInboxLearning(this.jsonRequest.bind(this));
   getInboxAgentSettings(signal?: AbortSignal) {
     return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }
@@ -1948,6 +1957,20 @@ export class DaemonClient {
       throw new Error('Daemon did not return the requested usage date');
     }
     return result;
+  }
+
+  /** Poll in-flight usage-dashboard loading progress (`GET /usage/dashboard/progress`). */
+  async usageDashboardProgress(
+    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<DaemonUsageDashboardProgressResponse> {
+    return await this.jsonRequest<DaemonUsageDashboardProgressResponse>(
+      '/usage/dashboard/progress',
+      'GET /usage/dashboard/progress',
+      {
+        timeoutMs: opts.timeoutMs ?? 5_000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {
@@ -10265,6 +10288,20 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       suffix,
       'GET /workspaces/:workspace/github/prs/:number/files',
       { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubSetPullRequestFileViewed(
+    number: number,
+    request: DaemonWorkspacePrFileViewedRequest,
+    options?: DaemonWorkspacePrFileViewedOptions,
+  ): Promise<DaemonWorkspacePrFileViewedResult> {
+    return requestWorkspaceGitHubPrFileViewed(
+      this.client,
+      this.workspaceSelector,
+      number,
+      request,
+      options,
     );
   }
 

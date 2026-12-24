@@ -42,6 +42,7 @@ import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.j
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
@@ -62,6 +63,7 @@ import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
@@ -1376,7 +1378,24 @@ export const ZH: Messages = {
   'assistant.copyMarkdownSource': '复制 Markdown 源文',
   'artifact.selectionPromptPlaceholder': '针对选中内容向 Qwen 提问…',
   'artifact.selectionPromptLabel': '对选中文本的指令',
+  'artifact.selectionMenuLabel': '选区操作',
   'artifact.selectionAddToChat': '添加到对话',
+  'artifact.selectionAddNote': '保存批注',
+  'artifact.selectionAddNoteHint': '先输入批注内容，再保存以便批量提交',
+  'artifact.selectionNotesCountOne': '1 条批注',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} 条批注`,
+  'artifact.selectionNotesShow': '展开批注',
+  'artifact.selectionNotesHide': '收起批注',
+  'artifact.selectionNotesInsertAll': '全部插入对话',
+  'artifact.selectionNotesClearAll': '清空全部',
+  'artifact.selectionNoteOutdated': '已变更',
+  'artifact.selectionNoteOutdatedTitle': '该段落在文档中已变更',
+  'artifact.selectionNoteLocate': '定位到段落',
+  'artifact.selectionNoteInsert': '插入对话',
+  'artifact.selectionNoteEdit': '编辑批注',
+  'artifact.selectionNoteSave': '保存',
+  'artifact.selectionNoteCancel': '取消',
+  'artifact.selectionNoteDelete': '删除批注',
   'artifact.selectionActionRemove': '移除此段',
   'artifact.selectionActionRemovePrefix': '移除这段内容：',
   'artifact.selectionActionGoDeeper': '展开说明',
@@ -5920,6 +5939,7 @@ export const ZH: Messages = {
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
@@ -5940,6 +5960,7 @@ export const ZH: Messages = {
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH,
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,

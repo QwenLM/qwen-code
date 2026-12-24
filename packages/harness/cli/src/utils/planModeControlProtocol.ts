@@ -43,6 +43,10 @@ export function setSdkPlanMode(
       throw new Error(PLAN_MODE_BLOCKED_MESSAGE);
     }
     if (!config.isPlanMode()) {
+      config.planStateManager.beginNewPlanIteration(
+        config.getSessionId(),
+        config.storage.getPlansDir(),
+      );
       config.planStateManager.enter();
       config.resetPreApprovedPrompts?.();
       config.notifyPlanStateChanged();
