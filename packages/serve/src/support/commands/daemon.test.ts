@@ -574,6 +574,20 @@ describe('qwen daemon command', () => {
         ]);
       });
 
+      it('recognizes an in-place update that only advanced serviceStartedAt', async () => {
+        const previous = recorded();
+        const updated = {
+          ...previous,
+          serviceStartedAt: new Date(
+            Date.parse(previous.startedAt) + 60_000,
+          ).toISOString(),
+        };
+        const h = harness({}, [
+          [{ path: '/tmp/daemon-4170.json', record: updated }],
+        ]);
+        await expect(restart(h, previous)).resolves.toBe(0);
+      });
+
       it('preserves a persisted token for the restarted pid', async () => {
         const dir = await fsp.mkdtemp(
           path.join(os.tmpdir(), 'qwen-restart-token-'),

@@ -679,6 +679,7 @@ import {
 } from './settings/model-setting-target';
 import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { CodexDiagnostics } from './components/messages/CodexDiagnostics';
 import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
   formatAskUserQuestions,
@@ -28206,6 +28207,15 @@ export function App({
   ): React.ReactNode => {
     switch (panel) {
       case 'settings': {
+        const codexWorkspace =
+          !sessionIsStandalone &&
+          ordinaryWorkspaces.find(
+            (entry) =>
+              entry.cwd === preferenceWorkspace &&
+              entry.trusted &&
+              !entry.ssh &&
+              entry.codexDiagnostics,
+          );
         const renderSettingsPanel = (
           panelSettingsState: SettingsMessageSettingsState,
           refreshOptions?: { includeWorkspaceScope?: boolean },
@@ -28268,6 +28278,14 @@ export function App({
                   ariaLabel={t('sidebar.workspaceSelectLabel')}
                   workspaces={ordinaryWorkspaces}
                   getLabel={workspaceLabel}
+                />
+              ) : undefined
+            }
+            codexDiagnostics={
+              codexWorkspace ? (
+                <CodexDiagnostics
+                  key={`${workspace.baseUrl}:${codexWorkspace.id}:${codexWorkspace.workspaceGeneration}`}
+                  workspaceId={codexWorkspace.id}
                 />
               ) : undefined
             }
