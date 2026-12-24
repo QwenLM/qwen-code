@@ -558,6 +558,106 @@ describe('workspace extension cache review regressions', () => {
     expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
   });
 
+  it('declines caching when a plugin MCP server cwd uses PLUGIN_DATA', async () => {
+    const pluginRoot = writePortablePlugin('mcp-data-cwd', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: {
+            type: 'stdio',
+            command: 'node',
+            args: ['server.js'],
+            cwd: '${PLUGIN_DATA}/work',
+          },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.getLoadedExtensions()[0]?.mcpServers?.['demo']?.cwd).toContain(
+      'work',
+    );
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('rejects cached MCP resolution when a hard-linked launcher is reached through another symlink', async () => {
+    const pluginRoot = writePortablePlugin('mcp-hardlink', 'v1');
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v1'), { recursive: true });
+    fs.mkdirSync(path.join(releases, 'v2'), { recursive: true });
+    fs.writeFileSync(path.join(releases, 'v1', 'run'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    fs.linkSync(
+      path.join(releases, 'v1', 'run'),
+      path.join(releases, 'v2', 'run'),
+    );
+    fs.symlinkSync('v1', path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: './releases/current/run' },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync('v2', path.join(releases, 'current'), 'dir');
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('declines export when an MCP symlink switches after normalization', async () => {
+    const pluginRoot = writePortablePlugin('mcp-post-normalize', 'v1');
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v1'), { recursive: true });
+    fs.mkdirSync(path.join(releases, 'v2'), { recursive: true });
+    fs.writeFileSync(path.join(releases, 'v1', 'run'), '#!/bin/sh\n');
+    fs.writeFileSync(path.join(releases, 'v2', 'run'), '#!/bin/sh\n');
+    fs.symlinkSync('v1', path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: './releases/current/run' },
+        },
+      }),
+    );
+    const originalMkdir = fs.promises.mkdir;
+    let switched = false;
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation((async (
+      target: unknown,
+      options?: unknown,
+    ) => {
+      if (
+        !switched &&
+        String(target).includes(
+          `${path.sep}plugin-data${path.sep}agent-plugins${path.sep}`,
+        )
+      ) {
+        switched = true;
+        fs.unlinkSync(path.join(releases, 'current'));
+        fs.symlinkSync('v2', path.join(releases, 'current'), 'dir');
+      }
+      return (originalMkdir as (...args: unknown[]) => Promise<unknown>)(
+        target,
+        options,
+      );
+    }) as typeof fs.promises.mkdir);
+    const cold = manager();
+    await cold.refreshCache();
+    expect(switched).toBe(true);
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
   it('invalidates when a declared portable hook symlink is removed', async () => {
     const pluginRoot = writePortablePlugin('hook-link', 'v1');
     fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });

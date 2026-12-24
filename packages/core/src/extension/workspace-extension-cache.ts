@@ -17,7 +17,11 @@ import {
 import { normalizeCommand } from './agent-plugins-v1/mcp.js';
 import type { HookConfig } from '../hooks/types.js';
 import { containsEnvReference } from '../config/workspace-env-references.js';
-import { resolveContainedExistingPath } from './agent-plugins-v1/paths.js';
+import {
+  isPathWithin,
+  resolveContainedExistingPath,
+  resolveExistingPathPrefix,
+} from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames } from './context-files.js';
 import type { Extension } from './extensionManager.js';
 import type { ExtensionStoreSnapshot } from './extension-store.js';
@@ -481,7 +485,12 @@ function watchPortableMcpPaths(
         return false;
       }
     }
-    if (typeof cwd === 'string' && !cwd.includes('${PLUGIN_DATA}')) {
+    if (typeof cwd === 'string') {
+      if (cwd.includes('${PLUGIN_DATA}')) {
+        // A normal load creates/realpaths the data directory; file-stat
+        // snapshots cannot track removal or symlink retargeting under it.
+        return false;
+      }
       const expanded = cwd.replaceAll('${PLUGIN_ROOT}', root);
       let target: string | undefined;
       if (expanded === './') {
@@ -495,6 +504,83 @@ function watchPortableMcpPaths(
         return false;
       }
     }
+  }
+  return true;
+}
+
+function portableMcpResolutionMatches(
+  root: string,
+  expectedServers: Record<string, MCPServerConfig> | undefined,
+): boolean {
+  const expectedStdio = Object.entries(expectedServers ?? {}).filter(
+    ([, server]) => typeof server.command === 'string' && server.command,
+  );
+  if (expectedStdio.length === 0) return true;
+  const mcpPath = path.join(root, 'mcp.json');
+  const { text, decline } = readRegularContainedText(mcpPath, root);
+  if (decline || text === undefined) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    return false;
+  }
+  const declarations =
+    parsed && typeof parsed === 'object'
+      ? (parsed as { mcpServers?: unknown }).mcpServers
+      : undefined;
+  if (!declarations || typeof declarations !== 'object') return false;
+  let rootReal: string;
+  try {
+    rootReal = fs.realpathSync.native(root);
+  } catch {
+    return false;
+  }
+  for (const [name, expected] of expectedStdio) {
+    const declaration = (declarations as Record<string, unknown>)[name];
+    if (
+      !declaration ||
+      typeof declaration !== 'object' ||
+      typeof (declaration as { command?: unknown }).command !== 'string'
+    ) {
+      return false;
+    }
+    const { command, cwd } = declaration as {
+      command: string;
+      cwd?: unknown;
+    };
+    let resolvedCommand: string;
+    try {
+      resolvedCommand = normalizeCommand(command, rootReal);
+    } catch {
+      return false;
+    }
+    if (resolvedCommand !== expected.command) return false;
+    const declaredCwd = typeof cwd === 'string' ? cwd : '${PLUGIN_ROOT}';
+    if (declaredCwd.includes('${PLUGIN_DATA}')) return false;
+    const expandedCwd = declaredCwd.replaceAll('${PLUGIN_ROOT}', rootReal);
+    if (
+      !(
+        declaredCwd === './' ||
+        declaredCwd.startsWith('./') ||
+        declaredCwd === '${PLUGIN_ROOT}' ||
+        declaredCwd.startsWith('${PLUGIN_ROOT}/')
+      )
+    ) {
+      return false;
+    }
+    let resolvedCwd: string;
+    try {
+      const resolvedRoot = resolveExistingPathPrefix(rootReal);
+      const expandedPath = path.isAbsolute(expandedCwd)
+        ? expandedCwd
+        : path.resolve(resolvedRoot, expandedCwd);
+      resolvedCwd = resolveExistingPathPrefix(expandedPath);
+      if (!isPathWithin(resolvedRoot, resolvedCwd)) return false;
+    } catch {
+      return false;
+    }
+    if (resolvedCwd !== expected.cwd) return false;
   }
   return true;
 }
@@ -882,6 +968,12 @@ export function exportExtensionManagerCacheSnapshot(
     ) {
       return null;
     }
+    if (
+      extension.format === 'agent-plugins-v1' &&
+      !portableMcpResolutionMatches(extension.path, extension.config.mcpServers)
+    ) {
+      return null;
+    }
     extraWatchedPaths.push(
       path.join(extension.path, EXTENSIONS_CONFIG_FILENAME),
       path.join(extension.path, AGENT_PLUGIN_MANIFEST),
@@ -992,6 +1084,14 @@ export function hydrateExtensionManagerFromCacheSnapshot(
   }
   if (!verifyExtensionWatchedStamps(snapshot.watchedStamps)) {
     return false;
+  }
+  for (const extension of snapshot.extensions) {
+    if (
+      extension.format === 'agent-plugins-v1' &&
+      !portableMcpResolutionMatches(extension.path, extension.config.mcpServers)
+    ) {
+      return false;
+    }
   }
 
   const clonedExtensions = snapshot.extensions.map(cloneExtensionForSnapshot);
