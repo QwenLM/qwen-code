@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -32,6 +39,11 @@ import { partitionWorkingEntries } from './working-fold';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
+
+const EMPTY_FAMILY_CHILDREN: ReadonlyMap<
+  string,
+  readonly DaemonSessionSummary[]
+> = new Map();
 const PAGE_SIZE = 50;
 const LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
 const NO_LIVE_STATE_WORKSPACES: readonly string[] = [];
@@ -612,9 +624,45 @@ export function RecentSessions({
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [entries, setEntries] = useState<RecentSessionEntry[]>([]);
-  const [familyChildrenByKey, setFamilyChildrenByKey] = useState<
-    ReadonlyMap<string, readonly DaemonSessionSummary[]>
-  >(() => new Map());
+  const [rawEntries, setRawEntries] = useState<RecentSessionEntry[]>([]);
+  const familyChildrenByKey = useMemo(() => {
+    if (!foldWorking || rawEntries.length === 0) {
+      return EMPTY_FAMILY_CHILDREN;
+    }
+    const entriesByKey = new Map<string, RecentSessionEntry>();
+    const parentIdByKey = new Map<string, string | undefined>();
+    for (const entry of rawEntries) {
+      const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+      entriesByKey.set(key, entry);
+      parentIdByKey.set(key, entry.session.parentSessionId);
+    }
+    const next = new Map<string, DaemonSessionSummary[]>();
+    for (const entry of rawEntries) {
+      const entryKey = JSON.stringify([
+        entry.workspaceCwd,
+        entry.session.sessionId,
+      ]);
+      let parentId = parentIdByKey.get(entryKey);
+      if (!parentId) continue;
+      const scope = entry.workspaceCwd;
+      const descendant =
+        scope === undefined || entry.session.workspaceCwd === scope
+          ? entry.session
+          : { ...entry.session, workspaceCwd: scope };
+      const seen = new Set<string>([entryKey]);
+      while (parentId) {
+        const parentKey = JSON.stringify([scope, parentId]);
+        const parentEntry = entriesByKey.get(parentKey);
+        if (!parentEntry || seen.has(parentKey)) break;
+        seen.add(parentKey);
+        const list = next.get(parentKey) ?? [];
+        list.push(descendant);
+        next.set(parentKey, list);
+        parentId = parentIdByKey.get(parentKey);
+      }
+    }
+    return next;
+  }, [foldWorking, rawEntries]);
   const [ambiguousScopes, setAmbiguousScopes] = useState<
     ReadonlyMap<string, ReadonlySet<string | undefined>>
   >(() => new Map());
@@ -656,7 +704,7 @@ export function RecentSessions({
   useEffect(() => {
     batchPageCacheRef.current.clear();
     setEntries([]);
-    setFamilyChildrenByKey(new Map());
+    setRawEntries([]);
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -952,39 +1000,7 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
-        const entriesByKey = new Map<string, RecentSessionEntry>();
-        for (const entry of allEntries) {
-          entriesByKey.set(
-            JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-            entry,
-          );
-        }
-        const nextChildrenByKey = new Map<string, DaemonSessionSummary[]>();
-        for (const entry of allEntries) {
-          let parentId = entry.session.parentSessionId;
-          if (!parentId) continue;
-          const scope = entry.workspaceCwd;
-          const descendant =
-            scope === undefined
-              ? entry.session
-              : { ...entry.session, workspaceCwd: scope };
-          const seen = new Set<string>([
-            JSON.stringify([scope, entry.session.sessionId]),
-          ]);
-          let cursor = entry;
-          while (parentId) {
-            const parentKey = JSON.stringify([scope, parentId]);
-            const parentEntry = entriesByKey.get(parentKey);
-            if (!parentEntry || seen.has(parentKey)) break;
-            seen.add(parentKey);
-            const list = nextChildrenByKey.get(parentKey) ?? [];
-            list.push(descendant);
-            nextChildrenByKey.set(parentKey, list);
-            cursor = parentEntry;
-            parentId = cursor.session.parentSessionId;
-          }
-        }
-        setFamilyChildrenByKey(nextChildrenByKey);
+        setRawEntries(allEntries);
         setAmbiguousScopes(collectAmbiguousScopes(allEntries));
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
