@@ -906,6 +906,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   primaryRuntimeEnv?: WorkspaceRuntimeEnvMetadata;
   daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   modelSelectionBaseEnv?: Readonly<NodeJS.ProcessEnv>;
+  generatedUiModelEnv?: Readonly<NodeJS.ProcessEnv>;
   runtimePlatform?: NodeJS.Platform;
   voiceTranscriber?: WorkspaceVoiceRouteDeps['transcribe'];
   voiceCoordinator?: WorkspaceVoiceCoordinator;
@@ -3549,7 +3550,10 @@ export function createServeApp(
       workspaceRegistry,
       trustedLoopbackMode,
       daemonEnv: daemonEnvAtBoot,
-      modelEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+      modelEnv:
+        deps.generatedUiModelEnv ??
+        deps.modelSelectionBaseEnv ??
+        daemonEnvAtBoot,
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
       subscribePolicyChange: generatedUiPolicy.subscribe,

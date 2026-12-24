@@ -277,6 +277,27 @@ it('never dispatches analysis on missing, mismatched or oversized runtime respon
   expect(analyze).not.toHaveBeenCalled();
 });
 
+it.each([
+  [400, 'failed'],
+  [404, 'failed'],
+  [408, 'failed'],
+  [401, 'revoked'],
+  [403, 'revoked'],
+  [409, 'revoked'],
+] as const)(
+  'classifies runtime access status %i as %s without dispatching analysis',
+  async (code, expected) => {
+    const page = fixture();
+    page.request.mockResolvedValueOnce(status(code));
+    const { result } = renderHook(() => useGeneratedUiAnalysis(page));
+    const analyze = vi.fn(success);
+    await act(() => result.current.run(analyze));
+    expect(result.current.attempt).toBe(expected);
+    expect(result.current.surface).toBeUndefined();
+    expect(analyze).not.toHaveBeenCalled();
+  },
+);
+
 it('uses only the previous in-scope view for transient failures, never authorization failures', async () => {
   const page = fixture();
   const hook = renderHook(() => useGeneratedUiAnalysis(page));

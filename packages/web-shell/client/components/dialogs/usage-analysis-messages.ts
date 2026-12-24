@@ -8,6 +8,7 @@ import type { WebShellLanguage } from '../../i18n';
 const en = {
   title: 'Estimates',
   forecast: 'Forecast',
+  tokensUnit: 'Tokens',
   cost: 'Cost estimate',
   cache: 'Cache savings',
   custom: 'Custom analysis',
@@ -47,6 +48,7 @@ export const usageAnalysisMessages = {
   'zh-CN': {
     title: '用量测算',
     forecast: '用量预测',
+    tokensUnit: 'Token',
     cost: '成本估算',
     cache: '缓存收益',
     custom: '自定义分析',
@@ -82,6 +84,7 @@ export const usageAnalysisMessages = {
   'zh-TW': {
     title: '用量試算',
     forecast: '用量預測',
+    tokensUnit: 'Token',
     cost: '成本估算',
     cache: '快取效益',
     custom: '自訂分析',
@@ -117,6 +120,7 @@ export const usageAnalysisMessages = {
   ja: {
     title: '使用量の試算',
     forecast: '使用量予測',
+    tokensUnit: 'トークン',
     cost: '費用見積もり',
     cache: 'キャッシュ効果',
     custom: 'カスタム分析',
@@ -154,6 +158,7 @@ export const usageAnalysisMessages = {
   ru: {
     title: 'Расчёты',
     forecast: 'Прогноз',
+    tokensUnit: 'токенов',
     cost: 'Стоимость',
     cache: 'Экономия на кэше',
     custom: 'Свой анализ',
@@ -191,6 +196,7 @@ export const usageAnalysisMessages = {
   ar: {
     title: 'تقديرات',
     forecast: 'توقع الاستخدام',
+    tokensUnit: 'رمز',
     cost: 'تقدير التكلفة',
     cache: 'توفير التخزين المؤقت',
     custom: 'تحليل مخصص',

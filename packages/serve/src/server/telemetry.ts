@@ -1191,22 +1191,22 @@ function computeDaemonTelemetryRoute(
       attribution: 'handler_resolved',
     };
   }
-  if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/.test(path)) {
+  if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/i.test(path)) {
     return { route: 'GET /workspace/:id/sessions' };
   }
-  if (method === 'GET' && /^\/workspaces\/[^/]+\/sessions$/.test(path)) {
+  if (method === 'GET' && /^\/workspaces\/[^/]+\/sessions$/i.test(path)) {
     return { route: 'GET /workspace/:id/sessions' };
   }
   if (
     method === 'GET' &&
-    /^\/workspaces\/[^/]+\/sessions\/live-state$/.test(path)
+    /^\/workspaces\/[^/]+\/sessions\/live-state$/i.test(path)
   ) {
     return { route: 'GET /workspaces/:workspace/sessions/live-state' };
   }
-  if (method === 'GET' && /^\/workspace\/[^/]+\/session-info$/.test(path)) {
+  if (method === 'GET' && /^\/workspace\/[^/]+\/session-info$/i.test(path)) {
     return { route: 'GET /workspace/:id/session-info' };
   }
-  if (method === 'GET' && /^\/workspaces\/[^/]+\/session-info$/.test(path)) {
+  if (method === 'GET' && /^\/workspaces\/[^/]+\/session-info$/i.test(path)) {
     return { route: 'GET /workspace/:id/session-info' };
   }
   const workspaceArtifactCollection = path.match(
@@ -1355,7 +1355,7 @@ function computeDaemonTelemetryRoute(
   ) {
     return { route: 'GET /workspaces/:workspace/generated-ui/events' };
   }
-  const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
+  const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/i;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
   if (method === 'PATCH' && normalized === '/workspace/hooks/state') {
     return { route: 'PATCH /workspace/hooks/state' };
@@ -1367,11 +1367,14 @@ function computeDaemonTelemetryRoute(
     const suffix = normalized;
     if (
       (method === 'GET' || method === 'HEAD') &&
-      suffix === '/workspace/generated-ui/runtime'
+      /^\/workspace\/generated-ui\/runtime$/i.test(suffix)
     ) {
       return { route: `${method} /workspaces/:workspace/generated-ui/runtime` };
     }
-    if (method === 'POST' && suffix === '/workspace/generated-ui/usage') {
+    if (
+      method === 'POST' &&
+      /^\/workspace\/generated-ui\/usage$/i.test(suffix)
+    ) {
       return { route: 'POST /workspaces/:workspace/generated-ui/usage' };
     }
     if (method === 'POST' && suffix === '/workspace/language') {

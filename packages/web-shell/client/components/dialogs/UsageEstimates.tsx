@@ -65,7 +65,12 @@ export function UsageEstimates({
       />
     </ErrorBoundary>
   );
-  if (!dashboard) return <section hidden>{custom}</section>;
+  if (!dashboard)
+    return (
+      <section id={id} aria-label={labels.title} hidden>
+        {custom}
+      </section>
+    );
   const { inputTokens, outputTokens, cachedTokens } = dashboard.summary;
   const cached = Math.min(inputTokens, cachedTokens);
   const complete = dashboard.recentDaily?.slice(-8, -1);
@@ -93,7 +98,7 @@ export function UsageEstimates({
         !Number.isSafeInteger(projected)
       )
         return labels.invalid;
-      return `${labels.forecast}: ${projected.toLocaleString(language)} Tokens`;
+      return `${labels.forecast}: ${projected.toLocaleString(language)} ${labels.tokensUnit}`;
     }
     const input = price('input'),
       read = price('cached'),
@@ -162,7 +167,7 @@ export function UsageEstimates({
         <>
           <p className="text-xs text-muted-foreground">
             {mode === 'forecast'
-              ? `${labels.average}: ${average === undefined ? '—' : format(average)} Tokens`
+              ? `${labels.average}: ${average === undefined ? '—' : `${format(average)} ${labels.tokensUnit}`}`
               : labels.prices}
           </p>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-3">

@@ -1526,18 +1526,48 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+  const usageHostScope =
+    standalone && !managedOpsActive && usageWorkspaceCwd
+      ? JSON.stringify([workspace.baseUrl, usageWorkspaceCwd])
+      : undefined;
+  const usageConnected = !unavailable && workspace.status === 'connected';
   const usageWorkspaces =
-    standalone &&
-    !managedOpsActive &&
-    !unavailable &&
-    usageWorkspaceCwd &&
-    workspace.status === 'connected'
+    usageConnected && usageHostScope
       ? workspace.capabilities?.workspaces?.filter(
           (item) => item.cwd === usageWorkspaceCwd,
         )
       : undefined;
   const usageWorkspace =
     usageWorkspaces?.length === 1 ? usageWorkspaces[0] : undefined;
+  const usageHostRef = useRef<
+    | {
+        scope: string;
+        workspace: NonNullable<typeof usageWorkspace>;
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    const retained = usageHostRef.current;
+    if (
+      !usageHostScope ||
+      (retained && retained.scope !== usageHostScope) ||
+      (usageConnected && !usageWorkspace)
+    ) {
+      usageHostRef.current = undefined;
+    }
+    if (usageConnected && usageWorkspace && usageHostScope) {
+      usageHostRef.current = {
+        scope: usageHostScope,
+        workspace: usageWorkspace,
+      };
+    }
+  }, [usageConnected, usageHostScope, usageWorkspace]);
+  const retainedUsageHost = usageHostRef.current;
+  const analysisUsageWorkspace = usageConnected
+    ? usageWorkspace
+    : usageHostScope && retainedUsageHost?.scope === usageHostScope
+      ? retainedUsageHost.workspace
+      : undefined;
 
   // Pick the fresher overload source between summary and full: compare
   // timestamps first so a failed poll retaining a strictly newer summary
@@ -2799,12 +2829,12 @@ function DaemonStatusDialogInner({
             <UsageDashboardTab
               key={workspace.baseUrl}
               analysisHost={
-                usageWorkspace?.trusted &&
-                usageWorkspace.workspaceGeneration &&
-                !usageWorkspace.kind &&
-                !usageWorkspace.ssh
+                analysisUsageWorkspace?.trusted &&
+                analysisUsageWorkspace.workspaceGeneration &&
+                !analysisUsageWorkspace.kind &&
+                !analysisUsageWorkspace.ssh
                   ? {
-                      workspace: usageWorkspace,
+                      workspace: analysisUsageWorkspace,
                       baseUrl: workspace.baseUrl,
                       request: managedOpsRequester,
                     }

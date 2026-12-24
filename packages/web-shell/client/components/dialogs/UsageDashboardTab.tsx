@@ -551,7 +551,11 @@ export function UsageDashboardTab({
         analysisHost?.workspace.workspaceGeneration,
       ])}
       label="usage-estimates"
-      fallback={<p role="status">{analysisLabels.invalid}</p>}
+      fallback={
+        <p id={analysisId} role="status">
+          {analysisLabels.invalid}
+        </p>
+      }
     >
       <UsageEstimates
         id={analysisId}

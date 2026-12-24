@@ -278,10 +278,12 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       new URL((await retryRequest).url()).searchParams.get('refresh'),
     ).toBe('1');
     await expect(field).toHaveValue('Keep my draft across refresh');
+    const refreshed = page.waitForResponse('**/usage/dashboard?*');
     await tab
       .locator('header')
       .getByRole('button', { name: 'Refresh' })
       .click();
+    await refreshed;
     await expect(field).toHaveValue('Keep my draft across refresh');
     await tab.getByRole('button', { name: '7D' }).click();
     await expect(tab.locator('iframe')).toHaveCount(0);

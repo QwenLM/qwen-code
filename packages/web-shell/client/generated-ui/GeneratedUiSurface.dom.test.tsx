@@ -190,10 +190,14 @@ it('does not start a frame on first failure or share the old result across scope
   expect(bridges.instances).toHaveLength(1);
 });
 
-it('closes a failed frame and ignores its late handshake without restarting the view', async () => {
-  render(ready);
+it('closes a failed data-sandbox frame and ignores its late handshake without restarting the view', async () => {
+  render(ready, { ...host, baseUrl: 'https://daemon.example' });
   const [bridge] = bridges.instances;
   const frame = container.querySelector('iframe')!;
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(frame.src).toContain('mode=data');
   await act(async () => {
     frame.dispatchEvent(new Event('error'));
     bridge.onsandboxready!();
@@ -204,6 +208,28 @@ it('closes a failed frame and ignores its late handshake without restarting the 
   expect(bridge.sendToolResult).not.toHaveBeenCalled();
   expect(frame.getAttribute('src')).toBeNull();
   expect(container.textContent).toBe('Bill\nEach pays 154.');
+});
+
+it('falls back to a data sandbox when the loopback frame reports a load error', async () => {
+  render(ready);
+  const [first] = bridges.instances;
+  const frame = container.querySelector('iframe')!;
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(frame.src).not.toContain('mode=data');
+  await act(async () => {
+    frame.dispatchEvent(new Event('error'));
+    first.onsandboxready!();
+    first.oninitialized!();
+    await Promise.resolve();
+  });
+  expect(first.sendSandboxResourceReady).not.toHaveBeenCalled();
+  expect(first.sendToolInput).not.toHaveBeenCalled();
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(bridges.instances).toHaveLength(2);
+  expect(container.querySelector('iframe')?.src).toContain('mode=data');
+  expect(container.querySelector('[role="status"]')).not.toBeNull();
 });
 
 it('shows only the summary for a missing runtime or a failed handoff, even when generation is offline', async () => {

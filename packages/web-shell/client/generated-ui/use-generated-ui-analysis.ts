@@ -143,6 +143,7 @@ async function generate(
       response.status >= 500
     )
       return 'unavailable';
+    if (response.status === 401) return 'revoked';
     if (response.status === 403) {
       // Model failures can also return 403 without revoking page access.
       const body = await untilAborted(requestSignal, response.json()).catch(
@@ -315,14 +316,22 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
           signal: accessSignal,
         }),
       );
-      if (response.status === 429 || response.status >= 500) {
+      if (
+        response.status === 408 ||
+        response.status === 429 ||
+        response.status >= 500
+      ) {
         throw new Error('Runtime temporarily unavailable');
       }
       if (
         response.redirected ||
-        response.status !== (method === 'GET' ? 200 : 204)
+        response.status === 401 ||
+        response.status === 403 ||
+        response.status === 409
       )
         throw new AuthorizationError('Page authorization failed');
+      if (response.status !== (method === 'GET' ? 200 : 204))
+        throw new Error('Unexpected runtime response');
       if (method === 'GET') return untilAborted(accessSignal, response.json());
       return undefined;
     };

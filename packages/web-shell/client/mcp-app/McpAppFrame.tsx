@@ -218,6 +218,7 @@ export function McpAppFrame({
     const iframe = iframeRef.current;
     if (!iframe || !sandboxUrl) return;
     const generation = ++mountGenerationRef.current;
+    let accepting = true;
     let initialized = false;
     let ready = false;
     const current = resourceRef.current;
@@ -245,7 +246,13 @@ export function McpAppFrame({
     if (host !== 'local') host.bind(bridge, signal);
 
     const failInitialization = () => {
-      if (signal.aborted || mountGenerationRef.current !== generation) return;
+      if (
+        !accepting ||
+        signal.aborted ||
+        mountGenerationRef.current !== generation
+      )
+        return;
+      accepting = false;
       clearTimeout(readyTimeout);
       controller.abort();
       iframe.removeAttribute('src');
@@ -254,14 +261,33 @@ export function McpAppFrame({
       setError(true);
     };
     let readyTimeout = setTimeout(() => {
-      if (signal.aborted) return;
+      if (!accepting || signal.aborted) return;
       if (new URL(sandboxUrl).searchParams.get('mode') !== 'data') {
+        accepting = false;
         setDataSandbox(true);
       } else failInitialization();
     }, 10_000);
-    iframe.addEventListener('error', failInitialization, { signal });
+    iframe.addEventListener(
+      'error',
+      () => {
+        if (
+          !accepting ||
+          signal.aborted ||
+          mountGenerationRef.current !== generation
+        )
+          return;
+        if (new URL(sandboxUrl).searchParams.get('mode') !== 'data') {
+          accepting = false;
+          clearTimeout(readyTimeout);
+          setDataSandbox(true);
+        } else {
+          failInitialization();
+        }
+      },
+      { signal },
+    );
     bridge.onsandboxready = () => {
-      if (signal.aborted || ready) return;
+      if (!accepting || signal.aborted || ready) return;
       ready = true;
       clearTimeout(readyTimeout);
       readyTimeout = setTimeout(() => {
@@ -275,19 +301,22 @@ export function McpAppFrame({
         .catch(failInitialization);
     };
     bridge.oninitialized = () => {
-      if (signal.aborted) return;
+      if (!accepting || signal.aborted) return;
       initialized = true;
       setAppReady(true);
       clearTimeout(readyTimeout);
       void bridge
         .sendToolInput({ arguments: current.toolArguments })
         .then(() => {
-          if (!signal.aborted) return bridge.sendToolResult(current.toolResult);
+          if (accepting && !signal.aborted)
+            return bridge.sendToolResult(current.toolResult);
+          return undefined;
         })
         .catch(failInitialization);
     };
     bridge.onsizechange = ({ height: requestedHeight, width }) => {
       if (
+        accepting &&
         !signal.aborted &&
         typeof requestedHeight === 'number' &&
         Number.isFinite(requestedHeight) &&
@@ -312,7 +341,7 @@ export function McpAppFrame({
         ),
       )
       .then(() => {
-        if (!signal.aborted) iframe.src = sandboxUrl;
+        if (accepting && !signal.aborted) iframe.src = sandboxUrl;
       })
       .catch(failInitialization);
 

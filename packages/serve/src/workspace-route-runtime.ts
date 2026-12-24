@@ -1122,9 +1122,9 @@ export function createDaemonTelemetryWorkspaceResolver(
   primaryBoundWorkspace: string,
 ): (req: Request) => string | undefined {
   return (req) => {
-    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
+    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/i);
     const singularCatalogMatch = req.path.match(
-      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
+      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/i,
     );
     const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
     if (rawSelector) {

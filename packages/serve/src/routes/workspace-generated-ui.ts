@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import type { Application, RequestHandler } from 'express';
 import {
   BUNDLED_GENERATED_UI_SERVER as server,
   BUNDLED_GENERATED_UI_TOOL as tool,
 } from '@qwen-code/qwen-code-core/config/generated-ui.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
   isMcpServerExcluded,
   matchesAnyServerPattern,
@@ -53,11 +56,194 @@ import {
 } from '../workspace-route-runtime.js';
 
 const POLICY_HEARTBEAT_MS = 25_000;
+const POLICY_RECHECK_MS = 1_000;
+const extensionManagers = new WeakMap<
+  WorkspaceRuntime,
+  {
+    root: string;
+    manager: ExtensionManager;
+    mcpFingerprint?: string;
+    refreshing?: Promise<void>;
+  }
+>();
 
-function allowed(
+function isUnreadableTraversalError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
+}
+
+async function addMcpFileFingerprint(
+  file: string,
+  parts: string[],
+): Promise<void> {
+  try {
+    const info = await stat(file);
+    parts.push(
+      `${file}:${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}`,
+    );
+  } catch (error) {
+    if (isUnreadableTraversalError(error)) return;
+    throw error;
+  }
+}
+
+async function walkExtensionMcpFiles(
+  directory: string,
+  depth: number,
+  parts: string[],
+): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (isUnreadableTraversalError(error)) return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    let file = entry.isFile();
+    let directoryEntry = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      let info;
+      try {
+        info = await stat(path);
+      } catch (error) {
+        if (isUnreadableTraversalError(error)) continue;
+        throw error;
+      }
+      file = info.isFile();
+      directoryEntry = info.isDirectory();
+    }
+    if (file && (entry.name === 'mcp.json' || entry.name === '.mcp.json')) {
+      await addMcpFileFingerprint(path, parts);
+      continue;
+    }
+    if (file && entry.name === '.qwen-extension-install.json') {
+      try {
+        const metadata = JSON.parse(await readFile(path, 'utf8')) as {
+          type?: unknown;
+          source?: unknown;
+        };
+        if (
+          metadata.type === 'link' &&
+          typeof metadata.source === 'string' &&
+          metadata.source.length > 0
+        ) {
+          const source = resolve(dirname(path), metadata.source);
+          await addMcpFileFingerprint(join(source, 'mcp.json'), parts);
+          await addMcpFileFingerprint(join(source, '.mcp.json'), parts);
+        }
+      } catch {
+        // Unreadable link metadata is handled by the extension manager.
+      }
+      continue;
+    }
+    if (depth < 2 && directoryEntry) {
+      await walkExtensionMcpFiles(path, depth + 1, parts);
+    }
+  }
+}
+
+async function extensionMcpFingerprint(root: string): Promise<string> {
+  const parts: string[] = [];
+  await walkExtensionMcpFiles(join(root, 'extensions'), 0, parts);
+  await walkExtensionMcpFiles(join(root, 'extension-versions'), 0, parts);
+  return parts.sort().join('|');
+}
+
+async function refreshExtensionManager(cached: {
+  root: string;
+  manager: ExtensionManager;
+  mcpFingerprint?: string;
+  refreshing?: Promise<void>;
+}): Promise<void> {
+  if (cached.refreshing) return cached.refreshing;
+  const task = (async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const before = await extensionMcpFingerprint(cached.root);
+      const needsRefresh =
+        cached.mcpFingerprint === undefined || before !== cached.mcpFingerprint;
+      const refreshed = await cached.manager.refreshCacheIfSourcesChanged();
+      if (needsRefresh && !refreshed) {
+        await cached.manager.refreshCache();
+      }
+      const after = await extensionMcpFingerprint(cached.root);
+      if (after === before) {
+        cached.mcpFingerprint = before;
+        return;
+      }
+      cached.mcpFingerprint = undefined;
+    }
+    throw new Error('Extension provider policy changed during refresh');
+  })();
+  cached.refreshing = task;
+  try {
+    await task;
+  } finally {
+    if (cached.refreshing === task) cached.refreshing = undefined;
+  }
+}
+
+async function hasInstalledExtensions(root: string): Promise<boolean> {
+  for (const directory of [
+    join(root, 'extensions'),
+    join(root, 'extension-versions'),
+  ]) {
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (isUnreadableTraversalError(error)) continue;
+      throw error;
+    }
+    if (
+      entries.some((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function hasExtensionProviderConflict(
+  runtime: WorkspaceRuntime,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): Promise<boolean> {
+  const root = environment['QWEN_HOME']
+    ? resolve(environment['QWEN_HOME'])
+    : join(homedir() || tmpdir(), '.qwen');
+  let cached = extensionManagers.get(runtime);
+  if (cached?.root !== root) {
+    if (!(await hasInstalledExtensions(root))) return false;
+    const extensionStore = new ExtensionStore({
+      extensionsDir: join(root, 'extensions'),
+      versionsDir: join(root, 'extension-versions'),
+      storeDir: join(root, 'extension-store'),
+    });
+    cached = {
+      root,
+      manager: new ExtensionManager({
+        workspaceDir: runtime.workspaceCwd,
+        isWorkspaceTrusted: true,
+        extensionStore,
+      }),
+    };
+    extensionManagers.set(runtime, cached);
+  }
+  await refreshExtensionManager(cached);
+  return cached.manager
+    .getLoadedExtensions()
+    .some(
+      (extension) =>
+        extension.isActive &&
+        cached.manager.getRuntimeMcpServers(extension)?.[server] !== undefined,
+    );
+}
+
+async function allowed(
   runtime: WorkspaceRuntime,
   daemonEnv: Readonly<NodeJS.ProcessEnv>,
-) {
+): Promise<boolean> {
   const environment =
     runtime.env.effectiveEnv ??
     (runtime.env.mode === 'parent-process' ? daemonEnv : undefined);
@@ -82,22 +268,24 @@ function allowed(
   const project = loadProjectMcpServers(runtime.workspaceCwd, { strict: true });
   const { allowed: allowlist, excluded } = merged.mcp ?? {};
   const qualified = `mcp__${server}__${tool}`;
-  return (
-    isGeneratedUiSettingEnabled(merged.experimental?.generatedUi) &&
-    !merged.tools?.executionSandbox &&
-    !merged.tools?.sandbox &&
-    !merged.mcpServers?.[server] &&
-    !project.errors.length &&
-    !project.servers[server] &&
-    (allowlist === undefined || matchesAnyServerPattern(server, allowlist)) &&
-    !isMcpServerExcluded(server, excluded) &&
-    !normalizeDisabledToolList(merged.tools?.disabled).some(
+  if (
+    !isGeneratedUiSettingEnabled(merged.experimental?.generatedUi) ||
+    merged.tools?.executionSandbox ||
+    merged.tools?.sandbox ||
+    merged.mcpServers?.[server] ||
+    project.errors.length ||
+    project.servers[server] ||
+    (allowlist !== undefined && !matchesAnyServerPattern(server, allowlist)) ||
+    isMcpServerExcluded(server, excluded) ||
+    normalizeDisabledToolList(merged.tools?.disabled).some(
       (name) =>
         name === tool ||
         name === qualified ||
         normalizeMcpToolName(name) === qualified,
     )
-  );
+  )
+    return false;
+  return !(await hasExtensionProviderConflict(runtime, environment));
 }
 
 async function readAppHtml() {
@@ -190,25 +378,61 @@ export function registerWorkspaceGeneratedUi(
       getActiveWorkspaceRuntime(entry) === runtime &&
       entry.current?.guard.id === workspaceGeneration;
     let revoked = false;
-    const authorized = () => {
+    const policyAllows = async () => {
+      if (!isRuntimeCurrent() || !runtime.trusted) return false;
+      const ok = await allowed(runtime, daemonEnv);
+      return ok && isRuntimeCurrent() && runtime.trusted;
+    };
+    const authorized = async () => {
+      if (res.destroyed || res.writableEnded) return false;
       if (!isRuntimeCurrent()) {
         sendWorkspaceRuntimeUnavailable(res, entry);
         return false;
       }
-      if (revoked || !runtime.trusted || !allowed(runtime, daemonEnv)) {
+      if (revoked || !runtime.trusted || !(await allowed(runtime, daemonEnv))) {
+        res.status(403).json({ code: 'generated_ui_unavailable' });
+        return false;
+      }
+      if (res.destroyed || res.writableEnded) return false;
+      if (!isRuntimeCurrent()) {
+        sendWorkspaceRuntimeUnavailable(res, entry);
+        return false;
+      }
+      if (revoked || !runtime.trusted) {
         res.status(403).json({ code: 'generated_ui_unavailable' });
         return false;
       }
       return true;
     };
     const isEvents = /\/events\/?$/i.test(req.path);
+    let unsubscribeEarly: (() => void) | undefined;
     try {
       if (isEvents) {
         if (req.method !== 'GET') {
           res.status(405).end();
           return;
         }
-        if (!authorized()) return;
+        const earlyChecks: Array<Promise<void>> = [];
+        unsubscribeEarly = subscribePolicyChange?.(() => {
+          earlyChecks.push(
+            policyAllows().then(
+              (ok) => {
+                if (!ok) revoked = true;
+              },
+              () => {
+                revoked = true;
+              },
+            ),
+          );
+        });
+        if (!(await authorized())) {
+          unsubscribeEarly?.();
+          return;
+        }
+        if (res.destroyed || res.writableEnded) {
+          unsubscribeEarly?.();
+          return;
+        }
         if (
           !checkSseAdmission({
             surface: 'restEvents',
@@ -220,6 +444,7 @@ export function registerWorkspaceGeneratedUi(
             },
           })
         ) {
+          unsubscribeEarly?.();
           return;
         }
         res.status(200);
@@ -264,43 +489,48 @@ export function registerWorkspaceGeneratedUi(
             }
           }
         };
-        const recheck = () => {
+        const recheck = async () => {
           if (closed) return;
           try {
-            if (
-              !isRuntimeCurrent() ||
-              !runtime.trusted ||
-              !allowed(runtime, daemonEnv)
-            ) {
+            if (revoked || !(await policyAllows())) {
               sendRevoked();
             }
           } catch {
             sendRevoked();
           }
         };
+        let recheckInFlight = false;
+        let recheckAgain = false;
+        const scheduleRecheck = () => {
+          if (closed) return;
+          if (recheckInFlight) {
+            recheckAgain = true;
+            return;
+          }
+          recheckInFlight = true;
+          void recheck().finally(() => {
+            recheckInFlight = false;
+            if (recheckAgain && !closed) {
+              recheckAgain = false;
+              scheduleRecheck();
+            }
+          });
+        };
         activeStreams.add(closeStream);
         res.once('close', cleanup);
         res.once('finish', cleanup);
-        const unsubscribePolicy = subscribePolicyChange?.(recheck);
+        const unsubscribePolicy = subscribePolicyChange?.(scheduleRecheck);
         if (unsubscribePolicy) cleanups.push(unsubscribePolicy);
-        const unsubscribeGuard = guard?.onClose?.(recheck);
+        const unsubscribeGuard = guard?.onClose?.(scheduleRecheck);
         if (unsubscribeGuard) cleanups.push(unsubscribeGuard);
+        unsubscribeEarly?.();
+        unsubscribeEarly = undefined;
+        await Promise.all(earlyChecks);
         if (closed) return;
         // Re-check once subscriptions are attached so a revocation in the gap
         // between initial authorization and listener registration is not lost.
-        try {
-          if (
-            !isRuntimeCurrent() ||
-            !runtime.trusted ||
-            !allowed(runtime, daemonEnv)
-          ) {
-            sendRevoked();
-            return;
-          }
-        } catch {
-          sendRevoked();
-          return;
-        }
+        await recheck();
+        if (closed) return;
         try {
           res.flushHeaders();
           res.write(
@@ -310,6 +540,9 @@ export function registerWorkspaceGeneratedUi(
           cleanup();
           return;
         }
+        const recheckTimer = setInterval(scheduleRecheck, POLICY_RECHECK_MS);
+        recheckTimer.unref();
+        cleanups.push(() => clearInterval(recheckTimer));
         const heartbeat = setInterval(() => {
           if (closed || res.writableEnded || res.destroyed) {
             cleanup();
@@ -327,7 +560,7 @@ export function registerWorkspaceGeneratedUi(
       }
       if (req.method !== 'POST') {
         const appHtml = req.method === 'HEAD' ? undefined : await readAppHtml();
-        if (!authorized()) return;
+        if (!(await authorized())) return;
         if (req.method === 'HEAD') res.status(204).end();
         else if (appHtml)
           res.json({ version: 1, workspaceId, workspaceGeneration, appHtml });
@@ -338,22 +571,7 @@ export function registerWorkspaceGeneratedUi(
         res.status(403).json({ code: 'operator_required' });
         return;
       }
-      if (!authorized()) return;
-      const input = usageRequest.safeParse(req.body);
-      if (!input.success) {
-        res.status(400).json({ code: 'invalid_usage_request' });
-        return;
-      }
-      if (busy.has(workspaceId)) {
-        res.status(429).json({ code: 'usage_analysis_busy' });
-        return;
-      }
-      const route = usageModel(runtime.workspaceCwd, modelEnv);
-      if (!route) {
-        res.status(409).json({ code: 'usage_model_unconfigured' });
-        return;
-      }
-      busy.add(workspaceId);
+      if (res.destroyed || res.writableEnded) return;
       const controller = new AbortController();
       const cancel = () => controller.abort();
       res.once('close', cancel);
@@ -362,33 +580,55 @@ export function registerWorkspaceGeneratedUi(
         revoked = true;
         cancel();
       };
-      const unsubscribe = subscribePolicyChange?.(() => {
-        try {
-          if (
-            !isRuntimeCurrent() ||
-            !runtime.trusted ||
-            !allowed(runtime, daemonEnv)
-          )
-            revoke();
-        } catch {
-          revoke();
-        }
-      });
+      const checkPolicy = () => {
+        void policyAllows().then((ok) => {
+          if (!ok) revoke();
+        }, revoke);
+      };
+      const unsubscribe = subscribePolicyChange?.(checkPolicy);
       const releaseGuard = guard?.onClose?.(revoke);
-      const timer = setTimeout(cancel, 55_000);
+      let policyTimer: NodeJS.Timeout | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let busyAdded = false;
       try {
+        if (!(await authorized())) return;
+        if (res.destroyed || res.writableEnded || controller.signal.aborted)
+          return;
+        if (revoked) {
+          res.status(403).json({ code: 'generated_ui_unavailable' });
+          return;
+        }
+        const input = usageRequest.safeParse(req.body);
+        if (!input.success) {
+          res.status(400).json({ code: 'invalid_usage_request' });
+          return;
+        }
+        if (busy.has(workspaceId)) {
+          res.status(429).json({ code: 'usage_analysis_busy' });
+          return;
+        }
+        const route = usageModel(runtime.workspaceCwd, modelEnv);
+        if (!route) {
+          res.status(409).json({ code: 'usage_model_unconfigured' });
+          return;
+        }
+        busy.add(workspaceId);
+        busyAdded = true;
+        policyTimer = setInterval(checkPolicy, POLICY_RECHECK_MS);
+        policyTimer.unref();
+        timer = setTimeout(cancel, 55_000);
         const result = await generateUsageView(
           route,
           input.data,
           controller.signal,
         );
-        if (res.destroyed || !authorized()) return;
+        if (res.destroyed || !(await authorized())) return;
         if (controller.signal.aborted)
           res.status(504).json({ code: 'usage_model_timeout' });
         else if (!result) res.status(422).json({ code: 'invalid_usage_view' });
         else res.json(result);
       } catch (error) {
-        if (res.destroyed || !authorized()) return;
+        if (res.destroyed || !(await authorized())) return;
         let status = 422;
         if (controller.signal.aborted) status = 504;
         else if (error instanceof CompletionError) {
@@ -399,13 +639,15 @@ export function registerWorkspaceGeneratedUi(
         }
         res.status(status).json({ code: 'usage_analysis_failed' });
       } finally {
-        clearTimeout(timer);
+        if (policyTimer) clearInterval(policyTimer);
+        if (timer) clearTimeout(timer);
         unsubscribe?.();
         releaseGuard?.();
         res.off('close', cancel);
-        busy.delete(workspaceId);
+        if (busyAdded) busy.delete(workspaceId);
       }
     } catch {
+      unsubscribeEarly?.();
       res
         .status(req.method === 'POST' ? 403 : 503)
         .json({ code: 'generated_ui_unavailable' });

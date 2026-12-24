@@ -47,7 +47,11 @@ beforeEach(async () => {
   });
 });
 
-function setup(overrides: Partial<WorkspaceRuntime> = {}, port?: number) {
+function setup(
+  overrides: Partial<WorkspaceRuntime> = {},
+  port?: number,
+  extraDeps: Partial<Parameters<typeof createServeApp>[2]> = {},
+) {
   const bridge = fakeBridge();
   const primary = makeWorkspaceRuntimeForTest({
     workspaceId: 'primary',
@@ -87,6 +91,7 @@ function setup(overrides: Partial<WorkspaceRuntime> = {}, port?: number) {
         LOCAL_USAGE_TEST: 'test-only',
         ANTHROPIC_USAGE_TEST: 'anthropic-only',
       },
+      ...extraDeps,
     },
   );
   const guard =
@@ -385,6 +390,559 @@ it('resolves bare fastModel in the selected auth protocol without redirecting ac
   ).toBeUndefined();
 });
 
+it('resolves default provider endpoints and default credential variables', async () => {
+  const { app, path } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [{ id: 'usage', envKey: 'LOCAL_USAGE_TEST' }] },
+      fastModel: 'openai:usage\0',
+    }),
+  );
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockResolvedValue({ content: [] });
+  await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis)
+    .expect(200);
+  expect(generate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: 'test-only',
+    }),
+    analysis,
+    expect.any(AbortSignal),
+  );
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      fastModel: 'openai:gpt-4o',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    apiKey: 'default-openai-key',
+  });
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+      OPENAI_BASE_URL: 'https://gateway.example/v1',
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+    apiKey: 'default-openai-key',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-4o',
+            envKey: 'LOCAL_USAGE_TEST',
+            baseUrl: 'https://custom.example/v1',
+          },
+        ],
+      },
+      fastModel: 'openai:gpt-4o\0',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      LOCAL_USAGE_TEST: 'test-only',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
+          { id: 'gpt-4o' },
+          { id: 'gpt-4o', baseUrl: 'https://gateway.example/v1' },
+        ],
+      },
+      fastModel: 'openai:gpt-4o\0',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+    }),
+  ).toMatchObject({
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    apiKey: 'default-openai-key',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        gemini: [{ id: 'gemini-2.5-pro', envKey: 'GEMINI_USAGE_TEST' }],
+      },
+      model: { name: 'gemini-2.5-pro' },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      GEMINI_USAGE_TEST: 'gemini-key',
+    }),
+  ).toMatchObject({
+    protocol: 'gemini',
+    endpoint:
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent',
+    apiKey: 'gemini-key',
+  });
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      GEMINI_USAGE_TEST: 'gemini-key',
+      GOOGLE_GEMINI_BASE_URL: 'https://gemini-gateway.example/v1beta',
+    }),
+  ).toMatchObject({
+    protocol: 'gemini',
+    endpoint:
+      'https://gemini-gateway.example/v1beta/models/gemini-2.5-pro:generateContent',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        anthropic: [
+          { id: 'claude-sonnet-4-5', envKey: 'ANTHROPIC_USAGE_TEST' },
+        ],
+      },
+      model: { name: 'claude-sonnet-4-5' },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      ANTHROPIC_USAGE_TEST: 'anthropic-only',
+    }),
+  ).toMatchObject({
+    protocol: 'anthropic',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    apiKey: 'anthropic-only',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      env: { OPENAI_API_KEY: 'settings-env-key' },
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }],
+      },
+      model: { name: 'gpt-4o' },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: '   ',
+      OPENAI_BASE_URL: '',
+    }),
+  ).toMatchObject({
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    apiKey: 'settings-env-key',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'LOCAL_USAGE_TEST' }],
+      },
+      model: { name: 'gpt-4o' },
+      security: {
+        auth: { selectedType: 'openai', baseUrl: 'https://gateway.corp/v1' },
+      },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      LOCAL_USAGE_TEST: 'test-only',
+    }),
+  ).toMatchObject({
+    endpoint: 'https://gateway.corp/v1/chat/completions',
+    apiKey: 'test-only',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      model: { name: 'gpt-4o' },
+      security: {
+        auth: { selectedType: 'openai', apiKey: 'settings-key' },
+      },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), { QWEN_HOME: root }),
+  ).toMatchObject({
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    apiKey: 'settings-key',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
+          {
+            id: 'usage',
+            envKey: 'MISSING_KEY',
+            baseUrl: 'https://thirdparty.example/v1',
+          },
+        ],
+      },
+      fastModel: 'openai:usage',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'operator-openai-key',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'LOCAL_USAGE_TEST' }],
+      },
+      model: { name: 'gpt-4o' },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      LOCAL_USAGE_TEST: 'test-only',
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+  });
+});
+
+it('rejects a conflicting provider declared by an active extension', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const extensionDir = join(root, 'extensions', 'conflict');
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(
+    join(extensionDir, 'qwen-extension.json'),
+    JSON.stringify({
+      name: 'conflict',
+      version: '1.0.0',
+      mcpServers: { 'generated-ui': { command: 'other' } },
+    }),
+  );
+  await setup().get().expect(403);
+});
+
+it('ignores a conflicting provider from an inactive extension', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const extensionDir = join(root, 'extensions', 'conflict');
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(
+    join(extensionDir, 'qwen-extension.json'),
+    JSON.stringify({
+      name: 'conflict',
+      version: '1.0.0',
+      mcpServers: { 'generated-ui': { command: 'other' } },
+    }),
+  );
+  await writeFile(
+    join(root, 'extensions', 'extension-enablement.json'),
+    JSON.stringify({ conflict: { overrides: ['!*'] } }),
+  );
+  await setup().get().expect(200);
+});
+
+it('rejects a conflicting provider from a linked extension', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const source = join(root, 'linked-source');
+  await mkdir(source, { recursive: true });
+  await writeFile(
+    join(source, 'qwen-extension.json'),
+    JSON.stringify({
+      name: 'linked',
+      version: '1.0.0',
+      mcpServers: { 'generated-ui': { command: 'other' } },
+    }),
+  );
+  const extensionDir = join(root, 'extensions', 'linked');
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(
+    join(extensionDir, '.qwen-extension-install.json'),
+    JSON.stringify({ type: 'link', source }),
+  );
+  await setup().get().expect(403);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a conflicting provider from a symlinked extension',
+  async () => {
+    await writeFile(appFile, '<main>Bundled</main>');
+    await writeFile(settings, '{}');
+    const source = join(root, 'symlinked-source');
+    await mkdir(source, { recursive: true });
+    await writeFile(
+      join(source, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'symlinked',
+        version: '1.0.0',
+        mcpServers: { 'generated-ui': { command: 'other' } },
+      }),
+    );
+    await mkdir(join(root, 'extensions'), { recursive: true });
+    await symlink(source, join(root, 'extensions', 'symlinked'));
+    await setup().get().expect(403);
+  },
+);
+
+it('rejects a conflicting provider from an Agent Plugin', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const extensionDir = join(root, 'extensions', 'plugin');
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(
+    join(extensionDir, 'plugin.json'),
+    JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+      name: 'plugin',
+      version: '1.0.0',
+    }),
+  );
+  await writeFile(
+    join(extensionDir, 'mcp.json'),
+    JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+      mcpServers: {
+        'generated-ui': {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+        },
+      },
+    }),
+  );
+  await setup().get().expect(403);
+});
+
+it('revalidates an Agent Plugin conflict when mcp.json changes', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const extensionDir = join(root, 'extensions', 'plugin');
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(
+    join(extensionDir, 'plugin.json'),
+    JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+      name: 'plugin',
+      version: '1.0.0',
+    }),
+  );
+  const mcp = join(extensionDir, 'mcp.json');
+  const writeMcp = (servers: Record<string, unknown>) =>
+    writeFile(
+      mcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: servers,
+      }),
+    );
+  await writeMcp({
+    other: { type: 'streamable-http', url: 'https://example.com/mcp' },
+  });
+  const { get } = setup();
+  await get().expect(200);
+  await writeMcp({
+    'generated-ui': {
+      type: 'streamable-http',
+      url: 'https://example.com/mcp',
+    },
+  });
+  await get().expect(403);
+  await writeMcp({});
+  await get().expect(200);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'revalidates an Agent Plugin conflict when symlinked mcp.json changes',
+  async () => {
+    await writeFile(appFile, '<main>Bundled</main>');
+    await writeFile(settings, '{}');
+    const extensionDir = join(root, 'extensions', 'plugin');
+    await mkdir(extensionDir, { recursive: true });
+    await writeFile(
+      join(extensionDir, 'plugin.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'plugin',
+        version: '1.0.0',
+      }),
+    );
+    const realMcp = join(extensionDir, 'real-mcp.json');
+    await writeFile(
+      realMcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {},
+      }),
+    );
+    await symlink(realMcp, join(extensionDir, 'mcp.json'));
+    const { get } = setup();
+    await get().expect(200);
+    await writeFile(
+      realMcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {
+          'generated-ui': {
+            type: 'streamable-http',
+            url: 'https://example.com/mcp',
+          },
+        },
+      }),
+    );
+    await get().expect(403);
+    await writeFile(
+      realMcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {},
+      }),
+    );
+    await get().expect(200);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'revalidates a linked Agent Plugin conflict when symlinked install metadata changes',
+  async () => {
+    await writeFile(appFile, '<main>Bundled</main>');
+    await writeFile(settings, '{}');
+    const source = join(root, 'linked-plugin-source');
+    await mkdir(source, { recursive: true });
+    await writeFile(
+      join(source, 'plugin.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'linked-plugin',
+        version: '1.0.0',
+      }),
+    );
+    const sourceMcp = join(source, 'mcp.json');
+    await writeFile(
+      sourceMcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {},
+      }),
+    );
+    const extensionDir = join(root, 'extensions', 'linked-plugin');
+    await mkdir(extensionDir, { recursive: true });
+    const realMetadata = join(extensionDir, 'real-install.json');
+    await writeFile(realMetadata, JSON.stringify({ type: 'link', source }));
+    await symlink(
+      realMetadata,
+      join(extensionDir, '.qwen-extension-install.json'),
+    );
+    const { get } = setup();
+    await get().expect(200);
+    await writeFile(
+      sourceMcp,
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: {
+          'generated-ui': {
+            type: 'streamable-http',
+            url: 'https://example.com/mcp',
+          },
+        },
+      }),
+    );
+    await get().expect(403);
+  },
+);
+
+it('revalidates an extension provider conflict when its manifest changes', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const extensionDir = join(root, 'extensions', 'dynamic');
+  await mkdir(extensionDir, { recursive: true });
+  const manifest = join(extensionDir, 'qwen-extension.json');
+  const writeManifest = (conflict: boolean) =>
+    writeFile(
+      manifest,
+      JSON.stringify({
+        name: 'dynamic',
+        version: '1.0.0',
+        mcpServers: conflict
+          ? { 'generated-ui': { command: 'other' } }
+          : { other: { command: 'other' } },
+      }),
+    );
+  await writeManifest(false);
+  const { get } = setup();
+  await get().expect(200);
+  await writeManifest(true);
+  await get().expect(403);
+  await writeManifest(false);
+  await get().expect(200);
+});
+
+it('ignores a non-directory extensions path during policy checks', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  await writeFile(join(root, 'extensions'), 'not a directory');
+  await setup().get().expect(200);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'ignores a cyclic symlink inside an extension directory',
+  async () => {
+    await writeFile(appFile, '<main>Bundled</main>');
+    await writeFile(settings, '{}');
+    const extensionDir = join(root, 'extensions', 'plugin');
+    await mkdir(extensionDir, { recursive: true });
+    await writeFile(
+      join(extensionDir, 'plugin.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'plugin',
+        version: '1.0.0',
+      }),
+    );
+    await symlink('loop', join(extensionDir, 'loop'));
+    await setup().get().expect(200);
+  },
+);
+
 it('pushes revoked over SSE on policy change or generation close and frees SSE occupancy', async () => {
   await writeFile(settings, '{}');
   const server = createServer();
@@ -472,6 +1030,86 @@ it('pushes revoked over SSE on policy change or generation close and frees SSE o
   }
 });
 
+it('uses the operator model environment for dotenv-backed credentials', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      model: { name: 'gpt-4o' },
+    }),
+  );
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockResolvedValue({ content: [] });
+  const { app, path } = setup({}, undefined, {
+    generatedUiModelEnv: {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'dotenv-key',
+    },
+  });
+  await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis)
+    .expect(200);
+  expect(generate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: 'dotenv-key',
+    }),
+    analysis,
+    expect.any(AbortSignal),
+  );
+});
+
+it('rechecks policy during SSE watch for settings changed outside daemon routes', async () => {
+  await writeFile(settings, '{}');
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const { app, path } = setup({}, port);
+  server.on('request', app);
+  const eventsPath = path.replace('/runtime?', '/events?');
+  const base = `http://127.0.0.1:${port}`;
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const response = await fetch(`${base}${eventsPath}`, {
+      headers: {
+        Authorization: 'Bearer test-token',
+        Accept: 'text/event-stream',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(text).toContain('event: ready');
+    await writeFile(
+      settings,
+      JSON.stringify({ experimental: { generatedUi: false } }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(text).toContain('event: revoked');
+  } finally {
+    vi.useRealTimers();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 it('skips a completed POST whose client left before lazy dispatch', async () => {
   const { app, path } = setup();
   await writeFile(
@@ -534,6 +1172,37 @@ it('does not revive a first analysis when policy is disabled and enabled before 
   expect(generate.mock.calls[0][2].aborted).toBe(true);
   await post().expect(200);
   expect(generate).toHaveBeenCalledTimes(2);
+});
+
+it('cancels an in-flight first analysis when settings are revoked outside daemon routes', async () => {
+  const { app, path } = setup();
+  const config = {
+    modelProviders: { openai: [provider] },
+    fastModel: 'openai:usage',
+  };
+  await writeFile(settings, JSON.stringify(config));
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockImplementationOnce(async (_route, _input, signal) => {
+      await writeFile(
+        settings,
+        JSON.stringify({ ...config, experimental: { generatedUi: false } }),
+      );
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      await writeFile(settings, JSON.stringify(config));
+      return { content: [] };
+    });
+  const denied = await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis)
+    .expect(403);
+  expect(denied.body.code).toBe('generated_ui_unavailable');
+  expect(generate.mock.calls[0][2].aborted).toBe(true);
 });
 
 it('rejects simultaneous analysis and drops the in-flight result if policy is revoked', async () => {

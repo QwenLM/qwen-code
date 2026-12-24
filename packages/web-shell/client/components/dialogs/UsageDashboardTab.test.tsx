@@ -171,6 +171,34 @@ describe('UsageDashboardTab', () => {
     expect(container!.querySelector('iframe')).toBeNull();
   });
 
+  it('localizes the token unit in local forecasts', () => {
+    const recentDaily = Array.from({ length: 8 }, (_, i) => ({
+      date: `2026-06-${20 + i}`,
+      tokens: i === 7 ? 99999 : i === 0 ? 0 : 700,
+      sessions: 1,
+    }));
+    mockState = {
+      dashboard: makeDashboard({ recentDaily }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab('zh-CN');
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      'header button[aria-expanded]',
+    )!;
+    act(() => toggle.click());
+    const panel = container!.querySelector<HTMLElement>(
+      `#${toggle.getAttribute('aria-controls')}`,
+    )!;
+    const text = panel.textContent ?? '';
+    expect(panel.querySelector('output')?.textContent).toContain(
+      '用量预测: 18,000 Token',
+    );
+    expect(text).toContain('最近 7 个完整自然日的日均用量: 600 Token');
+    expect(text).not.toContain('Tokens');
+  });
+
   it('keeps only the same-scope custom draft through failed refresh and retry', () => {
     const dashboard = makeDashboard({ generatedAt: new Date().toISOString() });
     mockState = { dashboard, loading: false, error: null, reload };

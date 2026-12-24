@@ -12,6 +12,7 @@ import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfig
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
+import { getDefaultBaseUrlForProtocol } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { z } from 'zod';
@@ -31,6 +32,40 @@ const PROTOCOL_BY_AUTH_TYPE = new Map<AuthType, InboxModelProtocol>([
   [AuthType.USE_ANTHROPIC, 'anthropic'],
   [AuthType.USE_GEMINI, 'gemini'],
 ]);
+
+type AuthSettings = {
+  selectedType?: string;
+  apiKey?: string;
+  baseUrl?: string;
+};
+
+function defaultBaseUrlForAuth(
+  authType: AuthType,
+  env: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  if (authType === AuthType.USE_GEMINI) {
+    return (
+      env['GOOGLE_GEMINI_BASE_URL']?.trim() ||
+      getDefaultBaseUrlForProtocol(authType) ||
+      undefined
+    );
+  }
+  return getDefaultBaseUrlForProtocol(authType) || undefined;
+}
+
+function settingsAuthMatches(
+  selectedType: string | undefined,
+  authType: AuthType,
+): boolean {
+  if (!selectedType) return true;
+  if (selectedType === authType) return true;
+  return (
+    (selectedType === AuthType.USE_OPENAI ||
+      selectedType === AuthType.USE_OPENAI_RESPONSES) &&
+    (authType === AuthType.USE_OPENAI ||
+      authType === AuthType.USE_OPENAI_RESPONSES)
+  );
+}
 
 const count = z.int().nonnegative();
 export const usageRequest = z.strictObject({
@@ -70,9 +105,10 @@ function toUsageRoute(
   model: AvailableModel,
   env: Readonly<NodeJS.ProcessEnv>,
   allowFastOnly: boolean,
+  authSettings?: AuthSettings,
 ): InboxModelRoute | undefined {
   const protocol = PROTOCOL_BY_AUTH_TYPE.get(model.authType);
-  const { id, envKey, registryBaseUrl: baseUrl } = model;
+  const { id, envKey } = model;
   if (
     !protocol ||
     model.subscriptionChatModel === false ||
@@ -81,30 +117,48 @@ function toUsageRoute(
     model.voiceOnly ||
     model.imageOnly ||
     !isInboxChatModelId(id) ||
-    !baseUrl ||
-    !envKey ||
-    !Object.hasOwn(env, envKey)
+    (envKey && !env[envKey]?.trim())
   ) {
     return undefined;
   }
-  const url = isAllowedEndpointUrl(baseUrl);
-  if (!url) return undefined;
+  const settings =
+    authSettings &&
+    settingsAuthMatches(authSettings.selectedType, model.authType) &&
+    (authSettings.apiKey || authSettings.baseUrl)
+      ? {
+          ...(authSettings.apiKey ? { apiKey: authSettings.apiKey } : {}),
+          ...(authSettings.baseUrl ? { baseUrl: authSettings.baseUrl } : {}),
+        }
+      : undefined;
   const {
-    config: { apiKey },
+    config: { apiKey, baseUrl },
   } = resolveModelConfig({
     authType: model.authType,
-    modelProvider: { id, envKey, baseUrl },
-    env: { [envKey]: env[envKey] },
+    ...(settings ? { settings } : {}),
+    modelProvider: {
+      id,
+      ...(envKey ? { envKey } : {}),
+      ...(model.registryBaseUrl ? { baseUrl: model.registryBaseUrl } : {}),
+    },
+    env,
   });
-  if (!apiKey?.trim()) return undefined;
+  const resolvedBaseUrl =
+    baseUrl || model.baseUrl || defaultBaseUrlForAuth(model.authType, env);
+  if (!resolvedBaseUrl) return undefined;
+  const url = isAllowedEndpointUrl(resolvedBaseUrl);
+  if (!url || !apiKey?.trim()) return undefined;
   return {
     id: `${id}(${model.authType})`,
     label: model.label,
     model: id,
     protocol,
-    registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
+    registryRouteKey: getModelPreferenceKey(
+      model.authType,
+      id,
+      model.registryBaseUrl,
+    ),
     endpoint: buildInboxEndpoint(url, protocol, id),
-    apiKey,
+    apiKey: apiKey.trim(),
   };
 }
 
@@ -119,12 +173,15 @@ function selectConfiguredModel(
   const nul = trimmed.indexOf('\0');
   let selector = trimmed;
   let baseUrl = explicitBaseUrl;
+  let pinDefault = false;
   if (nul >= 0) {
     if (explicitBaseUrl !== undefined) return undefined;
     selector = trimmed.slice(0, nul).trim();
-    baseUrl = trimmed.slice(nul + 1);
-    if (!selector || !baseUrl || !isAllowedEndpointUrl(baseUrl))
+    const pinnedBaseUrl = trimmed.slice(nul + 1);
+    if (!selector || (pinnedBaseUrl && !isAllowedEndpointUrl(pinnedBaseUrl)))
       return undefined;
+    baseUrl = pinnedBaseUrl || undefined;
+    pinDefault = !pinnedBaseUrl;
   } else if (baseUrl !== undefined && !isAllowedEndpointUrl(baseUrl)) {
     return undefined;
   }
@@ -160,7 +217,9 @@ function selectConfiguredModel(
             ? exact
             : candidates.filter((model) => model.baseUrl === baseUrl);
         })()
-      : candidates;
+      : pinDefault
+        ? candidates.filter((model) => model.registryBaseUrl === undefined)
+        : candidates;
   return matched.length === 1 ? matched[0] : undefined;
 }
 
@@ -174,7 +233,10 @@ export function usageModel(
     workspaceTrusted: false,
     environment,
   });
-  const env = { ...merged.env, ...environment };
+  const env: NodeJS.ProcessEnv = { ...merged.env };
+  for (const [key, value] of Object.entries(environment)) {
+    if (typeof value === 'string' && value.trim()) env[key] = value;
+  }
   const registry = new ModelRegistry(
     merged.modelProviders,
     merged.providerProtocol,
@@ -187,12 +249,21 @@ export function usageModel(
       undefined,
       currentAuth,
     );
-    return chosen ? toUsageRoute(chosen, env, true) : undefined;
+    return chosen
+      ? toUsageRoute(chosen, env, true, merged.security?.auth)
+      : undefined;
   }
   const { name, baseUrl } = merged.model ?? {};
   if (!name?.trim()) return undefined;
-  const chosen = selectConfiguredModel(registry, name, baseUrl, currentAuth);
-  return chosen ? toUsageRoute(chosen, env, false) : undefined;
+  const chosen = selectConfiguredModel(
+    registry,
+    name,
+    baseUrl?.trim() ? baseUrl.trim() : undefined,
+    currentAuth,
+  );
+  return chosen
+    ? toUsageRoute(chosen, env, false, merged.security?.auth)
+    : undefined;
 }
 
 const view = z.strictObject({
