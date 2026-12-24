@@ -1,0 +1,550 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createPrSuggestionFillTracker,
+  isDerivedFromPrSuggestionFill,
+  isTrustedPrSuggestionWorkspace,
+  planPrSuggestionFill,
+  prSuggestionFillStorageKey,
+  type PrSuggestionFillEditor,
+  type PrSuggestionFillRecord,
+} from './pr-suggestion-fill';
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+const PR_URL = 'https://github.com/org/repo/pull/42';
+const OWNER = JSON.stringify(['/repo', 's1', PR_URL]);
+
+const analyzeRecord: PrSuggestionFillRecord = {
+  owner: OWNER,
+  key: 'key-1',
+  kind: 'analyze',
+  prompt: `Summarize issues\nCheck the current state and head branch of ${PR_URL}\nRead only: make no local or remote changes.`,
+  sessionId: 's1',
+  workspaceCwd: '/repo',
+  prUrl: PR_URL,
+};
+
+const fixCiRecord: PrSuggestionFillRecord = {
+  owner: OWNER,
+  key: 'key-1',
+  kind: 'ci',
+  prompt: `Fix CI & push\nCheck the current state and head branch of ${PR_URL}\nCommit and push necessary changes to that branch only after verification passes.`,
+  sessionId: 's1',
+  workspaceCwd: '/repo',
+  prUrl: PR_URL,
+};
+
+function createFakeEditor(
+  initial = '',
+  options?: { shellMode?: boolean; withReplaceTextRange?: boolean },
+) {
+  let text = initial;
+  let shellMode = options?.shellMode ?? false;
+  const focus = vi.fn();
+  const insertText = vi.fn(
+    (
+      chunk: string,
+      opts?: {
+        position?: 'start' | 'end' | 'cursor';
+        mode?: 'append' | 'replace';
+      },
+    ) => {
+      if (opts?.mode === 'replace') {
+        text = chunk;
+      } else {
+        text += chunk;
+      }
+      focus();
+    },
+  );
+  const replaceTextRange = vi.fn((from: number, to: number, chunk: string) => {
+    text = text.slice(0, from) + chunk + text.slice(to);
+    focus();
+  });
+  const editor: PrSuggestionFillEditor = {
+    getText: () => text,
+    insertText,
+    focus,
+    isShellMode: () => shellMode,
+    ...(options?.withReplaceTextRange !== false ? { replaceTextRange } : {}),
+  };
+  return {
+    editor,
+    getText: () => text,
+    setText: (next: string) => {
+      text = next;
+    },
+    setShellMode: (next: boolean) => {
+      shellMode = next;
+    },
+    focus,
+    insertText,
+    replaceTextRange,
+  };
+}
+
+describe('planPrSuggestionFill', () => {
+  it('appends on first fill and replaces only the PR segment when switching actions', () => {
+    expect(planPrSuggestionFill('', false, null, analyzeRecord)).toEqual({
+      kind: 'append',
+      insertText: analyzeRecord.prompt,
+    });
+    // Exact match: replace full draft with the new action prompt.
+    expect(
+      planPrSuggestionFill(
+        analyzeRecord.prompt,
+        false,
+        analyzeRecord,
+        fixCiRecord,
+      ),
+    ).toEqual({
+      kind: 'replace',
+      from: 0,
+      to: analyzeRecord.prompt.length,
+      insertText: fixCiRecord.prompt,
+    });
+    // Preserves custom text written before the PR prompt.
+    const prefixed = `Please check tests first\n${analyzeRecord.prompt}`;
+    expect(
+      planPrSuggestionFill(prefixed, false, analyzeRecord, fixCiRecord),
+    ).toEqual({
+      kind: 'replace',
+      from: 'Please check tests first\n'.length,
+      to: prefixed.length,
+      insertText: fixCiRecord.prompt,
+    });
+    // Clicking the same action again only focuses without mutating text.
+    expect(
+      planPrSuggestionFill(fixCiRecord.prompt, false, fixCiRecord, fixCiRecord),
+    ).toEqual({ kind: 'focus' });
+    expect(
+      planPrSuggestionFill(
+        `User note\n${fixCiRecord.prompt}`,
+        false,
+        fixCiRecord,
+        fixCiRecord,
+      ),
+    ).toEqual({ kind: 'focus' });
+  });
+  it('conservatively falls back to append when the user edited the filled segment or switched PR owner', () => {
+    const edited = `${analyzeRecord.prompt}\nAlso inspect flaky timeouts.`;
+    expect(
+      planPrSuggestionFill(edited, false, analyzeRecord, fixCiRecord),
+    ).toEqual({
+      kind: 'append',
+      insertText: `\n${fixCiRecord.prompt}`,
+    });
+    const otherOwnerRecord: PrSuggestionFillRecord = {
+      ...fixCiRecord,
+      owner: JSON.stringify([
+        '/repo',
+        's1',
+        'https://github.com/org/repo/pull/99',
+      ]),
+    };
+    expect(
+      planPrSuggestionFill(
+        analyzeRecord.prompt,
+        false,
+        analyzeRecord,
+        otherOwnerRecord,
+      ),
+    ).toEqual({
+      kind: 'append',
+      insertText: `\n${otherOwnerRecord.prompt}`,
+    });
+  });
+  it('rejects shell mode, leading slash/bang drafts, and empty prompts', () => {
+    expect(planPrSuggestionFill('', true, null, analyzeRecord)).toEqual({
+      kind: 'reject',
+    });
+    expect(planPrSuggestionFill('/help', false, null, analyzeRecord)).toEqual({
+      kind: 'reject',
+    });
+    expect(
+      planPrSuggestionFill('  /compact', false, null, analyzeRecord),
+    ).toEqual({
+      kind: 'reject',
+    });
+    expect(
+      planPrSuggestionFill('!git status', false, null, analyzeRecord),
+    ).toEqual({
+      kind: 'reject',
+    });
+    expect(planPrSuggestionFill('  !ls', false, null, analyzeRecord)).toEqual({
+      kind: 'reject',
+    });
+    expect(
+      planPrSuggestionFill('', false, null, { ...analyzeRecord, prompt: '' }),
+    ).toEqual({
+      kind: 'reject',
+    });
+  });
+});
+
+describe('isDerivedFromPrSuggestionFill', () => {
+  it('accepts exact, extended, and partially edited prompts while rejecting unrelated or command text', () => {
+    expect(
+      isDerivedFromPrSuggestionFill(analyzeRecord.prompt, analyzeRecord),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Focus on auth\n${analyzeRecord.prompt}\nThanks!`,
+        analyzeRecord,
+      ),
+    ).toBe(true);
+    // User trimmed the trailing instruction but kept the PR URL and one prompt line.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Summarize issues\nCheck only lint on ${PR_URL}`,
+        analyzeRecord,
+      ),
+    ).toBe(true);
+    // A fully rewritten unrelated prompt that only mentions the URL must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Deploy a release tomorrow ${PR_URL}`,
+        analyzeRecord,
+      ),
+    ).toBe(false);
+    // A single generic line alone must not suppress the bar; two kept lines still match.
+    expect(
+      isDerivedFromPrSuggestionFill('Summarize issues please', analyzeRecord),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        'Summarize issues\nRead only: make no local or remote changes.',
+        analyzeRecord,
+      ),
+    ).toBe(true);
+    const emptyPromptRecord = { ...analyzeRecord, prompt: '' };
+    expect(isDerivedFromPrSuggestionFill('x', emptyPromptRecord)).toBe(false);
+    // Unrelated message replacing the whole draft must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        'Explain how vitest setup works here',
+        analyzeRecord,
+      ),
+    ).toBe(false);
+    // Empty and slash/shell commands never match.
+    expect(isDerivedFromPrSuggestionFill('   ', analyzeRecord)).toBe(false);
+    expect(isDerivedFromPrSuggestionFill('/clear', analyzeRecord)).toBe(false);
+    expect(isDerivedFromPrSuggestionFill('!git diff', analyzeRecord)).toBe(
+      false,
+    );
+  });
+});
+
+describe('createPrSuggestionFillTracker', () => {
+  it('restores lastFill after a reload and clears persisted state on draft clear or submit', () => {
+    const first = createPrSuggestionFillTracker();
+    const started = createFakeEditor('Note');
+    expect(first.fill(started.editor, analyzeRecord)).toBe(true);
+    const reloaded = createPrSuggestionFillTracker();
+    const restored = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
+    expect(reloaded.fill(restored.editor, fixCiRecord)).toBe(true);
+    expect(restored.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+    reloaded.syncDraft('  ', { sessionId: 's1', workspaceCwd: '/repo' });
+    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+    localStorage.setItem(
+      prSuggestionFillStorageKey(analyzeRecord),
+      '{"owner":"x"}',
+    );
+    const invalidReload = createPrSuggestionFillTracker();
+    const invalidEditor = createFakeEditor(analyzeRecord.prompt);
+    expect(invalidReload.fill(invalidEditor.editor, fixCiRecord)).toBe(true);
+    expect(invalidEditor.getText()).toBe(
+      `${analyzeRecord.prompt}\n${fixCiRecord.prompt}`,
+    );
+    const submitting = createPrSuggestionFillTracker();
+    const fresh = createFakeEditor('');
+    expect(submitting.fill(fresh.editor, fixCiRecord)).toBe(true);
+    submitting.wrapQueuedCommit(
+      fixCiRecord.prompt,
+      's1',
+      '/repo',
+      fixCiRecord.prompt,
+      undefined,
+      vi.fn(),
+    )!();
+    expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
+  });
+  it('scopes restored fill attribution to each draft workspace and session', () => {
+    const prUrlB = 'https://github.com/org/repo/pull/43';
+    const recordB: PrSuggestionFillRecord = {
+      owner: JSON.stringify(['/repo', 's2', prUrlB]),
+      key: 'key-2',
+      kind: 'conflict',
+      prompt: `Resolve conflicts for ${prUrlB}`,
+      sessionId: 's2',
+      workspaceCwd: '/repo',
+      prUrl: prUrlB,
+    };
+    const tabA = createPrSuggestionFillTracker();
+    expect(tabA.fill(createFakeEditor('').editor, analyzeRecord)).toBe(true);
+    const tabB = createPrSuggestionFillTracker();
+    expect(tabB.fill(createFakeEditor('').editor, recordB)).toBe(true);
+
+    // Reloading A must still replace A's draft even though B wrote later.
+    const reloadedA = createPrSuggestionFillTracker();
+    const editorA = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
+    expect(reloadedA.fill(editorA.editor, fixCiRecord)).toBe(true);
+    expect(editorA.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+
+    // Clearing A's draft removes only A's attribution; B stays restorable.
+    reloadedA.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    const reloadedB = createPrSuggestionFillTracker();
+    const editorB = createFakeEditor(recordB.prompt);
+    const recordB2 = {
+      ...recordB,
+      kind: 'ci' as const,
+      prompt: 'Fix CI for B',
+    };
+    expect(reloadedB.fill(editorB.editor, recordB2)).toBe(true);
+    expect(editorB.getText()).toBe('Fix CI for B');
+  });
+  it('accepts every suggestion kind in persisted fill records', () => {
+    for (const kind of [
+      'conflict',
+      'ci',
+      'verify',
+      'review',
+      'changes',
+      'behind',
+      'comment',
+      'handoff',
+      'all',
+      'analyze',
+      'deep',
+    ] as const) {
+      localStorage.clear();
+      const tracker = createPrSuggestionFillTracker();
+      const prompt = `Persisted ${kind} prompt`;
+      expect(
+        tracker.fill(createFakeEditor('').editor, {
+          ...analyzeRecord,
+          kind,
+          prompt,
+        }),
+      ).toBe(true);
+      const reloaded = createPrSuggestionFillTracker();
+      const editor = createFakeEditor(`Note\n${prompt}`);
+      expect(reloaded.fill(editor.editor, fixCiRecord)).toBe(true);
+      expect(editor.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
+    }
+  });
+  it('replaces via replaceTextRange while preserving user prefix and falls back to mode:replace when unavailable', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('Note for agent');
+    const expand = vi.fn();
+    expect(tracker.fill(fake.editor, analyzeRecord, expand)).toBe(true);
+    expect(expand).toHaveBeenCalledOnce();
+    expect(fake.getText()).toBe(`Note for agent\n${analyzeRecord.prompt}`);
+    // Switching action replaces only the trailing PR prompt segment.
+    expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(true);
+    expect(fake.replaceTextRange).toHaveBeenCalledOnce();
+    expect(fake.getText()).toBe(`Note for agent\n${fixCiRecord.prompt}`);
+    expect(tracker.getLastFill()).toEqual(fixCiRecord);
+    // Fallback path when editor lacks replaceTextRange.
+    const fallbackTracker = createPrSuggestionFillTracker();
+    const fallbackEditor = createFakeEditor('Custom prefix\n', {
+      withReplaceTextRange: false,
+    });
+    expect(fallbackTracker.fill(fallbackEditor.editor, analyzeRecord)).toBe(
+      true,
+    );
+    expect(fallbackEditor.getText()).toBe(
+      `Custom prefix\n${analyzeRecord.prompt}`,
+    );
+    expect(fallbackTracker.fill(fallbackEditor.editor, fixCiRecord)).toBe(true);
+    expect(fallbackEditor.insertText).toHaveBeenLastCalledWith(
+      `Custom prefix\n${fixCiRecord.prompt}`,
+      { mode: 'replace' },
+    );
+    expect(fallbackEditor.getText()).toBe(
+      `Custom prefix\n${fixCiRecord.prompt}`,
+    );
+  });
+  it('refuses shell mode or slash drafts without calling expand or clobbering lastFill', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    const expand = vi.fn();
+    expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
+    fake.setShellMode(true);
+    expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(false);
+    expect(expand).not.toHaveBeenCalled();
+    expect(tracker.getLastFill()).toEqual(analyzeRecord);
+    fake.setShellMode(false);
+    fake.setText('/status');
+    expect(tracker.fill(fake.editor, fixCiRecord, expand)).toBe(false);
+    expect(expand).not.toHaveBeenCalled();
+    expect(tracker.getLastFill()).toEqual(analyzeRecord);
+  });
+  it('marks handled once on admitted submit, respects scope, ignores cleared drafts, and replays buffered commits', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    const listener = vi.fn();
+    const unsubscribe = tracker.subscribeHandled(listener);
+    expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
+    expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
+    // Clearing draft in another session must not wipe this session's fill.
+    tracker.syncDraft('', { sessionId: 'other', workspaceCwd: '/repo' });
+    expect(tracker.getLastFill()).toEqual(fixCiRecord);
+    // Submitting from another session must not match.
+    expect(
+      tracker.prepareSubmit(fixCiRecord.prompt, {
+        sessionId: 'other',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeUndefined();
+    // Prepare submit in the owning session, then clear draft (as composer does on submit).
+    const commit = tracker.prepareSubmit(
+      `${fixCiRecord.prompt}\nInspect tests first.`,
+      { sessionId: 's1', workspaceCwd: '/repo' },
+    );
+    expect(commit).toBeTypeOf('function');
+    tracker.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    // Commit is idempotent and notifies with the latest replaced kind ('ci').
+    commit!();
+    commit!();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({
+      owner: OWNER,
+      key: 'key-1',
+      kind: 'ci',
+    });
+    // Clearing draft manually before typing an unrelated message prevents false handled marking.
+    expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
+    tracker.syncDraft('   ', { sessionId: 's1', workspaceCwd: '/repo' });
+    expect(tracker.getLastFill()).toBeNull();
+    expect(
+      tracker.prepareSubmit(analyzeRecord.prompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeUndefined();
+    // Commits arriving while no listener is attached replay when a listener subscribes.
+    unsubscribe();
+    expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
+    const bufferedCommit = tracker.prepareSubmit(analyzeRecord.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    });
+    bufferedCommit!();
+    const lateListener = vi.fn();
+    tracker.subscribeHandled(lateListener);
+    expect(lateListener).toHaveBeenCalledTimes(1);
+    expect(lateListener).toHaveBeenCalledWith({
+      owner: OWNER,
+      key: 'key-1',
+      kind: 'analyze',
+    });
+  });
+});
+
+describe('isTrustedPrSuggestionWorkspace', () => {
+  it('allows trusted ordinary/live workspaces and legacy fallback while blocking untrusted, missing-trust, empty-catalog, locked-mismatch, and unregistered cwds', () => {
+    const workspaces = [
+      { cwd: '/trusted', trusted: true },
+      { cwd: '/live-trusted', trusted: true },
+      { cwd: '/untrusted', trusted: false },
+      { cwd: '/missing-trust' },
+    ];
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/trusted',
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(true);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/live-trusted',
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(true);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/untrusted',
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/missing-trust',
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/unknown',
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: undefined,
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    // Explicit empty catalog must fail closed instead of falling back to legacy workspaceCwd.
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/legacy',
+        workspaceCatalogAdvertised: true,
+        workspaces: [],
+        fallbackWorkspaceCwd: '/legacy',
+      }),
+    ).toBe(false);
+    // Locked workspace boundaries and trust flags are enforced.
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/trusted',
+        lockedWorkspaceCwd: '/other',
+        lockedWorkspaceTrusted: true,
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/trusted',
+        lockedWorkspaceCwd: '/trusted',
+        lockedWorkspaceTrusted: false,
+        workspaceCatalogAdvertised: true,
+        workspaces,
+      }),
+    ).toBe(false);
+    // Legacy daemons without a workspaces catalog fall back to capabilities.workspaceCwd.
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/legacy',
+        workspaceCatalogAdvertised: false,
+        workspaces: [],
+        fallbackWorkspaceCwd: '/legacy',
+      }),
+    ).toBe(true);
+    expect(
+      isTrustedPrSuggestionWorkspace({
+        activeWorkspaceCwd: '/other',
+        workspaceCatalogAdvertised: false,
+        workspaces: [],
+        fallbackWorkspaceCwd: '/legacy',
+      }),
+    ).toBe(false);
+  });
+});

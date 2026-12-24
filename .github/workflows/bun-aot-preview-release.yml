@@ -99,7 +99,7 @@ jobs:
           set -euo pipefail
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-x64@1.5.0)
           assets_dir="$RUNNER_TEMP/release-assets"
-          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
           (cd "$assets_dir" && sha256sum --check --strict SHA256SUMS)
           archive_name="qwen-code-linux-x64-bun-aot-preview.tar.gz"
           archive_sha=$(awk -v n="$archive_name" '$2 == n || $2 == "*" n { print $1 }' "$assets_dir/SHA256SUMS")
@@ -153,7 +153,7 @@ jobs:
           expected_version=$(node -p "require('./package.json').version")
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-aarch64@1.5.0)
           assets_dir="$RUNNER_TEMP/release-assets"
-          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
           (cd "$assets_dir" && sha256sum --check --strict SHA256SUMS)
           archive_name="qwen-code-linux-arm64-bun-aot-preview.tar.gz"
           archive_sha=$(awk -v n="$archive_name" '$2 == n || $2 == "*" n { print $1 }' "$assets_dir/SHA256SUMS")
