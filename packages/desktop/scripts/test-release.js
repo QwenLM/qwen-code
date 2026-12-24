@@ -2668,7 +2668,14 @@ globalThis.fetch = async (url) => {
   const defaultCacheTmp = fs.mkdtempSync(
     path.join(directory, 'default-cache-'),
   );
-  const networkedDefaultCacheEnv = { ...env, TMPDIR: defaultCacheTmp };
+  // Windows resolves its temp directory from TEMP/TMP and ignores TMPDIR,
+  // so both names are pointed at the fixture as well.
+  const networkedDefaultCacheEnv = {
+    ...env,
+    TMPDIR: defaultCacheTmp,
+    TEMP: defaultCacheTmp,
+    TMP: defaultCacheTmp,
+  };
   delete networkedDefaultCacheEnv.QWEN_DESKTOP_NODE_CACHE_DIR;
   const networkedDefaultCache = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
