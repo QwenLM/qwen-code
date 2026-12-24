@@ -1,10 +1,13 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -507,6 +510,210 @@ class SshConnectionManagerTest {
             assertEquals("ssh_runtime_directory_conflict", failure.getCode());
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("secret"));
+        }
+    }
+
+    @Test
+    void distinguishesFailuresAfterDispatchFromPreDispatchFailures() {
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "probe");
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> input.length == 0 ? success()
+                        : new HostCommandRunner.Result(255, new byte[0]))) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> {
+                    if (input.length == 0) {
+                        return success();
+                    }
+                    throw new RuntimeBrokerException(503, "ssh_runtime_unavailable", "timeout", true);
+                })) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> input.length == 0 ? success()
+                        : new HostCommandRunner.Result(0, "not json".getBytes(java.nio.charset.StandardCharsets.UTF_8)))) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        // Pre-dispatch failures keep their own code: the remote side never saw
+        // the request.
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> {
+                    throw new RuntimeBrokerException(503, "ssh_runtime_unavailable", "control failed", true);
+                })) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_unavailable", failure.getCode());
+        }
+    }
+
+    @Test
+    void resolveEndpointEmitsAdapterBoundarySpanForNewForwardReuseDirectAndConflict() {
+        SpanRecorder recorder = new SpanRecorder();
+        var forwardedLease = new RuntimeLease("runtime-1", URI.create("http://127.0.0.1:41234"), "token-1", "lease-1", 1);
+        var directLease = new RuntimeLease("runtime-2", URI.create("http://127.0.0.1:41235"), "token-2", "lease-2", 1);
+        var unknownLease = new RuntimeLease("runtime-3", URI.create("http://127.0.0.1:41236"), "token-3", "lease-3", 1);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> success())) {
+            manager.configureTracer(recorder.tracer);
+            manager.register(forwardedLease, NODE);
+            manager.registerDirect(directLease);
+
+            String parentSpanId = recorder.tracer.spanBuilder("managed_agent.runtime.worker_call").call(span -> {
+                manager.resolveEndpoint(forwardedLease);
+                manager.resolveEndpoint(forwardedLease);
+                manager.resolveEndpoint(directLease);
+                assertThrows(RuntimeBrokerException.class, () -> manager.resolveEndpoint(unknownLease));
+                return span.traceContext().orElseThrow().spanId();
+            });
+
+            List<SpanData> sshSpans = recorder.spans("managed_agent.runtime.ssh.resolve_endpoint");
+            assertEquals(4, sshSpans.size());
+            for (SpanData span : sshSpans) {
+                assertEquals(parentSpanId, span.getParentSpanId());
+                span.getAttributes().forEach((key, value) -> {
+                    assertFalse(String.valueOf(value).contains(NODE.sshHost()));
+                    assertFalse(String.valueOf(value).contains("127.0.0.1"));
+                    assertFalse(String.valueOf(value).contains("token-"));
+                });
+            }
+
+            SpanData firstForward = sshSpans.get(0);
+            assertEquals("forwarded", SpanRecorder.attribute(firstForward, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(Boolean.FALSE, SpanRecorder.booleanAttribute(firstForward, "managed_agent.runtime.ssh.forward_reused"));
+            assertTrue(SpanRecorder.longAttribute(firstForward, "managed_agent.runtime.ssh.connection_ms") >= 0L);
+            assertTrue(SpanRecorder.longAttribute(firstForward, "managed_agent.runtime.ssh.forward_ms") >= 0L);
+
+            SpanData reusedForward = sshSpans.get(1);
+            assertEquals("forwarded", SpanRecorder.attribute(reusedForward, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(Boolean.TRUE, SpanRecorder.booleanAttribute(reusedForward, "managed_agent.runtime.ssh.forward_reused"));
+            assertTrue(SpanRecorder.longAttribute(reusedForward, "managed_agent.runtime.ssh.connection_ms") >= 0L);
+            assertEquals(null, SpanRecorder.longAttribute(reusedForward, "managed_agent.runtime.ssh.forward_ms"));
+
+            SpanData direct = sshSpans.get(2);
+            assertEquals("direct", SpanRecorder.attribute(direct, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(null, SpanRecorder.booleanAttribute(direct, "managed_agent.runtime.ssh.forward_reused"));
+            assertEquals(null, SpanRecorder.longAttribute(direct, "managed_agent.runtime.ssh.connection_ms"));
+            assertEquals(null, SpanRecorder.longAttribute(direct, "managed_agent.runtime.ssh.forward_ms"));
+
+            SpanData conflict = sshSpans.get(3);
+            assertEquals(StatusCode.ERROR, conflict.getStatus().getStatusCode());
+            assertEquals("", conflict.getStatus().getDescription());
+            assertEquals("RuntimeBrokerException", SpanRecorder.attribute(conflict, "error.type"));
+            assertEquals(null, SpanRecorder.attribute(conflict, "managed_agent.runtime.ssh.route_kind"));
+        }
+    }
+
+    @Test
+    void inPlaceRemoteCliRollbackOnLiveConnectionStillRejectsReadAsUnsupported() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicInteger fileDispatches = new AtomicInteger();
+        AtomicBoolean filesSupported = new AtomicBoolean(true);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            String remote = command.getLast();
+            if (remote.endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                String output = filesSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}"
+                        : "Usage: qwen [options]";
+                return new HostCommandRunner.Result(0, output.getBytes(StandardCharsets.UTF_8));
+            }
+            fileDispatches.incrementAndGet();
+            if (!filesSupported.get()) {
+                return new HostCommandRunner.Result(0, "Usage: qwen [options]".getBytes(StandardCharsets.UTF_8));
+            }
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> queryRequest = Map.of("operation", "probe", "files", Map.of("operation", "query"));
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "read"));
+
+            manager.bootstrap(NODE, queryRequest);
+            assertEquals(1, helpCalls.get());
+            assertEquals(1, fileDispatches.get());
+
+            // Roll back the remote CLI in-place at the same path on the same live SSH control socket.
+            filesSupported.set(false);
+            RuntimeBrokerException rollbackDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, readRequest));
+            assertEquals(409, rollbackDenied.getStatusCode());
+            assertEquals("workspace_files_unsupported", rollbackDenied.getCode(),
+                    "First read after in-place rollback must fail closed with 409 before sending the file request");
+            assertEquals(2, helpCalls.get());
+            assertEquals(1, fileDispatches.get(),
+                    "Rolled-back CLI must be rejected before invoking the file read command");
+        }
+    }
+
+    @Test
+    void inPlaceRemoteCliRollbackOnLiveConnectionStillRejectsUploadAsUnsupported() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicInteger uploadDispatches = new AtomicInteger();
+        AtomicBoolean uploadSupported = new AtomicBoolean(true);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            String remote = command.getLast();
+            if (remote.endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                String caps = uploadSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1,\"workspaceFileUpload\":1}}"
+                        : "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}";
+                return new HostCommandRunner.Result(0, caps.getBytes(StandardCharsets.UTF_8));
+            }
+            uploadDispatches.incrementAndGet();
+            if (!uploadSupported.get()) {
+                return new HostCommandRunner.Result(2, "unknown flag --workspace-file-upload".getBytes(StandardCharsets.UTF_8));
+            }
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "list"));
+            Map<String, Object> uploadRequest = Map.of("operation", "probe", "files", Map.of("operation", "upload"));
+
+            manager.bootstrap(NODE, readRequest);
+            manager.upload(NODE, uploadRequest);
+            assertEquals(2, helpCalls.get());
+            assertEquals(2, uploadDispatches.get());
+
+            // Roll back the remote CLI in-place at the same path on the same live SSH control socket.
+            uploadSupported.set(false);
+            RuntimeBrokerException rollbackDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.upload(NODE, uploadRequest));
+            assertEquals(409, rollbackDenied.getStatusCode());
+            assertEquals("workspace_files_unsupported", rollbackDenied.getCode(),
+                    "In-place rollback must fail closed with workspace_files_unsupported, not ssh_runtime_unavailable");
+            assertEquals(3, helpCalls.get());
+            assertEquals(2, uploadDispatches.get(),
+                    "Rolled-back CLI must be rejected before invoking --workspace-file-upload");
+        }
+    }
+
+    @Test
+    void propagatesWorktreeErrorCodesFromBootstrap() throws Exception {
+        URI endpoint = URI.create("http://127.0.0.1:8080");
+        try (var manager = manager(endpoint, (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                    "protocolVersion", 1,
+                    "ok", false,
+                    "error", Map.of("code", "worktree_index_flags", "retryable", false))));
+        })) {
+            RuntimeBrokerException error = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("operation", "worktree-cleanup")));
+            assertEquals(409, error.getStatusCode());
+            assertEquals("worktree_index_flags", error.getCode());
         }
     }
 

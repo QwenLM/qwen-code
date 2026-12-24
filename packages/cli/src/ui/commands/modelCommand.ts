@@ -14,30 +14,47 @@ import type {
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
 import {
+  applyGenerationModel,
+  buildModelSelectionKey,
+  encodeGenerationModelSelector,
+} from '../models/model-selection.js';
+import {
   SUBSCRIPTION_MODELS_CACHED,
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import {
+  persistSubscriptionModel,
+  prepareSubscriptionModelPersistence,
+} from '../../config/subscription-model-persistence.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MessageType } from '../types.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import type { AvailableModel, Config } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  AuthType,
-  type AvailableModel,
-  type Config,
   isImageCapable,
-  isImageGenerationCapable,
-  resolveModelId,
-} from '@qwen-code/qwen-code-core';
+  VISION_BRIDGE_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import {
+  listVideoGenerationModels,
+  findVideoGenerationModel,
+} from '@qwen-code/qwen-code-core/models/video-generation-capability.js';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   isInlineModelOverrideAllowed,
   parseAcpModelOption,
+  publicProviderBaseUrl,
   resolveAcpFastModelSelector,
 } from '../../utils/acpModelUtils.js';
-import { VISION_BRIDGE_TIMEOUT_MS } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import { formatAuxModelSelectorForDisplay } from '../../utils/aux-model-selector.js';
+import {
+  refreshSubscriptionCatalog,
+  isSubscriptionSceneModel,
+} from '../../utils/refresh-subscription-catalog.js';
 import { recordDaemonSessionModelFromConfig } from '../../acp-integration/session-model-persistence.js';
 import {
   modelAuthPolicyError,
@@ -46,6 +63,8 @@ import {
 import {
   formatUnsupportedVoiceModelMessage,
   isSelectableVoiceModel,
+  findVoiceModels,
+  getVoiceModelSelector,
 } from '../voice/voice-model.js';
 
 const MAIN_MODEL_CONFIGURATION_HINT =
@@ -69,6 +88,7 @@ const MODEL_PICKER_FLAGS = [
   'vision',
   'compaction',
   'image',
+  'video',
   'project',
   'global',
 ] as const;
@@ -214,6 +234,13 @@ async function switchMainModel(
   scopeOverride?: SettingScope,
   persistSelection = true,
 ): Promise<string> {
+  if (persistSelection)
+    prepareSubscriptionModelPersistence(
+      settings,
+      config,
+      `${parsed.authType ?? currentAuthType}:${parsed.modelId}`,
+      resolveScope(settings, scopeOverride),
+    );
   if (parsed.authType) {
     await switchPrimaryModel(
       config,
@@ -227,6 +254,12 @@ async function switchMainModel(
         : undefined,
     );
     if (persistSelection) {
+      persistSubscriptionModel(
+        settings,
+        config,
+        `${parsed.authType}:${parsed.modelId}`,
+        resolveScope(settings, scopeOverride),
+      );
       persistSetting(
         settings,
         'security.auth.selectedType',
@@ -246,6 +279,12 @@ async function switchMainModel(
 
   await switchPrimaryModel(config, settings, currentAuthType, parsed.modelId);
   if (persistSelection) {
+    persistSubscriptionModel(
+      settings,
+      config,
+      `${currentAuthType}:${parsed.modelId}`,
+      resolveScope(settings, scopeOverride),
+    );
     persistSetting(settings, 'model.name', parsed.modelId, scopeOverride);
     persistSetting(settings, 'model.baseUrl', '', scopeOverride);
   }
@@ -437,18 +476,36 @@ function formatUnavailableVoiceModelMessage(
 // Get an array of the available model IDs as strings, filtered by mode
 function getAvailableModelIds(
   context: CommandContext,
-  mode: 'main' | 'fast' | 'voice' | 'vision' | 'compaction' | 'image' = 'main',
+  mode:
+    | 'main'
+    | 'fast'
+    | 'voice'
+    | 'vision'
+    | 'compaction'
+    | 'image'
+    | 'video' = 'main',
 ) {
   const { services } = context;
   const { config } = services;
   if (!config) {
     return [];
   }
+  if (mode === 'video')
+    return listVideoGenerationModels(
+      config.getModelProvidersConfig(),
+      config.getProviderProtocolConfig(),
+    )
+      .filter((m) => isSubscriptionSceneModel(m, 'video', config))
+      .map((m) => m.id);
   const models =
-    mode === 'image'
-      ? config.getAllConfiguredModels()
-      : config.getAvailableModels();
+    mode === 'main'
+      ? config.getAvailableModels()
+      : config.getAllConfiguredModels();
   const availableModels = models.filter((m) => {
+    if (
+      !isSubscriptionSceneModel(m, mode === 'main' ? undefined : mode, config)
+    )
+      return false;
     if (mode === 'image')
       return isImageGenerationCapable(m) && !m.fastOnly && !m.voiceOnly;
     if (mode === 'vision') return !m.fastOnly && !m.voiceOnly && !m.imageOnly;
@@ -465,11 +522,11 @@ export const modelCommand: SlashCommand = {
   completionPriority: 100,
   get description() {
     return t(
-      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
+      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
     );
   },
   argumentHint:
-    '[--fast|--voice|--vision [--timeout <seconds>]|--compaction|--image] [--project|--global] [<model-id>] | <model-id> <prompt>',
+    '[--fast|--voice|--vision [--timeout <seconds>]|--compaction|--image|--video] [--project|--global] [<model-id>] | <model-id> <prompt>',
   kind: CommandKind.BUILT_IN,
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   completion: async (context, partialArg) => {
@@ -504,6 +561,10 @@ export const modelCommand: SlashCommand = {
           ),
         },
         {
+          value: '--video',
+          description: t('Set the model used to generate videos'),
+        },
+        {
           value: '--image',
           description: t('Set the model used to generate images'),
         },
@@ -531,14 +592,15 @@ export const modelCommand: SlashCommand = {
           | 'voice'
           | 'vision'
           | 'compaction'
-          | 'image' = 'main';
+          | 'image'
+          | 'video' = 'main';
         // Strip all known flags to isolate the model prefix for completion
         const modelPrefix = trimmed
           .replace(/(?:^|\s)--fast(?:\s|$)/, ' ')
           .replace(/(?:^|\s)--voice(?:\s|$)/, ' ')
           .replace(/(?:^|\s)--vision(?:\s|$)/, ' ')
           .replace(/(?:^|\s)--compaction(?:\s|$)/, ' ')
-          .replace(/(?:^|\s)--image(?:\s|$)/, ' ')
+          .replace(/(?:^|\s)--(?:image|video)(?:\s|$)/, ' ')
           .replace(/(?:^|\s)--project(?:\s|$)/, ' ')
           .replace(/(?:^|\s)--global(?:\s|$)/, ' ')
           .replace(VISION_TIMEOUT_FLAG_PATTERN, ' ')
@@ -549,6 +611,7 @@ export const modelCommand: SlashCommand = {
         else if (/(?:^|\s)--compaction(?:\s|$)/.test(trimmed))
           mode = 'compaction';
         else if (/(?:^|\s)--image(?:\s|$)/.test(trimmed)) mode = 'image';
+        else if (/(?:^|\s)--video(?:\s|$)/.test(trimmed)) mode = 'video';
         return getAvailableModelIds(context, mode).filter((id) =>
           id.startsWith(modelPrefix),
         );
@@ -595,7 +658,9 @@ export const modelCommand: SlashCommand = {
       };
     }
     const auxiliarySelection =
-      /(?:^|\s)--(?:fast|voice|vision|compaction|image)(?:\s|$)/.test(rawArgs);
+      /(?:^|\s)--(?:fast|voice|vision|compaction|image|video)(?:\s|$)/.test(
+        rawArgs,
+      );
     if (
       (hasProject &&
         context.executionPolicy?.allowWorkspaceSettingsWrite === false) ||
@@ -627,6 +692,31 @@ export const modelCommand: SlashCommand = {
         : scopeOverride === SettingScope.User
           ? t(' (global)')
           : '';
+    const videoSelection = args === '--video' || args.startsWith('--video ');
+    const videoName = videoSelection ? args.slice('--video'.length).trim() : '';
+    const customVideo =
+      videoName &&
+      Object.values(AuthType).some(
+        (type) =>
+          type !== AuthType.QWEN_SUBSCRIPTION &&
+          videoName.startsWith(type + ':'),
+      );
+    if (
+      !isPickerOnlyModelInvocation(args) &&
+      auxiliarySelection &&
+      !customVideo
+    ) {
+      const warning = await refreshSubscriptionCatalog(
+        config,
+        true,
+        context.abortSignal,
+      );
+      if (warning)
+        context.ui.addItem(
+          { type: MessageType.WARNING, text: warning },
+          Date.now(),
+        );
+    }
     // Selector flags never take an inline prompt, so a leftover --timeout is a
     // misplaced flag rather than prompt text.
     if (args.startsWith('--') && VISION_TIMEOUT_FLAG_PATTERN.test(args)) {
@@ -634,6 +724,63 @@ export const modelCommand: SlashCommand = {
         type: 'message',
         messageType: 'error',
         content: t('--timeout can only be used with --vision.'),
+      };
+    }
+    if (videoSelection) {
+      if (!videoName) {
+        if (context.executionMode === 'interactive')
+          return {
+            type: 'dialog',
+            dialog: 'video-model',
+            ...persistScopeSpread(scopeOverride),
+          };
+        const current = settings?.merged.videoModel;
+        return {
+          type: 'message',
+          messageType: 'info',
+          content:
+            t('Video Model') +
+            ': ' +
+            (current
+              ? formatAuxModelSelectorForDisplay(current)
+              : t('not set')),
+        };
+      }
+      const route = findVideoGenerationModel(
+        config.getModelProvidersConfig(),
+        videoName,
+        config.getProviderProtocolConfig(),
+      );
+      if (
+        !route ||
+        !settings ||
+        (route.authType === AuthType.QWEN_SUBSCRIPTION &&
+          !config.getSubscriptionModelIds('video').includes(route.id))
+      ) {
+        return {
+          type: 'message',
+          messageType: 'error',
+          content: videoName.startsWith(AuthType.QWEN_SUBSCRIPTION + ':')
+            ? t('Selected video model is unavailable.')
+            : t(
+                'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.',
+              ),
+        };
+      }
+      const value = encodeGenerationModelSelector(
+        buildModelSelectionKey(route.authType, route.id, route.baseUrl),
+      );
+      await applyGenerationModel(
+        settings,
+        config,
+        resolveScope(settings, scopeOverride),
+        'videoModel',
+        value,
+      );
+      return {
+        type: 'message',
+        messageType: 'info',
+        content: t('Video Model') + ': ' + videoName + scopeSuffix,
       };
     }
     const isVoiceModelCommand =
@@ -650,7 +797,7 @@ export const modelCommand: SlashCommand = {
             messageType: 'info',
             content: t(
               'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.',
-              { voiceModel },
+              { voiceModel: formatAuxModelSelectorForDisplay(voiceModel) },
             ),
           };
         }
@@ -671,8 +818,14 @@ export const modelCommand: SlashCommand = {
 
       const availableModels = config
         .getAllConfiguredModels()
-        .filter((m) => !m.fastOnly && !m.imageOnly && !m.visionOnly);
-      const matches = availableModels.filter((model) => model.id === modelName);
+        .filter(
+          (m) =>
+            isSubscriptionSceneModel(m, 'voice', config) &&
+            !m.fastOnly &&
+            !m.imageOnly &&
+            !m.visionOnly,
+        );
+      const matches = findVoiceModels(availableModels, modelName);
       if (matches.length === 0) {
         return {
           type: 'message',
@@ -701,11 +854,33 @@ export const modelCommand: SlashCommand = {
         };
       }
 
-      persistSetting(settings, 'voiceModel', modelName, scopeOverride);
+      const voiceSelector = getVoiceModelSelector(matches[0]!);
+      const scope = resolveScope(settings, scopeOverride);
+      const endpoint = matches[0]!.baseUrl;
+      const persistedSelector =
+        scope === SettingScope.Workspace &&
+        endpoint &&
+        publicProviderBaseUrl(endpoint) !== endpoint
+          ? voiceSelector.split('\0')[0]!
+          : voiceSelector;
+      persistSubscriptionModel(
+        settings,
+        config,
+        persistedSelector,
+        resolveScope(settings, scopeOverride),
+      );
+      settings.setValue(scope, 'voiceModel', persistedSelector);
       return {
         type: 'message',
         messageType: 'info',
-        content: t('Voice Model') + ': ' + modelName + scopeSuffix,
+        content:
+          t('Voice Model') +
+          ': ' +
+          formatAuxModelSelectorForDisplay(persistedSelector) +
+          scopeSuffix +
+          (persistedSelector === voiceSelector
+            ? ''
+            : t(' (endpoint not saved: project settings are shared)')),
       };
     }
 
@@ -784,7 +959,13 @@ export const modelCommand: SlashCommand = {
         selector.authType
           ? config.getAvailableModelsForAuthType(selector.authType)
           : config.getAllConfiguredModels()
-      ).filter((m) => !m.voiceOnly && !m.imageOnly && !m.visionOnly);
+      ).filter(
+        (m) =>
+          isSubscriptionSceneModel(m, 'fast', config) &&
+          !m.voiceOnly &&
+          !m.imageOnly &&
+          !m.visionOnly,
+      );
       if (!availableModels.some((model) => model.id === selector.modelId)) {
         return {
           type: 'message',
@@ -804,6 +985,14 @@ export const modelCommand: SlashCommand = {
         settings.merged?.fastModel,
         fastModelSelector,
         selector,
+      );
+      persistSubscriptionModel(
+        settings,
+        config,
+        resolveModelId(fastModelToPersist)?.authType
+          ? fastModelToPersist
+          : `${authType}:${fastModelToPersist}`,
+        resolveScope(settings, scopeOverride),
       );
       persistSetting(settings, 'fastModel', fastModelToPersist, scopeOverride);
       // Sync the runtime Config so forked agents pick up the change immediately
@@ -941,7 +1130,13 @@ export const modelCommand: SlashCommand = {
         selector.authType
           ? config.getAvailableModelsForAuthType(selector.authType)
           : config.getAllConfiguredModels()
-      ).filter((m) => !m.fastOnly && !m.voiceOnly && !m.imageOnly);
+      ).filter(
+        (m) =>
+          isSubscriptionSceneModel(m, 'vision', config) &&
+          !m.fastOnly &&
+          !m.voiceOnly &&
+          !m.imageOnly,
+      );
       const matchingModels = availableModels.filter(
         (model) => model.id === selector.modelId,
       );
@@ -988,6 +1183,12 @@ export const modelCommand: SlashCommand = {
       const visionModel = matched.baseUrl
         ? `${qualifiedModelName}\0${matched.baseUrl}`
         : qualifiedModelName;
+      persistSubscriptionModel(
+        settings,
+        config,
+        visionModel,
+        resolveScope(settings, scopeOverride),
+      );
       let timeoutLine: string | undefined;
       if (timeoutMs === undefined) {
         persistSetting(settings, 'visionModel', visionModel, scopeOverride);
@@ -1027,7 +1228,13 @@ export const modelCommand: SlashCommand = {
             };
           }
           persistSetting(settings, 'compactionModel', undefined, scopeOverride);
-          config.setCompactionModel(undefined);
+          const nextRawCompactionModel = settings.merged?.compactionModel;
+          config.setCompactionModel(
+            typeof nextRawCompactionModel === 'string' &&
+              nextRawCompactionModel.trim()
+              ? nextRawCompactionModel
+              : undefined,
+          );
           return {
             type: 'message',
             messageType: 'info',
@@ -1067,14 +1274,24 @@ export const modelCommand: SlashCommand = {
         };
       }
 
+      const compactionModelSelector =
+        modelName.startsWith(ACP_ROUTE_ID_PREFIX) ||
+        parseAcpModelOption(modelName).authType
+          ? resolveAcpFastModelSelector(
+              modelName,
+              config.getAllConfiguredModels(),
+            )
+          : modelName;
       const selector = (() => {
         try {
-          return resolveModelId(modelName);
+          return compactionModelSelector
+            ? resolveModelId(compactionModelSelector)
+            : undefined;
         } catch {
           return undefined;
         }
       })();
-      if (!selector) {
+      if (!selector || !compactionModelSelector) {
         return {
           type: 'message',
           messageType: 'error',
@@ -1087,7 +1304,12 @@ export const modelCommand: SlashCommand = {
           ? config.getAvailableModelsForAuthType(selector.authType)
           : config.getAllConfiguredModels()
       ).filter(
-        (m) => !m.fastOnly && !m.voiceOnly && !m.imageOnly && !m.visionOnly,
+        (m) =>
+          isSubscriptionSceneModel(m, 'compaction', config) &&
+          !m.fastOnly &&
+          !m.voiceOnly &&
+          !m.imageOnly &&
+          !m.visionOnly,
       );
       if (!availableModels.some((model) => model.id === selector.modelId)) {
         return {
@@ -1109,8 +1331,18 @@ export const modelCommand: SlashCommand = {
 
       const compactionModelToPersist = preservedAuxModelSetting(
         settings.merged?.compactionModel,
-        modelName,
+        compactionModelSelector,
         selector,
+      );
+      const compactionAuthType = config.getContentGeneratorConfig()?.authType;
+      persistSubscriptionModel(
+        settings,
+        config,
+        !resolveModelId(compactionModelToPersist)?.authType &&
+          compactionAuthType
+          ? `${compactionAuthType}:${compactionModelToPersist}`
+          : compactionModelToPersist,
+        resolveScope(settings, scopeOverride),
       );
       persistSetting(
         settings,
@@ -1183,6 +1415,7 @@ export const modelCommand: SlashCommand = {
           : config.getAllConfiguredModels()
       ).filter(
         (model) =>
+          isSubscriptionSceneModel(model, 'image', config) &&
           isImageGenerationCapable(model) &&
           !model.fastOnly &&
           !model.voiceOnly,
@@ -1216,12 +1449,13 @@ export const modelCommand: SlashCommand = {
         };
       }
 
-      const qualifiedModelName = `${
-        selector.authType ?? matched.authType
-      }:${selector.modelId}`;
-      const imageModel = matched.baseUrl
-        ? `${qualifiedModelName}\0${matched.baseUrl}`
-        : qualifiedModelName;
+      const imageModel = encodeGenerationModelSelector(
+        buildModelSelectionKey(
+          selector.authType ?? matched.authType,
+          selector.modelId,
+          matched.baseUrl,
+        ),
+      );
       if (!config.resolveImageGenerationModel(imageModel)) {
         return {
           type: 'message',
@@ -1233,8 +1467,13 @@ export const modelCommand: SlashCommand = {
         };
       }
 
-      persistSetting(settings, 'imageModel', imageModel, scopeOverride);
-      await config.setImageModel(imageModel);
+      await applyGenerationModel(
+        settings,
+        config,
+        resolveScope(settings, scopeOverride),
+        'imageModel',
+        imageModel,
+      );
       return {
         type: 'message',
         messageType: 'info',
@@ -1296,6 +1535,17 @@ export const modelCommand: SlashCommand = {
               : SUBSCRIPTION_MODELS_UNAVAILABLE,
         };
       }
+    } else if (modelName) {
+      const warning = await refreshSubscriptionCatalog(
+        config,
+        false,
+        context.abortSignal,
+      );
+      if (warning)
+        context.ui.addItem(
+          { type: MessageType.WARNING, text: warning },
+          Date.now(),
+        );
     }
     if (
       !contentGeneratorConfig &&
@@ -1321,7 +1571,13 @@ export const modelCommand: SlashCommand = {
       const targetAuthType = parsed.authType ?? authType;
       const availableModels = config
         .getAvailableModelsForAuthType(targetAuthType)
-        .filter((m) => !m.fastOnly && !m.voiceOnly && !m.imageOnly);
+        .filter(
+          (m) =>
+            isSubscriptionSceneModel(m, undefined, config) &&
+            !m.fastOnly &&
+            !m.voiceOnly &&
+            !m.imageOnly,
+        );
       if (!availableModels.some((model) => model.id === parsed.modelId)) {
         return {
           type: 'message',

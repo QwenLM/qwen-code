@@ -1,0 +1,53 @@
+{
+  "compilerOptions": {
+    /* Language and Environment */
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+
+    /* Emit */
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "./dist",
+    // The SDK wire types mapped in `paths` below sit outside this package, so
+    // the project root is the packages directory (mirrors sdk-typescript).
+    "rootDir": "..",
+    "removeComments": true,
+    "importHelpers": false,
+
+    /* Interop Constraints */
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+
+    /* Type Checking */
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+
+    /* Completeness */
+    "skipLibCheck": true,
+
+    /* Module Resolution */
+    "resolveJsonModule": true,
+    "types": ["node"],
+    // Type-only back-references resolve against SDK sources: this package
+    // builds before the SDK in dependency order, so its dist does not exist
+    // yet. Erased at runtime; no runtime dependency cycle.
+    "paths": {
+      "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
+      // SDK shims pulled into this program re-export this package by name.
+      "@qwen-code/sdk-protocol": ["./src/index.ts"],
+      "@qwen-code/sdk-protocol/*": ["./src/*.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

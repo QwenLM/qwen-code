@@ -1,0 +1,66 @@
+name: 'Managed Schema Reset Recheck'
+
+# Base-context half of `managed-schema-reset-signal.yml`. When a maintainer
+# adds or removes `breaking-managed-schema-reset` on a PR touching
+# `db/managed-schema/**`, this workflow runs on the default branch (never
+# checking out PR code) and re-evaluates `Qwen Code CI`'s required
+# `Lint & Static (ubuntu-latest, Node 22.x)` check on the same head SHA.
+
+on:
+  workflow_run:
+    workflows:
+      - 'Managed Schema Reset Signal'
+    types:
+      - 'completed'
+
+run-name: 'recheck: ${{ github.event.workflow_run.display_title }}'
+
+permissions:
+  actions: 'write'
+  contents: 'read'
+  pull-requests: 'read'
+
+defaults:
+  run:
+    shell: 'bash'
+
+concurrency:
+  # Keyed on conclusion, head repo, head branch, and head SHA so skipped
+  # signals never contend with real signals and two PRs sharing one SHA on
+  # different branches/forks never drop each other's pending recheck runs.
+  group: 'managed-schema-reset-recheck-${{ github.event.workflow_run.conclusion }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.head_sha }}'
+  cancel-in-progress: false
+
+jobs:
+  recheck:
+    name: 'Re-evaluate managed-schema immutability gate'
+    if: >-
+      ${{ github.repository == 'QwenLM/qwen-code'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/managed-schema-reset-signal.yml'
+      && github.event.workflow_run.conclusion == 'success' }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Checkout recheck script from default branch'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.event.repository.default_branch }}'
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/recheck-managed-schema-reset.js
+            scripts/release-script-utils.js
+            scripts/flyway-migration-utils.js
+
+      - name: 'Re-evaluate Lint & Static on the signaled head SHA'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          REPO: '${{ github.repository }}'
+          SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
+          SIGNAL_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
+          SIGNAL_WORKFLOW_PATH: '${{ github.event.workflow_run.path }}'
+          SIGNAL_PR_NUMBERS: "${{ join(github.event.workflow_run.pull_requests.*.number, ',') }}"
+          SIGNAL_HEAD_REPO: '${{ github.event.workflow_run.head_repository.full_name }}'
+          SIGNAL_HEAD_BRANCH: '${{ github.event.workflow_run.head_branch }}'
+        run: 'node scripts/recheck-managed-schema-reset.js'

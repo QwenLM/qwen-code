@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -58,6 +59,22 @@ public interface SessionLifecycleStore {
             throw new UnsupportedOperationException("Workspace lifecycle protocol is unavailable");
         }
         return beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest, key, digest, supported);
+    }
+
+    /** A trusted embedding confirms that its original external Workspace was permanently deleted. */
+    record RetiredWorkspace(String workspaceId, long generation, String storageFenceOperationId) {
+        public RetiredWorkspace {
+            BrokerValues.requireId(workspaceId, "workspaceId");
+            BrokerValues.requireOperationId(storageFenceOperationId, "storageFenceOperationId");
+            if (generation < 1) {
+                throw new IllegalArgumentException("Invalid Workspace generation");
+            }
+        }
+    }
+
+    default OperationAdmission beginRetiredWorkspaceDelete(String tenantId, String sessionId, String actorId,
+            String actorDigest, String key, String digest, boolean supported, int protocolVersion, RetiredWorkspace retired) {
+        throw new UnsupportedOperationException("Retired Workspace Session deletion is unavailable");
     }
 
     public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId);
@@ -144,6 +161,19 @@ public interface SessionLifecycleStore {
 
     public default boolean settleContextCompression(OperationRecord operation, String owner,
             String outcome, Long revision, String failureCode) { return false; }
+
+    public default boolean settleContextCompression(OperationRecord operation, String owner,
+            String outcome, Long revision, String failureCode,
+            Map<String, Object> contextCompression) {
+        boolean settled = settleContextCompression(operation, owner, outcome, revision, failureCode);
+        if (settled && contextCompression != null && "compressed".equals(outcome) && revision != null) {
+            recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, contextCompression);
+        }
+        return settled;
+    }
+
+    public default void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {}
 
     public default void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {}
 
@@ -264,7 +294,11 @@ public interface SessionLifecycleStore {
     public Optional<OperationRecord> findOperation(String tenantId,
             String sessionId, String operationId);
 
-    public List<OperationTarget> findDeliverableOperations(long now, int limit);
+    /** A Turn's submit or cancel command; unlike findOperation, never a Session operation. */
+    public Optional<OperationRecord> findTurnCommandOperation(String tenantId,
+            String sessionId, String operationId);
+
+    public List<OperationTarget> findDeliverableOperations(int limit);
 
     public Optional<OperationRecord> claimOperation(String tenantId,
             String sessionId, String operationId, String owner,

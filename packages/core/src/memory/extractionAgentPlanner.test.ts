@@ -17,6 +17,7 @@ import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { formatDateForContext } from '../core/environmentContext.js';
+import { wrapAsyncHookContext } from '../hooks/async-hook-context.js';
 import { AUTO_MEMORY_TREE_CATEGORIES } from './types.js';
 
 vi.mock('./structured-scan.js', async (importOriginal) => {
@@ -166,13 +167,14 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
   });
 
-  it('strips runtime reminders and hidden reasoning from inherited history', async () => {
+  it('strips reminders, async hook output and reasoning from inherited history', async () => {
     vi.mocked(getCacheSafeParams).mockReturnValue({
       generationConfig: {},
       history: [
         {
           role: 'user',
           parts: [
+            { text: wrapAsyncHookContext('background output') },
             {
               text: '<system-reminder>skill catalog</system-reminder>\n\nRemember that I prefer concise replies.',
             },
@@ -197,6 +199,10 @@ describe('runAutoMemoryExtractionByAgent', () => {
           ],
         },
         { role: 'model', parts: [{ text: 'Understood.' }] },
+        {
+          role: 'user',
+          parts: [{ text: wrapAsyncHookContext('late output') }],
+        },
       ],
       model: 'qwen3-coder-plus',
       version: 1,
@@ -565,6 +571,25 @@ describe('runAutoMemoryExtractionByAgent', () => {
     ]);
   });
 
+  it('inherits only the last 40 entries of a longer captured history', async () => {
+    vi.mocked(getCacheSafeParams).mockReturnValue({
+      generationConfig: {},
+      history: Array.from({ length: 50 }, (_, index) => ({
+        role: index % 2 === 0 ? 'user' : 'model',
+        parts: [{ text: `entry ${index}` }],
+      })),
+      model: 'qwen3-coder-plus',
+      version: 1,
+    });
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp');
+    const texts = (forkedCall()?.extraHistory ?? []).flatMap((entry) =>
+      (entry.parts ?? []).map((part) => part.text),
+    );
+    expect(texts).toEqual(
+      Array.from({ length: 40 }, (_, index) => `entry ${index + 10}`),
+    );
+  });
+
   it('drops a parked slice the captured tail covers from before it', async () => {
     // The close-flush shape: the tail is the whole short history, so it starts
     // before the parked slice instead of inside it. Whole-slice contiguity is
@@ -841,6 +866,19 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
     expect(call?.taskPrompt).toContain(
       'The runtime regenerates `MEMORY.md` after your writes.',
+    );
+  });
+
+  it('instructs the extraction agent to avoid dated run logs, update topics in place, and keep workspace operational facts in project memory', async () => {
+    await extract([], { written: false });
+
+    const call = forkedCall();
+    expect(call?.systemPrompt).toContain('One-off execution or run outcomes');
+    expect(call?.systemPrompt).toContain(
+      'never save workspace-bound facts in user memory.',
+    );
+    expect(call?.taskPrompt).toContain(
+      'Prefer updating an existing writable memory file in place over creating a duplicate or a dated/versioned sibling file',
     );
   });
 

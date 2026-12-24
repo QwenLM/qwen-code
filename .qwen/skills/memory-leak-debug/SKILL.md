@@ -1,8 +1,6 @@
 ---
 name: memory-leak-debug
-description: Diagnose memory leaks in the Qwen Code CLI using heap snapshots and
-  the chrome-devtools CLI. Use when investigating high memory usage, unbounded
-  growth, or suspected object retention issues.
+description: Diagnose CLI memory leaks, high usage and retained objects with heap snapshots.
 ---
 
 # Memory Leak Debugging

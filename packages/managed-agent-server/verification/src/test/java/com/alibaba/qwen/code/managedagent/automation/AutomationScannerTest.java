@@ -5,9 +5,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.AutomationHarnessFake;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.automation.AutomationSessionModels;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
@@ -29,6 +30,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import io.opentelemetry.api.trace.StatusCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -129,7 +131,7 @@ class AutomationScannerTest {
         // class shares one H2: earlier methods' armed rows must never be
         // the current method's fake's fires.
         for (String previousTenant : jdbc.queryForList("SELECT DISTINCT tenant_id FROM ma_session", String.class)) {
-            if (previousTenant.startsWith("tenant-automation-")) {
+            if (previousTenant.startsWith("automation-")) {
                 jdbc.update("DELETE FROM ma_schedule_occurrence WHERE tenant_id=?", previousTenant);
                 jdbc.update("DELETE FROM ma_schedule WHERE tenant_id=?", previousTenant);
                 jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind='SESSION_RECORD' AND tenant_id=?", previousTenant);
@@ -137,7 +139,7 @@ class AutomationScannerTest {
                 jdbc.update("DELETE FROM ma_request_receipt WHERE namespace='AUTOMATION' AND tenant_id=?", previousTenant);
             }
         }
-        tenant = "tenant-automation-" + UUID.randomUUID();
+        tenant = "automation-" + UUID.randomUUID().toString().substring(0, 25);
         jdbc.update("INSERT INTO ma_workspace (tenant_id,"
                         + " workspace_id, workspace_generation, storage_id,"
                         + " display_name, config_ref, policy_ref, state)"
@@ -346,7 +348,7 @@ class AutomationScannerTest {
         assertThat(sessionStore.creatorActor(tenant, nullKeySession)).isEmpty();
         // The tenant predicate is part of the identity: the same session id
         // under another tenant must not read this tenant's creator key.
-        String otherTenant = "tenant-automation-" + UUID.randomUUID();
+        String otherTenant = UUID.randomUUID().toString();
         assertThat(sessionStore.creatorActor(otherTenant, sessionId)).isEmpty();
     }
 
@@ -646,6 +648,23 @@ class AutomationScannerTest {
         }
     }
 
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
+    }
+
+    /** Lapses a held lease, as if that much database time had passed. */
+    private void expireLease(String automationId) {
+        assertThat(jdbc.update("UPDATE ma_schedule SET lease_until = 0"
+                        + " WHERE tenant_id = ? AND schedule_id = ?"
+                        + " AND lease_until IS NOT NULL", tenant,
+                automationId)).isEqualTo(1);
+    }
+
     private long leaseUntilOf(String automationId) {
         Long until = jdbc.queryForObject("SELECT lease_until FROM ma_schedule"
                         + " WHERE tenant_id = ? AND schedule_id = ?",
@@ -687,13 +706,14 @@ class AutomationScannerTest {
         // A lease another scanner holds keeps this one out; an expired
         // lease yields the row.
         long held = ledger.claim(tenant, automation.id(), "scanner-c",
-                clock.get() + 60_000, clock.get());
+                60_000, clock.get());
         assertThat(held).isPositive();
         clock.set(T0 + 2 * MINUTE + 1_000);
         assertThat(scanner.tick(clock.get())).isEqualTo(0);
         // The held lease covered nothing: both slots since the watermark
         // are still timely and fire once the lease expires.
         clock.set(T0 + 3 * MINUTE + 1_000);
+        expireLease(automation.id());
         assertThat(scanner.tick(clock.get())).isEqualTo(2);
         assertThat(fake.firedOccurrences()).containsExactly(
                 "schedule:2026-06-01T10:01:00Z",
@@ -774,6 +794,51 @@ class AutomationScannerTest {
         assertThat(fake.firedOccurrences())
                 .containsExactly("schedule:2026-06-01T10:01:00Z",
                         "schedule:2026-06-01T10:01:00Z");
+    }
+
+    @Test
+    void everyRetriedFireLinksToTheSpanThatRecordedItsOccurrence() {
+        SpanRecorder recorder = new SpanRecorder();
+        ledger.configureTracer(recorder.tracer);
+        scanner.configureTracer(recorder.tracer);
+        try {
+            PublicAutomation automation = define("* * * * *", "allow", "none",
+                    null, true);
+            fake.failNextFire = new IllegalStateException("answer lost");
+            clock.set(T0 + MINUTE + 1_000);
+            scanner.tick(clock.get());
+            clock.set(T0 + MINUTE + 11_000);
+            assertThat(scanner.tick(clock.get())).isEqualTo(1);
+            var fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(2);
+            assertThat(SpanRecorder.links(fires.get(0))).isEmpty();
+            assertThat(fires.get(0).getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(fires.get(0).getStatus().getDescription()).isEmpty();
+            assertThat(fires.get(0).getEvents()).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(1)))
+                    .containsExactly(fires.get(0).getSpanId());
+            assertThat(fires.get(1).getTraceId())
+                    .isNotEqualTo(fires.get(0).getTraceId());
+
+            fake.failNextFire = new HarnessFailure("connection lost");
+            String request = recorder.tracer.spanBuilder("request").call(span -> {
+                assertThatThrownBy(() -> service.run(tenant, ACTOR,
+                        automation.id(), "manual-key"))
+                        .isInstanceOf(ManagedAgentException.class);
+                return span.traceContext().orElseThrow().spanId();
+            });
+            recorder.tracer.spanBuilder("retry").call(span -> service.run(
+                    tenant, ACTOR, automation.id(), "manual-key"));
+            fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(4);
+            assertThat(fires.get(2).getParentSpanId()).isEqualTo(request);
+            assertThat(SpanRecorder.links(fires.get(2))).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(3))).containsExactly(request);
+            assertThat(fires.get(3).getAttributes().asMap().values().toString())
+                    .doesNotContain("manual-key");
+        } finally {
+            ledger.configureTracer(ManagedTracer.NOOP);
+        }
     }
 
     @Test
@@ -859,7 +924,7 @@ class AutomationScannerTest {
         assertThat(scanner.tick(clock.get())).isEqualTo(0);
         assertThat(ledger.findSchedule(tenant, automation.id()).orElseThrow()
                 .blockedReason()).contains("does not resolve");
-        assertThat(ledger.findArmed(clock.get(), 10)).noneMatch(
+        assertThat(ledger.findArmed(10)).noneMatch(
                 row -> row.scheduleId().equals(automation.id()));
     }
 
@@ -884,14 +949,13 @@ class AutomationScannerTest {
         // The first run settles in the Session store: its projection row
         // reads completed, so the next manual run is admitted.
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " task_kind, task_state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, 'automation_run', ?, ?, 3,"
+                        + " VALUES (?, ?, ?, 'automation_run', ?, ?, 3,"
                         + " 'resource', 'automation_run', 'completed', ?)",
-                ManagedExtensionProjection.recordKey(sessionId, "automation_run",
-                        first.id()), tenant, WORKSPACE, sessionId, first.id(),
+                tenant, WORKSPACE, sessionId, first.id(),
                 "0".repeat(64), clock.get());
         jdbc.update("UPDATE ma_schedule_occurrence SET is_run_terminal = 1"
                         + " WHERE tenant_id = ? AND schedule_id = ? AND session_id = ? AND run_id = ?",
@@ -1052,13 +1116,14 @@ class AutomationScannerTest {
         String key = "schedule:2026-06-01T10:01:00Z";
         JdbcAutomationLedgerStore.ScheduleRow row = ledger.findSchedule(tenant, id)
                 .orElseThrow();
-        long first = ledger.claim(tenant, id, "scanner-a", T0 + 60_000, T0);
+        long first = ledger.claim(tenant, id, "scanner-a", 60_000, T0);
         assertThat(first).isPositive();
         // Held: a second claimant is refused until the lease expires, and
         // the next holder takes a higher fence.
-        assertThat(ledger.claim(tenant, id, "scanner-b", T0 + 60_000, T0 + 1))
+        assertThat(ledger.claim(tenant, id, "scanner-b", 60_000, T0 + 1))
                 .isEqualTo(-1);
-        long second = ledger.claim(tenant, id, "scanner-b", T0 + 120_000,
+        expireLease(id);
+        long second = ledger.claim(tenant, id, "scanner-b", 60_000,
                 T0 + 61_000);
         assertThat(second).isGreaterThan(first);
         long now = T0 + 61_000;
@@ -1105,11 +1170,12 @@ class AutomationScannerTest {
         String key = "schedule:2026-06-01T10:01:00Z";
         JdbcAutomationLedgerStore.ScheduleRow row = ledger.findSchedule(tenant, id)
                 .orElseThrow();
-        long fence = ledger.claim(tenant, id, "scanner-a", T0 + 60_000, T0);
+        long fence = ledger.claim(tenant, id, "scanner-a", 60_000, T0);
         assertThat(fence).isPositive();
         // Past lease_until with nobody else claiming: owner and fence still
         // match, so a tick that outlived its lease records and settles.
         long late = T0 + 61_000;
+        expireLease(id);
         assertThat(ledger.recordOccurrence(JdbcAutomationLedgerStore.OccurrenceRow
                         .decision(row, key, T0 + MINUTE,
                                 AutomationScanner.TRIGGER_SCHEDULED,
@@ -1149,7 +1215,7 @@ class AutomationScannerTest {
                 .isNull();
         // The next claim moves the fence; from then on the earlier holder
         // moves nothing.
-        assertThat(ledger.claim(tenant, id, "scanner-b", late + 60_000, late + 1))
+        assertThat(ledger.claim(tenant, id, "scanner-b", 60_000, late + 1))
                 .isGreaterThan(fence);
         assertThat(ledger.advanceWatermark(tenant, id, "scanner-a", fence,
                 T0 + 2 * MINUTE, late + 2)).isFalse();
@@ -1256,7 +1322,7 @@ class AutomationScannerTest {
         long now = T0 + MINUTE + 1_000;
         JdbcAutomationLedgerStore.ScheduleRow row = ledger.findSchedule(tenant, id)
                 .orElseThrow();
-        long fence = ledger.claim(tenant, id, "scanner-a", now + 60_000, now);
+        long fence = ledger.claim(tenant, id, "scanner-a", 60_000, now);
         JdbcAutomationLedgerStore.OccurrenceRow claim = ledger.recordOccurrence(
                 JdbcAutomationLedgerStore.OccurrenceRow.decision(row, key,
                         T0 + MINUTE, AutomationScanner.TRIGGER_SCHEDULED,
@@ -1286,7 +1352,7 @@ class AutomationScannerTest {
         // second try is skipped, not chased.
         String later = "schedule:2026-06-01T10:02:00Z";
         long then = T0 + 2 * MINUTE + 1_000;
-        long again = ledger.claim(tenant, id, "scanner-a", then + 60_000, then);
+        long again = ledger.claim(tenant, id, "scanner-a", 60_000, then);
         JdbcAutomationLedgerStore.OccurrenceRow second = ledger.recordOccurrence(
                 JdbcAutomationLedgerStore.OccurrenceRow.decision(
                         ledger.findSchedule(tenant, id).orElseThrow(), later,
@@ -1591,7 +1657,7 @@ class AutomationScannerTest {
         PublicAutomation automation = define("0 2 * * *", "skip", "none", null,
                 true);
         String id = automation.id();
-        long fence = ledger.claim(tenant, id, "scanner-b", clock.get() + 60_000,
+        long fence = ledger.claim(tenant, id, "scanner-b", 60_000,
                 clock.get());
         assertThat(fence).isPositive();
         assertThatThrownBy(() -> service.run(tenant, ACTOR, id, "busy-1"))
@@ -1609,7 +1675,7 @@ class AutomationScannerTest {
         // The run released the lease: the scanner claims again.
         assertThat(ledger.findSchedule(tenant, id).orElseThrow().leaseOwner())
                 .isNull();
-        assertThat(ledger.claim(tenant, id, "scanner-b", clock.get() + 60_000,
+        assertThat(ledger.claim(tenant, id, "scanner-b", 60_000,
                 clock.get())).isGreaterThan(fence);
     }
 
@@ -1673,7 +1739,7 @@ class AutomationScannerTest {
         String id = automation.id();
         ScheduleRow held = ledger.findSchedule(tenant, id).orElseThrow();
         long seedFence = ledger.claim(tenant, id, "seed",
-                clock.get() + 60_000, clock.get());
+                60_000, clock.get());
         assertThat(seedFence).isPositive();
         assertThat(ledger.recordOccurrence(JdbcAutomationLedgerStore.OccurrenceRow
                 .decision(held, "manual:seeded", null,
@@ -1742,7 +1808,7 @@ class AutomationScannerTest {
             String lastError) {
         ScheduleRow held = ledger.findSchedule(tenant, id).orElseThrow();
         long fence = ledger.claim(tenant, id, "seed",
-                clock.get() + 60_000, clock.get());
+                60_000, clock.get());
         assertThat(fence).isPositive();
         assertThat(ledger.recordOccurrence(JdbcAutomationLedgerStore.OccurrenceRow
                 .decision(held, occurrenceKey, null,
@@ -1905,7 +1971,7 @@ class AutomationScannerTest {
         JdbcAutomationLedgerStore.ScheduleRow row = ledger.findSchedule(tenant, id)
                 .orElseThrow();
         long fence = ledger.claim(tenant, id, "scanner-a",
-                clock.get() + 60_000, clock.get());
+                60_000, clock.get());
         ledger.recordOccurrence(JdbcAutomationLedgerStore.OccurrenceRow.decision(
                 row, liveKey, T0 + 2 * MINUTE, AutomationScanner.TRIGGER_MANUAL,
                 JdbcAutomationLedgerStore.OUTCOME_FIRING, null, fence, clock.get()),
@@ -1928,33 +1994,30 @@ class AutomationScannerTest {
                         tenantId, sessionId, body);
                 if (!applied && "reconcile_run".equals(body.get("kind"))) {
                     applied = true;
-                    String scope = ManagedSessionStore.sessionScopeKey(tenant,
-                            sessionId);
                     byte[] bytes = "{}".getBytes(StandardCharsets.UTF_8);
                     jdbc.update("INSERT INTO ma_resource"
-                            + " (resource_key, tenant_id, workspace_id,"
+                            + " (tenant_id, workspace_id,"
                             + " session_id, resource_id, kind, schema_version,"
                             + " byte_length, sha256, storage_kind,"
                             + " inline_bytes, publish_command_id, state,"
                             + " gmt_create)"
-                            + " VALUES (?, ?, ?, ?, 'wedged-run-rev-3',"
+                            + " VALUES (?, ?, ?, 'wedged-run-rev-3',"
                             + " 'managed-automation-run', 1, ?, ?,"
                             + " 'MYSQL_INLINE', ?, 'publish', 'REFERENCED', ?)",
-                            com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, "wedged-run-rev-3"), tenant, WORKSPACE, sessionId, bytes.length,
+                            tenant, WORKSPACE, sessionId, bytes.length,
                             AutomationLedgerStore.sha256(
                                     new String(bytes, StandardCharsets.UTF_8)),
                             bytes, new java.sql.Timestamp(clock.get()));
                     jdbc.update(
                             "INSERT INTO ma_session_record"
-                            + " (record_key, tenant_id,"
+                            + " (tenant_id,"
                             + " workspace_id, session_id, domain, record_id,"
-                            + " operation_hash, revision, record_resource_id,"
+                            + " operation_id, revision, record_resource_id,"
                             + " task_kind, task_state, definition_revision,"
                             + " gmt_create)"
-                            + " VALUES (?, ?, ?, ?, 'automation_run', ?, ?, 3,"
+                            + " VALUES (?, ?, ?, 'automation_run', ?, ?, 3,"
                             + " 'wedged-run-rev-3', 'automation_run', 'failed',"
-                            + " 1, ?)", ManagedExtensionProjection.recordKey(
-                                    sessionId, "automation_run", wedgedRunId),
+                            + " 1, ?)",
                             tenant, WORKSPACE, sessionId, wedgedRunId,
                             "0".repeat(64), clock.get());
                     jdbc.update("UPDATE ma_schedule_occurrence SET is_run_terminal = 1"
@@ -2755,16 +2818,13 @@ class AutomationScannerTest {
         define("* * * * *", "allow", "none", null, true);
         define("* * * * *", "allow", "none", null, true);
         HookedConnector hooked = new HookedConnector(fake);
-        Map<String, Long> leased = new java.util.concurrent
-                .ConcurrentHashMap<>();
-        AtomicInteger inFire = new AtomicInteger();
+        List<Long> leased = new ArrayList<>();
         hooked.onFire = body -> {
-            String id = String.valueOf(body.get("scheduleId"));
             // The fire runs under the claim: the lease each definition
             // holds by now is anchored at its own claim, never the tick.
-            leased.put(id, leaseUntilOf(id));
-            if (inFire.incrementAndGet() == 1) {
-                clock.addAndGet(30_000);
+            leased.add(leaseUntilOf(String.valueOf(body.get("scheduleId"))));
+            if (leased.size() == 1) {
+                pause(50);
             }
         };
         AutomationScanner serial = new AutomationScanner(ledger, hooked,
@@ -2772,8 +2832,8 @@ class AutomationScannerTest {
         long t1 = T0 + MINUTE + 1_000;
         clock.set(t1);
         assertThat(serial.tick(t1)).isEqualTo(2);
-        assertThat(leased.values()).containsExactlyInAnyOrder(t1 + 60_000,
-                t1 + 30_000 + 60_000);
+        assertThat(leased).hasSize(2);
+        assertThat(leased.get(1) - leased.get(0)).isGreaterThanOrEqualTo(50);
     }
 
     @Test
@@ -2804,6 +2864,7 @@ class AutomationScannerTest {
         first.start();
         awaitLatch(inFire);
         clock.set(t1 + 6_000);
+        expireLease(automation.id());
         AutomationScanner next = new AutomationScanner(ledger, hooked,
                 settings, clock::get, "scanner-next");
         assertThat(next.tick(clock.get())).isEqualTo(1);
@@ -2898,7 +2959,7 @@ class AutomationScannerTest {
                 new JdbcAutomationLedgerStore(jdbc) {
                     @Override
                     public long claim(String tenantId, String scheduleId,
-                            String owner, long leaseUntil, long now) {
+                            String owner, long leaseMillis, long now) {
                         if (claims.incrementAndGet() == 1) {
                             firstFailed.countDown();
                             throw new IllegalStateException(
@@ -2916,7 +2977,7 @@ class AutomationScannerTest {
                             throw new AssertionError(error);
                         }
                         long fence = super.claim(tenantId, scheduleId,
-                                owner, leaseUntil, now);
+                                owner, leaseMillis, now);
                         if (fence >= 0) {
                             secondDone.set(true);
                         }
@@ -2924,6 +2985,10 @@ class AutomationScannerTest {
                     }
                 };
         ThreadPoolTaskExecutor rows = rowPool(1);
+        Logger log = (Logger) LoggerFactory.getLogger(AutomationScanner.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        log.addAppender(logged);
         try {
             AutomationScanner broken = new AutomationScanner(
                     downAtFirstClaim, connector, settings, clock::get,
@@ -2934,7 +2999,11 @@ class AutomationScannerTest {
                     .hasMessageContaining("claim store down");
             assertThat(secondDone).isTrue();
             assertThat(claims.get()).isEqualTo(2);
+            assertThat(logged.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .noneMatch(message -> message.contains("additionalObservedTaskFailures="));
         } finally {
+            log.detachAppender(logged);
+            logged.stop();
             rows.destroy();
         }
     }
@@ -2945,14 +3014,14 @@ class AutomationScannerTest {
             define("* * * * *", "allow", "none", null, true);
         }
         clock.set(T0 + MINUTE + 1_000);
-        List<ScheduleRow> candidates = ledger.findArmed(clock.get(), 100);
+        List<ScheduleRow> candidates = ledger.findArmed(100);
         IllegalStateException firstFailure = new IllegalStateException(
                 "claim store down");
         AtomicInteger claims = new AtomicInteger();
         JdbcAutomationLedgerStore downAtClaim = new JdbcAutomationLedgerStore(jdbc) {
             @Override
             public long claim(String tenantId, String scheduleId,
-                    String owner, long leaseUntil, long now) {
+                    String owner, long leaseMillis, long now) {
                 if (claims.incrementAndGet() == 1) {
                     throw firstFailure;
                 }
@@ -3002,7 +3071,7 @@ class AutomationScannerTest {
         JdbcAutomationLedgerStore downAtClaim = new JdbcAutomationLedgerStore(jdbc) {
             @Override
             public long claim(String tenantId, String scheduleId,
-                    String owner, long leaseUntil, long now) {
+                    String owner, long leaseMillis, long now) {
                 if (claims.incrementAndGet() == 1) {
                     throw new IllegalStateException("claim store down");
                 }
@@ -3068,18 +3137,18 @@ class AutomationScannerTest {
         assertThat(ledger.findFiringSchedules(clock.get(), 100))
                 .extracting(ScheduleRow::scheduleId)
                 .contains(automation.id());
-        assertThat(ledger.findArmed(clock.get(), 100))
+        assertThat(ledger.findArmed(100))
                 .extracting(ScheduleRow::scheduleId)
                 .contains(automation.id());
         AtomicInteger claims = new AtomicInteger();
         JdbcAutomationLedgerStore counting = new JdbcAutomationLedgerStore(jdbc) {
             @Override
             public long claim(String tenantId, String scheduleId, String owner,
-                    long leaseUntil, long now) {
+                    long leaseMillis, long now) {
                 if (scheduleId.equals(automation.id())) {
                     claims.incrementAndGet();
                 }
-                return super.claim(tenantId, scheduleId, owner, leaseUntil,
+                return super.claim(tenantId, scheduleId, owner, leaseMillis,
                         now);
             }
         };
@@ -3118,11 +3187,11 @@ class AutomationScannerTest {
         JdbcAutomationLedgerStore slowClaim = new JdbcAutomationLedgerStore(jdbc) {
             @Override
             public long claim(String tenantId, String scheduleId, String owner,
-                    long leaseUntil, long now) {
+                    long leaseMillis, long now) {
                 claimEntered.countDown();
                 awaitLatch(releaseClaim);
                 long claimed = super.claim(tenantId, scheduleId, owner,
-                        leaseUntil, now);
+                        leaseMillis, now);
                 fence.set(claimed);
                 return claimed;
             }
@@ -3229,13 +3298,8 @@ class AutomationScannerTest {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 

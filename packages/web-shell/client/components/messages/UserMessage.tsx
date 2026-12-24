@@ -9,7 +9,13 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
-import { CalendarClockIcon, RefreshCwIcon } from 'lucide-react';
+import { CalendarClockIcon, GitBranchIcon } from 'lucide-react';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../ui/tooltip';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { FileAttachmentContent } from '../FileAttachmentContent';
 import { describeCron } from '../dialogs/scheduledTasksSchedule';
@@ -47,6 +53,8 @@ import type {
   DaemonMessageAuthor,
 } from '../../adapters/messageTypes';
 import { AuthorAvatar } from './AuthorAvatar';
+import { AutofixPrCommandMessage } from './AutofixPrCommandMessage';
+import { parseAutofixPrCommand } from './autofix-pr-command';
 import type { ImageTabSource } from '../artifacts/ArtifactPanel';
 import { useI18n } from '../../i18n';
 import {
@@ -55,8 +63,17 @@ import {
 } from '../../transcriptRenderMode';
 import { cssUrlVar } from '../../utils/cssUrlVar';
 import { workspaceBasename } from '../../utils/workspace';
+import { useMessageSender } from '../../messageSenderContext';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './UserMessage.module.css';
+
+// Keep in sync with `.chatContentCollapsed` max-height in UserMessage.module.css.
+const COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX = 400;
+
+// A long prompt at the edge of the virtual window can mount at full height,
+// collapse, leave the window and immediately mount again. Reuse its last
+// measurement until the observer checks the current width.
+const overflowingPrompts = new WeakSet<object>();
 
 interface UserMessageImage {
   data: string;
@@ -74,12 +91,16 @@ interface UserMessageFile {
 
 interface UserMessageProps {
   content: string;
+  overflowKey?: object;
+  measureBeforePaint?: boolean;
   source?: string;
   images?: UserMessageImage[];
   files?: UserMessageFile[];
   inputAnnotations?: readonly DaemonInputAnnotation[];
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   sendFailed?: boolean;
+  sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
   /** Render the message as an in-place editor instead of rendered content. */
   editing?: boolean;
@@ -108,7 +129,7 @@ interface ScheduledTaskRunContent {
   prompt: string;
 }
 
-// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in cli/src/runtime/scheduled-task-run.ts
+// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in serve/src/support/runtime/scheduled-task-run.ts
 // (the client cannot import that package): the header `buildScheduledTaskRunPrompt`
 // puts ahead of the task's own instructions. Change both together.
 const SCHEDULED_TASK_RUN_INSTRUCTION =
@@ -332,14 +353,108 @@ function DefaultUserMessageContent({
   );
 }
 
+function SenderLine({
+  annotation,
+  kind,
+}: {
+  annotation: {
+    sessionId: string;
+    workspaceCwd: string;
+    title?: string;
+    origin?: 'agent' | 'user';
+  };
+  kind: 'from' | 'to';
+}) {
+  const { t } = useI18n();
+  const sender = useMessageSender();
+  const title =
+    annotation.title?.trim() ||
+    sender
+      ?.resolveSenderTitle?.(annotation.sessionId, annotation.workspaceCwd)
+      ?.trim() ||
+    annotation.sessionId.slice(0, 8);
+  const workspace = workspaceBasename(annotation.workspaceCwd);
+  const isParent =
+    kind === 'from' && sender?.parentSessionId === annotation.sessionId;
+  const crossWorkspace =
+    Boolean(sender?.workspaceCwd) &&
+    sender?.workspaceCwd !== annotation.workspaceCwd;
+  const label = isParent
+    ? crossWorkspace
+      ? t('user.sentFromParentWorkspace', { session: title, workspace })
+      : t('user.sentFromParent', { session: title })
+    : t(kind === 'from' ? 'user.sentFrom' : 'user.sentTo', {
+        session: title,
+        workspace,
+      });
+  const byPerson = kind === 'from' && annotation.origin === 'user';
+  const onOpenSession = sender?.onOpenSession;
+  const request = {
+    sessionId: annotation.sessionId,
+    workspaceCwd: annotation.workspaceCwd,
+    title,
+  };
+  const open =
+    kind === 'from' &&
+    onOpenSession &&
+    onOpenSession.canOpen?.(request) !== false
+      ? () => onOpenSession(request)
+      : undefined;
+  const body =
+    kind === 'from' ? (
+      <>
+        <GitBranchIcon
+          size={12}
+          aria-hidden="true"
+          className={styles.sentFromIcon}
+        />
+        <span className={styles.sentFromLabel}>{label}</span>
+        {byPerson && (
+          <span className={styles.sentFromPersonBadge}>
+            {t('user.sentFromByPerson')}
+          </span>
+        )}
+      </>
+    ) : (
+      label
+    );
+  const className =
+    kind === 'from'
+      ? `${styles.senderPill}${open ? ` ${styles.sentFromButton}` : ''}`
+      : styles.sentFrom;
+  const dataAttrs =
+    kind === 'from'
+      ? { 'data-web-shell-user-sent-from': '' }
+      : { 'data-web-shell-user-sent-to': '' };
+  return open ? (
+    <button
+      type="button"
+      className={className}
+      title={annotation.workspaceCwd}
+      onClick={open}
+      {...dataAttrs}
+    >
+      {body}
+    </button>
+  ) : (
+    <div className={className} title={annotation.workspaceCwd} {...dataAttrs}>
+      {body}
+    </div>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   content,
+  overflowKey,
+  measureBeforePaint,
   source,
   images,
   files,
   inputAnnotations,
   isLocateFlashing = false,
+  expandOnSearch = false,
   sendFailed = false,
+  sendFailedStatus = 'failed',
   onRetrySend,
   editing = false,
   submittingEdit = false,
@@ -364,7 +479,19 @@ export const UserMessage = memo(function UserMessage({
   } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const [heightOverflowing, setHeightOverflowing] = useState(false);
+  const [heightOverflowing, setHeightOverflowing] = useState(
+    () => !!overflowKey && overflowingPrompts.has(overflowKey),
+  );
+  const updateOverflow = useCallback(
+    (overflowing: boolean) => {
+      if (overflowKey && !documentMode && !editing) {
+        if (overflowing) overflowingPrompts.add(overflowKey);
+        else overflowingPrompts.delete(overflowKey);
+      }
+      setHeightOverflowing(overflowing);
+    },
+    [overflowKey, documentMode, editing],
+  );
   // The draft lives here so opening the editor always starts from the message
   // as recorded, not from a stale keystroke the user cancelled earlier.
   const [draft, setDraft] = useState(content);
@@ -432,6 +559,19 @@ export const UserMessage = memo(function UserMessage({
       hasDetails: !isDetailFreeAutomaticEcho(content),
     };
   }, [automaticTriggerSource, content]);
+  const autofixPrCommand =
+    import.meta.env.MODE === 'transcript' ||
+    scheduledTaskRun ||
+    isAutomaticTriggerSource(source) ||
+    renderUserMessageContent ||
+    parseUserMessageContent ||
+    renderComposerTag ||
+    renderComposerTagTooltip ||
+    author ||
+    inputAnnotations?.length ||
+    !content.trimStart().startsWith('/autofix-pr')
+      ? null
+      : parseAutofixPrCommand(content);
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -554,6 +694,15 @@ export const UserMessage = memo(function UserMessage({
       >
         {renderedContent}
       </AutomaticTriggerMessage>
+    ) : autofixPrCommand ? (
+      <AutofixPrCommandMessage
+        command={autofixPrCommand}
+        documentMode={documentMode}
+        expanded={documentMode ? documentExpanded : interactiveDetailsExpanded}
+        onToggle={() => setExpanded((value) => !value)}
+      >
+        {renderedContent}
+      </AutofixPrCommandMessage>
     ) : (
       renderedContent
     );
@@ -561,14 +710,22 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(el.scrollHeight > 400);
-  }, []);
+    updateOverflow(el.scrollHeight > COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX);
+  }, [updateOverflow]);
 
+  const summarizedCommand = autofixPrCommand !== null;
   // The generation above handles variant changes without resetting aliases.
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      measureOverflow();
+      // An evicted history page can return with a fresh measurement key.
+      // Fold it before the next wheel event releases the reading anchor.
+      if (
+        !summarizedCommand &&
+        (measureBeforePaint || typeof ResizeObserver === 'undefined')
+      ) {
+        measureOverflow();
+      }
     }
     // `editing` is a dep so leaving the editor re-measures the re-shown
     // content: it is `hidden` while editing, which reads as zero height.
@@ -578,251 +735,287 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    summarizedCommand,
+    measureBeforePaint,
     measureOverflow,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
+  }, [expandOnSearch, automaticTriggerSource]);
+
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (
       !el ||
       automaticTriggerSource ||
+      autofixPrCommand ||
       typeof ResizeObserver === 'undefined'
     ) {
       return;
     }
-    const observer = new ResizeObserver(measureOverflow);
+    // The initial observation also runs after layout. Only a capped bubble
+    // needs a scrollHeight read to distinguish overflow from a 400px fit.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
+        updateOverflow(false);
+      } else {
+        measureOverflow();
+      }
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, [
     content,
+    images?.length,
     files?.length,
     editing,
     automaticTriggerSource,
+    autofixPrCommand,
     measureOverflow,
+    updateOverflow,
   ]);
+
+  const retryLabel =
+    sendFailedStatus === 'uncertain'
+      ? t('userMessage.retryUncertain')
+      : t('userMessage.retrySend');
 
   return (
     <div className={styles.chatMessageRow} data-web-shell-user-row>
-      <div
-        className={`${styles.chatMessageColumn}${
-          isLocateFlashing && content.trim().length === 0
-            ? ` ${flashStyles.flash}`
-            : ''
-        }`}
-      >
-        {sentFrom && (
-          <div
-            className={styles.sentFrom}
-            data-web-shell-user-sent-from=""
-            title={sentFrom.workspaceCwd}
-          >
-            {t('user.sentFrom', {
-              session: sentFrom.title?.trim() || t('sidebar.untitledSession'),
-              workspace: workspaceBasename(sentFrom.workspaceCwd),
-            })}
-          </div>
-        )}
-        {sentTo && (
-          <div
-            className={styles.sentFrom}
-            data-web-shell-user-sent-to=""
-            title={sentTo.workspaceCwd}
-          >
-            {t('user.sentTo', {
-              session: sentTo.title?.trim() || t('sidebar.untitledSession'),
-              workspace: workspaceBasename(sentTo.workspaceCwd),
-            })}
-          </div>
-        )}
+      <div className={styles.chatMessageColumn}>
+        {sentFrom && <SenderLine annotation={sentFrom} kind="from" />}
+        {sentTo && <SenderLine annotation={sentTo} kind="to" />}
         {author && (
           <div className={styles.author}>
             <AuthorAvatar name={author.name} color={author.color} />
             <span className={styles.authorName}>{author.name}</span>
           </div>
         )}
-        {images && images.length > 0 && (
-          <div className={styles.chatImages} data-web-shell-user-images>
-            {images.map((img, index) => {
-              const src = img.data.startsWith('data:')
-                ? img.data
-                : `data:${img.mimeType};base64,${img.data}`;
-              if (!isSafeImageSrc(src)) return null;
-              return (
-                <img
-                  key={index}
-                  src={src}
-                  alt={t('user.uploadedImage', { index: index + 1 })}
-                  className={`${styles.chatImageThumb}${
-                    onImagePreview ? ` ${styles.chatImageThumbInteractive}` : ''
-                  }`}
-                  onClick={
-                    onImagePreview
-                      ? () =>
-                          onImagePreview(
-                            src,
-                            t('user.uploadedImage', { index: index + 1 }),
-                            img.attachmentId
-                              ? {
-                                  kind: 'attachment',
-                                  attachmentId: img.attachmentId,
-                                }
-                              : undefined,
-                          )
-                      : undefined
-                  }
-                />
-              );
-            })}
-          </div>
-        )}
-        {files && files.length > 0 && (
-          <div className={styles.chatFiles} data-web-shell-user-files>
-            {files.map((file, index) => {
-              const previewable = Boolean(
-                onAttachmentPreview &&
-                  (file.data !== undefined ||
-                    file.text !== undefined ||
-                    file.attachmentId),
-              );
-              return (
-                <span
-                  key={`${file.name}-${index}`}
-                  className={`${styles.chatFileChip}${
-                    previewable ? ` ${styles.chatFileChipPreviewable}` : ''
-                  }`}
-                  role={previewable ? 'button' : undefined}
-                  tabIndex={previewable ? 0 : undefined}
-                  onClick={
-                    previewable ? () => onAttachmentPreview?.(file) : undefined
-                  }
-                  onKeyDown={(event) => {
-                    if (
-                      previewable &&
-                      (event.key === 'Enter' || event.key === ' ')
-                    ) {
-                      event.preventDefault();
-                      onAttachmentPreview?.(file);
-                    }
-                  }}
-                >
-                  <FileAttachmentContent
-                    name={file.name}
-                    mimeType={file.mimeType}
-                  />
-                </span>
-              );
-            })}
-          </div>
-        )}
-        {(content.trim().length > 0 || editing) && (
+        <div className={styles.chatMessageBodyRow}>
+          {sendFailed && onRetrySend && (
+            <TooltipProvider delayDuration={200} disableHoverableContent>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className={styles.sendFailureIndicator}
+                    onClick={onRetrySend}
+                    aria-label={retryLabel}
+                    data-send-failed-status={sendFailedStatus}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      aria-hidden="true"
+                      width="12"
+                      height="12"
+                    >
+                      <path
+                        d="M8 3.25v5.5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                      <circle cx="8" cy="12" r="1.15" fill="currentColor" />
+                    </svg>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top" variant="black">
+                  {retryLabel}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
           <div
-            className={`${styles.chatBubble}${
-              scheduledTaskRun || automaticTriggerSource
-                ? ` ${styles.scheduledTaskBubble}`
+            className={`${styles.chatMessageContentColumn}${
+              isLocateFlashing && content.trim().length === 0
+                ? ` ${flashStyles.flash}`
                 : ''
-            }${
-              automaticTriggerSource ? ` ${styles.automaticTriggerBubble}` : ''
-            }${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
-            data-web-shell-user-bubble
+            }`}
           >
-            <div
-              ref={contentRef}
-              className={`${styles.chatContent} ${
-                heightOverflowing &&
-                !documentMode &&
-                !expanded &&
-                !automaticTriggerSource
-                  ? styles.chatContentCollapsed
-                  : ''
-              }`}
-              hidden={editing}
-            >
-              {bodyContent}
-            </div>
-            {editing && (
-              <div className={styles.editArea}>
-                <textarea
-                  className={styles.editInput}
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={handleEditKeyDown}
-                  aria-label={t('userMessage.edit')}
-                  readOnly={submittingEdit}
-                  autoFocus
-                />
-                <div className={styles.editActions}>
-                  <button
-                    type="button"
-                    className={styles.editCancel}
-                    onClick={onEditCancel}
-                    disabled={submittingEdit}
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.editSubmit}
-                    onClick={submitEdit}
-                    disabled={
-                      submittingEdit ||
-                      (!draft.trim() && !images?.length && !files?.length)
-                    }
-                  >
-                    {submittingEdit
-                      ? t('userMessage.editSending')
-                      : t('userMessage.editSubmit')}
-                  </button>
-                </div>
+            {images && images.length > 0 && (
+              <div className={styles.chatImages} data-web-shell-user-images>
+                {images.map((img, index) => {
+                  const src = img.data.startsWith('data:')
+                    ? img.data
+                    : `data:${img.mimeType};base64,${img.data}`;
+                  if (!isSafeImageSrc(src)) return null;
+                  return (
+                    <img
+                      key={index}
+                      src={src}
+                      alt={t('user.uploadedImage', { index: index + 1 })}
+                      className={`${styles.chatImageThumb}${
+                        onImagePreview
+                          ? ` ${styles.chatImageThumbInteractive}`
+                          : ''
+                      }`}
+                      onClick={
+                        onImagePreview
+                          ? () =>
+                              onImagePreview(
+                                src,
+                                t('user.uploadedImage', { index: index + 1 }),
+                                img.attachmentId
+                                  ? {
+                                      kind: 'attachment',
+                                      attachmentId: img.attachmentId,
+                                    }
+                                  : undefined,
+                              )
+                          : undefined
+                      }
+                    />
+                  );
+                })}
               </div>
             )}
-            {heightOverflowing &&
-              !documentMode &&
-              !editing &&
-              !automaticTriggerSource && (
-                <button
-                  type="button"
-                  className={styles.toggleButton}
-                  onClick={() => setExpanded((value) => !value)}
+            {files && files.length > 0 && (
+              <div className={styles.chatFiles} data-web-shell-user-files>
+                {files.map((file, index) => {
+                  const previewable = Boolean(
+                    onAttachmentPreview &&
+                      (file.data !== undefined ||
+                        file.text !== undefined ||
+                        file.attachmentId),
+                  );
+                  return (
+                    <span
+                      key={`${file.name}-${index}`}
+                      className={`${styles.chatFileChip}${
+                        previewable ? ` ${styles.chatFileChipPreviewable}` : ''
+                      }`}
+                      role={previewable ? 'button' : undefined}
+                      tabIndex={previewable ? 0 : undefined}
+                      onClick={
+                        previewable
+                          ? () => onAttachmentPreview?.(file)
+                          : undefined
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          previewable &&
+                          (event.key === 'Enter' || event.key === ' ')
+                        ) {
+                          event.preventDefault();
+                          onAttachmentPreview?.(file);
+                        }
+                      }}
+                    >
+                      <FileAttachmentContent
+                        name={file.name}
+                        mimeType={file.mimeType}
+                      />
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            {(content.trim().length > 0 || editing) && (
+              <div
+                className={`${styles.chatBubble}${
+                  scheduledTaskRun || automaticTriggerSource
+                    ? ` ${styles.scheduledTaskBubble}`
+                    : ''
+                }${
+                  automaticTriggerSource
+                    ? ` ${styles.automaticTriggerBubble}`
+                    : ''
+                }${
+                  sentFrom && !scheduledTaskRun && !automaticTriggerSource
+                    ? ` ${styles.forwardedBubble}`
+                    : ''
+                }${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
+                data-web-shell-user-bubble
+              >
+                <div
+                  ref={contentRef}
+                  dir="auto"
+                  className={`${styles.chatContent} ${
+                    heightOverflowing &&
+                    !documentMode &&
+                    !expanded &&
+                    !automaticTriggerSource &&
+                    !autofixPrCommand
+                      ? styles.chatContentCollapsed
+                      : ''
+                  }`}
+                  hidden={editing}
                 >
-                  <span>
-                    {expanded
-                      ? t('userMessage.showLess')
-                      : t('userMessage.showMore')}
-                  </span>
-                  <svg
-                    className={`${styles.toggleIcon} ${
-                      expanded ? styles.toggleIconExpanded : ''
-                    }`}
-                    viewBox="0 0 16 16"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="m4 6 4 4 4-4"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                  {bodyContent}
+                </div>
+                {editing && (
+                  <div className={styles.editArea}>
+                    <textarea
+                      className={styles.editInput}
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      onKeyDown={handleEditKeyDown}
+                      aria-label={t('userMessage.edit')}
+                      readOnly={submittingEdit}
+                      autoFocus
                     />
-                  </svg>
-                </button>
-              )}
+                    <div className={styles.editActions}>
+                      <button
+                        type="button"
+                        className={styles.editCancel}
+                        onClick={onEditCancel}
+                        disabled={submittingEdit}
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.editSubmit}
+                        onClick={submitEdit}
+                        disabled={
+                          submittingEdit ||
+                          (!draft.trim() && !images?.length && !files?.length)
+                        }
+                      >
+                        {submittingEdit
+                          ? t('userMessage.editSending')
+                          : t('userMessage.editSubmit')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {heightOverflowing &&
+                  !documentMode &&
+                  !editing &&
+                  !automaticTriggerSource &&
+                  !autofixPrCommand && (
+                    <button
+                      type="button"
+                      className={styles.toggleButton}
+                      onClick={() => setExpanded((value) => !value)}
+                    >
+                      <span>
+                        {expanded
+                          ? t('userMessage.showLess')
+                          : t('userMessage.showMore')}
+                      </span>
+                      <svg
+                        className={`${styles.toggleIcon} ${
+                          expanded ? styles.toggleIconExpanded : ''
+                        }`}
+                        viewBox="0 0 16 16"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="m4 6 4 4 4-4"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
+              </div>
+            )}
           </div>
-        )}
-        {sendFailed && onRetrySend && (
-          <div className={styles.sendFailure}>
-            <span>{t('userMessage.sendFailed')}</span>
-            <button
-              type="button"
-              className={styles.retryButton}
-              onClick={onRetrySend}
-              aria-label={t('userMessage.retrySend')}
-              title={t('userMessage.retrySend')}
-            >
-              <RefreshCwIcon aria-hidden="true" />
-              <span>{t('common.retry')}</span>
-            </button>
-          </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -926,7 +1119,12 @@ export function ReadonlyComposerTag({
             <span className={styles.messageTagLabel}>{tagLabel}</span>
           )}
           {tagValue ? (
-            <span className={styles.messageTagValue}>{tagValue}</span>
+            <span
+              className={styles.messageTagValue}
+              dir={tag.kind === 'file' ? 'ltr' : undefined}
+            >
+              {tagValue}
+            </span>
           ) : !tagLabel ? (
             <span className={styles.messageTagLabel}>{fallback}</span>
           ) : null}

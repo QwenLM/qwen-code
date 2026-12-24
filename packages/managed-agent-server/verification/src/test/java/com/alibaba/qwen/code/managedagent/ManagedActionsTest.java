@@ -24,7 +24,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceLifecycleStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.session.ActionResponseCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
@@ -375,7 +374,7 @@ class ManagedActionsTest {
         }
         assertThat(jdbc.update("UPDATE ma_session SET owner_only = TRUE, owner_actor_key = ?"
                         + " WHERE tenant_id = ? AND session_id = ?",
-                "other".getBytes(StandardCharsets.UTF_8), tenant, second)).isEqualTo(1);
+                "other", tenant, second)).isEqualTo(1);
         // At limit 2 the unreadable child is the lookahead row, not a returned Action.
         assertThatThrownBy(() -> service.listPublic(tenant, "owner", root, null, limit, true))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
@@ -401,9 +400,9 @@ class ManagedActionsTest {
         ActionJournal nested = action(tenant, child, 200, 9_007_199_254_740_991L);
         action(tenant, other, 300, 9_007_199_254_740_991L);
         for (String session : List.of(root, child, other)) {
-            assertThat(jdbc.queryForObject("SELECT session_scope_key FROM ma_session"
+            assertThat(jdbc.queryForObject("SELECT session_id FROM ma_session"
                             + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session))
-                    .isEqualTo(ManagedSessionStore.sessionScopeKey(tenant, session));
+                    .isEqualTo(session);
         }
         assertThat(actions.listWithChildren(tenant, root, null, null, null, 10))
                 .extracting(row -> row.sessionId() + ":" + row.action().id())
@@ -417,7 +416,7 @@ class ManagedActionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command",
+    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
             "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
             "team_create", "task_create", "task_update", "workflow",
             "request_shutdown", "exit_plan_mode", "team_plan_approval"})
@@ -430,6 +429,7 @@ class ManagedActionsTest {
             case "write_file" -> "{ \"file_path\" : \"notes.md\", \"content\" : \"\\u4e2d\\n\" }";
             case "edit" -> "{ \"file_path\" : \"notes.md\", \"old_string\" : \"a\", \"new_string\" : \"b\" }";
             case "run_shell_command" -> "{ \"command\" : \"printf 'text'\" }";
+            case "record_artifact" -> "{ \"title\" : \"PR 42\", \"kind\" : \"link\", \"url\" : \"https://example.com/pr/42\" }";
             // #15076: the task list is the only preview this profile adds.
             case "todo_write" -> "{ \"todos\" : [ { \"id\" : \"1\", \"content\" : \"audit\", \"status\" : \"pending\" } ] }";
             case "loop_wakeup" -> "{ \"delaySeconds\" : 60, \"prompt\" : \"/loop tick\" }";
@@ -463,6 +463,34 @@ class ManagedActionsTest {
         }
         mvc.perform(auth(get(path(session, journal.id)), tenant(), "owner"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void previewsOnlyTheArgumentsOfTheMcpOperationBoundToTheActionAlias() throws Exception {
+        String alias = "mcp_972792a18f81d1657032366472aa818b";
+        for (int generation : List.of(4, 5)) {
+            String tenant = tenant();
+            String session = session(tenant);
+            ObjectNode payload = json.createObjectNode().put("toolName", "managed_mcp_call");
+            ObjectNode input = payload.putObject("input").put("kind", "mcp-invoke").put("serverId", "suite:echo")
+                    .put("serverRevision", 2).put("configRevision", 1).put("catalogRevision", 3).put("connectionGeneration", generation);
+            input.putObject("sessionKey").put("tenantId", tenant).put("sessionId", session).put("workspaceId", "private-workspace");
+            input.putObject("grant").put("ownerId", "private-owner").put("token", "private-token");
+            input.putObject("request").put("kind", "tool_call").put("name", "ping").putObject("arguments").put("message", "hello");
+            ActionJournal journal = inputJournal(tenant, session, payload.toString());
+            journal.options.put("toolName", alias);
+            journal.change("requested", null);
+            if (generation != 4) {
+                assertNoInputPreview(tenant, session, journal.id);
+                continue;
+            }
+            for (JsonNode view : inputViews(tenant, session, journal.id)) {
+                String preview = view.path(view.has("actionId") ? "inputPreview" : "input_preview").path("text").asText();
+                assertThat(json.readTree(preview)).isEqualTo(json.readTree("""
+                        {"toolName":"managed_mcp_call","input":{"serverId":"suite:echo","operation":"ping","arguments":{"message":"hello"}}}
+                        """));
+            }
+        }
     }
 
     @Test
@@ -1447,7 +1475,10 @@ class ManagedActionsTest {
     @Test
     void hostedSessionsAnswerThroughTheirRecordedCreator() throws Exception {
         String tenant = tenant();
-        String anonymous = hostedSession(tenant, null);
+        String anonymous = hostedSession(tenant, "creator");
+        jdbc.update("UPDATE ma_session SET owner_only = 0, creator_actor_key = NULL,"
+                + " owner_actor_key = NULL WHERE tenant_id = ?"
+                + " AND session_id = ?", tenant, anonymous);
         ActionJournal open = action(tenant, anonymous,
                 System.currentTimeMillis(), 9007199254740991L);
         // No recorded creator: the tenant-scoped caller answers, matching
@@ -1461,20 +1492,21 @@ class ManagedActionsTest {
         String owned = hostedSession(tenant, "owner");
         ActionJournal journal = action(tenant, owned,
                 System.currentTimeMillis(), 9007199254740991L);
+        // Action responses inherit the private Session's read boundary.
         mvc.perform(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "other")
                         .header("Idempotency-Key", "foreign-answer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(response("allow")))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error.code").value("action_forbidden"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
         mvc.perform(post(path(owned, journal.id) + "/responses")
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "anonymous-answer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(response("allow")))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error.code").value("action_forbidden"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
         readAccepted(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "owner")
                         .header("Idempotency-Key", "owner-answer")
@@ -1499,10 +1531,9 @@ class ManagedActionsTest {
         assertThat(jdbc.queryForObject(
                 "SELECT creator_actor_key FROM ma_session WHERE"
                         + " tenant_id = ? AND session_id = ?",
-                byte[].class, tenant, session))
+                String.class, tenant, session))
                 .as("creator recorded for a WebShell hosted create")
-                .isEqualTo("owner".getBytes(
-                        java.nio.charset.StandardCharsets.UTF_8));
+                .isEqualTo("owner");
     }
 
     private String hostedSession(String tenant, String actor)
@@ -1539,7 +1570,19 @@ class ManagedActionsTest {
     private String session(String tenant) throws Exception {
         String session =
                 readAccepted(
-                                post("/v1/agents/sessions")
+                                post("/v1/agents/sessions").principal(new AuthenticatedTenantActor() {
+                                    public String tenantId() {
+                                        return tenant;
+                                    }
+
+                                    public String actorId() {
+                                        return "actor-a";
+                                    }
+
+                                    public String getName() {
+                                        return "actor-a";
+                                    }
+                                })
                                         .header(TenantContextFilter.HEADER, tenant)
                                         .header("Idempotency-Key", UUID.randomUUID().toString())
                                         .contentType(MediaType.APPLICATION_JSON)
@@ -1547,16 +1590,17 @@ class ManagedActionsTest {
                         .path("id")
                         .asText();
         String key = UUID.randomUUID().toString();
-        jdbc.update("INSERT INTO ma_request_receipt (receipt_key,namespace,tenant_key,tenant_id,scope_kind,scope_key,scope_id,"
+        jdbc.update("INSERT INTO ma_request_receipt (receipt_key,namespace,tenant_id,scope_kind,scope_ref,scope_id,"
                         + "idempotency_key,idempotency_digest,request_digest,actor_id,session_id,state,gmt_create,gmt_modified)"
-                        + " VALUES (?,'SESSION_CREATE_ACTOR',?,?,'ACTOR',?,?,?,?,?, ?,?,'COMPLETED',?,?)",
+                        + " VALUES (?,'SESSION_CREATE_ACTOR',?,'ACTOR',?,?,?,?,?, ?,?,'COMPLETED',?,?)",
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key("fixture", tenant, key),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(tenant), tenant,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key("owner"), "owner", key,
+                tenant,
+                com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.receiptScopeRef(tenant, "owner"), "owner", key,
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(key), "sha256:test",
-                "owner".getBytes(java.nio.charset.StandardCharsets.UTF_8), session, System.currentTimeMillis(), System.currentTimeMillis());
-        jdbc.update("UPDATE ma_session SET creator_actor_key=? WHERE tenant_id=? AND session_id=?",
-                "owner".getBytes(java.nio.charset.StandardCharsets.UTF_8), tenant, session);
+                "owner", session, System.currentTimeMillis(), System.currentTimeMillis());
+        jdbc.update("UPDATE ma_session SET owner_only=0, creator_actor_key=?, owner_actor_key=NULL"
+                + " WHERE tenant_id=? AND session_id=?",
+                "owner", tenant, session);
         return session;
     }
 
@@ -1602,7 +1646,7 @@ class ManagedActionsTest {
     }
 
     private static String tenant() {
-        return "actions-" + UUID.randomUUID();
+        return UUID.randomUUID().toString();
     }
 
     private static String response(String option) {

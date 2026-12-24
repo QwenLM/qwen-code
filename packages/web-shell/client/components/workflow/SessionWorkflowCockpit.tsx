@@ -29,6 +29,7 @@ interface SessionWorkflowCockpitProps {
   onSelectedTodoIdChange: (todoId: string | undefined) => void;
   onBackToChat: () => void;
   onOpenSubagent: (tool: ACPToolCall) => void;
+  showStepDetails?: boolean;
 }
 
 export function SessionWorkflowCockpit({
@@ -44,6 +45,7 @@ export function SessionWorkflowCockpit({
   onSelectedTodoIdChange,
   onBackToChat,
   onOpenSubagent,
+  showStepDetails = false,
 }: SessionWorkflowCockpitProps) {
   const { t } = useI18n();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -96,7 +98,7 @@ export function SessionWorkflowCockpit({
             ref={backButtonRef}
             type="button"
           >
-            <ArrowLeftIcon aria-hidden="true" />
+            <ArrowLeftIcon className="rtl:-scale-x-100" aria-hidden="true" />
             {t('workflow.chatTitle')}
           </button>
           <div>
@@ -142,7 +144,7 @@ export function SessionWorkflowCockpit({
             value: selectedTodoId,
             onChange: onSelectedTodoIdChange,
           }}
-          showStepDetails={false}
+          showStepDetails={showStepDetails}
         />
       </main>
     </div>

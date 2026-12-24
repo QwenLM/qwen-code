@@ -75,6 +75,30 @@ function snapshotConfig(
 }
 
 describe('reasoning declarations', () => {
+  it('clamps a saved subscription effort to the advertised levels and preserves thinking off', () => {
+    const generation: ContentGeneratorConfig = {
+      model: 'server-model',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      reasoning: { effort: 'medium' },
+    };
+    const resolved = resolveReasoningCapabilities(generation, {
+      thinking: true,
+      efforts: ['high', 'low'],
+      defaultEffort: 'high',
+      disableField: 'enable_thinking',
+    });
+    expect(resolved?.toggleOnly).not.toBe(true);
+    expect(getEffectiveReasoning(generation, resolved)).toEqual({
+      effort: 'high',
+    });
+    expect(
+      getEffectiveReasoning({ ...generation, reasoning: undefined }, resolved),
+    ).toEqual({ effort: 'high' });
+    expect(
+      getEffectiveReasoning({ ...generation, reasoning: false }, resolved),
+    ).toBe(false);
+  });
+
   it.each(['samplingParams', 'extra_body'] as const)(
     'resolves DeepSeek capabilities and aliases against %s.model',
     (source) => {
@@ -284,6 +308,56 @@ describe('reasoning declarations', () => {
       });
     },
   );
+
+  it('clamps a declared Kimi K3 default with an explicit wire profile', () => {
+    expect(
+      resolveReasoningCapabilities(
+        { ...route, model: 'kimi-k3.1-pro' },
+        { profile: 'openai-effort', defaultEffort: 'medium' },
+      ),
+    ).toMatchObject({
+      profile: 'openai-effort',
+      efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+      canDisable: false,
+    });
+  });
+
+  it.each([
+    [
+      'https://api.moonshot.cn/v1',
+      { defaultEffort: 'medium' as const },
+      'high',
+    ],
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      { profile: 'openai-effort' as const, defaultEffort: 'xhigh' as const },
+      'max',
+    ],
+  ])(
+    'clamps a partial declared default on built-in kimi-k3 route %s',
+    (baseUrl, declaration, expected) => {
+      expect(
+        resolveReasoningCapabilities(
+          { ...route, baseUrl, model: 'kimi-k3' },
+          declaration,
+        ),
+      ).toMatchObject({
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: expected,
+        canDisable: false,
+      });
+    },
+  );
+
+  it('still rejects an out-of-ladder default when built-in kimi-k3 declares efforts explicitly', () => {
+    expect(
+      resolveReasoningCapabilities(
+        { ...route, baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3' },
+        { efforts: ['low', 'high'], defaultEffort: 'medium' },
+      ),
+    ).toBeUndefined();
+  });
 
   it('rejects a non-Kimi declared default outside the inherited ladder', () => {
     expect(
@@ -1054,7 +1128,7 @@ describe('prompt reasoning snapshots', () => {
   );
 });
 
-it('defaults subscription routes to medium and honors explicit Chat declarations', () => {
+it('leaves undeclared subscription effort unset and honors explicit Chat declarations', () => {
   const subscriptionRoute = {
     model: 'future-served-model',
     authType: AuthType.QWEN_SUBSCRIPTION,
@@ -1062,7 +1136,7 @@ it('defaults subscription routes to medium and honors explicit Chat declarations
   };
   expect(
     resolveReasoningCapabilities(subscriptionRoute, undefined),
-  ).toMatchObject({ defaultEffort: 'medium', disableField: 'enable_thinking' });
+  ).toBeUndefined();
   expect(
     resolveReasoningCapabilities(
       { ...subscriptionRoute, authType: AuthType.USE_OPENAI },

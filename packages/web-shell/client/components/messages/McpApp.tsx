@@ -14,18 +14,20 @@ import {
   McpAppSessionContext,
   McpAppToolsContext,
   McpAppModelContextContext,
+  GENERATED_UI_MESSAGE_META,
   generatedUiContextTagId,
   McpAppGeneratedUiOwnerContext,
   McpAppVisibilityContext,
 } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId, useThemePresets } from '../../themeContext';
 import styles from './McpApp.module.css';
 import {
   GeneratedUiSlot,
   useGeneratedUiRetention,
 } from '../../generated-ui/GeneratedUiRuntimeProvider';
 import { Button } from '../ui/button';
+import { GeneratedUiCardMenu } from '../../generated-ui/GeneratedUiCardMenu';
 import type { GeneratedUiInstance } from '../../generated-ui/instance-store';
 import {
   generatedUiCardId,
@@ -35,6 +37,15 @@ import {
   ViewStateCoordinator,
   type ViewStateStatus,
 } from '../../generated-ui/view-state';
+import {
+  COPY_CAPABILITY,
+  COPY_WRITE,
+  copyRequestText,
+  downloadRequestFile,
+  startDownload,
+  writeClipboard,
+  type EffectStatus,
+} from '../../generated-ui/effects';
 
 type SandboxResource = Parameters<AppBridge['sendSandboxResourceReady']>[0];
 type AppToolResult = Parameters<AppBridge['sendToolResult']>[0];
@@ -253,6 +264,15 @@ function generatedUiSummary(
     : undefined;
 }
 
+function generatedUiDocumentId(display: McpAppDisplay): string | undefined {
+  const structured = display.toolResult['structuredContent'];
+  const id =
+    structured && typeof structured === 'object'
+      ? (structured as Record<string, unknown>)['documentId']
+      : undefined;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
 /** The saved title and summary of a Generated UI card, as readable text. */
 export function GeneratedUiSummary({ display }: { display: McpAppDisplay }) {
   const readable = generatedUiSummary(display);
@@ -273,6 +293,33 @@ export function GeneratedUiFallback({ display }: { display: McpAppDisplay }) {
       <GeneratedUiSummary display={display} />
       <div className={styles.fallbackNote}>
         {t('mcpApp.generatedUi.unavailable')}
+      </div>
+    </div>
+  );
+}
+
+/** A card a later version replaced: readable, but nothing runs for it. */
+export function GeneratedUiReplaced({
+  display,
+  replacedBy,
+  onLocate,
+}: {
+  display: McpAppDisplay;
+  /** The tool call id of the card that replaced this one. */
+  replacedBy: string;
+  onLocate?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.fallback} data-generated-ui-replaced-by={replacedBy}>
+      <GeneratedUiSummary display={display} />
+      <div className={styles.replacedNote}>
+        <span>{t('mcpApp.generatedUi.replaced')}</span>
+        {onLocate && (
+          <Button variant="ghost" size="sm" onClick={onLocate}>
+            {t('mcpApp.generatedUi.goToNewer')}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -363,7 +410,26 @@ export function McpAppRuntime({
       : undefined;
   const viewStateRef = useRef<ViewStateCoordinator | undefined>(undefined);
   const [viewStateStatus, setViewStateStatus] = useState<ViewStateStatus>();
+  // A click's copy or download, performed here rather than by the card. The
+  // count makes a repeated outcome a new observation.
+  const effectsAllowed =
+    builtInGeneratedUi && import.meta.env.MODE !== 'transcript';
+  const [effectOutcome, setEffectOutcome] = useState<{
+    status: EffectStatus;
+    count: number;
+    filename?: string;
+  }>();
+  const effectCountRef = useRef(0);
+  // Text the browser refused to copy, kept for the bar's own Copy button.
+  const pendingCopyRef = useRef<string | undefined>(undefined);
+  const retryCopyRef = useRef<(() => void) | undefined>(undefined);
+  const reportEffect = (status: EffectStatus, filename?: string) =>
+    setEffectOutcome({ status, count: ++effectCountRef.current, filename });
+  const reportEffectRef = useRef(reportEffect);
+  reportEffectRef.current = reportEffect;
   const theme = useTheme();
+  const presetId = usePresetId();
+  const { edits, careMode } = useThemePresets();
   const languageRef = useRef(language);
   languageRef.current = language;
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -398,6 +464,8 @@ export function McpAppRuntime({
     setError(undefined);
     setAppReady(false);
     setViewStateStatus(undefined);
+    setEffectOutcome(undefined);
+    pendingCopyRef.current = undefined;
     viewStateRef.current = undefined;
     const iframe = iframeRef.current;
     if (!iframe || !sandboxUrl) return;
@@ -430,7 +498,15 @@ export function McpAppRuntime({
         ...(builtInGeneratedUi && requestMessage
           ? { updateModelContext: { text: {} } }
           : {}),
-        ...(viewState ? { experimental: { [VIEW_STATE_CAPABILITY]: {} } } : {}),
+        ...(effectsAllowed ? { downloadFile: {} } : {}),
+        ...(viewState || effectsAllowed
+          ? {
+              experimental: {
+                ...(viewState ? { [VIEW_STATE_CAPABILITY]: {} } : {}),
+                ...(effectsAllowed ? { [COPY_CAPABILITY]: {} } : {}),
+              },
+            }
+          : {}),
         sandbox: {
           ...(current.csp ? { csp: current.csp } : {}),
         },
@@ -467,6 +543,14 @@ export function McpAppRuntime({
         ) {
           return { isError: true };
         }
+        const shown = displayRef.current;
+        const documentId = generatedUiDocumentId(shown);
+        const card =
+          isBundledGeneratedUi(current) &&
+          documentId &&
+          content[0]._meta?.[GENERATED_UI_MESSAGE_META] === true
+            ? { title: generatedUiSummary(shown)?.title ?? '', documentId }
+            : undefined;
         messagePending = true;
         try {
           return await requestMessage({
@@ -476,6 +560,7 @@ export function McpAppRuntime({
               ? { requiredFeature: 'generated-ui' as const }
               : {}),
             text: content[0].text,
+            ...(card ? { card } : {}),
             signal,
           });
         } catch {
@@ -489,11 +574,7 @@ export function McpAppRuntime({
       bridge.onupdatemodelcontext = async (params) => {
         const host = modelContextRef.current;
         const shown = displayRef.current;
-        const structured = shown.toolResult['structuredContent'];
-        const id =
-          structured && typeof structured === 'object'
-            ? (structured as Record<string, unknown>)['documentId']
-            : undefined;
+        const id = generatedUiDocumentId(shown);
         const text = (params.content ?? [])
           .flatMap((block) => (block.type === 'text' ? [block.text] : []))
           .join('\n\n');
@@ -502,7 +583,7 @@ export function McpAppRuntime({
           host &&
           host.sessionId === sessionId &&
           (!retained || retained.isVisible()) &&
-          typeof id === 'string' &&
+          id &&
           text.trim() &&
           text.length <= 16 * 1024
         ) {
@@ -515,10 +596,65 @@ export function McpAppRuntime({
         return {};
       };
     }
-    if (viewState) {
+    // One effect at a time, only for a card the user can see; the request is
+    // validated here whatever the App checked.
+    let effectBusy = false;
+    const admitEffect = () =>
+      active && !effectBusy && (!retained || retained.isVisible());
+    const report = (status: EffectStatus, filename?: string) => {
+      if (active) reportEffectRef.current(status, filename);
+    };
+    const copy = async (text: string, retry = false) => {
+      effectBusy = true;
+      try {
+        const copied = await writeClipboard(text);
+        if (!active || (retry && pendingCopyRef.current !== text)) return;
+        pendingCopyRef.current = copied ? undefined : text;
+        report(copied ? 'copied' : 'copy-pending');
+      } finally {
+        effectBusy = false;
+      }
+    };
+    if (effectsAllowed) {
+      retryCopyRef.current = () => {
+        const text = pendingCopyRef.current;
+        if (text !== undefined && admitEffect()) void copy(text, true);
+      };
+      bridge.ondownloadfile = async (params) => {
+        const file = admitEffect() ? downloadRequestFile(params) : undefined;
+        if (!effectBusy) pendingCopyRef.current = undefined;
+        if (!file) {
+          report('refused');
+          return { isError: true };
+        }
+        try {
+          startDownload(file);
+        } catch {
+          report('refused');
+          return { isError: true };
+        }
+        report('downloaded', file.filename);
+        return {};
+      };
+    }
+    if (viewState || effectsAllowed) {
       // The App names no card: the host answers for the one it mounted.
       bridge.fallbackRequestHandler = async (request, extra) => {
         if (!active) throw new Error('The card was unmounted.');
+        if (effectsAllowed && request.method === COPY_WRITE) {
+          const text = admitEffect()
+            ? copyRequestText(request.params)
+            : undefined;
+          if (!effectBusy) pendingCopyRef.current = undefined;
+          if (text === undefined) {
+            report('refused');
+            throw new Error('The copy was refused.');
+          }
+          await copy(text);
+          return {} as HostRequestResult;
+        }
+        if (!viewState)
+          throw new Error(`Unsupported request: ${request.method}`);
         if (request.method === VIEW_STATE_LOAD)
           return {
             value: await viewState.load(extra?.signal),
@@ -587,6 +723,7 @@ export function McpAppRuntime({
       bridge.oncalltool = undefined;
       bridge.onmessage = undefined;
       bridge.fallbackRequestHandler = undefined;
+      bridge.ondownloadfile = undefined;
       appAbort.abort();
       iframe.removeAttribute('src');
       bridgeRef.current = null;
@@ -660,6 +797,9 @@ export function McpAppRuntime({
       bridge.oncalltool = undefined;
       bridge.onmessage = undefined;
       bridge.fallbackRequestHandler = undefined;
+      bridge.ondownloadfile = undefined;
+      retryCopyRef.current = undefined;
+      pendingCopyRef.current = undefined;
       appAbort.abort();
       bridgeRef.current = null;
       const unload = () => {
@@ -697,6 +837,7 @@ export function McpAppRuntime({
     maxHeight,
     cardId,
     viewStateHost,
+    effectsAllowed,
   ]);
 
   useEffect(() => {
@@ -708,54 +849,48 @@ export function McpAppRuntime({
         hostStyleVariables(cardRef.current, theme),
       ),
     );
-  }, [theme, language, maxHeight]);
+  }, [theme, language, maxHeight, presetId, edits, careMode]);
 
   if (!display.html || !sandboxUrl) {
     return <div className={styles.fallback}>{display.fallbackText}</div>;
   }
 
+  const saveFailed =
+    viewStateStatus !== undefined &&
+    viewStateStatus !== 'saving' &&
+    viewStateStatus !== 'saved';
   return (
     <div ref={cardRef} className={styles.card} data-testid="mcp-app">
       {builtInGeneratedUi ? (
-        // No MCP framing: one quiet row for the host's own reset action and
-        // save outcome, which the generated content cannot imitate.
+        // No MCP framing: the host's own action stays out of sight until the
+        // card is hovered or focused.
         import.meta.env.MODE !== 'transcript' &&
-        (retained || viewStateStatus) && (
-          <div className={styles.builtInBar}>
-            <span>
-              {retained?.reopened ? t('mcpApp.generatedUi.reopenNotice') : ''}
-            </span>
-            {viewStateStatus && (
-              <span
-                role="status"
-                className={styles.saveStatus}
-                data-generated-ui-save={viewStateStatus}
-              >
-                {t(`mcpApp.generatedUi.state.${viewStateStatus}`)}
-              </span>
+        retained && (
+          <GeneratedUiCardMenu
+            // Saved frames may still have Stop in this corner. Host loading
+            // and fallback text also need the space above the frame.
+            overlay={
+              appReady &&
+              !error &&
+              display.html.includes(
+                '<meta name="qwen-generated-ui-menu-corner" content="reserved"',
+              )
+            }
+            getSignal={retained.getSignal}
+            resetNotice={t(
+              viewStateHost
+                ? 'mcpApp.generatedUi.resetNotice'
+                : 'mcpApp.generatedUi.reopenNotice',
             )}
-            {retained && (
-              <Button
-                variant="ghost"
-                size="sm"
-                title={t(
-                  viewStateHost
-                    ? 'mcpApp.generatedUi.resetNotice'
-                    : 'mcpApp.generatedUi.reopenNotice',
-                )}
-                onClick={() => {
-                  const viewState = viewStateRef.current;
-                  // Reset also clears what the card saved; if that fails,
-                  // the card stays as it is and the bar says so.
-                  retained.reset(
-                    viewState ? () => viewState.clear() : undefined,
-                  );
-                }}
-              >
-                {t('mcpApp.generatedUi.reset')}
-              </Button>
-            )}
-          </div>
+            onReset={() => {
+              pendingCopyRef.current = undefined;
+              setEffectOutcome(undefined);
+              const viewState = viewStateRef.current;
+              // Reset also clears what the card saved; if that fails,
+              // the card stays as it is and the bar says so.
+              retained.reset(viewState ? () => viewState.clear() : undefined);
+            }}
+          />
         )
       ) : (
         <>
@@ -814,6 +949,47 @@ export function McpAppRuntime({
         referrerPolicy="origin"
         onError={() => setError('sandbox-load-failed')}
       />
+      {import.meta.env.MODE !== 'transcript' &&
+        (viewStateStatus || effectOutcome) && (
+          // The host's own outcomes, which the generated content cannot
+          // imitate. Below the frame, so showing one never moves the view. A
+          // save that works is only announced to assistive technology.
+          <div
+            className={
+              saveFailed || effectOutcome ? styles.builtInBar : 'sr-only'
+            }
+          >
+            {viewStateStatus && (
+              <span
+                role="status"
+                className={saveFailed ? undefined : 'sr-only'}
+                data-generated-ui-save={viewStateStatus}
+              >
+                {t(`mcpApp.generatedUi.state.${viewStateStatus}`)}
+              </span>
+            )}
+            {effectOutcome && (
+              <span
+                role="status"
+                data-generated-ui-effect={effectOutcome.status}
+                data-generated-ui-effect-count={effectOutcome.count}
+              >
+                {t(`mcpApp.generatedUi.effect.${effectOutcome.status}`, {
+                  name: effectOutcome.filename ?? '',
+                })}
+              </span>
+            )}
+            {effectOutcome?.status === 'copy-pending' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => retryCopyRef.current?.()}
+              >
+                {t('mcpApp.generatedUi.effect.copy')}
+              </Button>
+            )}
+          </div>
+        )}
     </div>
   );
 }

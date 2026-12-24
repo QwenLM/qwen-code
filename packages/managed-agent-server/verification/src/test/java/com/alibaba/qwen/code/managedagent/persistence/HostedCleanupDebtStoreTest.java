@@ -1,6 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -52,7 +52,8 @@ class HostedCleanupDebtStoreTest {
             assertThat(debt.sessionId()).isEqualTo(session);
             assertThat(debt.promptId()).isEqualTo(prompt);
             assertThat(debt.ownerKey())
-                    .isEqualTo(ManagedSchemaKeys.key("hosted-cleanup", prompt));
+                    .isEqualTo(ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES,
+                            "hosted-cleanup", prompt));
         });
     }
 
@@ -145,6 +146,59 @@ class HostedCleanupDebtStoreTest {
                 .satisfies(debt -> assertThat(debt.promptId()).isEqualTo(prompt));
     }
 
+    // S4 (#18149): a parked Turn owes its own cleanup through the wait; a
+    // wake-started Turn has no Turn row to keep the scan away, so the park
+    // certificate does.
+    @Test
+    void skipsADebtWhoseSealParkedItsTurn() {
+        String session = session("parked");
+        String prompt = UUID.randomUUID().toString();
+        owed(TENANT, WORKSPACE, session, prompt, null);
+        certifiedHead(session, 0, 3);
+        jdbc.update("UPDATE ma_session_head SET wake_seal_parked_prompt_id = ?, wake_seal_parked_owner = 'wake'"
+                + " WHERE session_id = ?", prompt, session);
+
+        assertThat(store.findOwed(10, -1, "").debts()).isEmpty();
+
+        jdbc.update("UPDATE ma_session_head SET wake_seal_revision = 2 WHERE session_id = ?", session);
+        assertThat(store.findOwed(10, -1, "").debts()).singleElement()
+                .satisfies(debt -> assertThat(debt.promptId()).isEqualTo(prompt));
+    }
+
+    @Test
+    void claimExcludesDebtFromFindOwedUntilLeaseExpiresAndSharesBackoffLadder() {
+        String session = session("leased");
+        String prompt = UUID.randomUUID().toString();
+        owed(TENANT, WORKSPACE, session, prompt, null);
+
+        var debt = store.findOwed(10, -1, "").debts().getFirst();
+        var replicaB = new JdbcHostedCleanupDebtStore(jdbc);
+
+        assertThat(store.claim(debt, 30_000)).isTrue();
+        assertThat(replicaB.claim(debt, 30_000)).isFalse();
+        assertThat(replicaB.findOwed(10, -1, "").debts()).isEmpty();
+
+        assertThat(store.recordFailure(debt, 10_000, 300_000)).isEqualTo(1);
+        assertThat(replicaB.recordFailure(debt, 10_000, 300_000)).isEqualTo(2);
+        assertThat(replicaB.findOwed(10, -1, "").debts()).isEmpty();
+
+        store.recordAccepted(debt, 10_000);
+        assertThat(jdbc.queryForObject("SELECT failure_count FROM ma_hosted_cleanup_retry WHERE tenant_id = ?",
+                Integer.class, TENANT)).isZero();
+
+        jdbc.update("UPDATE ma_hosted_cleanup_retry SET claim_lease_until = 1 WHERE tenant_id = ?", TENANT);
+        assertThat(replicaB.findOwed(10, -1, "").debts()).singleElement()
+                .satisfies(found -> assertThat(found.promptId()).isEqualTo(prompt));
+        assertThat(replicaB.claim(debt, 30_000)).isTrue();
+        assertThat(store.claim(debt, 30_000)).isFalse();
+
+        // Once confirmation deletes the retry row, recordFailure returns 0 without re-inserting an orphan.
+        jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ?", TENANT);
+        assertThat(store.recordFailure(debt, 10_000, 300_000)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_hosted_cleanup_retry WHERE tenant_id = ?",
+                Integer.class, TENANT)).isZero();
+    }
+
     private void certifiedHead(String session, int background, long revision) {
         jdbc.update("INSERT INTO ma_session_head (tenant_id,"
                 + " workspace_id, session_id, harness_session_id, head_kind, state,"
@@ -181,20 +235,19 @@ class HostedCleanupDebtStoreTest {
             byte[] bytes, String storageKind, long gmtCreate) {
         byte[] body = bytes == null ? descriptor(tenant, workspace, session, prompt) : bytes;
         String resourceId = "cleanup-" + UUID.randomUUID();
-        String resourceKey = UUID.randomUUID().toString().replace("-", "");
-        jdbc.update("INSERT INTO ma_resource (resource_key, tenant_id,"
+        jdbc.update("INSERT INTO ma_resource (tenant_id,"
                         + " workspace_id, session_id, resource_id, kind, schema_version,"
                         + " byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, ?, 'hosted-turn-cleanup', 1, ?, ?,"
+                        + " VALUES (?, ?, ?, ?, 'hosted-turn-cleanup', 1, ?, ?,"
                         + " ?, ?, 'REFERENCED', ?)",
-                resourceKey, tenant,
+                tenant,
                 workspace, session, resourceId, body.length, "d", storageKind, body, gmtCreate);
-        jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_key,"
-                        + " owner_revision, resource_key, tenant_id, workspace_id, session_id,"
-                        + " journal_revision, resource_id, gmt_create, runtime_binding_key)"
-                        + " VALUES ('HOSTED_CLEANUP', ?, 1, ?, ?, ?, ?, 1, ?, ?, ?)",
-                ManagedSchemaKeys.key("hosted-cleanup", prompt), resourceKey, tenant, workspace,
-                session, resourceId, gmtCreate, "binding-" + UUID.randomUUID());
+        jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
+                        + " owner_revision, tenant_id, workspace_id, session_id,"
+                        + " journal_revision, resource_id, gmt_create, runtime_binding_id)"
+                        + " VALUES ('HOSTED_CLEANUP', ?, 1, ?, ?, ?, 1, ?, ?, ?)",
+                ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, "hosted-cleanup", prompt),
+                tenant, workspace, session, resourceId, gmtCreate, "binding-" + UUID.randomUUID());
     }
 
     private static byte[] descriptor(String tenant, String workspace, String session,

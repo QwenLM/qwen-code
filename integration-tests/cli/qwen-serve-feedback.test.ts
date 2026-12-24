@@ -12,7 +12,7 @@
  * statistics are disabled in the spawned daemons so no test data leaves
  * for the production RUM sink; the locally observable proof is the
  * `system/ui_telemetry` chat record `logUserFeedback` appends to the
- * session JSONL.
+ * session telemetry sidecar.
  */
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import * as path from 'node:path';
@@ -74,6 +74,9 @@ async function startRig(opts: {
   }
   const spawned = await spawnDaemon({
     workspaceCwd: workspaceDir,
+    // Feedback, not host-load admission, is under test here. Do not let a
+    // shared runner's real load change this fixture's outcome.
+    extraArgs: ['--no-load-admission'],
     token: TOKEN,
     bootTimeoutMs: 30_000,
     // Hermetic rig: host-session leakage (QWEN_RUNTIME_DIR above all)
@@ -105,16 +108,16 @@ async function startRig(opts: {
   // writes and never observe the record (same seam as the harness's
   // mcpApprovals keying).
   const canonicalWorkspaceDir = realpathSync(workspaceDir);
-  const projectDir = Storage.runWithRuntimeBaseDir(
-    qwenHome,
-    canonicalWorkspaceDir,
-    () => new Storage(canonicalWorkspaceDir).getProjectDir(),
+  // Match the rig's explicit HOME without letting an inherited
+  // QWEN_RUNTIME_DIR redirect this observer to the host profile.
+  const projectDir = Storage.runWithResolvedRuntimeBaseDir(qwenHome, () =>
+    new Storage(canonicalWorkspaceDir).getProjectDir(),
   );
   const feedbackRecords = (sessionId: string): FeedbackRecord[] => {
     let raw: string;
     try {
       raw = readFileSync(
-        path.join(projectDir, 'chats', `${sessionId}.jsonl`),
+        path.join(projectDir, 'chats', `${sessionId}.telemetry.json`),
         'utf8',
       );
     } catch {

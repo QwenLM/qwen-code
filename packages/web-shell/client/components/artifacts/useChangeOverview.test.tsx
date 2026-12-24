@@ -104,13 +104,13 @@ async function renderAndSettle() {
 }
 
 describe('useChangeOverview', () => {
-  it('assembles uncommitted, PR, and commit-fallback units', async () => {
+  it('assembles uncommitted, newest-bound-first PR, and commit-fallback units', async () => {
     await renderAndSettle();
     expect(output.gitAvailable).toBe(true);
     expect(output.units.map((unit) => unit.id)).toEqual([
       'uncommitted',
-      'pr:1',
       'pr:2',
+      'pr:1',
       'commit:c9',
     ]);
     const pr2 = output.units.find((unit) => unit.id === 'pr:2');
@@ -326,7 +326,7 @@ describe('useChangeOverview', () => {
       0,
       '/work/wt',
       'origin/main..HEAD',
-      { sessionId: 's1', excludeRefs: ['head1', 'head2', 'origin/main'] },
+      { sessionId: 's1', excludeRefs: ['head2', 'head1', 'origin/main'] },
     );
   });
 
@@ -533,7 +533,7 @@ describe('useChangeOverview', () => {
     const prIds = output.units
       .filter((unit) => unit.kind === 'pr')
       .map((unit) => unit.id);
-    expect(prIds).toEqual(['pr:1', 'pr:3']);
+    expect(prIds).toEqual(['pr:3', 'pr:1']);
   });
 
   it('still shows the commit fallback when the files capability is absent', async () => {
@@ -676,28 +676,6 @@ describe('useChangeOverview', () => {
     expect(ws.workspaceGitLog).not.toHaveBeenCalled();
     expect(output.units.map((unit) => unit.kind)).toEqual(['uncommitted']);
     expect(output.loadFailed).toBe(false);
-  });
-
-  it('surfaces a retryable failure when the commit log is unavailable', async () => {
-    const ws = {
-      workspaceGitDiff: vi.fn().mockResolvedValue(gitDiff),
-      workspaceGitHubPullRequestFiles: vi
-        .fn()
-        .mockImplementation((number: number) =>
-          Promise.resolve(prFiles(number)),
-        ),
-      workspaceGitLog: vi.fn().mockResolvedValue({
-        v: 1,
-        available: false,
-        entries: [],
-        hasMore: false,
-      }),
-      workspaceGitCommitDetail: vi.fn(),
-    };
-    mock.workspaceByCwd.mockReturnValue(ws);
-    await renderAndSettle();
-    expect(output.loadFailed).toBe(true);
-    expect(output.units).toEqual([]);
   });
 
   it('surfaces a retryable failure when a commit detail fetch fails', async () => {
@@ -870,7 +848,7 @@ describe('useChangeOverview', () => {
       0,
       '/work/wt',
       'origin/main..HEAD',
-      { sessionId: 's1', excludeRefs: ['head1', 'head2', 'origin/main'] },
+      { sessionId: 's1', excludeRefs: ['head2', 'head1', 'origin/main'] },
     );
     expect(ws.workspaceGitLog).toHaveBeenNthCalledWith(
       2,

@@ -5,6 +5,7 @@ import type { TeamsConfig } from './types.js';
 export { TeamsChannel, TeamsDeliveryError } from './TeamsChannel.js';
 export { FileTeamsReferenceStore } from './reference-store.js';
 export { createTeamsIngress } from './ingress.js';
+export type { TeamsReplyContext } from './msteams-protocol.js';
 export type {
   TeamsChannelOptions,
   TeamsConfig,
@@ -33,4 +34,25 @@ export const plugin: ChannelPlugin = {
       bridge,
       options,
     ),
+  createManagedAdapter: async (context) => {
+    const { ManagedTeamsAdapter, msteamsSettings } = await import(
+      './managed-msteams-adapter.js'
+    );
+    const { createManagedTeamsDeps } = await import(
+      './managed-msteams-deps.js'
+    );
+    const settings = msteamsSettings(context.config, context.rawConfig);
+    return new ManagedTeamsAdapter({
+      name: context.name,
+      cwd: context.cwd,
+      config: context.config,
+      rawConfig: context.rawConfig,
+      controlPlane: context.controlPlane,
+      deps: createManagedTeamsDeps({
+        appId: settings.appId,
+        appPassword: settings.appPassword,
+        tenantId: settings.tenantId,
+      }),
+    });
+  },
 };

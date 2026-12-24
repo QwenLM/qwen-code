@@ -764,6 +764,30 @@ describe('useDeleteCommand', () => {
       expect(removeSessionsMessages).toHaveBeenCalledWith(['a', 'b']);
     });
 
+    it('notifies onSessionsDeleted after purging deleted sessions', async () => {
+      const { config } = createConfig({
+        currentSessionId: 'current',
+        removeSession: vi.fn().mockResolvedValue(true),
+      });
+      const { logger } = createLogger();
+      const onSessionsDeleted = vi.fn();
+      const { result } = renderHook(() =>
+        useDeleteCommand({
+          config,
+          addItem: vi.fn(),
+          logger,
+          onSessionsDeleted,
+        }),
+      );
+
+      await act(async () => {
+        result.current.handleDelete('deleted-id');
+        await flushAsync();
+      });
+
+      expect(onSessionsDeleted).toHaveBeenCalledTimes(1);
+    });
+
     it('still reports success when the purge rejects', async () => {
       // The purge is fire-and-forget; a failing one must not turn a
       // successful delete into an error toast or an unhandled rejection.
