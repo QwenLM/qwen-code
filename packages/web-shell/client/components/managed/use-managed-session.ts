@@ -310,12 +310,28 @@ export function useManagedSession(
       generation: number;
       requestSeq: number;
     }) => {
+      const previous = summaryRef.current;
+      const stale = read.requestSeq < appliedSummaryRequestSeqRef.current;
       appliedSummaryRequestSeqRef.current = Math.max(
         appliedSummaryRequestSeqRef.current,
         read.requestSeq,
       );
+      const retained = retainSummary(read);
+      let summary = retained;
+      if (
+        stale &&
+        previous?.sessionId === retained.sessionId &&
+        (previous.recovery !== undefined || retained.recovery !== undefined)
+      ) {
+        summary = {
+          ...retained,
+          recovery: previous.recovery,
+          capabilities: previous.capabilities,
+        };
+        summaryRef.current = summary;
+      }
       return {
-        summary: retainSummary(read),
+        summary,
         requestSeq: appliedSummaryRequestSeqRef.current,
       };
     },

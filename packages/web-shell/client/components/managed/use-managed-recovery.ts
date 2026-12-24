@@ -262,7 +262,7 @@ export function useManagedRecovery(
     } catch (error) {
       if (
         !abort.signal.aborted &&
-        querySeq > latestAcceptedOrderRef.current &&
+        querySeq >= latestAcceptedOrderRef.current &&
         !(
           actionBlockRef.current &&
           querySeq <= actionBlockRef.current.requestSeq

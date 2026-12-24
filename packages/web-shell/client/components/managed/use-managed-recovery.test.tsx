@@ -240,6 +240,25 @@ describe('useManagedRecovery', () => {
     turnId: 't1',
   };
 
+  it('surfaces a failure from the summary refresh triggered by a successful poll', async () => {
+    summary.recovery = {
+      ...blocked,
+      state: 'operator_required',
+      reasonCode: 'recovery_blocked',
+    };
+    summaryRequestSeq = clock.next();
+    vi.mocked(provider.recovery!.query).mockResolvedValue({ ...ready });
+    refresh.mockRejectedValueOnce(new Error('summary refresh failed'));
+    await render();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(current.value?.state).toBe('ready');
+    expect(current.error).toContain('summary refresh failed');
+  });
+
   it('keeps a confirmed ready verdict when a summary miss is contradicted', async () => {
     summary.recovery = ready;
     summary.capabilities = { canSend: true, canCancel: false };
