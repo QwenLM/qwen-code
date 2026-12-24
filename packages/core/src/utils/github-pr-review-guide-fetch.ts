@@ -86,6 +86,8 @@ export type FetchGitHubPrReviewGuideFilesResult =
       observedHeadSha?: string;
       /** True when fetched file rows disagree on their blob commit SHA. */
       hasInconsistentHeadSha?: boolean;
+      /** True when at least one fetched page could not confirm its commit SHA. */
+      hasUnconfirmedHeadPages?: boolean;
     }
   | {
       kind: 'error';
@@ -210,6 +212,7 @@ export interface ParsedGitHubPullRequestFilesPage {
   files: PrReviewGuideInputFile[];
   observedHeadSha?: string;
   hasInconsistentHeadSha: boolean;
+  hasUnconfirmedHeadPage: boolean;
 }
 
 export function parseGitHubPullRequestFilesPageWithHead(
@@ -285,6 +288,10 @@ export function parseGitHubPullRequestFilesPageWithHead(
       ? { observedHeadSha }
       : {}),
     hasInconsistentHeadSha,
+    hasUnconfirmedHeadPage:
+      !hasInconsistentHeadSha &&
+      observedHeadSha === undefined &&
+      out.length > 0,
   };
 }
 
@@ -425,6 +432,7 @@ export async function fetchGitHubPullRequestFilesWithPatches(
   let filesTruncated = false;
   let observedHeadSha: string | undefined;
   let hasInconsistentHeadSha = false;
+  let hasUnconfirmedHeadPages = false;
 
   for (let page = 1; page <= PR_REVIEW_GUIDE_MAX_FILE_PAGES; page += 1) {
     if (options?.signal?.aborted) {
@@ -466,6 +474,7 @@ export async function fetchGitHubPullRequestFilesWithPatches(
     }
     allFiles.push(...parsedPage.files);
     if (parsedPage.hasInconsistentHeadSha) hasInconsistentHeadSha = true;
+    if (parsedPage.hasUnconfirmedHeadPage) hasUnconfirmedHeadPages = true;
     if (parsedPage.observedHeadSha !== undefined) {
       if (observedHeadSha === undefined) {
         observedHeadSha = parsedPage.observedHeadSha;
@@ -493,6 +502,7 @@ export async function fetchGitHubPullRequestFilesWithPatches(
       : observedHeadSha !== undefined
         ? { observedHeadSha }
         : {}),
+    ...(hasUnconfirmedHeadPages ? { hasUnconfirmedHeadPages: true } : {}),
   };
 }
 

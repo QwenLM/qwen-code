@@ -41,6 +41,8 @@ const SHA2 = '2'.repeat(40);
 const SHA3 = '3'.repeat(40);
 const SHA4 = '4'.repeat(40);
 const SHA5 = '5'.repeat(40);
+const SHA6 = '6'.repeat(40);
+const SHA7 = '7'.repeat(40);
 const BASE_SHA = '0'.repeat(40);
 
 const GUIDE_CONTENT = JSON.stringify({
@@ -276,10 +278,37 @@ describe('qwen serve — PR review guide real end-to-end', () => {
     writeFileSync(path.join(fixturesDir, 'meta-43.json'), prMeta(43, SHA3));
     writeFileSync(path.join(fixturesDir, 'meta-44-a.json'), prMeta(44, SHA4));
     writeFileSync(path.join(fixturesDir, 'meta-44-b.json'), prMeta(44, SHA5));
+    writeFileSync(path.join(fixturesDir, 'meta-45-a.json'), prMeta(45, SHA6));
+    writeFileSync(path.join(fixturesDir, 'meta-45-b.json'), prMeta(45, SHA7));
+    writeFileSync(
+      path.join(fixturesDir, 'files-45-p1.json'),
+      JSON.stringify(
+        Array.from({ length: 100 }, (_, index) => ({
+          filename: `p1-${index}.ts`,
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          blob_url: `https://github.com/acme/demo/blob/${SHA6}/p1-${index}.ts`,
+        })),
+      ),
+    );
+    writeFileSync(
+      path.join(fixturesDir, 'files-45-p2.json'),
+      JSON.stringify([
+        {
+          filename: 'deleted-45.ts',
+          status: 'removed',
+          additions: 0,
+          deletions: 5,
+        },
+      ]),
+    );
     writeFileSync(path.join(fixturesDir, 'view-42.json'), prView(42));
     writeFileSync(path.join(fixturesDir, 'view-43.json'), prView(43));
     writeFileSync(path.join(fixturesDir, 'view-44.json'), prView(44));
+    writeFileSync(path.join(fixturesDir, 'view-45.json'), prView(45));
     const meta44CounterPath = path.join(fixturesDir, 'meta-44-count.txt');
+    const meta45CounterPath = path.join(fixturesDir, 'meta-45-count.txt');
 
     ghLog = path.join(fixturesDir, 'gh-calls.log');
     const ghScript = `#!/usr/bin/env node
@@ -289,7 +318,7 @@ const fixtures = ${JSON.stringify(fixturesDir)};
 const read = (name) => process.stdout.write(fs.readFileSync(require('node:path').join(fixtures, name), 'utf8'));
 const args = process.argv.slice(2);
 if (args[0] === 'pr' && args[1] === 'view') {
-  if (args[2] === '42' || args[2] === '43' || args[2] === '44') { read('view-' + args[2] + '.json'); process.exit(0); }
+  if (args[2] === '42' || args[2] === '43' || args[2] === '44' || args[2] === '45') { read('view-' + args[2] + '.json'); process.exit(0); }
 }
 if (args[0] === 'api') {
   for (const arg of args) {
@@ -300,8 +329,20 @@ if (args[0] === 'api') {
       read(count === 0 ? 'meta-44-a.json' : 'meta-44-b.json');
       process.exit(0);
     }
+    if (arg === 'repos/acme/demo/pulls/45') {
+      const counterPath = ${JSON.stringify(meta45CounterPath)};
+      const count = fs.existsSync(counterPath) ? Number(fs.readFileSync(counterPath, 'utf8')) || 0 : 0;
+      fs.writeFileSync(counterPath, String(count + 1));
+      read(count === 0 ? 'meta-45-a.json' : 'meta-45-b.json');
+      process.exit(0);
+    }
     if (arg === 'repos/acme/demo/pulls/42' || arg === 'repos/acme/demo/pulls/43') {
       read('meta-' + arg.slice(-2) + '.json');
+      process.exit(0);
+    }
+    if (arg.startsWith('repos/acme/demo/pulls/45/files')) {
+      const pageMatch = arg.match(/[?&]page=(\\d+)/);
+      read(pageMatch && pageMatch[1] !== '1' ? 'files-45-p2.json' : 'files-45-p1.json');
       process.exit(0);
     }
     if (arg.startsWith('repos/acme/demo/pulls/42/files') || arg.startsWith('repos/acme/demo/pulls/43/files') || arg.startsWith('repos/acme/demo/pulls/44/files')) {
@@ -568,5 +609,23 @@ process.exit(1);
     });
     expect((retry.body['guide'] as { headSha: string }).headSha).toBe(SHA5);
     expect(fakeServer.requests.length).toBe(before + 1);
+  }, 60_000);
+
+  it('stops before the model when a later file page cannot confirm its commit and the head advanced', async () => {
+    const before = fakeServer.requests.length;
+    const res = await api(
+      'POST',
+      `/workspaces/${wsSelector}/github/prs/45/review-guide`,
+      {},
+    );
+    expect(res.status).toBe(409);
+    expect(res.body['code']).toBe('review_guide_head_mismatch');
+    expect(fakeServer.requests.length).toBe(before);
+
+    const cached = await api(
+      'GET',
+      `/workspaces/${wsSelector}/github/prs/45/review-guide?repo=acme/demo&headSha=${SHA6}`,
+    );
+    expect(cached.body).toMatchObject({ status: 'empty', guide: null });
   }, 60_000);
 });

@@ -530,6 +530,7 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
             meta.headSha,
           );
           if (abortScope.signal.aborted || res.writableEnded) return;
+          if (!assertOpenOrRespond(runtime, res, route)) return;
           if (existing.status === 'ready') {
             res.status(200).json({
               v: 1,
@@ -620,7 +621,10 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
               ) {
                 return headMismatchOutcome();
               }
-              if (filesResult.observedHeadSha === undefined) {
+              if (
+                filesResult.observedHeadSha === undefined ||
+                filesResult.hasUnconfirmedHeadPages === true
+              ) {
                 // Blob-less pages (e.g. removed-only or mocked responses) cannot
                 // prove which commit they came from; re-confirm the PR head once
                 // before invoking the model so new-commit files never get

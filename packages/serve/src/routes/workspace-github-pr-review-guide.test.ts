@@ -31,9 +31,24 @@ import {
   type WorkspaceGitHubPrReviewGuideRouteDeps,
 } from './workspace-github-pr-review-guide.js';
 import {
+  readCachedPrReviewGuide,
   reviewGuideCacheFileName,
   reviewGuideStoreDir,
 } from './workspace-github-pr-review-guide-store.js';
+
+vi.mock(
+  './workspace-github-pr-review-guide-store.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('./workspace-github-pr-review-guide-store.js')
+      >();
+    return {
+      ...actual,
+      readCachedPrReviewGuide: vi.fn(actual.readCachedPrReviewGuide),
+    };
+  },
+);
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
 const HEAD_SHA_1 = '1'.repeat(40);
@@ -774,6 +789,38 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(generateFn).not.toHaveBeenCalled();
   });
 
+  it('rechecks the PR head when any fetched page could not confirm its commit', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    let metaCalls = 0;
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchMeta: async () => {
+        metaCalls += 1;
+        return makeMeta({
+          headSha: metaCalls === 1 ? HEAD_SHA_1 : HEAD_SHA_2,
+        });
+      },
+      fetchFiles: async () => ({
+        ...makeFiles(),
+        observedHeadSha: HEAD_SHA_1,
+        hasUnconfirmedHeadPages: true,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('review_guide_head_mismatch');
+    expect(metaCalls).toBe(2);
+    expect(generateFn).not.toHaveBeenCalled();
+  });
+
   it('stops generation before the model when files carry a different blob commit than metadata', async () => {
     const generateFn = vi.fn(makeGenerateStream());
     const primary = makeRuntime(root, 'ws-primary', {
@@ -853,5 +900,33 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(res.status).toBe(200);
     expect(fetchMeta).toHaveBeenCalledTimes(1);
     expect(generateFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails POST with 503 when workspace generation closes during the cached-guide read', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app } = createApp({ runtimes: [primary] });
+    const cachedGuide = {
+      headSha: HEAD_SHA_1,
+      generatedAt: '2026-12-22T12:00:00.000Z',
+      summary: 'Cached guide',
+      stops: [],
+      mechanicalFiles: [],
+      totalFiles: 0,
+    };
+    vi.mocked(readCachedPrReviewGuide).mockImplementationOnce(async () => {
+      primary.generationGuard!.close();
+      return { status: 'ready', stale: false, guide: cachedGuide };
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(503);
+    expect(generateFn).not.toHaveBeenCalled();
   });
 });

@@ -185,10 +185,17 @@ export function PrReviewGuideSection({
         return;
       }
       const latestHeadSha = headShaRef.current;
-      if (requestHeadSha && latestHeadSha && latestHeadSha !== requestHeadSha) {
-        // This cache read started before the parent supplied a newer head.
-        // Discard it and re-query against the latest head so a late response
-        // cannot clear an already-shown stale banner.
+      const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
+      if (
+        latestHeadSha &&
+        latestHeadSha !== requestHeadSha &&
+        responseHeadSha &&
+        responseHeadSha !== latestHeadSha
+      ) {
+        // This cache read started before the parent supplied a newer head (or
+        // before the first head arrived). Discard it and re-query against the
+        // latest head so a late response cannot clear an already-shown stale
+        // banner.
         void loadCachedGuideRef.current();
         return;
       }
@@ -255,7 +262,7 @@ export function PrReviewGuideSection({
         const latestHeadSha = headShaRef.current;
         const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
         const propAdvancedDuringGenerate = Boolean(
-          requestHeadSha && latestHeadSha && latestHeadSha !== requestHeadSha,
+          latestHeadSha && latestHeadSha !== requestHeadSha,
         );
         setResponse(res);
         setPropHeadOverride(
@@ -320,8 +327,10 @@ export function PrReviewGuideSection({
     const prev = prevPropHeadRef.current;
     prevPropHeadRef.current = currentHeadSha;
     if (prev === currentHeadSha) return;
-    const serverHead = responseRef.current?.currentHeadSha;
-    if (prev !== undefined && currentHeadSha && serverHead) {
+    const serverHead =
+      responseRef.current?.currentHeadSha ??
+      responseRef.current?.guide?.headSha;
+    if (currentHeadSha && serverHead) {
       setPropHeadOverride(
         currentHeadSha !== serverHead ? currentHeadSha : null,
       );
