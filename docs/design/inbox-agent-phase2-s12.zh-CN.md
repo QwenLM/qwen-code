@@ -26,8 +26,8 @@
 - `patch_mode` 仅更改全局模式。所有受影响工作区必须在作用域内，`off` 也不例外。启用须已配置注册模型，且至少有一个授权工作区。
 - `upsert_policy` 新建单工作区策略或编辑已有策略，编辑不得迁移作用域、放宽授权或重新启用已停用规则。`disable_policy` 停用可见且已启用的策略。限定工作区的请求不能修改范围外共享规则。
 - `apply_proposal` 采纳待处理的 S10 策略或经验候选。`editedPolicy` 只能收窄学习到的规则，不得改换目标或放宽权限。`dismiss_proposal` 只忽略待处理提案。
-- `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略与恢复旧策略分开处理，恢复须通过当前授权与策略校验。
-- `update_experience` 新增或编辑经验，不得迁移工作区。每个引用样本在预览与确认时都必须在目标工作区可见，包括沿用的引用。期间经验被修改则预览失效。
+- `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略与恢复旧策略分开处理，恢复须通过当前授权、模式、automatic 既有授权与能力校验，包括恢复曾被收紧到低于原授权的策略。
+- `update_experience` 新增或编辑经验，不得迁移工作区。省略 `prSignals` 会保留已有信号筛选；显式 `null` 则清除该筛选。每个引用样本在预览与确认时都必须在目标工作区可见，包括沿用的引用。期间经验被修改则预览失效。
 
 策略校验逐工作区复用 S10 `assertDraftPolicyNoEscalation`，包括全局模式上限及 `automatic` 既有匹配授权。禁止 `resume_session` 和写剧本。`create_session` 要求已允许 `allowCreate` 且未启用 `useWorktree`。`dispatch_playbook` 必须指定 `SUPPORTED_PROPOSAL_PLAYBOOKS` 中的剧本，即实际注册词表与 S11 只读模拟 ID 的交集。交集为空时不得分发，仅有模拟 ID 不构成授权。
 

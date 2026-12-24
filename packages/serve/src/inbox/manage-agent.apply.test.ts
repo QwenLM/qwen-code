@@ -191,7 +191,7 @@ function createApplyHarness(options?: {
     experienceStore,
     proposalService,
     async propose(payload: unknown, workspaceId?: string) {
-      reply = JSON.stringify(payload);
+      reply = typeof payload === 'string' ? payload : JSON.stringify(payload);
       const res = await agent.manage({
         message: 'Execute management change',
         ...(workspaceId ? { workspaceId } : {}),
@@ -363,6 +363,13 @@ describe('createInboxManageAgent - apply phase', () => {
     const dismissApplied = h.apply(pDismiss);
     expect(dismissApplied.proposal?.status).toBe('dismissed');
     expect(dismissApplied.settingsView).toBeUndefined();
+    const entry = h.experienceStore.list({ workspaceId: 'ws-a' })[0]!;
+    const cleared = await h.propose(
+      `{"kind":"proposal","operation":"update_experience","summary":"Clear","payload":{"id":"${entry.id}","workspaceId":"ws-a","eventKinds":["turn_completed"],"prSignals":null}}`,
+    );
+    expect(cleared.diffPreview).not.toContain('evidence:');
+    h.apply(cleared);
+    expect(h.experienceStore.get(entry.id).prSignals).toBeUndefined();
   });
 
   it('enforces 400/404, 409 single-use replay, 409 clamped 15m TTL expiry, and 409 CAS conflict', async () => {
@@ -533,6 +540,19 @@ describe('createInboxManageAgent - apply phase', () => {
 
   it('rejects rollback_policy when previousPolicy.mode exceeds downgraded global mode', async () => {
     const h = createApplyHarness();
+    const base = h.episodeStore.list({ workspaceId: 'ws-a' }).items[0]!;
+    for (let i = 0; i < 2; i++) {
+      h.episodeStore.append({
+        ...base,
+        id: `ep-t-${i}`,
+        correlationKey: `corr-t-${i}`,
+        eventKind: 'turn_completed',
+        prSignals: [],
+        proposedAction: 'dismiss_event',
+        policyIds: ['pol-existing'],
+        recordedAt: h.state.nowMs - 1000 + i,
+      });
+    }
     const mined = await h.proposalService.mine();
     const createProp = mined.created.find((p) => p.kind === 'create_policy')!;
     const acc = h.proposalService.decide(createProp.id, {
@@ -553,6 +573,16 @@ describe('createInboxManageAgent - apply phase', () => {
       }),
     ).rejects.toMatchObject({ status: 409 });
     live.name = createProp.draftPolicy!.name;
+    const tighten = mined.created.find((p) => p.kind === 'tighten_policy')!;
+    const p = h.proposalService;
+    const rev = h.state.revision;
+    p.decide(tighten.id, { settingsRevision: rev, choice: 'accept' });
+    const rollback = await h.propose(
+      `{"kind":"proposal","operation":"rollback_policy","summary":"Restore","payload":{"proposalId":"${tighten.id}"}}`,
+    );
+    h.apply(rollback);
+    const pol = h.state.settings.policies.find((q) => q.id === 'pol-existing');
+    expect(pol?.allowedActions).toEqual(['dismiss_event', 'defer']);
     h.state.settings.mode = 'observe';
     const prevAssistProp = {
       ...acc.proposal,

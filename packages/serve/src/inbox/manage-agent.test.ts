@@ -759,6 +759,12 @@ describe('createInboxManageAgent - manage phase', () => {
       citations: { caseIds: [lateA.id], episodeIds: [], policyIds: [] },
     });
 
+    h.state.settings.policies = Array.from({ length: 260 }, (_, i) =>
+      makePolicy({ id: `pol-${i}`, name: `Policy ${i}`, instructions: '' }),
+    );
+    const ok = await h.agent.manage({ message: 'hi', workspaceId: 'ws-a' });
+    expect(ok.kind).toBe('answer');
+    expect(Buffer.byteLength(h.prompts.at(-1)!)).toBeLessThanOrEqual(96 * 1024);
     h.setReply({
       kind: 'proposal',
       operation: 'patch_mode',
