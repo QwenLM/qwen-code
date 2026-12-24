@@ -79,6 +79,7 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import { preferEqualTimestampRecord } from './usage-history-dedup.js';
 import {
   checkUsageCoverageSync,
   hasAuthoritativeLegacyCoverage,
@@ -3561,55 +3562,6 @@ function requestIdsPartiallyOverlap(
     leftIds.some((id) => shared.has(id)) &&
     (leftIds.some((id) => !shared.has(id)) ||
       rightIds.some((id) => !uniqueLeft.has(id)))
-  );
-}
-
-function requestIdsStrictlyContain(
-  superset: UsageSummaryRecord,
-  subset: UsageSummaryRecord,
-): boolean {
-  const supersetIds = superset.requestExecutionIds;
-  const subsetIds = subset.requestExecutionIds;
-  if (
-    !Array.isArray(supersetIds) ||
-    !Array.isArray(subsetIds) ||
-    subsetIds.length === 0 ||
-    !supersetIds.every((id) => typeof id === 'string' && id.length > 0) ||
-    !subsetIds.every((id) => typeof id === 'string' && id.length > 0)
-  ) {
-    return false;
-  }
-  const supersetSet = new Set(supersetIds);
-  const subsetSet = new Set(subsetIds);
-  return (
-    supersetSet.size > subsetSet.size &&
-    [...subsetSet].every((id) => supersetSet.has(id))
-  );
-}
-
-function preferEqualTimestampRecord(
-  candidate: UsageSummaryRecord,
-  current: UsageSummaryRecord,
-): boolean {
-  if (
-    Number.isFinite(candidate.startTime) &&
-    Number.isFinite(current.startTime)
-  ) {
-    if (
-      candidate.startTime <= current.startTime &&
-      requestIdsStrictlyContain(candidate, current)
-    ) {
-      return true;
-    }
-    if (
-      current.startTime <= candidate.startTime &&
-      requestIdsStrictlyContain(current, candidate)
-    ) {
-      return false;
-    }
-  }
-  return (
-    current.salvageUnverified === true && candidate.salvageUnverified !== true
   );
 }
 
