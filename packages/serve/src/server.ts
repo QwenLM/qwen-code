@@ -171,6 +171,10 @@ import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
+import {
+  createRestrictedModelSettingsReader,
+  restrictedModelFingerprint,
+} from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
@@ -647,6 +651,9 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
   restartForUpdate?: (launcher: string) => Promise<void>;
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
@@ -1356,15 +1363,6 @@ export function createServeApp(
               !runtime.routeFileSystemFactory.sshWorkspace &&
               runtime.bridge.retireSessionIfIdle !== undefined,
           ),
-      turnSkillFileSnapshotAvailable: () =>
-        workspaceRegistry
-          .listAll()
-          .some(
-            (runtime) =>
-              runtime.trusted &&
-              !runtime.routeFileSystemFactory.sshWorkspace &&
-              typeof runtime.bridge.updateTurnSkillLease === 'function',
-          ),
       turnExtensionStoreLeaseAvailable: () =>
         supportsLocalExtensionTurnStore(
           path.join(Storage.getGlobalQwenDir(), 'extension-store'),
@@ -1963,6 +1961,10 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
+  const readRestrictedModelSettings = createRestrictedModelSettingsReader(
+    primaryBoundWorkspace,
+    deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+  );
   const loadedSettingsAtBoot = (() => {
     try {
       return loadSettings(primaryBoundWorkspace, {
@@ -2897,8 +2899,7 @@ export function createServeApp(
     });
   }
 
-  // Sub-sessions started by another daemon. Before the bearer gate: these
-  // routes accept only a link grant this daemon's operator issued.
+  // Before the bearer gate. Each protocol accepts only its own link grants.
   if (!sandboxed && deps.subSessionWorkspaces) {
     const subSessionWorkspaces = deps.subSessionWorkspaces;
     mountLazyRoutes(app, {
@@ -2906,27 +2907,48 @@ export function createServeApp(
       register: async (router) => {
         const [
           { registerDaemonLinkRoutes },
-          { createDaemonLinkGrantAuthenticator, daemonLinkGrantsPath },
+          {
+            createDaemonLinkGrantAuthenticator,
+            daemonLinkGrantsPath,
+            sessionTransferGrantsPath,
+          },
         ] = await Promise.all([
           import('./routes/daemon-link.js'),
           import('./daemon-link-grants.js'),
         ]);
-        registerDaemonLinkRoutes(router, {
-          authenticator: createDaemonLinkGrantAuthenticator(() =>
-            daemonLinkGrantsPath({
-              port: getPort(),
-              hostname: opts.hostname,
-              primaryWorkspace: boundWorkspace,
-            }),
-          ),
-          workspaces: subSessionWorkspaces,
+        const binding = () => ({
+          port: getPort(),
+          hostname: opts.hostname,
+          primaryWorkspace: boundWorkspace,
+        });
+        const linkDeps = {
           workspaceRegistry,
           ...(rateLimiter ? { rateLimiter } : {}),
-          sseAdmissionCaps,
           ...(deps.isChannelControlDraining
             ? { isDaemonDraining: deps.isChannelControlDraining }
             : {}),
+        };
+        registerDaemonLinkRoutes(router, {
+          ...linkDeps,
+          authenticator: createDaemonLinkGrantAuthenticator(() =>
+            daemonLinkGrantsPath(binding()),
+          ),
+          workspaces: subSessionWorkspaces,
+          sseAdmissionCaps,
         });
+        if (opts.profile !== 'hosted-harness' && !deps.managedLocalWeb) {
+          const { registerTransferReceiver } = await import(
+            './session-portability/receive-transfer.js'
+          );
+          registerTransferReceiver(router, {
+            ...linkDeps,
+            authenticator: createDaemonLinkGrantAuthenticator(() =>
+              sessionTransferGrantsPath(binding()),
+            ),
+            archiveCoordinator,
+            requestedSessionIdAdmission,
+          });
+        }
       },
     });
   }
@@ -3182,6 +3204,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
     startInbox: enableInbox,
@@ -3255,13 +3278,15 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const { modelProviders, providerProtocol, fastModel } =
-          loadLiveSettings();
+        const live = loadLiveSettings();
+        const { modelProviders, providerProtocol, fastModel } = live;
+        const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
           modelProviders,
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
-          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+          env,
+          restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
     };
@@ -3312,6 +3337,8 @@ export function createServeApp(
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
         isClosing: () => runtimeStopsClosing,
+        requestedSessionIdAdmission,
+        userSettings: readRestrictedModelSettings,
         bootLayers: loadedSettingsAtBoot,
         env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
       });

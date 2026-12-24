@@ -730,6 +730,9 @@ export interface ToolResult {
    */
   modelOverride?: string;
 
+  /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
+  skillRestoreEffects?: false | string;
+
   /**
    * End the current Goal turn after recording this successful result. Only
    * honored when the tool batch carries a Goal context; ignored otherwise.
@@ -1080,6 +1083,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {

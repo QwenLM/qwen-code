@@ -28,6 +28,9 @@ type Dependencies = Pick<
     | {
         workspaceId: string;
         key: string;
+        caseId: string;
+        decisionId: string;
+        action: string;
         receiptId: string;
         sessionId: string;
         turnId: string;
@@ -268,6 +271,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
       if (
         proof?.workspaceId === workspaceId &&
         proof.key === last.key &&
+        proof.caseId === id &&
+        proof.decisionId === last.decisionId &&
+        proof.action === last.action &&
         proof.receiptId === receipt.id &&
         proof.sessionId === sessionId &&
         proof.turnId === receipt.turnId &&
@@ -287,7 +293,12 @@ export function createInboxPrEvidence(deps: Dependencies) {
       );
     if (sessionId && !created && sessionId !== developer) return false;
     const stage = phase(c);
-    const key = JSON.stringify([c.correlationKey, stage, receipt?.turnId]);
+    const key = JSON.stringify([
+      c.correlationKey,
+      stage,
+      created ? sessionId : undefined,
+      receipt?.turnId,
+    ]);
     if ((nextRead.get(key) ?? 0) > Date.now()) return false;
     const view = await inspectPrSources(
       deps,

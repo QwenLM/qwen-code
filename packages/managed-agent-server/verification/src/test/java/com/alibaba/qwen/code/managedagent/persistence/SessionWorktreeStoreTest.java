@@ -77,7 +77,7 @@ class SessionWorktreeStoreTest {
                 .withBean(WorkspaceStorageGuard.class, () -> org.mockito.Mockito.mock(WorkspaceStorageGuard.class))
                 .withBean(JdbcSshWorkspaceStore.class, () -> org.mockito.Mockito.mock(JdbcSshWorkspaceStore.class))
                 .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new)
-                .withBean(WorktreeFiles.class, LocalWorktreeFiles::new)
+                .withBean(WorktreeFiles.class, () -> new LocalWorktreeFiles())
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(JdbcSessionWorktreeStore.class).describe("tenant", "missing")).isNull();
