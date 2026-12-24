@@ -862,8 +862,13 @@ export class ManagedMcpRuntime {
       ),
     );
     if (this.replaySpoolDirectory) {
-      rmSync(this.replaySpoolDirectory, { recursive: true, force: true });
+      const directory = this.replaySpoolDirectory;
       this.replaySpoolDirectory = undefined;
+      try {
+        rmSync(directory, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup; the worker may be shutting down on a read-only spool.
+      }
     }
     this.evictedReplays.clear();
     this.evictedReplayBytes = 0;
@@ -1530,10 +1535,15 @@ export class ManagedMcpRuntime {
     }
   }
 
-  private ensureReplaySpool(): string {
-    this.replaySpoolDirectory ??= mkdtempSync(
-      join(tmpdir(), 'qwen-mcp-replay-'),
-    );
+  private ensureReplaySpool(): string | undefined {
+    if (this.replaySpoolDirectory) return this.replaySpoolDirectory;
+    try {
+      this.replaySpoolDirectory = mkdtempSync(
+        join(tmpdir(), 'qwen-mcp-replay-'),
+      );
+    } catch {
+      return undefined;
+    }
     return this.replaySpoolDirectory;
   }
 
@@ -1549,6 +1559,7 @@ export class ManagedMcpRuntime {
   ): boolean {
     if (!entry.view) return false;
     const directory = this.ensureReplaySpool();
+    if (directory === undefined) return false;
     const file = join(
       directory,
       `${createHash('sha256').update(opKey, 'utf8').digest('hex')}.json`,
@@ -1572,7 +1583,11 @@ export class ManagedMcpRuntime {
     if (entry.view) this.evictedReplayBytes -= entry.bytes;
     else if (entry.path) {
       this.spooledReplayBytes -= entry.bytes;
-      rmSync(entry.path, { force: true });
+      try {
+        rmSync(entry.path, { force: true });
+      } catch {
+        // Best-effort cleanup; close() retries the spool directory later.
+      }
     }
   }
 
@@ -1630,7 +1645,17 @@ export class ManagedMcpRuntime {
           break;
         }
       }
-      if (!spilled) break;
+      if (!spilled) {
+        let victimKey: string | undefined;
+        for (const [oldestKey, oldest] of this.evictedReplays) {
+          if (oldest.view) {
+            victimKey = oldestKey;
+            break;
+          }
+        }
+        if (victimKey === undefined) break;
+        this.removeEvictedReplay(victimKey);
+      }
     }
     this.evictedReplays.set(opKey, {
       runtimeSessionId,

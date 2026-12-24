@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,6 +171,82 @@ async function settled(
     { timeout: 15_000 },
   );
   return view;
+}
+
+async function settledFast(
+  instance: ManagedMcpRuntime,
+  control: ManagedMcpControl,
+  activeRuntimeSessionId = runtimeSessionId,
+): Promise<ManagedMcpOperationView> {
+  let view = await instance.control(activeRuntimeSessionId, control);
+  const deadline = Date.now() + 15_000;
+  while (view.state === 'running') {
+    if (Date.now() > deadline) throw new Error('MCP operation did not settle');
+    await new Promise<void>((resolve) => setTimeout(resolve, 1));
+    view = await instance.control(activeRuntimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey: control.sessionKey,
+      operationId: `${control.operationId}-status`,
+      targetOperationId: control.operationId,
+    });
+  }
+  expect(view.state).not.toBe('running');
+  return view;
+}
+
+interface ReplayState {
+  evictedReplayBytes: number;
+  spooledReplayBytes: number;
+  replaySpoolDirectory?: string;
+  evictedReplays: Map<
+    string,
+    { view?: ManagedMcpOperationView; path?: string; bytes: number }
+  >;
+}
+
+function replayState(instance: ManagedMcpRuntime): ReplayState {
+  return instance as unknown as ReplayState;
+}
+
+function rawControl(
+  catalog: ManagedMcpCatalog,
+  operationId: string,
+  key = sessionKey,
+): ManagedMcpControl {
+  return {
+    kind: 'mcp-invoke',
+    sessionKey: key,
+    operationId,
+    serverId: catalog.serverId,
+    serverRevision: catalog.serverRevision,
+    configRevision: catalog.configRevision,
+    connectionGeneration: catalog.connectionGeneration,
+    catalogRevision: catalog.catalogRevision,
+    request: { kind: 'resource_read', uri: 'memory://big' },
+    grant: grant(operationId, 'mcp_operation', key),
+  };
+}
+
+async function withTmpdir<T>(
+  value: string,
+  run: () => Promise<T> | T,
+): Promise<T> {
+  const previous = {
+    TMPDIR: process.env['TMPDIR'],
+    TMP: process.env['TMP'],
+    TEMP: process.env['TEMP'],
+  };
+  process.env['TMPDIR'] = value;
+  process.env['TMP'] = value;
+  process.env['TEMP'] = value;
+  try {
+    return await run();
+  } finally {
+    for (const [key, original] of Object.entries(previous)) {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    }
+  }
 }
 
 function invoke(
@@ -609,14 +685,17 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     expect(firstRaw.response?.['contents']).toEqual([
       { uri: 'memory://big', text: 'x'.repeat(59000) },
     ]);
-    for (let i = 1; i <= 150; i += 1) {
-      const view = await settled(
+    for (let i = 1; i <= 1300; i += 1) {
+      const view = await settledFast(
         instance,
         raw(second, `raw-b-${i}`, secondSessionKey),
         secondRuntimeSessionId,
       );
       expect(view.state).toBe('settled');
     }
+    const state = replayState(instance);
+    expect(state.evictedReplayBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(state.spooledReplayBytes).toBeGreaterThan(0);
     const status = await instance.control(runtimeSessionId, {
       kind: 'mcp-status',
       sessionKey,
@@ -627,6 +706,98 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     expect(status.response?.['contents']).toEqual([
       { uri: 'memory://big', text: 'x'.repeat(59000) },
     ]);
+  }, 30_000);
+
+  it('falls back to bounded in-memory eviction when replay spool writes fail', async () => {
+    const counter = path.join(directory, 'raw-spool-write-fail.log');
+    await writeFile(counter, '');
+    const tmp = path.join(directory, 'spool-write-fail-tmp');
+    await mkdir(tmp, { recursive: true });
+    await withTmpdir(tmp, async () => {
+      const instance = createRuntime([
+        definition('server-1', counter, 1, { BIG_BYTES: '59000' }),
+      ]);
+      const catalog = (
+        await settled(instance, {
+          kind: 'mcp-configure',
+          sessionKey,
+          operationId: 'cfg-spool-fail',
+          serverId: 'server-1',
+          serverRevision: 1,
+          configRevision: 1,
+          definitionDigest,
+          grant: grant('cfg-spool-fail'),
+        })
+      ).catalog!;
+      await settledFast(instance, rawControl(catalog, 'raw-a'));
+      for (let i = 1; i <= 1300; i += 1) {
+        const view = await settledFast(
+          instance,
+          rawControl(catalog, `raw-b-${i}`),
+        );
+        expect(view.state).toBe('settled');
+      }
+      const state = replayState(instance);
+      expect(state.spooledReplayBytes).toBeGreaterThan(0);
+      expect(state.replaySpoolDirectory).toBeTruthy();
+      await rm(state.replaySpoolDirectory!, { recursive: true, force: true });
+      for (let i = 1301; i <= 1500; i += 1) {
+        const view = await settledFast(
+          instance,
+          rawControl(catalog, `raw-b-${i}`),
+        );
+        expect(view.state).toBe('settled');
+      }
+      expect(state.evictedReplayBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+      const latest = await instance.control(runtimeSessionId, {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: 'status-latest',
+        targetOperationId: 'raw-b-1500',
+      });
+      expect(latest.state).toBe('settled');
+    });
+  }, 30_000);
+
+  it('falls back to bounded in-memory eviction when the replay spool cannot be created', async () => {
+    const counter = path.join(directory, 'raw-spool-unwritable.log');
+    await writeFile(counter, '');
+    await withTmpdir(path.join(directory, 'missing-tmpdir'), async () => {
+      const instance = createRuntime([
+        definition('server-1', counter, 1, { BIG_BYTES: '59000' }),
+      ]);
+      const catalog = (
+        await settled(instance, {
+          kind: 'mcp-configure',
+          sessionKey,
+          operationId: 'cfg-unwritable',
+          serverId: 'server-1',
+          serverRevision: 1,
+          configRevision: 1,
+          definitionDigest,
+          grant: grant('cfg-unwritable'),
+        })
+      ).catalog!;
+      await settledFast(instance, rawControl(catalog, 'raw-a'));
+      for (let i = 1; i <= 1300; i += 1) {
+        const view = await settledFast(
+          instance,
+          rawControl(catalog, `raw-b-${i}`),
+        );
+        expect(view.state).toBe('settled');
+      }
+      const state = replayState(instance);
+      expect(state.replaySpoolDirectory).toBeUndefined();
+      expect(state.spooledReplayBytes).toBe(0);
+      expect(state.evictedReplayBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+      const latest = await instance.control(runtimeSessionId, {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: 'status-latest',
+        targetOperationId: 'raw-b-1300',
+      });
+      expect(latest.state).toBe('settled');
+    });
   }, 30_000);
 
   it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {
