@@ -215,12 +215,6 @@ export function PrDiscussionTimeline({
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(
     () => new Set(),
   );
-  const [resolvingThreads, setResolvingThreads] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [threadResolutionErrors, setThreadResolutionErrors] = useState<
-    Record<string, string>
-  >({});
 
   // Identity ignores URL casing normalisation so a decision response that
   // canonicalises owner/repo case never clears an in-progress draft.
@@ -261,9 +255,13 @@ export function PrDiscussionTimeline({
     () => new Set(draftState.openReplyThreads),
     [draftState.openReplyThreads],
   );
+  const resolvingThreads = useMemo(
+    () => new Set(draftState.pendingResolutionThreads ?? []),
+    [draftState.pendingResolutionThreads],
+  );
+  const resolutionErrors = draftState.resolutionErrors;
+  const reactionErrors = draftState.reactionErrors;
 
-  const resolvingThreadsRef = useRef<Set<string>>(new Set());
-  const prGenRef = useRef(0);
   const aliveRef = useRef(true);
   const highlightedElRef = useRef<HTMLElement | null>(null);
   const lastScrolledTargetRef = useRef<string | null>(null);
@@ -276,14 +274,10 @@ export function PrDiscussionTimeline({
   }, []);
 
   useEffect(() => {
-    prGenRef.current += 1;
     setFilter('all');
     setExpandedBodies(new Set());
     setExpandedThreads(new Set());
     setExpandedDiffs(new Set());
-    resolvingThreadsRef.current.clear();
-    setResolvingThreads(new Set());
-    setThreadResolutionErrors({});
     lastScrolledTargetRef.current = null;
   }, [prIdentityKey]);
 
@@ -525,40 +519,57 @@ export function PrDiscussionTimeline({
 
   const handleSetThreadResolution = useCallback(
     async (threadId: string, resolved: boolean) => {
-      if (!onSetThreadResolution || resolvingThreadsRef.current.has(threadId)) {
-        return;
-      }
-      const gen = prGenRef.current;
-      resolvingThreadsRef.current.add(threadId);
-      setResolvingThreads(new Set(resolvingThreadsRef.current));
-      setThreadResolutionErrors((prev) => {
-        if (!(threadId in prev)) return prev;
-        const next = { ...prev };
-        delete next[threadId];
+      if (!onSetThreadResolution) return;
+      const current = activeDraftStore.get(activeDraftKey);
+      if ((current.pendingResolutionThreads ?? []).includes(threadId)) return;
+      activeDraftStore.update(activeDraftKey, (state) => {
+        const next: PrPanelDraftState = {
+          ...state,
+          pendingResolutionThreads: [
+            ...(state.pendingResolutionThreads ?? []),
+            threadId,
+          ],
+        };
+        if (state.resolutionErrors && threadId in state.resolutionErrors) {
+          const nextResolutionErrors = { ...state.resolutionErrors };
+          delete nextResolutionErrors[threadId];
+          next.resolutionErrors = nextResolutionErrors;
+        }
         return next;
       });
       try {
         await onSetThreadResolution(threadId, resolved);
-      } catch (err) {
-        if (aliveRef.current && prGenRef.current === gen) {
-          const message =
-            extractPrActionErrorMessage(err) ||
-            t('prPanel.discussion.thread.resolutionFailed');
-          setThreadResolutionErrors((prev) => ({
-            ...prev,
-            [threadId]: message,
-          }));
-        }
-      } finally {
-        if (prGenRef.current === gen) {
-          resolvingThreadsRef.current.delete(threadId);
-          if (aliveRef.current) {
-            setResolvingThreads(new Set(resolvingThreadsRef.current));
+        activeDraftStore.update(activeDraftKey, (state) => {
+          const next: PrPanelDraftState = {
+            ...state,
+            pendingResolutionThreads: (
+              state.pendingResolutionThreads ?? []
+            ).filter((id) => id !== threadId),
+          };
+          if (state.resolutionErrors && threadId in state.resolutionErrors) {
+            const nextResolutionErrors = { ...state.resolutionErrors };
+            delete nextResolutionErrors[threadId];
+            next.resolutionErrors = nextResolutionErrors;
           }
-        }
+          return next;
+        });
+      } catch (err) {
+        const message =
+          extractPrActionErrorMessage(err) ||
+          t('prPanel.discussion.thread.resolutionFailed');
+        activeDraftStore.update(activeDraftKey, (state) => ({
+          ...state,
+          pendingResolutionThreads: (
+            state.pendingResolutionThreads ?? []
+          ).filter((id) => id !== threadId),
+          resolutionErrors: {
+            ...(state.resolutionErrors ?? {}),
+            [threadId]: message,
+          },
+        }));
       }
     },
-    [onSetThreadResolution, t],
+    [activeDraftKey, activeDraftStore, onSetThreadResolution, t],
   );
 
   const usingFallback =
@@ -751,6 +762,9 @@ export function PrDiscussionTimeline({
                     ? pendingReactionSubjects?.has(discussion.id)
                     : false
                 }
+                errorMessage={
+                  discussion?.id ? reactionErrors?.[discussion.id] : undefined
+                }
                 onToggleReaction={onToggleReaction}
               />
               {(onAddToChat || bodyCollapsible || isSafeHttpUrl(prUrl)) && (
@@ -819,6 +833,9 @@ export function PrDiscussionTimeline({
                   discussion?.id
                     ? pendingReactionSubjects?.has(discussion.id)
                     : false
+                }
+                errorMessage={
+                  discussion?.id ? reactionErrors?.[discussion.id] : undefined
                 }
                 onToggleReaction={onToggleReaction}
               />
@@ -917,6 +934,7 @@ export function PrDiscussionTimeline({
                   reactionGroups={comment.reactionGroups}
                   canReact={reactionActionsEnabled}
                   busy={pendingReactionSubjects?.has(comment.id) ?? false}
+                  errorMessage={reactionErrors?.[comment.id]}
                   onToggleReaction={onToggleReaction}
                 />
               )}
@@ -1121,7 +1139,7 @@ export function PrDiscussionTimeline({
               </div>
             </div>
 
-            {threadResolutionErrors[thread.id] && (
+            {resolutionErrors?.[thread.id] && (
               <div
                 className={`${styles.statusBanner} ${styles.errorBanner}`}
                 role="alert"
@@ -1129,7 +1147,7 @@ export function PrDiscussionTimeline({
               >
                 <span className={styles.errorBannerContent}>
                   <AlertCircleIcon size={14} aria-hidden="true" />
-                  <span>{threadResolutionErrors[thread.id]}</span>
+                  <span>{resolutionErrors[thread.id]}</span>
                 </span>
               </div>
             )}
@@ -1198,6 +1216,7 @@ export function PrDiscussionTimeline({
                           busy={
                             pendingReactionSubjects?.has(comment.id) ?? false
                           }
+                          errorMessage={reactionErrors?.[comment.id]}
                           onToggleReaction={onToggleReaction}
                         />
                         {(onAddToChat || collapsible || safeUrl) && (

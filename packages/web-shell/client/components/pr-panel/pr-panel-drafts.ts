@@ -5,7 +5,11 @@
  */
 
 import { createContext, useContext } from 'react';
-import type { PrReviewThreadComment } from './pr-discussion-types';
+import type {
+  PrReactionGroup,
+  PrReviewThreadComment,
+  PrReviewThreadResolutionResult,
+} from './pr-discussion-types';
 
 export interface PrPostedComment {
   id: string;
@@ -32,10 +36,25 @@ export interface PrPanelDraftState {
   commentError?: string;
   /** Validation or network errors keyed by review thread id. */
   replyErrors?: Readonly<Record<string, string>>;
+  /** Review thread ids with an in-flight resolve/unresolve request. */
+  pendingResolutionThreads?: readonly string[];
+  /** Errors keyed by review thread id for resolve/unresolve requests. */
+  resolutionErrors?: Readonly<Record<string, string>>;
+  /** Reaction subject ids with an in-flight request. */
+  pendingReactionSubjects?: readonly string[];
+  /** Errors keyed by reaction subject id. */
+  reactionErrors?: Readonly<Record<string, string>>;
   /** Completed replies waiting for the currently mounted panel instance. */
   pendingReplySuccesses?: readonly PrPanelPendingReplySuccess[];
   /** Completed comments waiting for the currently mounted panel instance. */
   pendingCommentSuccesses?: readonly PrPostedComment[];
+  /** Completed thread resolutions waiting for the mounted panel instance. */
+  pendingResolutionSuccesses?: readonly PrReviewThreadResolutionResult['thread'][];
+  /** Completed reactions waiting for the currently mounted panel instance. */
+  pendingReactionSuccesses?: readonly {
+    subjectId: string;
+    reactionGroups: readonly PrReactionGroup[];
+  }[];
 }
 
 export const EMPTY_PR_PANEL_DRAFT_STATE: PrPanelDraftState = Object.freeze({

@@ -4,7 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useState, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type MutableRefObject,
+} from 'react';
+import {
+  createPrPanelDraftStore,
+  type PrPanelDraftState,
+  type PrPanelDraftStore,
+} from './pr-panel-drafts';
 import type {
   PrDiscussionData,
   PrReactionContent,
@@ -200,6 +211,13 @@ export interface UsePrDiscussionActionsOptions {
     threadId: string,
     comment: PrReviewThreadComment,
   ) => void;
+  deliverResolutionSuccess?: (
+    thread: PrReviewThreadResolutionResult['thread'],
+  ) => void;
+  deliverReactionSuccess?: (
+    subjectId: string,
+    reactionGroups: readonly PrReactionGroup[],
+  ) => void;
   setReviewThreadResolution?: (
     threadId: string,
     resolved: boolean,
@@ -209,6 +227,9 @@ export interface UsePrDiscussionActionsOptions {
     content: PrReactionContent,
     action: 'add' | 'remove',
   ) => Promise<PrReactionMutationResult>;
+  draftStore?: PrPanelDraftStore | null;
+  draftKey?: string;
+  formatErrorMessage?: (err: unknown) => string;
 }
 
 export function usePrDiscussionActions({
@@ -223,9 +244,38 @@ export function usePrDiscussionActions({
   loadDecision,
   replyToReviewThread,
   deliverReplySuccess,
+  deliverResolutionSuccess,
+  deliverReactionSuccess,
   setReviewThreadResolution,
   toggleReaction,
+  draftStore,
+  draftKey,
+  formatErrorMessage,
 }: UsePrDiscussionActionsOptions) {
+  const [fallbackDraftStore] = useState<PrPanelDraftStore>(() =>
+    createPrPanelDraftStore(),
+  );
+  const activeDraftStore = draftStore ?? fallbackDraftStore;
+  const activeDraftKey = draftKey ?? 'pr-discussion-actions';
+  const subscribeDraft = useCallback(
+    (listener: () => void) =>
+      activeDraftStore.subscribe(activeDraftKey, listener),
+    [activeDraftKey, activeDraftStore],
+  );
+  const getDraftSnapshot = useCallback(
+    () => activeDraftStore.get(activeDraftKey),
+    [activeDraftKey, activeDraftStore],
+  );
+  const sharedDraftState = useSyncExternalStore(
+    subscribeDraft,
+    getDraftSnapshot,
+    getDraftSnapshot,
+  );
+  const pendingReactionSubjectIds = useMemo(
+    () => new Set(sharedDraftState.pendingReactionSubjects ?? []),
+    [sharedDraftState.pendingReactionSubjects],
+  );
+
   const handleReplyToReviewThread = useCallback(
     async (threadId: string, body: string) => {
       if (!replyToReviewThread) return;
@@ -275,7 +325,10 @@ export function usePrDiscussionActions({
       if (!setReviewThreadResolution) return;
       const prKey = activePrKeyRef.current;
       const result = await setReviewThreadResolution(threadId, resolved);
-      if (!aliveRef.current || activePrKeyRef.current !== prKey) return;
+      if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+        deliverResolutionSuccess?.(result.thread);
+        return;
+      }
       const updatedAtSeq = ++discussionEventSeqRef.current;
       const ledger = discussionActionLedgerRef.current;
       ledger.threadResolutions = [
@@ -298,6 +351,7 @@ export function usePrDiscussionActions({
     [
       activePrKeyRef,
       aliveRef,
+      deliverResolutionSuccess,
       discussionActionLedgerRef,
       discussionEventSeqRef,
       discussionRef,
@@ -307,11 +361,6 @@ export function usePrDiscussionActions({
     ],
   );
 
-  const [pendingReactionSubjectIds, setPendingReactionSubjectIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const pendingReactionSubjectsRef = useRef<Set<string>>(new Set());
-
   const handleToggleReaction = useCallback(
     async (
       subjectId: string,
@@ -319,13 +368,30 @@ export function usePrDiscussionActions({
       action: 'add' | 'remove',
     ) => {
       if (!toggleReaction) return;
-      if (pendingReactionSubjectsRef.current.has(subjectId)) return;
+      const current = activeDraftStore.get(activeDraftKey);
+      if ((current.pendingReactionSubjects ?? []).includes(subjectId)) return;
+      activeDraftStore.update(activeDraftKey, (state) => {
+        const next: PrPanelDraftState = {
+          ...state,
+          pendingReactionSubjects: [
+            ...(state.pendingReactionSubjects ?? []),
+            subjectId,
+          ],
+        };
+        if (state.reactionErrors && subjectId in state.reactionErrors) {
+          const nextReactionErrors = { ...state.reactionErrors };
+          delete nextReactionErrors[subjectId];
+          next.reactionErrors = nextReactionErrors;
+        }
+        return next;
+      });
       const prKey = activePrKeyRef.current;
-      pendingReactionSubjectsRef.current.add(subjectId);
-      setPendingReactionSubjectIds(new Set(pendingReactionSubjectsRef.current));
       try {
         const result = await toggleReaction(subjectId, content, action);
-        if (!aliveRef.current || activePrKeyRef.current !== prKey) return;
+        if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+          deliverReactionSuccess?.(result.subjectId, result.reactionGroups);
+          return;
+        }
         const updatedAtSeq = ++discussionEventSeqRef.current;
         const ledger = discussionActionLedgerRef.current;
         ledger.reactions = [
@@ -346,21 +412,43 @@ export function usePrDiscussionActions({
           discussionRef.current = next;
           setDiscussion(next);
         }
+      } catch (err) {
+        const message =
+          formatErrorMessage?.(err) ||
+          (err instanceof Error ? err.message : '') ||
+          String(err);
+        activeDraftStore.update(activeDraftKey, (state) => ({
+          ...state,
+          reactionErrors: {
+            ...(state.reactionErrors ?? {}),
+            [subjectId]: message,
+          },
+        }));
+        throw err;
       } finally {
-        pendingReactionSubjectsRef.current.delete(subjectId);
-        if (aliveRef.current) {
-          setPendingReactionSubjectIds(
-            new Set(pendingReactionSubjectsRef.current),
+        activeDraftStore.update(activeDraftKey, (state) => {
+          const nextPending = (state.pendingReactionSubjects ?? []).filter(
+            (id) => id !== subjectId,
           );
-        }
+          if (
+            nextPending.length === (state.pendingReactionSubjects ?? []).length
+          ) {
+            return state;
+          }
+          return { ...state, pendingReactionSubjects: nextPending };
+        });
       }
     },
     [
+      activeDraftKey,
+      activeDraftStore,
       activePrKeyRef,
       aliveRef,
+      deliverReactionSuccess,
       discussionActionLedgerRef,
       discussionEventSeqRef,
       discussionRef,
+      formatErrorMessage,
       setDiscussion,
       toggleReaction,
     ],

@@ -89,7 +89,9 @@ import {
   type FilesLoadState,
 } from './PrPanelSections';
 import {
+  applyReactionGroupsToDiscussion,
   applyReviewThreadReplyToDiscussion,
+  applyReviewThreadResolutionToDiscussion,
   createEmptyDiscussionActionLedger,
   reconcileDiscussionActions,
   usePrDiscussionActions,
@@ -102,6 +104,7 @@ import type {
   PrDiscussionData,
   PrDiscussionResponse,
   PrReactionContent,
+  PrReactionGroup,
   PrReactionMutationResult,
   PrReviewThreadComment,
   PrReviewThreadReplyResult,
@@ -1228,6 +1231,34 @@ export function PrPanelView({
     [discussionIdentityKey, draftStore],
   );
 
+  const deliverResolutionSuccess = useCallback(
+    (thread: PrReviewThreadResolutionResult['thread']) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingResolutionSuccesses: [
+          ...(state.pendingResolutionSuccesses ?? []),
+          thread,
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReactionSuccess = useCallback(
+    (subjectId: string, reactionGroups: readonly PrReactionGroup[]) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReactionSuccesses: [
+          ...(state.pendingReactionSuccesses ?? []),
+          { subjectId, reactionGroups },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
@@ -1284,8 +1315,13 @@ export function PrPanelView({
     loadDecision,
     replyToReviewThread,
     deliverReplySuccess,
+    deliverResolutionSuccess,
+    deliverReactionSuccess,
     setReviewThreadResolution,
     toggleReaction,
+    draftStore,
+    draftKey: discussionIdentityKey,
+    formatErrorMessage: extractPrActionErrorMessage,
   });
 
   useEffect(() => {
@@ -1294,17 +1330,30 @@ export function PrPanelView({
       const state = draftStore.get(discussionIdentityKey);
       const pendingReplies = state.pendingReplySuccesses ?? [];
       const pendingComments = state.pendingCommentSuccesses ?? [];
-      if (pendingReplies.length === 0 && pendingComments.length === 0) return;
+      const pendingResolutions = state.pendingResolutionSuccesses ?? [];
+      const pendingReactions = state.pendingReactionSuccesses ?? [];
+      if (
+        pendingReplies.length === 0 &&
+        pendingComments.length === 0 &&
+        pendingResolutions.length === 0 &&
+        pendingReactions.length === 0
+      ) {
+        return;
+      }
       draftStore.update(discussionIdentityKey, (current) => {
         if (
           (current.pendingReplySuccesses?.length ?? 0) === 0 &&
-          (current.pendingCommentSuccesses?.length ?? 0) === 0
+          (current.pendingCommentSuccesses?.length ?? 0) === 0 &&
+          (current.pendingResolutionSuccesses?.length ?? 0) === 0 &&
+          (current.pendingReactionSuccesses?.length ?? 0) === 0
         ) {
           return current;
         }
         const next = { ...current };
         delete next.pendingReplySuccesses;
         delete next.pendingCommentSuccesses;
+        delete next.pendingResolutionSuccesses;
+        delete next.pendingReactionSuccesses;
         return next;
       });
       for (const entry of pendingReplies) {
@@ -1366,10 +1415,51 @@ export function PrPanelView({
           void loadDiscussion(true);
         }
       }
+      for (const thread of pendingResolutions) {
+        const updatedAtSeq = ++discussionEventSeqRef.current;
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadResolutions = [
+          ...ledger.threadResolutions.filter((e) => e.thread.id !== thread.id),
+          { thread, updatedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadResolutionToDiscussion(prev, thread);
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+        void loadDecision(true);
+      }
+      for (const entry of pendingReactions) {
+        const updatedAtSeq = ++discussionEventSeqRef.current;
+        const ledger = discussionActionLedgerRef.current;
+        ledger.reactions = [
+          ...ledger.reactions.filter((e) => e.subjectId !== entry.subjectId),
+          {
+            subjectId: entry.subjectId,
+            reactionGroups: [...entry.reactionGroups],
+            updatedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReactionGroupsToDiscussion(prev, entry.subjectId, [
+            ...entry.reactionGroups,
+          ]);
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+      }
     };
     applyPendingSuccesses();
     return draftStore.subscribe(discussionIdentityKey, applyPendingSuccesses);
-  }, [discussionIdentityKey, draftStore, loadDiscussion, setDiscussion]);
+  }, [
+    discussionIdentityKey,
+    draftStore,
+    loadDecision,
+    loadDiscussion,
+    setDiscussion,
+  ]);
 
   const handleRefreshAll = useCallback(() => {
     setManualRefreshEpoch((n) => n + 1);

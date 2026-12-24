@@ -1206,6 +1206,53 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     ).toContain('Comment timeout');
   });
 
+  it('keeps resolution pending state and its error across a layout-switch remount', async () => {
+    const store = createPrPanelDraftStore();
+    let rejectResolve!: (err: Error) => void;
+    const onSetThreadResolution = vi.fn(
+      (_threadId: string, _resolved: boolean) =>
+        new Promise<void>((_resolve, reject) => {
+          rejectResolve = reject;
+        }),
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#47';
+    const props = {
+      discussion: sampleDiscussion(),
+      canResolveThreads: true,
+      onSetThreadResolution,
+      draftKey,
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    act(() =>
+      byTestIdIn(first.container, 'pr-review-thread-resolve-PRRT_1').click(),
+    );
+    first.unmount();
+
+    const second = mountTimeline(props);
+    const pendingButton = byTestIdIn<HTMLButtonElement>(
+      second.container,
+      'pr-review-thread-resolve-PRRT_1',
+    );
+    expect(pendingButton.disabled).toBe(true);
+    await act(async () => {
+      rejectResolve(new Error('Resolution timeout'));
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).resolutionErrors).toEqual({
+      PRRT_1: 'Resolution timeout',
+    });
+    expect(
+      byTestIdIn(second.container, 'pr-review-thread-error-PRRT_1').textContent,
+    ).toContain('Resolution timeout');
+    expect(
+      byTestIdIn<HTMLButtonElement>(
+        second.container,
+        'pr-review-thread-resolve-PRRT_1',
+      ).disabled,
+    ).toBe(false);
+  });
+
   it('isolates drafts by the stable PR identity key', () => {
     const store = createPrPanelDraftStore();
     const baseProps = {

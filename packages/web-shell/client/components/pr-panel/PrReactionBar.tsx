@@ -33,6 +33,8 @@ export interface PrReactionBarProps {
   canReact?: boolean;
   /** Panel-level pending state, so a remounted bar still shows as busy. */
   busy?: boolean;
+  /** Shared error state, so a failure survives a layout-switch remount. */
+  errorMessage?: string | null;
   onToggleReaction?: (
     subjectId: string,
     content: PrReactionContent,
@@ -45,6 +47,7 @@ export function PrReactionBar({
   reactionGroups,
   canReact = false,
   busy = false,
+  errorMessage,
   onToggleReaction,
 }: PrReactionBarProps) {
   const { t } = useI18n();
@@ -52,7 +55,7 @@ export function PrReactionBar({
   const [pendingContents, setPendingContents] = useState<
     ReadonlySet<PrReactionContent>
   >(() => new Set());
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const pendingRef = useRef<Set<PrReactionContent>>(new Set());
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -67,7 +70,7 @@ export function PrReactionBar({
 
   useEffect(() => {
     setPickerOpen(false);
-    setErrorMessage(null);
+    setLocalError(null);
     pendingRef.current.clear();
     setPendingContents(new Set());
   }, [subjectId]);
@@ -121,13 +124,13 @@ export function PrReactionBar({
     const action: 'add' | 'remove' = reactedMap.get(content) ? 'remove' : 'add';
     pendingRef.current.add(content);
     setPendingContents(new Set(pendingRef.current));
-    setErrorMessage(null);
+    setLocalError(null);
     setPickerOpen(false);
     try {
       await onToggleReaction(subjectId, content, action);
     } catch (err) {
       if (aliveRef.current) {
-        setErrorMessage(
+        setLocalError(
           extractPrActionErrorMessage(err) ||
             t('prPanel.discussion.reaction.failed'),
         );
@@ -238,13 +241,13 @@ export function PrReactionBar({
         </div>
       )}
 
-      {errorMessage && (
+      {(localError ?? errorMessage) && (
         <p
           className={styles.errorText}
           role="alert"
           data-testid={`pr-reaction-error-${testSubject}`}
         >
-          {errorMessage}
+          {localError ?? errorMessage}
         </p>
       )}
     </div>

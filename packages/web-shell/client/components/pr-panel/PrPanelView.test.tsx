@@ -14,7 +14,9 @@ import { createPrPanelDraftStore } from './pr-panel-drafts';
 import type {
   PrCreateCommentResult,
   PrDiscussionResponse,
+  PrReactionMutationResult,
   PrReviewThreadReplyResult,
+  PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
 import {
   SAMPLE_HEAD_SHA,
@@ -608,6 +610,177 @@ describe('PrPanelView', () => {
     );
     expect(inputAfter?.value).toBe('reply kept after failure');
     expect(inputAfter?.disabled).toBe(false);
+  });
+
+  it('delivers thread resolution pending state and result to the remounted panel', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let resolveThread!: (value: PrReviewThreadResolutionResult) => void;
+    const setReviewThreadResolution = vi.fn(
+      () =>
+        new Promise<PrReviewThreadResolutionResult>((resolve) => {
+          resolveThread = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      setReviewThreadResolution,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await act(async () => byId('pr-review-thread-resolve-rt-1')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const pendingResolve = byId<HTMLButtonElement>(
+      'pr-review-thread-resolve-rt-1',
+    )!;
+    expect(pendingResolve.disabled).toBe(true);
+    await act(async () => {
+      resolveThread({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        thread: {
+          id: 'rt-1',
+          isResolved: true,
+          viewerCanResolve: false,
+          viewerCanUnresolve: true,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-resolve-rt-1')).toBeNull();
+    expect(byId('pr-review-thread-unresolve-rt-1')).not.toBeNull();
+  });
+
+  it('delivers reaction pending state, results, and failure feedback to the remounted panel', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const discussionResponse = () =>
+      makeSampleDiscussionResponse({
+        comments: [
+          {
+            id: 'IC_NEW',
+            kind: 'issue_comment',
+            author: 'alice',
+            createdAt: '2026-12-24T00:00:00Z',
+            body: 'Newest comment',
+            url: `${SAMPLE_PR_URL}#issuecomment-200`,
+            reactionGroups: [
+              { content: 'THUMBS_UP', count: 1, viewerHasReacted: false },
+            ],
+          },
+        ],
+        commentsHasMore: false,
+      });
+    const fetchDiscussion = vi
+      .fn()
+      .mockImplementation(async () => discussionResponse());
+    let resolveReaction!: (value: PrReactionMutationResult) => void;
+    let rejectReaction!: (err: Error) => void;
+    const toggleReaction = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrReactionMutationResult>((resolve) => {
+            resolveReaction = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrReactionMutationResult>((_resolve, reject) => {
+            rejectReaction = reject;
+          }),
+      );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      toggleReaction,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const pendingPill = byId<HTMLButtonElement>(
+      'pr-reaction-pill-IC_NEW-THUMBS_UP',
+    )!;
+    expect(pendingPill.disabled).toBe(true);
+    await act(async () => {
+      resolveReaction({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        subjectId: 'IC_NEW',
+        content: 'THUMBS_UP',
+        viewerHasReacted: true,
+        reactionGroups: [
+          { content: 'THUMBS_UP', count: 2, viewerHasReacted: true },
+        ],
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    const updatedPill = byId<HTMLButtonElement>(
+      'pr-reaction-pill-IC_NEW-THUMBS_UP',
+    )!;
+    expect(updatedPill.textContent).toContain('2');
+    expect(updatedPill.getAttribute('aria-pressed')).toBe('true');
+
+    // A failed reaction after another layout switch surfaces its error.
+    await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
+    act(() => root.unmount());
+    container.remove();
+    mount(props);
+    await flush();
+    await act(async () => {
+      rejectReaction(new Error('Reaction timeout'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-reaction-error-IC_NEW')?.textContent).toContain(
+      'Reaction timeout',
+    );
+    expect(
+      byId<HTMLButtonElement>('pr-reaction-pill-IC_NEW-THUMBS_UP')?.disabled,
+    ).toBe(false);
   });
 
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
