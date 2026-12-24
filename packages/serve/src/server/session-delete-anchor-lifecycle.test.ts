@@ -323,6 +323,176 @@ describe('batched deletion ownership lifecycle', () => {
     release();
   });
 
+  it('settles two concurrent batch deletes without cross-request checkout lock deadlock', async () => {
+    roots.push(fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-cross-batch-')));
+    const root = roots.at(-1)!;
+    const target = makeRetentionRepo(root, 'primary');
+    const activeA = await makeRetainedSession(target, {
+      slug: 'cross-a',
+      dirty: false,
+    });
+    const activeB = await makeRetainedSession(target, {
+      slug: 'cross-b',
+      dirty: false,
+    });
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+    const archivedC = randomUUID();
+    const archivedD = randomUUID();
+    const archiveShared = (source: typeof activeA, id: string): void => {
+      const sidecar = service.getWorktreeSessionPathForArchiveState(
+        id,
+        'archived',
+      );
+      fs.copyFileSync(source.sidecarPath, sidecar);
+      const contents = JSON.parse(
+        fs.readFileSync(source.transcriptPath, 'utf8'),
+      ) as Record<string, unknown>;
+      fs.writeFileSync(
+        path.join(archivedDir, `${id}.jsonl`),
+        `${JSON.stringify({ ...contents, sessionId: id })}\n`,
+      );
+    };
+    archiveShared(activeA, archivedC);
+    archiveShared(activeB, archivedD);
+    const coordinator = new SessionArchiveCoordinator();
+    const lockKeys = new Map<string, string>();
+    let plannedCount = 0;
+    const allPlanned = deferred();
+    const actualPreclassify = cleanup.preclassifyWorktreeCleanup;
+    vi.spyOn(cleanup, 'preclassifyWorktreeCleanup').mockImplementation(
+      async (...args) => {
+        const plan = await actualPreclassify(...args);
+        if (plan) {
+          lockKeys.set(plan.sessionId, plan.lockKey);
+          plannedCount += 1;
+          if (plannedCount === 4) allPlanned.resolve();
+          await allPlanned.promise;
+        }
+        return plan;
+      },
+    );
+    let activeScans = 0;
+    const bothActiveScanned = deferred();
+    let unarchivePromise: Promise<unknown> | undefined;
+    const actualBuild = cleanup.buildWorktreeSidecarIndex;
+    vi.spyOn(cleanup, 'buildWorktreeSidecarIndex').mockImplementation(
+      async () => {
+        await allPlanned.promise;
+        const activeIndex = await actualBuild([activeDir]);
+        activeScans += 1;
+        if (activeScans === 2) bothActiveScanned.resolve();
+        await bothActiveScanned.promise;
+        if (!unarchivePromise) {
+          unarchivePromise = runWithWorkspaceRuntimeStorage(
+            target.runtime,
+            () =>
+              unarchiveDaemonSessions({
+                sessionIds: [archivedC, archivedD],
+                service,
+                coordinator,
+              }),
+          );
+        }
+        await unarchivePromise;
+        const archivedIndex = await actualBuild([archivedDir]);
+        return {
+          scannedDirs: new Set([
+            ...activeIndex.scannedDirs,
+            ...archivedIndex.scannedDirs,
+          ]),
+          scanErrors: new Map([
+            ...activeIndex.scanErrors,
+            ...archivedIndex.scanErrors,
+          ]),
+          invalidFiles: new Map([
+            ...activeIndex.invalidFiles,
+            ...archivedIndex.invalidFiles,
+          ]),
+          byLockKey: new Map([
+            ...activeIndex.byLockKey,
+            ...archivedIndex.byLockKey,
+          ]),
+          referencedArchiveKeys: new Set([
+            ...activeIndex.referencedArchiveKeys,
+            ...archivedIndex.referencedArchiveKeys,
+          ]),
+        };
+      },
+    );
+    let aAcquired = false;
+    let bAcquired = false;
+    const bothAcquired = deferred();
+    let waitersEnteredCount = 0;
+    const bothWaitersEntered = deferred();
+    const actualAcquire = cleanup.acquireWorktreeCleanupLock;
+    vi.spyOn(cleanup, 'acquireWorktreeCleanupLock').mockImplementation(
+      async (plan) => {
+        const isArchivedWinner =
+          plan.sessionId === archivedC || plan.sessionId === archivedD;
+        if (isArchivedWinner) {
+          waitersEnteredCount += 1;
+          if (waitersEnteredCount === 2) bothWaitersEntered.resolve();
+          await bothAcquired.promise;
+        }
+        const release = await actualAcquire(plan);
+        if (plan.sessionId === activeA.id) {
+          aAcquired = true;
+          if (aAcquired && bAcquired) bothAcquired.resolve();
+        }
+        if (plan.sessionId === activeB.id) {
+          bAcquired = true;
+          if (aAcquired && bAcquired) bothAcquired.resolve();
+        }
+        if (plan.sessionId === activeA.id || plan.sessionId === activeB.id) {
+          await bothWaitersEntered.promise;
+        }
+        return release;
+      },
+    );
+
+    const [first, second] = await withDeadline(
+      runWithWorkspaceRuntimeStorage(target.runtime, () =>
+        Promise.all([
+          deleteDaemonSessions({
+            sessionIds: [activeA.id, archivedD],
+            service,
+            bridge: readingBridge({}),
+            coordinator,
+            runtimeWorkspaceCwd: target.repo,
+          }),
+          deleteDaemonSessions({
+            sessionIds: [activeB.id, archivedC],
+            service,
+            bridge: readingBridge({}),
+            coordinator,
+            runtimeWorkspaceCwd: target.repo,
+          }),
+        ]),
+      ),
+    );
+
+    expect(first.errors).toEqual([]);
+    expect(second.errors).toEqual([]);
+    expect([...first.removed, ...second.removed].sort()).toEqual(
+      [activeA.id, activeB.id, archivedC, archivedD].sort(),
+    );
+    expect(fs.existsSync(activeA.worktreePath)).toBe(true);
+    expect(fs.existsSync(activeB.worktreePath)).toBe(true);
+    for (const lockKey of [
+      lockKeys.get(activeA.id),
+      lockKeys.get(activeB.id),
+    ]) {
+      expect(lockKey).toBeDefined();
+      const release = await withDeadline(
+        ownership.acquireWorktreeOwnershipOp(lockKey!),
+      );
+      release();
+    }
+  });
+
   it('settles a draining batch and releases all original ownership locks', async () => {
     roots.push(fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-draining-locks-')));
     const root = roots.at(-1)!;

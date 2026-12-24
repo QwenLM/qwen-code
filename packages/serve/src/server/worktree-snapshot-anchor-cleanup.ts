@@ -71,17 +71,16 @@ interface WorktreeAnchorReleaseCoordinatorOptions {
   onReleaseError: (sessionId: string, error: unknown) => void;
 }
 
+const sharedCleanupLockWaiters = new Map<string, number>();
+const sharedDeferredCleanupReleases = new Map<string, () => Promise<void>>();
+
 export class WorktreeAnchorReleaseCoordinator {
   private readonly groups = new Map<string, WorktreeAnchorReleaseGroup>();
   private readonly repoKeys = new Map<
     string | undefined,
     Promise<SnapshotAnchorRepoIdentity>
   >();
-  private readonly deferred = new Map<
-    string,
-    { sessionId: string; group: WorktreeAnchorReleaseGroup }
-  >();
-  private readonly waiters = new Map<string, number>();
+  private readonly deferredReleases = new Map<string, () => Promise<void>>();
 
   constructor(
     private readonly options: WorktreeAnchorReleaseCoordinatorOptions,
@@ -159,23 +158,19 @@ export class WorktreeAnchorReleaseCoordinator {
   }
 
   async acquireCleanupLock(plan: WorktreeCleanupPlan): Promise<() => void> {
-    const deferred = this.deferred.get(plan.lockKey);
+    const deferred = sharedDeferredCleanupReleases.get(plan.lockKey);
     if (deferred) {
-      this.deferred.delete(plan.lockKey);
-      await this.releaseSession(
-        deferred.sessionId,
-        deferred.group,
-        deferred.group.locks.get(deferred.sessionId),
-      );
+      sharedDeferredCleanupReleases.delete(plan.lockKey);
+      await deferred();
     }
-    const waiting = (this.waiters.get(plan.lockKey) ?? 0) + 1;
-    this.waiters.set(plan.lockKey, waiting);
+    const waiting = (sharedCleanupLockWaiters.get(plan.lockKey) ?? 0) + 1;
+    sharedCleanupLockWaiters.set(plan.lockKey, waiting);
     try {
       return await this.options.acquireCleanupLock(plan);
     } finally {
-      const remaining = (this.waiters.get(plan.lockKey) ?? 1) - 1;
-      if (remaining > 0) this.waiters.set(plan.lockKey, remaining);
-      else this.waiters.delete(plan.lockKey);
+      const remaining = (sharedCleanupLockWaiters.get(plan.lockKey) ?? 1) - 1;
+      if (remaining > 0) sharedCleanupLockWaiters.set(plan.lockKey, remaining);
+      else sharedCleanupLockWaiters.delete(plan.lockKey);
     }
   }
 
@@ -187,7 +182,7 @@ export class WorktreeAnchorReleaseCoordinator {
   ): Promise<boolean> {
     const identity = await this.resolveIdentity(repoDir);
     const baseGroup = this.makeGroup(repoDir, identity);
-    if ((this.waiters.get(lockKey) ?? 0) > 0) {
+    if ((sharedCleanupLockWaiters.get(lockKey) ?? 0) > 0) {
       await this.releaseSession(sessionId, baseGroup);
       return false;
     }
@@ -196,7 +191,11 @@ export class WorktreeAnchorReleaseCoordinator {
     group.sessions.push(sessionId);
     group.locks.set(sessionId, releaseLock);
     this.groups.set(repoKey, group);
-    this.deferred.set(lockKey, { sessionId, group });
+    const flush = async (): Promise<void> => {
+      await this.releaseSession(sessionId, group, releaseLock);
+    };
+    this.deferredReleases.set(lockKey, flush);
+    sharedDeferredCleanupReleases.set(lockKey, flush);
     return true;
   }
 
@@ -229,9 +228,15 @@ export class WorktreeAnchorReleaseCoordinator {
   }
 
   releasePendingLocks(): void {
-    this.deferred.clear();
+    for (const [lockKey, flush] of this.deferredReleases) {
+      if (sharedDeferredCleanupReleases.get(lockKey) === flush) {
+        sharedDeferredCleanupReleases.delete(lockKey);
+      }
+    }
+    this.deferredReleases.clear();
     for (const group of this.groups.values()) {
       for (const release of group.locks.values()) release();
+      group.locks.clear();
     }
   }
 }

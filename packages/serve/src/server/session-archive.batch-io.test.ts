@@ -6,7 +6,6 @@
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +28,29 @@ import {
   SessionArchiveCoordinator,
 } from './session-archive.js';
 import * as cleanup from './worktree-orphan-cleanup.js';
+
+const fsObserver = vi.hoisted(() => ({
+  enabled: false,
+  appendFiles: [] as string[],
+  readdirs: [] as string[],
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    appendFile: ((...args: Parameters<typeof actual.appendFile>) => {
+      if (fsObserver.enabled) {
+        fsObserver.appendFiles.push(String(args[0]));
+      }
+      return actual.appendFile(...args);
+    }) as typeof actual.appendFile,
+    readdir: ((...args: Parameters<typeof actual.readdir>) => {
+      if (fsObserver.enabled) fsObserver.readdirs.push(String(args[0]));
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
+  };
+});
 
 function writeTranscriptFile(
   filePath: string,
@@ -77,9 +99,13 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     );
     prevQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = runtimeDir;
+    fsObserver.enabled = false;
+    fsObserver.appendFiles = [];
+    fsObserver.readdirs = [];
   });
 
   afterEach(() => {
+    fsObserver.enabled = false;
     vi.restoreAllMocks();
     if (prevQwenHome === undefined) {
       delete process.env['QWEN_HOME'];
@@ -115,7 +141,9 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
 
     const buildIndexSpy = vi.spyOn(cleanup, 'buildWorktreeSidecarIndex');
     const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
-    const readdirSpy = vi.spyOn(fsp, 'readdir');
+    fsObserver.enabled = true;
+    fsObserver.readdirs = [];
+    fsObserver.appendFiles = [];
 
     const result = await deleteDaemonSessions({
       sessionIds: ids,
@@ -126,6 +154,7 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
       },
       coordinator: new SessionArchiveCoordinator(),
     });
+    fsObserver.enabled = false;
 
     expect(result).toEqual({
       removed: ids,
@@ -136,8 +165,8 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     expect(readdirSyncSpy).not.toHaveBeenCalled();
     // Constant O(1) across N=6 sessions: 1 shared snapshot-index scan in
     // batchCleanup instead of N synchronous readdirSync scans.
-    const activeReaddirs = readdirSpy.mock.calls.filter(
-      ([dir]) => path.resolve(String(dir)) === path.resolve(activeDir),
+    const activeReaddirs = fsObserver.readdirs.filter(
+      (dir) => path.resolve(String(dir)) === path.resolve(activeDir),
     );
     expect(activeReaddirs).toHaveLength(1);
     expect((await readArchiveMetadataMap(archivedDir)).size).toBe(0);
@@ -551,5 +580,51 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     );
     expect(fs.existsSync(service.getWorktreeSessionPath(middleId))).toBe(true);
     expect(fs.existsSync(current.worktreePath)).toBe(true);
+  });
+
+  it('keeps daemon archive-ledger writes bounded to four-way concurrency windows', async () => {
+    const service = new SessionService(workspaceDir);
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    for (const id of ids) {
+      writeMinimalTranscript(workspaceDir, id, 'archived');
+      await recordSessionArchived(archivedDir, id, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+    }
+
+    const nodeFsReaddirSpy = vi.spyOn(fs.promises, 'readdir');
+    fsObserver.enabled = true;
+    fsObserver.appendFiles = [];
+    fsObserver.readdirs = [];
+    const result = await deleteDaemonSessions({
+      sessionIds: ids,
+      service,
+      bridge: {
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator: new SessionArchiveCoordinator(),
+      runtimeWorkspaceCwd: workspaceDir,
+    });
+    fsObserver.enabled = false;
+
+    expect(result.removed.sort()).toEqual([...ids].sort());
+    expect(result.errors).toEqual([]);
+    expect((await readArchiveMetadataMap(archivedDir)).size).toBe(0);
+    const archivedReads =
+      fsObserver.readdirs.filter(
+        (dir) => path.resolve(String(dir)) === path.resolve(archivedDir),
+      ).length +
+      nodeFsReaddirSpy.mock.calls.filter(
+        ([dir]) => path.resolve(String(dir)) === path.resolve(archivedDir),
+      ).length;
+    const ledgerAppends = fsObserver.appendFiles.filter((file) =>
+      path.basename(String(file)).startsWith('archive-meta'),
+    ).length;
+    expect(ledgerAppends).toBeGreaterThanOrEqual(2);
+    expect(ledgerAppends).toBeLessThan(ids.length);
+    expect(archivedReads).toBe(1 + ledgerAppends * 2);
   });
 });
