@@ -642,6 +642,7 @@ describe('prepareQwenSettings', () => {
         '{ "security": { "folderTrust": { "enabled": true } } }',
       );
       vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
+      vi.stubEnv('QWEN_HOME', root);
       const resolveTrust = async () => {
         factory.set.mockClear();
         await prepareQwenSettings();
@@ -655,23 +656,34 @@ describe('prepareQwenSettings', () => {
             },
           } as unknown as Parameters<SettingsService['configureDefaults']>[0],
           // The kernel trusts every folder in a headless run.
-          { resolveTrust: () => true, loadEnvironment, environment: {} },
+          {
+            resolveTrust: () => true,
+            mergeSettings: () =>
+              ({
+                security: { folderTrust: { enabled: false } },
+              }) as LoadedSettings['merged'],
+            loadEnvironment,
+            environment: {},
+          },
         );
         service.initialize({ userConfigDir: root });
-        const { isTrusted } = service.resolve({ projectPath: root });
+        const { isTrusted, merged } = service.resolve({ projectPath: root });
         return {
           isTrusted,
+          enabled: merged.security?.folderTrust?.enabled,
           environmentTrust: loadEnvironment.mock.calls[0]![2],
         };
       };
 
       expect(await resolveTrust()).toEqual({
         isTrusted: true,
+        enabled: false,
         environmentTrust: undefined,
       });
       vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'secret');
       expect(await resolveTrust()).toEqual({
         isTrusted: false,
+        enabled: true,
         environmentTrust: false,
       });
     } finally {

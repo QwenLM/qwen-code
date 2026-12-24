@@ -8,7 +8,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { UserSettingsSource } from '@qwen-code/resource';
 import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 
 describe('isLegacyFolderTrusted', () => {
@@ -19,6 +18,7 @@ describe('isLegacyFolderTrusted', () => {
     folder = join(root, 'work', 'repo');
     mkdirSync(folder, { recursive: true });
     vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
+    vi.stubEnv('QWEN_HOME', root);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -26,14 +26,12 @@ describe('isLegacyFolderTrusted', () => {
   });
 
   const enabled = '{ "security": { "folderTrust": { "enabled": true } } }';
-  const trusted = (settings: string | undefined): boolean =>
-    isLegacyFolderTrusted(
-      {
-        path: join(root, 'settings.json'),
-        read: () => settings,
-      } as UserSettingsSource,
-      folder,
-    );
+  const trusted = (settings: string | undefined): boolean => {
+    if (settings !== undefined) {
+      writeFileSync(join(root, 'settings.json'), settings);
+    }
+    return isLegacyFolderTrusted(folder);
+  };
   const writeFolders = (rules: unknown, file = 'trustedFolders.json') =>
     writeFileSync(join(root, file), JSON.stringify(rules));
 
@@ -41,6 +39,8 @@ describe('isLegacyFolderTrusted', () => {
     [undefined],
     ['{}'],
     ['{ "security": { "folderTrust": { "enabled": false } } }'],
+    ['{ "folderTrust": false }'],
+    ['{ "$version": 2, "folderTrust": true }'],
   ])('trusts every folder unless folder trust is on: %s', (settings) => {
     writeFolders({ [folder]: 'DO_NOT_TRUST' });
     expect(trusted(settings)).toBe(true);
@@ -72,10 +72,39 @@ describe('isLegacyFolderTrusted', () => {
     expect(trusted(enabled)).toBe(true);
   });
 
-  it('trusts nothing when a file cannot be parsed', () => {
+  it('reads the daemon home, not the config directory of the kernel', () => {
+    vi.stubEnv('QWEN_CONFIG_DIR', join(root, 'elsewhere'));
+    writeFolders({ [folder]: 'DO_NOT_TRUST' });
+    expect(trusted(enabled)).toBe(false);
+  });
+
+  it.each([
+    ['{ "security": '],
+    ['[]'],
+    ['{ "security": true }'],
+    ['{ "security": { "folderTrust": true } }'],
+    ['{ "security": { "folderTrust": { "enabled": "true" } } }'],
+    ['{ "security": { "folderTrust": { "enabled": null } } }'],
+    ['{ "folderTrust": "true" }'],
+  ])('trusts nothing when the settings are invalid: %s', (settings) => {
+    writeFolders({ [folder]: 'TRUST_FOLDER' });
+    // Even an explicit decision: the daemon does not read it then.
+    expect(trusted(settings)).toBe(false);
+  });
+
+  it('honors the switch of the first settings format', () => {
+    expect(trusted('{ "folderTrust": true }')).toBe(false);
+    writeFolders({ [folder]: 'TRUST_FOLDER' });
+    expect(trusted('{ "folderTrust": true }')).toBe(true);
+  });
+
+  it('trusts nothing when a decision is invalid', () => {
     writeFolders([]);
     expect(trusted(enabled)).toBe(false);
-    writeFolders({ [folder]: 'TRUST_FOLDER' });
-    expect(trusted('{ "security": ')).toBe(false);
+    writeFolders({
+      [dirname(folder)]: 'TRUST_FOLDER',
+      [folder]: 'DO_NOT_TRUSTED',
+    });
+    expect(trusted(enabled)).toBe(false);
   });
 });

@@ -253,6 +253,34 @@ describe('qwen serve', () => {
     },
   );
 
+  it('follows the daemon when QWEN_CONFIG_DIR moves the settings of the kernel', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings({
+      security: { folderTrust: { enabled: true } },
+    });
+    await fs.writeFile(
+      path.join(sandbox.home, '.qwen', 'trustedFolders.json'),
+      JSON.stringify({ [sandbox.project]: 'DO_NOT_TRUST' }),
+    );
+    const config = path.join(sandbox.root, 'config');
+    await fs.mkdir(config);
+    await fs.writeFile(
+      path.join(config, 'settings.json'),
+      JSON.stringify({
+        ...fakeProviderSettings('http://127.0.0.1:9/v1'),
+        security: { folderTrust: { enabled: false } },
+      }),
+    );
+    sandbox.env['QWEN_CONFIG_DIR'] = config;
+    const { url, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const yolo = await request(`${url}/session/${ID}/approval-mode`, 'POST', {
+      mode: 'yolo',
+    });
+    expect(yolo.status).toBe(403);
+    await stop();
+  });
+
   it.each([
     ['--experimental-lsp', []],
     ['--restore-ask-user-question', []],

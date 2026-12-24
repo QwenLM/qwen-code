@@ -292,17 +292,29 @@ export class QwenSettingsService extends SettingsService {
     this.createFatalError ??= args[1].createFatalError;
     if (this.options.legacyFolderTrust) {
       const [rules, context] = args;
-      const { loadEnvironment } = context;
-      const isTrusted = (folder: string): boolean => {
-        const user = this.peekUserSettingsSource();
-        return user !== undefined && isLegacyFolderTrusted(user, folder);
-      };
+      const { loadEnvironment, mergeSettings } = context;
       super.configureDefaults(rules, {
         ...context,
-        resolveTrust: (_settings, folder) => isTrusted(folder),
+        resolveTrust: (_settings, folder) => isLegacyFolderTrusted(folder),
         ...(loadEnvironment && {
           loadEnvironment: (settings, folder) =>
-            loadEnvironment(settings, folder, isTrusted(folder)),
+            loadEnvironment(settings, folder, isLegacyFolderTrusted(folder)),
+        }),
+        ...(mergeSettings && {
+          mergeSettings: (user, project, trusted, local, flag) => {
+            const merged = mergeSettings(user, project, trusted, local, flag);
+            // The kernel ignores the decision when its own settings, which may
+            // be another file, turn folder trust off.
+            return trusted
+              ? merged
+              : {
+                  ...merged,
+                  security: {
+                    ...merged.security,
+                    folderTrust: { enabled: true },
+                  },
+                };
+          },
         }),
       });
       return;

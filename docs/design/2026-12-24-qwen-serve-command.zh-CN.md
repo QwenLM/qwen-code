@@ -73,9 +73,9 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 
 内核在 headless 运行时信任所有目录，而通过管道启动的子进程就属于这种情况。内核还把信任决定存在 `permissions.trustDirectories`，daemon 和 Web Shell 用的则是 0.x 的 `trustedFolders.json`。如果不处理，用户标为 `DO_NOT_TRUST` 的目录也能切换到 `yolo`，并执行项目设置里的 hook。
 
-因此，daemon 启动的子进程按 0.x 的规则判定信任：用户设置没有打开 `security.folderTrust.enabled` 时信任所有目录；打开后，由 `trustedFolders.json` 里最具体的一条决定。没有对应条目，或文件无法读取，都视为不信任。判定由设置服务给出，所以审批模式、项目设置、hook 和 MCP 服务器都遵循它。`qwen -p` 和编辑器启动的 `qwen --acp` 仍用内核的规则。
+因此，daemon 启动的子进程按 0.x 的规则判定信任：用户设置没有打开 `security.folderTrust.enabled` 时信任所有目录；打开后，由 `trustedFolders.json` 里最具体的一条决定。没有对应条目视为不信任，任一文件里有无效的值也一样。两个文件都从 daemon 的主目录（`QWEN_HOME` 或 `~/.qwen`）读取，即使 `QWEN_CONFIG_DIR` 移动了内核自己的设置。判定由设置服务给出，所以审批模式、项目设置、hook 和 MCP 服务器都遵循它。`qwen -p` 和编辑器启动的 `qwen --acp` 仍用内核的规则。
 
-在不受信任的目录里，内核拒绝执行交互式会话的所有 hook，而 daemon 的工具守卫就是一个 hook。子进程通过内核提供给产品的工厂安装自己的 hook runner，让守卫和用户自己的 hook 照常执行，与 0.x 一致。用户的 `agent` 类型 hook 仍不执行，因为放行会延伸到它调用的工具。
+在不受信任的目录里，内核拒绝执行交互式会话的所有 hook，而 daemon 的工具守卫就是一个 hook。子进程通过内核提供给产品的工厂安装自己的 hook runner，让内核和产品自带的 hook（例如 goal 循环和守卫）以及用户和用户插件的 hook 照常执行，与 0.x 一致。来源取自 hook 注册表，而不是 hook 自身，因为作者可以在 hook 里冒充其他来源。`agent` 类型的 hook 仍不执行，因为放行会延伸到它调用的工具。与 0.x 不同，agent 和 skill 定义的 hook 也不执行，包括用户自己的，因为内核不记录它们是否来自项目。
 
 ### 未捕获的错误
 

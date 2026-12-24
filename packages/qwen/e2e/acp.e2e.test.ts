@@ -6,6 +6,8 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import {
@@ -392,6 +394,80 @@ describe('qwen --acp started by the daemon', () => {
       false,
     );
   });
+
+  it('runs the hooks of a plugin in an untrusted folder', async () => {
+    const plugin = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-plugin-'));
+    onTestFinished(() => fs.rm(plugin, { recursive: true, force: true }));
+    await fs.mkdir(path.join(plugin, '.qwen-plugin'));
+    await fs.writeFile(
+      path.join(plugin, '.qwen-plugin', 'plugin.json'),
+      JSON.stringify({
+        name: 'deny-shell',
+        version: '1.0.0',
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                { type: 'command', command: 'echo PLUGIN-DENIED >&2; exit 2' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--plugin-dir', plugin],
+      settings: {
+        security: { folderTrust: { enabled: true } },
+        permissions: { allow: ['Bash(touch:*)'] },
+      },
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(JSON.stringify(acp.model.requests.at(-1)!.messages)).toContain(
+      'PLUGIN-DENIED',
+    );
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
+      false,
+    );
+  });
+
+  it('continues a goal in an untrusted folder', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { security: { folderTrust: { enabled: true } } },
+      model: [reply('ONE'), reply('TWO'), reply('THREE')],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, '/goal count to two --turns 2');
+    expect(acp.answer()).toContain('TWO');
+  });
+
+  it.each([['true'], [1]])(
+    'refuses yolo when the trust switch is %j',
+    async (enabled) => {
+      const acp = await startAcp({
+        daemonGuard: allow,
+        settings: { security: { folderTrust: { enabled } } },
+      });
+      await acp.initialize(daemonMeta);
+      await acp.newSession(ID);
+      await expect(
+        acp.connection.extMethod(APPROVAL_MODE, {
+          sessionId: ID,
+          mode: 'yolo',
+        }),
+      ).rejects.toMatchObject({
+        code: -32003,
+        data: { errorKind: 'trust_gate' },
+      });
+    },
+  );
 
   it('tells the daemon where an earlier cd left the shell', async () => {
     const acp = await startAcp({
