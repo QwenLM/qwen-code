@@ -41,3 +41,24 @@ it('omits the column profile when the sample has no rows', async () => {
     host.querySelector('[data-web-shell-column-profile-toggle]'),
   ).toBeNull();
 });
+
+it('omits the column profile when the sample has no columns', async () => {
+  const sample = chartSample({
+    source: 'CSV',
+    columns: [],
+    rowCount: 3,
+    sourceRow: (i) => i + 1,
+    heading: () => '',
+    value: () => '',
+  });
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <ColumnProfile sample={sample} />
+      </I18nProvider>,
+    ),
+  );
+  expect(
+    host.querySelector('[data-web-shell-column-profile-toggle]'),
+  ).toBeNull();
+});
