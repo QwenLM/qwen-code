@@ -276,6 +276,12 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
+export function resolveManagedLocalStateDirectory(directory?: string): string {
+  return resolveManagedLocalDataDirectory(
+    directory ?? path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  );
+}
+
 export function resolveManagedLocalDataDirectory(directory: string): string {
   if (
     directory === '~' ||
@@ -866,6 +872,20 @@ async function readValidatedManagedLocalStateFile(
     );
   }
   return validateManagedLocalState(JSON.parse(await readFile(file, 'utf8')));
+}
+
+export async function readManagedLocalStateFile(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+): Promise<ManagedLocalState | undefined> {
+  const resolved = resolveManagedLocalDataDirectory(directory);
+  try {
+    return await readValidatedManagedLocalStateFile(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export interface ResetManagedLocalStorageResult
