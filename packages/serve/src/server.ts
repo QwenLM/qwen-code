@@ -268,6 +268,10 @@ import {
   type DaemonWorkspaceServiceDeps,
 } from './workspace-service/index.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import {
+  canDiagnoseCodex,
+  registerCodexDiagnostics,
+} from './routes/codex-diagnostics.js';
 import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
   createHostedHarnessContract,
@@ -3328,7 +3332,21 @@ export function createServeApp(
       );
     });
   }
+  const codexDiagnostics =
+    !sandboxed && !hostedHarness && isLoopbackBind(opts.hostname)
+      ? (req: express.Request, runtime: WorkspaceRuntime) =>
+          canDiagnoseCodex(req, runtime, trustedLoopbackMode)
+      : undefined;
+  if (codexDiagnostics) {
+    registerCodexDiagnostics(app, {
+      workspaceRegistry,
+      mutate,
+      allowed: codexDiagnostics,
+      daemonEnv,
+    });
+  }
   registerCapabilitiesRoutes(app, {
+    codexDiagnostics,
     hostedHarness,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,

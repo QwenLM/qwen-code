@@ -133,6 +133,7 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  codexDiagnostics?: ReactNode;
   /**
    * Desktop-shell Conversations root selection (#19428). A shell-level,
    * scope-independent choice; rendered only when the host provides it.
@@ -194,6 +195,7 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  codexDiagnostics,
   desktopConversationsSection,
   workspaceControl,
   embedded = false,
@@ -754,8 +756,13 @@ export function SettingsMessage({
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const showCodex =
+    activeGroup?.id === 'Daemon' &&
+    Boolean(codexDiagnostics) &&
+    isItemVisible('builtin:local-control', presentation);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showCodex ||
     showAutofixPrCard ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
@@ -1105,6 +1112,7 @@ export function SettingsMessage({
                     </CardContent>
                   </Card>
                 )}
+                {showCodex && codexDiagnostics}
                 {showAutofixPrCard && (
                   <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
                     <AutofixPrSettingsCard
