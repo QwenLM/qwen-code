@@ -4,8 +4,15 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { lstatSync, realpathSync, statSync, type Stats } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { isNodeError } from './errors.js';
 
 export class FileWriteContentChangedError extends Error {
@@ -40,24 +47,64 @@ export function resolveFileWritePath(filePath: string): string {
   }
 }
 
+/** Keep delete and restore in the original checkout, with no redirected parents. */
+export function resolveFileDeletionPath(cwd: string, filePath: string): string {
+  const absolutePath = resolve(cwd, filePath);
+  const checkoutPath = relative(cwd, absolutePath);
+  if (
+    !checkoutPath ||
+    checkoutPath === '..' ||
+    checkoutPath.startsWith(`..${sep}`) ||
+    isAbsolute(checkoutPath)
+  ) {
+    throw new Error('The file must be inside the current checkout.');
+  }
+  const ioPath = resolve(
+    realpathSync(dirname(absolutePath)),
+    basename(absolutePath),
+  );
+  if (ioPath !== resolve(realpathSync(cwd), checkoutPath)) {
+    throw new Error('The file parent is redirected through a symbolic link.');
+  }
+  return ioPath;
+}
+
+export function isSameRegularFileVersion(
+  original: Stats,
+  current: Stats,
+): boolean {
+  return (
+    current.isFile() &&
+    current.dev === original.dev &&
+    current.ino === original.ino &&
+    current.mode === original.mode &&
+    current.size === original.size &&
+    current.mtimeMs === original.mtimeMs &&
+    current.ctimeMs === original.ctimeMs
+  );
+}
+
 export function pinFileWriteTarget(filePath: string, expectedPath: string) {
   const ioPath = resolveFileWritePath(filePath);
   if (ioPath !== expectedPath) throw new FileWriteTargetChangedError();
-  const identity = () => {
+  const readStats = () => {
     try {
-      const s = statSync(ioPath);
-      return `${s.dev}:${s.ino}`;
+      return statSync(ioPath);
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return undefined;
       throw error;
     }
   };
-  const original = identity();
+  const original = readStats();
   return {
     ioPath,
     recheckBeforeWrite() {
-      if (resolveFileWritePath(filePath) !== ioPath || identity() !== original)
+      if (resolveFileWritePath(filePath) !== ioPath)
         throw new FileWriteTargetChangedError();
+      const current = readStats();
+      if (current?.dev !== original?.dev || current?.ino !== original?.ino)
+        throw new FileWriteTargetChangedError();
+      return current;
     },
   };
 }

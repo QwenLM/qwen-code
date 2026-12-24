@@ -1,0 +1,446 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
+import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  toolCallEvent,
+  turnCompleteEvent,
+  userTextEvent,
+} from './utils/mockDaemon';
+
+const resourceUri = 'ui://qwen-code-generated-ui/view-v1.html';
+const input = {
+  title: 'Rate form',
+  summary: 'Initial result: 4. This summary must not enter the message.',
+  html:
+    '<label for="rate">Rate</label><input id="rate" type="number" value="2">' +
+    '<input id="bounded" type="range" min="0" max="10" value="3">' +
+    '<input id="empty" value=""><input id="unchecked" type="checkbox">' +
+    '<input id="hidden" value="hidden parameter"><input id="disabled" disabled value="fixed parameter">' +
+    '<select id="choice"><option value="first">First</option><option value="second">Second</option></select>' +
+    '<output id="answer">Initial</output><button id="calculate">Calculate</button>' +
+    '<button id="send">Send rate</button>',
+  css: '#hidden { display: none; }',
+  javascript:
+    'function calculate() { ui.text("answer", String(Number(ui.input("rate").value) * 2)); }' +
+    'ui.on("calculate", "click", calculate); ui.value("bounded", "99"); calculate();' +
+    'ui.on("send", "click", function () { ui.send("/clear My rate is " + ui.input("rate").value + "."); });',
+};
+
+let appHtml: string;
+let toolResult: Record<string, unknown>;
+let sandbox: Awaited<ReturnType<typeof startGeneratedUiSandbox>>;
+
+test.beforeAll(async () => {
+  sandbox = await startGeneratedUiSandbox();
+  appHtml = sandbox.appHtml;
+  toolResult = sandbox.createShowResult(input);
+});
+
+test.afterAll(async () => {
+  await sandbox?.close();
+});
+
+async function openCards(
+  page: Page,
+  testInfo: TestInfo,
+  count = 1,
+  cardInput = input,
+  bundled = true,
+) {
+  const scenario = createWebShellDaemonScenario({
+    state: { _meta: { generatedUi: { version: 1, enabled: true } } },
+    events: [
+      userTextEvent('Show a parameter simulation.', { id: 1 }),
+      ...Array.from({ length: count }, (_, index) =>
+        toolCallEvent(
+          `generated-${index}`,
+          'mcp__generated-ui__generated_ui_show',
+          cardInput,
+          {
+            id: index + 2,
+            rawOutput: {
+              type: 'mcp_app',
+              ...(bundled ? { requiredFeature: 'generated-ui' } : {}),
+              serverName: 'generated-ui',
+              resourceUri: bundled
+                ? resourceUri
+                : 'ui://generated-ui/view-v1.html',
+              html: appHtml,
+              toolResult:
+                cardInput === input
+                  ? toolResult
+                  : sandbox.createShowResult(cardInput),
+              toolArguments: cardInput,
+              fallbackText: cardInput.summary,
+            },
+          },
+        ),
+      ),
+      turnCompleteEvent('generated', { id: count + 2 }),
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  // Only daemon HTTP/SSE is mocked. The sandbox, App/Worker, host bridge,
+  // review dialog and ordinary prompt admission use their production code.
+  await page.route(`**/session/${scenario.sessionId}/load`, (route) =>
+    route.fulfill({
+      json: {
+        sessionId: scenario.sessionId,
+        clientId: scenario.clientId,
+        workspaceCwd: scenario.workspaceCwd,
+        attached: true,
+        createdAt: '2026-10-23T00:00:00.000Z',
+        hasActivePrompt: false,
+        generatedUi: { version: 1, enabled: true },
+        state: scenario.state,
+        compactedReplay: scenario.events,
+        liveJournal: [],
+        lastEventId: count + 2,
+      },
+    }),
+  );
+  await page.route('**/mcp-app-sandbox?*', async (route) => {
+    const requested = new URL(route.request().url());
+    const response = await fetch(
+      `${sandbox.url}${requested.pathname}${requested.search}`,
+      { redirect: 'manual' },
+    );
+    await route.fulfill({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: await response.text(),
+    });
+  });
+  const workers: string[] = [];
+  page.on('worker', (worker) => workers.push(worker.url()));
+  await page.goto(`/session/${scenario.sessionId}?language=en`);
+  const cards = page.locator(
+    bundled
+      ? 'iframe[title="Interactive view"]'
+      : 'iframe[title="generated-ui MCP App"]',
+  );
+  await expect(cards).toHaveCount(count);
+  const app = (index = 0) =>
+    cards.nth(index).contentFrame().frameLocator('iframe');
+  for (let index = 0; index < count; index++) {
+    await expect(app(index).locator('#status')).toHaveAttribute(
+      'data-state',
+      'ready',
+    );
+    // Nothing to send yet: the frame shows the title and the view alone.
+    await expect(app(index).locator('#title')).toBeVisible();
+    for (const id of ['#status', '#summary', 'footer'])
+      await expect(app(index).locator(id)).toBeHidden();
+  }
+  expect(workers).toHaveLength(count);
+  return { daemon, scenario, app, cards };
+}
+
+const contextTag = 'Interactive view values: Rate form';
+const sentFrom = 'Sent from: Rate form';
+
+test('a notice that disappears on blur cannot swallow the first click on the view’s button @smoke', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo, 1, {
+    ...input,
+    html: '<input id="first"><input id="second"><button id="send">Send both</button><output id="result"></output>',
+    css: 'input { display: block; }',
+    javascript:
+      'ui.on("first", "input", () => ui.text("result", "updated"));' +
+      'ui.on("second", "change", () => ui.text("result", "settled"));' +
+      'ui.on("send", "click", () => ui.send(ui.input("first").value + " and " + ui.input("second").value));',
+  });
+  const view = app().frameLocator('#view');
+  // Change both fields within one task so the first Worker round goes stale.
+  await view.locator('#first').evaluate((first) => {
+    const doc = first.ownerDocument;
+    (first as HTMLInputElement).focus();
+    doc.execCommand('insertText', false, '7');
+    doc.querySelector<HTMLInputElement>('#second')!.focus();
+    doc.execCommand('insertText', false, '8');
+  });
+  await expect(app().locator('#notice')).toContainText('earlier parameters');
+  await expect(view.locator('#second')).toBeFocused();
+  const button = view.getByRole('button', { name: 'Send both' });
+  await button.scrollIntoViewIfNeeded();
+  const bounds = (await button.boundingBox())!;
+  // Use fixed pointer coordinates so a moving button cannot be retargeted.
+  await page.mouse.click(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await expect(app().locator('#message-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+  expect(daemon.promptRequests()).toHaveLength(1);
+  const request = daemon.promptRequests()[0];
+  const text = (request.body as { prompt: Array<{ text: string }> }).prompt[0]
+    .text;
+  expect(text.split('\n').at(-1)).toBe('7 and 8');
+  await expect(view.locator('#result')).toHaveText('settled');
+  await expect(app().locator('#notice')).toBeHidden();
+});
+
+test('sends what the view wrote as an ordinary message @smoke', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon, scenario } = await openCards(page, testInfo);
+  const composerTag = page.locator('[data-web-shell-composer-tag]', {
+    hasText: contextTag,
+  });
+  const view = app().frameLocator('#view');
+  await expect(view.locator('#bounded')).toHaveValue('10');
+  await view.locator('#rate').fill('7');
+  // Changed values settle into one removable composer tag for the next message.
+  await expect(composerTag).toHaveCount(1);
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await view.locator('#rate').fill('8');
+  // The field still has the focus: this click also commits it.
+  await view.getByRole('button', { name: 'Send rate' }).click();
+
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const request = daemon.promptRequests()[0];
+  expect(request.path).toBe(`/session/${scenario.sessionId}/prompt`);
+  const prompt = (request.body as { prompt: Array<{ text: string }> }).prompt[0]
+    .text;
+  expect(prompt).toMatch(
+    /^\[Written by the interactive view "Rate form" and sent when the user clicked its button\.[^\n]*\]\n\/clear My rate is 8\.$/,
+  );
+  await expect(app().locator('#message-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+  // The conversation shows it in full with the card's name; the card is quiet.
+  await expect(page.getByText('/clear My rate is 8.')).toBeVisible();
+  await expect(page.getByText(sentFrom).first()).toBeVisible();
+  await expect(page.getByText('Written by the interactive view')).toHaveCount(
+    0,
+  );
+  await expect(app().locator('footer')).toBeHidden();
+  // The message carried the values, so the composer no longer does.
+  await page.waitForTimeout(1_200);
+  await expect(composerTag).toHaveCount(0);
+  const screenshot = testInfo.outputPath('sent.png');
+  await page.screenshot({ path: screenshot, fullPage: true });
+  await testInfo.attach('Generated UI message in the conversation', {
+    path: screenshot,
+    contentType: 'image/png',
+  });
+});
+
+test('clicking twice sends once and does not attach the sent values again', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo, 1, {
+    ...input,
+    // The first round is slow, so the second click waits behind it.
+    javascript:
+      'var slow = true; ui.on("send", "click", function () {' +
+      ' for (var end = Date.now() + 100; slow && Date.now() < end; );' +
+      ' slow = false; ui.send("My rate is " + ui.input("rate").value + "."); });',
+  });
+  const composerTag = page.locator('[data-web-shell-composer-tag]', {
+    hasText: contextTag,
+  });
+  const status = app().locator('#message-status');
+  const view = app().frameLocator('#view');
+  const button = view.getByRole('button', { name: 'Send rate' });
+  await view.locator('#rate').fill('8');
+  await button.dblclick();
+  await expect(status).toHaveAttribute('data-state', 'accepted');
+  await page.waitForTimeout(1_200);
+  await expect(composerTag).toHaveCount(0);
+
+  // A click after the message was accepted meets the turn it started.
+  await button.click();
+  await expect(status).toContainText('Not sent. The session is busy.');
+  await page.waitForTimeout(1_200);
+  await expect(composerTag).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(1);
+});
+
+test('sends from a native button activated with the keyboard', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo);
+  const view = app().frameLocator('#view');
+  await view.getByRole('spinbutton', { name: 'Rate' }).click();
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await view.getByRole('button', { name: 'Send rate' }).press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('reviews the current values from a manually installed card with no send button', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(
+    page,
+    testInfo,
+    1,
+    {
+      ...input,
+      html: '<label for="rate">Rate</label><input id="rate" type="number" value="2">',
+      javascript: '',
+    },
+    false,
+  );
+  await app().frameLocator('#view').getByRole('spinbutton').fill('8');
+  await app()
+    .getByRole('button', { name: 'Continue analysis with current parameters' })
+    .click();
+  const review = page.getByRole('dialog', { name: 'Review App message' });
+  await expect(review).toContainText('"value": "8"');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await review.getByRole('button', { name: 'Send to session' }).click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+});
+
+test('keeps identical cards independent and explains a busy session @smoke', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon, cards } = await openCards(page, testInfo, 2);
+  const send = (index: number) =>
+    app(index)
+      .frameLocator('#view')
+      .getByRole('button', { name: 'Send rate' })
+      .click();
+  await cards.nth(0).scrollIntoViewIfNeeded();
+  await send(0);
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(app(0).locator('#message-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+
+  // The first request's turn is still running, so nothing is sent.
+  await cards.nth(1).scrollIntoViewIfNeeded();
+  await send(1);
+  await expect(app(1).locator('#message-status')).toHaveText(
+    'Not sent. The session is busy. Wait for it to finish, then send the message again.',
+  );
+  expect(daemon.promptRequests()).toHaveLength(1);
+  // The first card keeps its own outcome.
+  await expect(app(0).locator('#message-status')).toHaveAttribute(
+    'data-state',
+    'accepted',
+  );
+});
+
+test('keeps the real App RPC pending across the admission window', async ({
+  page,
+}, testInfo) => {
+  await page.clock.install({ time: new Date('2026-10-23T00:00:00.000Z') });
+  await page.clock.pauseAt(new Date('2026-10-23T01:00:00.000Z'));
+  const { app, daemon, scenario } = await openCards(page, testInfo);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let dispatched = false;
+  await page.route(`**/session/${scenario.sessionId}/prompt`, async (route) => {
+    dispatched = true;
+    await held;
+    await route.fallback();
+  });
+  try {
+    await app()
+      .frameLocator('#view')
+      .getByRole('button', { name: 'Send rate' })
+      .click();
+    await expect.poll(() => dispatched).toBe(true);
+    await page.clock.fastForward(61_000);
+    await expect(app().locator('#message-status')).toHaveAttribute(
+      'data-state',
+      'pending',
+    );
+    release();
+    await expect(app().locator('#message-status')).toHaveAttribute(
+      'data-state',
+      'accepted',
+    );
+    expect(daemon.promptRequests()).toHaveLength(1);
+  } finally {
+    release();
+  }
+});
+
+test('times out an unanswered App RPC at 210 seconds without resending an unknown request', async ({
+  page,
+}, testInfo) => {
+  await page.clock.install({ time: new Date('2026-10-23T00:00:00.000Z') });
+  await page.clock.pauseAt(new Date('2026-10-23T01:00:00.000Z'));
+  // Observe actual RPC requests without replacing either SDK or host.
+  await page.addInitScript(() => {
+    if (location.pathname !== '/mcp-app-sandbox') return;
+    let requests = 0;
+    window.addEventListener(
+      'message',
+      (event) => {
+        if (!event.data || typeof event.data !== 'object') return;
+        const message = event.data as Record<string, unknown>;
+        if (
+          event.source !== window.parent &&
+          message['method'] === 'ui/message'
+        ) {
+          document.body.dataset['messageRequests'] = String(++requests);
+        }
+      },
+      { capture: true },
+    );
+  });
+  const { app, scenario } = await openCards(page, testInfo);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let attempts = 0;
+  await page.route(`**/session/${scenario.sessionId}/prompt`, async (route) => {
+    attempts++;
+    await held;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await app()
+      .frameLocator('#view')
+      .getByRole('button', { name: 'Send rate' })
+      .click();
+    await expect.poll(() => attempts).toBe(1);
+    const proxy = page
+      .locator('iframe[title="Interactive view"]')
+      .contentFrame();
+    await page.clock.fastForward(209_999);
+    await expect(app().locator('#message-status')).toHaveAttribute(
+      'data-state',
+      'pending',
+    );
+    await page.clock.fastForward(1);
+    await expect(app().locator('#message-status')).toHaveAttribute(
+      'data-state',
+      'unconfirmed',
+    );
+    await page.clock.fastForward(60_000);
+    expect(attempts).toBe(1);
+    await expect(proxy.locator('body')).toHaveAttribute(
+      'data-message-requests',
+      '1',
+    );
+    await expect(app().locator('#message-status')).toContainText(
+      'Could not confirm whether the message was sent.',
+    );
+  } finally {
+    release();
+  }
+});

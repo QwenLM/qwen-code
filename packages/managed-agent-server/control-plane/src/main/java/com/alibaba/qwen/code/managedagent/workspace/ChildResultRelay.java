@@ -32,6 +32,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -69,6 +70,7 @@ public class ChildResultRelay {
             ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES;
     /** Bounded retries before a fact is declared unknown, never guessed. */
     private static final int MAX_ATTEMPTS = 64;
+    /** A claim's life between renewals; a running step renews it every third of it. */
     private static final long LEASE_MS = 30_000;
     /** The watch gap for a Turn that keeps running — a wait, not a failure. */
     private static final long HEARTBEAT_MS = 5_000;
@@ -97,6 +99,7 @@ public class ChildResultRelay {
     private final ChildWorkspaceService childWorkspaces;
     private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
+    private final long renewMillis;
     private final String owner = "child-relay-" + UUID.randomUUID();
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner(owner, "child-relay-renewal");
@@ -117,7 +120,7 @@ public class ChildResultRelay {
             @Qualifier("childRelayExecutor") ThreadPoolTaskExecutor pool) {
         this(relayStore, sessions, broker, harness, mapper, childCloses,
                 childWorkspaces, pool.getThreadPoolExecutor(),
-                System::currentTimeMillis);
+                System::currentTimeMillis, LEASE_MS / 3);
     }
 
     ChildResultRelay(ChildResultRelayStore relayStore,
@@ -126,7 +129,8 @@ public class ChildResultRelay {
             HarnessConnector harness, ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
             ChildWorkspaceService childWorkspaces,
-            ThreadPoolExecutor executor, Supplier<Long> clock) {
+            ThreadPoolExecutor executor, Supplier<Long> clock,
+            long renewMillis) {
         this.relayStore = relayStore;
         this.sessions = sessions;
         this.broker = broker.getIfAvailable();
@@ -136,6 +140,7 @@ public class ChildResultRelay {
         this.childWorkspaces = childWorkspaces;
         this.executor = executor;
         this.clock = clock;
+        this.renewMillis = renewMillis;
     }
 
     @PreDestroy
@@ -221,6 +226,19 @@ public class ChildResultRelay {
         if (row == null) {
             return;
         }
+        // One step can outlast the claim: a Session load alone takes minutes.
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS),
+                renewMillis, () -> relayStore.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("child result relay claim renewal failed"
+                        + " tenant={} parent={} run={}", row.tenantId(),
+                        row.parentSessionId(), row.childRunId(), error));
+        try (renewal) {
+            step(pending, row, parentStatus, now);
+        }
+    }
+
+    private void step(PendingChild pending, RelayRow row, String parentStatus,
+            long now) {
         // Retirement authorization never reads the discovery page's own
         // captured delivery — another worker can have settled the record
         // between the page and this claim, and a verdict on the stale

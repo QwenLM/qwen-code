@@ -28,6 +28,7 @@ import { createToolParameterDiagnosticData } from './tool-parameter-diagnostics.
 import { getExitPlanModeDeclaration } from './definitions/dynamic-declaration-helpers.js';
 import { runLogger } from '../utils/runLogger.js';
 import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
+import { GoalStatus } from '../goal/types.js';
 
 export interface ExitPlanModeParams {
   /**
@@ -189,6 +190,7 @@ export class ExitPlanModeInvocation extends BaseToolInvocation<
         { outcome: approved ? 'approved' : 'rejected' },
         this.config,
       );
+
     }
     const feedback = this.params.feedback;
     const planWasEdited = this.params.planWasEdited;
@@ -212,6 +214,11 @@ export class ExitPlanModeInvocation extends BaseToolInvocation<
           goalMgr.setGoal(
             {
               objective: `Execute the approved plan from ${resolvedPlanPath}`,
+              // A same-objective setGoal is an incremental update; without an
+              // explicit status it preserves Paused and emits
+              // GoalUpdated(paused), which the UI interprets as a pause
+              // request and aborts the in-flight turn.
+              status: GoalStatus.Active,
               customContext: getCustomContextFromContext(),
             },
             { triggerSource: 'exit_plan_mode', reason: 'user' },

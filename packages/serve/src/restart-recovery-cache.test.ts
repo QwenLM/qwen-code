@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  appendPromptLedgerAutoContinueAttempt,
   appendPromptLedgerRecord,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
@@ -2338,5 +2339,40 @@ describe('RestartRecoveryCache', () => {
     // this unchanged, already-read settled ledger on the next request.
     expect(await scan()).toEqual([]);
     expect(realReads).toBe(1);
+  });
+
+  it('preserves circuit-breaker metadata on closed-cache uncached scans', async () => {
+    const ws = makeWorkspace();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(id, [inFlight('p1', now - 4_000)]);
+    for (let i = 1; i <= 3; i += 1) {
+      appendPromptLedgerAutoContinueAttempt(ledgerPath, {
+        promptId: `p${i}`,
+        cause: 'in_flight',
+        attempt: i,
+        at: now - 3_500 + i * 500,
+      });
+      appendPromptLedgerRecord(
+        ledgerPath,
+        inFlight(`p${i + 1}`, now - 3_000 + i * 500),
+      );
+    }
+
+    const cache = makeCache({ watchDirectory: null });
+    cache.close();
+    const items = await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: now - day,
+    });
+    expect(items).toEqual([
+      expect.objectContaining({
+        sessionId: id,
+        interruption: 'in_flight',
+        autoContinueCircuitBroken: true,
+        unplannedRecoveryCount: 3,
+      }),
+    ]);
   });
 });

@@ -56,7 +56,7 @@ class HarnessCoordinatorTraceTest {
                         1, 1, null, 1, ADMITTED)));
         var recorder = new SpanRecorder();
         var executor = Executors.newSingleThreadExecutor();
-        var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class), new HarnessEventProjector(),
+        var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class),
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator.configureTracer(recorder.tracer);
         try {
@@ -96,7 +96,7 @@ class HarnessCoordinatorTraceTest {
         var recorder = new SpanRecorder();
         List<String> recoveries = new CopyOnWriteArrayList<>();
         var executor = Executors.newSingleThreadExecutor();
-        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        var coordinator = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator.configureTracer(recorder.tracer);
         coordinator.configureMetrics(new ManagedMetrics() {
@@ -177,7 +177,7 @@ class HarnessCoordinatorTraceTest {
 
         var executor = Executors.newSingleThreadExecutor();
         var recorder = new SpanRecorder();
-        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        var coordinator = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator.configureTracer(recorder.tracer);
         coordinator.configureMetrics(metrics);
@@ -206,7 +206,7 @@ class HarnessCoordinatorTraceTest {
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-2"), any(), any()))
                 .thenReturn(Optional.of(parked));
         var executor2 = Executors.newSingleThreadExecutor();
-        var coordinator2 = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        var coordinator2 = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), executor2, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator2.configureMetrics(metrics);
         try {
@@ -234,7 +234,7 @@ class HarnessCoordinatorTraceTest {
 
         List<String> takeoverOutcomes = new ArrayList<>();
         var executor3 = Executors.newSingleThreadExecutor();
-        var coordinator3 = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        var coordinator3 = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), executor3, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator3.configureMetrics(new ManagedMetrics() {
             @Override
@@ -269,13 +269,12 @@ class HarnessCoordinatorTraceTest {
                 .thenReturn(Optional.of(cancelling));
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-blocked"), any(), any()))
                 .thenReturn(Optional.of(blocked));
-        when(harness.supportsEventIngest()).thenReturn(true);
         when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn-blocked"), any(),
                 eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), any())).thenReturn(true);
 
         var recorder = new SpanRecorder();
         var executor = Executors.newSingleThreadExecutor();
-        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        var coordinator = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
         coordinator.configureTracer(recorder.tracer);
         try {
