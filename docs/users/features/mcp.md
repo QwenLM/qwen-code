@@ -629,7 +629,7 @@ instead of adjusting its limits.
 
 You can always configure MCP servers by manually editing `settings.json`, but the CLI is usually faster.
 
-Registered global options can appear between `mcp` and its subcommand: `qwen mcp --debug list` runs the list command. This management fast path accepts the prefix for compatibility but does not apply its non-help options or values, including `--debug`, `--safe-mode`, `--proxy`, `--insecure`, and `--telemetry-*`. `--help` still prints MCP help without running a subcommand. Adding a global prefix does not change how server arguments are parsed; for example, `qwen mcp --debug add srv docker run -d alpine` preserves `-d` in the saved command.
+Registered global options can appear between `mcp` and its subcommand: `qwen mcp --debug list` runs the list command. The management fast path honors `--safe-mode` during dispatch, so list and reconnect skip live probes. Other prefix options are accepted for compatibility but are not applied, including `--debug`, `--proxy`, `--insecure`, and `--telemetry-*`. `--help` still prints MCP help without running a subcommand. Adding a global prefix does not change how server arguments are parsed; for example, `qwen mcp --debug add srv docker run -d alpine` preserves `-d` in the saved command.
 
 An explicit `--` immediately after `mcp` disables global-option prefix parsing. `qwen mcp -- list` still runs the list command, while `qwen mcp -- --safe-mode remove srv` prints MCP help without removing the server.
 

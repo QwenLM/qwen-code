@@ -70,6 +70,17 @@ export function registerMcpPrefixTests(
     },
   );
 
+  it('applies safe mode during MCP list and restores the previous setting', async () => {
+    const previous = process.env['QWEN_CODE_SAFE_MODE'];
+    let duringDispatch: string | undefined;
+    mocks.mcpListHandler.mockImplementationOnce(() => {
+      duringDispatch = process.env['QWEN_CODE_SAFE_MODE'];
+    });
+    await runCliEntry(['mcp', '--safe-mode', 'list']);
+    expect(duringDispatch).toBe('1');
+    expect(process.env['QWEN_CODE_SAFE_MODE']).toBe(previous);
+  });
+
   it.each(['--debug', '--safe-mode'])(
     'dispatches MCP commands through the dedicated parser when %s precedes the subcommand',
     async (option) => {

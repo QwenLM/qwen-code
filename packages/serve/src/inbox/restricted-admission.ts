@@ -54,6 +54,7 @@ const record = z.strictObject({
   key: uuid,
   sessionId: uuid,
   request: z.hash('sha256'),
+  caseId: uuid.optional(),
   id: uuid.optional(),
 });
 function digest(...values: unknown[]) {
@@ -75,7 +76,14 @@ export function createInboxRestrictedAdmission({
   registry,
   stateDir,
   createThread,
-}: Options): Admission {
+}: Options): Admission & {
+  boundSource(
+    runtime: WorkspaceRuntime,
+    key: string,
+    caseId: string,
+    sessionId: string,
+  ): string;
+} {
   const dir = join(stateDir, 'restricted-admission');
   function current(workspaceId: string) {
     const rt = registry.getByWorkspaceId(workspaceId);
@@ -121,6 +129,16 @@ export function createInboxRestrictedAdmission({
     };
   }
   return {
+    boundSource(runtime, key, caseId, sessionId) {
+      const row = load(runtime, key);
+      check(
+        current(runtime.workspaceId) === runtime &&
+          row?.id &&
+          row.caseId === caseId &&
+          row.sessionId === sessionId,
+      );
+      return row.id;
+    },
     supports(workspaceId, action, sessionId) {
       return (
         action === 'create_session' &&
@@ -152,6 +170,7 @@ export function createInboxRestrictedAdmission({
         sessionId,
         key,
         storage: storage(runtime),
+        caseId: op.caseId,
         request: digest(op.caseId, op.decisionId, op.head, op.prNumber),
       });
       const existing = load(runtime, key);

@@ -2321,6 +2321,10 @@ describe('AgentTool', () => {
     });
 
     it('should refresh when change listener fires', async () => {
+      const setTools = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools,
+      } as unknown as ReturnType<Config['getLlmClient']>);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValueOnce([
         agentDef('new-agent', 'A brand new agent', 'Do new things.'),
       ]);
@@ -2329,6 +2333,7 @@ describe('AgentTool', () => {
       listener?.();
       await vi.runAllTimersAsync();
       expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
+      expect(setTools).toHaveBeenCalledTimes(1);
     });
 
     it('refreshes validation without changing the declaration', async () => {

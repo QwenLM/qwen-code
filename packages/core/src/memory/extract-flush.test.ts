@@ -14,7 +14,12 @@ import { MemoryManager } from './manager.js';
 import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
 import { getAutoMemoryExtractCursorPath } from './paths.js';
 
-vi.mock('./extractionAgentPlanner.js', () => ({
+// 模拟增量提取器将旧主题交回原提取器，保留真实的暂存历史去重逻辑。
+vi.mock('./incremental-extract.js', () => ({
+  extractIncrementally: vi.fn(),
+}));
+vi.mock('./extractionAgentPlanner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./extractionAgentPlanner.js')>()),
   runAutoMemoryExtractionByAgent: vi.fn(),
 }));
 

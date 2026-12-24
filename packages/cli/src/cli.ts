@@ -469,6 +469,7 @@ async function printBootstrapVersion(): Promise<void> {
 
 async function runMcpFastPath(rawArgv: readonly string[]): Promise<void> {
   const normalized = normalizeServeFastPathArgv(rawArgv);
+  let safeMode = false;
   const hasSeparator = normalized[1] === '--';
   let argv: readonly string[] = normalizeMcpFastPathArgv(normalized);
   if (
@@ -503,6 +504,7 @@ async function runMcpFastPath(rawArgv: readonly string[]): Promise<void> {
       printMcpHelp();
       return;
     }
+    safeMode = prefix['safe-mode'] === true;
     argv = ['mcp', ...prefix._.map(String)];
   }
   const hasSubcommand = argv.length > 1 && !argv[1]!.startsWith('-');
@@ -537,7 +539,20 @@ async function runMcpFastPath(rawArgv: readonly string[]): Promise<void> {
     return;
   }
 
-  await parseYargsCommand(parser, argv);
+  if (!safeMode) {
+    await parseYargsCommand(parser, argv);
+    return;
+  }
+
+  // MCP subcommands have different strict option sets. Scope the shared guard to this dispatch.
+  const previous = process.env['QWEN_CODE_SAFE_MODE'];
+  process.env['QWEN_CODE_SAFE_MODE'] = '1';
+  try {
+    await parseYargsCommand(parser, argv);
+  } finally {
+    if (previous === undefined) delete process.env['QWEN_CODE_SAFE_MODE'];
+    else process.env['QWEN_CODE_SAFE_MODE'] = previous;
+  }
 }
 
 async function runMemoryFastPath(rawArgv: readonly string[]): Promise<void> {
@@ -640,6 +655,13 @@ export async function runCliEntry(
       throw new Error('Intl.Segmenter failed to segment text.');
     }
     return;
+  }
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
   }
   const workerRole = resolveWorkerRole(rawArgv);
   if (workerRole?.skipsStartup) {

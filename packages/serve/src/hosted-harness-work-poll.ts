@@ -40,6 +40,9 @@ const WAIT_MILLIS = 20_000;
 // cold-open slot, the control plane learns of the next one only from a poll, so
 // a full Harness polls this often.
 const FULL_WAIT_MILLIS = 250;
+// The control plane reserves claims only within 2 s of a poll's arrival
+// (CLAIM_FRESH_NANOS in HarnessWorkPoll), plus time for its reply to arrive.
+const CLAIM_WINDOW_MS = 2_500;
 // The control plane delivers a Turn start only into a reported free slot.
 const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // A Session create or load, which takes a cold-open slot.
@@ -200,6 +203,8 @@ export function startHostedHarnessWorkPoll(options: {
   readonly contract: HostedHarnessContract & { readonly instanceId: string };
   /** Cold-open slots a claim's load could take now; 0 while draining. */
   readonly freeSlots: () => number;
+  /** Whether this Harness no longer takes work. */
+  readonly draining?: () => boolean;
   /** Package preparations this Harness would admit now; 0 while draining. */
   readonly preparationSlots?: () => number;
   /**
@@ -233,12 +238,17 @@ export function startHostedHarnessWorkPoll(options: {
   readonly pauseMs?: number;
   readonly retryCapMs?: number;
   readonly refusedMs?: number;
-}): (() => Promise<void>) & { readonly inFlightCount: () => number } {
+  readonly claimWindowMs?: number;
+}): (() => Promise<void>) & {
+  readonly inFlightCount: () => number;
+  readonly claimsSettled: () => boolean;
+} {
   const { contract, token } = options;
   const pauseMs = options.pauseMs ?? 1_000;
   const retryCapMs = options.retryCapMs ?? RETRY_CAP_MS;
   const refusedMs = options.refusedMs ?? 60_000;
   const stallMs = options.stallMs ?? STALL_MS;
+  const claimWindowMs = options.claimWindowMs ?? CLAIM_WINDOW_MS;
   const pollUrl = new URL(POLL_PATH, options.workUrl);
   const stopping = new AbortController();
   // A reply that carries claims lists each live reservation of this process,
@@ -258,6 +268,10 @@ export function startHostedHarnessWorkPoll(options: {
   // the control plane reaches them only through this poll.
   const held = new Set<string>();
   const inFlightRequests = new Set<Promise<void>>();
+  // Placement-only claims being handed back.
+  const abandoning = new Set<Promise<void>>();
+  // Until then the unanswered poll may still reserve a claim for this process.
+  let claimableUntil = 0;
   // The Session of each delivered prompt not yet answered, by request.
   const delivering = new Map<string, string>();
   // Delivered Session creates and loads not yet answered, by request.
@@ -598,6 +612,7 @@ export function startHostedHarnessWorkPoll(options: {
     let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
+      if (freeSlots > 0) claimableUntil = Date.now() + claimWindowMs;
       const opensFillSlots =
         freeSlots <= 0 && (loading.size > 0 || opening.size > 0);
       const preparationSlots =
@@ -656,6 +671,7 @@ export function startHostedHarnessWorkPoll(options: {
         retryMs = Math.min(retryMs * 2, cap);
         continue;
       }
+      claimableUntil = 0;
       connected = true;
       pollConfirmed = true;
       note(undefined);
@@ -679,6 +695,12 @@ export function startHostedHarnessWorkPoll(options: {
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
         if (claim.load !== null) load(claim, claim.load, key);
+        else if (options.draining?.()) {
+          const handedBack = abandon(claim).finally(() =>
+            abandoning.delete(handedBack),
+          );
+          abandoning.add(handedBack);
+        }
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
@@ -752,6 +774,12 @@ export function startHostedHarnessWorkPoll(options: {
   };
   return Object.assign(stop, {
     inFlightCount: () => inFlightRequests.size,
+    // False while a claim may still arrive or is not handed back yet. A claim
+    // left behind by an exit keeps its Session waiting for the reservation.
+    claimsSettled: () =>
+      loading.size === 0 &&
+      abandoning.size === 0 &&
+      Date.now() >= claimableUntil,
   });
 }
 
@@ -813,6 +841,7 @@ export function attachHostedHarnessWorkPull(options: {
     token,
     contract: { ...contract, instanceId },
     freeSlots: ordinary.freeClaimSlots,
+    draining: () => ordinary.instanceState() !== 'ACCEPTING',
     preparationSlots: preparation.freeSlots,
     turnSlots: ordinary.freeTurnSlots,
     owns: ordinary.owns,
@@ -830,7 +859,8 @@ export function attachHostedHarnessWorkPull(options: {
       while (
         (!ordinary.isDrained() ||
           preparation.activeCount() > 0 ||
-          stop.inFlightCount() > 0) &&
+          stop.inFlightCount() > 0 ||
+          !stop.claimsSettled()) &&
         Date.now() < deadline
       ) {
         await delay(Math.min(100, Math.max(1, deadline - Date.now())));
