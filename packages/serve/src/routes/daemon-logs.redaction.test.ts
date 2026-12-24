@@ -335,6 +335,28 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(quotedCookieTailStatus).not.toContain('tailHere');
     expect(quotedCookieTailStatus).toContain('status=200');
+    const cookieFieldPunctuation = redactDaemonLogText(
+      [
+        String.raw`note: "Cookie: sid=colonCookieSecret" status=200`,
+        String.raw`note: 'Cookie: sid=singleColonCookieSecret' status=200`,
+        String.raw`ctx=["Cookie: sid=bracketCookieSecret"] status=200 marker=keepMe`,
+        String.raw`ctx=('Cookie: sid=parenCookieSecret') status=200`,
+        String.raw`word "Cookie: sid=proseCookieSecret" status=200 marker=keepMe`,
+        String.raw`word 'Cookie: sid=proseSingleCookieSecret' status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'colonCookieSecret',
+      'singleColonCookieSecret',
+      'bracketCookieSecret',
+      'parenCookieSecret',
+      'proseCookieSecret',
+      'proseSingleCookieSecret',
+    ]) {
+      expect(cookieFieldPunctuation).not.toContain(secret);
+    }
+    expect(cookieFieldPunctuation).toContain('status=200 marker=keepMe');
+    expect(cookieFieldPunctuation).toContain('"Cookie: [REDACTED]" status=200');
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',
@@ -485,6 +507,14 @@ describe('daemon log redaction escape boundaries', () => {
     const apostrophePerfStart = performance.now();
     redactDaemonLogText(repeatedApostropheLine);
     expect(performance.now() - apostrophePerfStart).toBeLessThan(500);
+    const repeatedProseOpenerUnsafeTail =
+      "x ' " +
+      'k="v" '.repeat(20000) +
+      '!! msg="authorization: OAuth unsafeTailQuadraticSecret" status=200';
+    const unsafeTailPerfStart = performance.now();
+    const unsafeTailOut = redactDaemonLogText(repeatedProseOpenerUnsafeTail);
+    expect(performance.now() - unsafeTailPerfStart).toBeLessThan(500);
+    expect(unsafeTailOut).not.toContain('unsafeTailQuadraticSecret');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );

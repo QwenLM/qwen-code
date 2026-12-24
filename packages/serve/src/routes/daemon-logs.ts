@@ -544,7 +544,7 @@ function findQuotedFieldEnd(
   unescapedQuotes: number[],
 ): number {
   const open = findQuoteBefore(unescapedQuotes, position);
-  if (open < 1 || line[open - 1] !== '=') return -1;
+  if (open < 0 || !isFieldQuoteOpener(line, open)) return -1;
   return findQuoteAtOrAfter(line, unescapedQuotes, position, line[open]!);
 }
 
@@ -781,7 +781,7 @@ function redactEscapedCookieHeaders(line: string): string {
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
       const rawValue = line.slice(end, headerEnd);
-      hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
+      hasRawQuote = /["'][^\s,;}\])]/.test(rawValue);
     }
     hasBackslash ??= line.includes('\\');
     const shouldRedact =
@@ -1058,15 +1058,36 @@ interface PlainQuoteSpan {
   close: number;
 }
 
-function isSafeFieldTail(line: string, index: number): boolean {
+function isSafeFieldTail(
+  line: string,
+  index: number,
+  memo?: Map<number, boolean>,
+): boolean {
   let i = index;
-  while (i < line.length) {
+  const visited: number[] = [];
+  let result = true;
+  for (;;) {
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
-    if (i >= line.length) return true;
-    if (!/[A-Za-z_]/.test(line[i]!)) return false;
+    if (memo && memo.has(i)) {
+      result = memo.get(i)!;
+      break;
+    }
+    if (i >= line.length) {
+      result = true;
+      visited.push(i);
+      break;
+    }
+    visited.push(i);
+    if (!/[A-Za-z_]/.test(line[i]!)) {
+      result = false;
+      break;
+    }
     i += 1;
     while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
-    if (line[i] !== '=') return false;
+    if (line[i] !== '=') {
+      result = false;
+      break;
+    }
     i += 1;
     if (i < line.length && (line[i] === '"' || line[i] === "'")) {
       const quote = line[i]!;
@@ -1084,18 +1105,28 @@ function isSafeFieldTail(line: string, index: number): boolean {
         }
         i += 1;
       }
-      if (!closed) return false;
+      if (!closed) {
+        result = false;
+        break;
+      }
     } else {
       const valueStart = i;
       while (i < line.length && !/\s/.test(line[i]!)) i += 1;
-      if (i === valueStart) return false;
+      if (i === valueStart) {
+        result = false;
+        break;
+      }
     }
   }
-  return true;
+  if (memo) {
+    for (const position of visited) memo.set(position, result);
+  }
+  return result;
 }
 
 function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
   const spans: PlainQuoteSpan[] = [];
+  const safeTailMemo = new Map<number, boolean>();
   let inQuote: string | null = null;
   let proseQuote: string | null = null;
   let open = -1;
@@ -1124,7 +1155,10 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
           if (line[close] === ch) break;
           close += 1;
         }
-        if (close < line.length && isSafeFieldTail(line, close + 1)) {
+        if (
+          close < line.length &&
+          isSafeFieldTail(line, close + 1, safeTailMemo)
+        ) {
           proseQuote = null;
           inQuote = ch;
           open = i;
