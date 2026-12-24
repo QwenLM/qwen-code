@@ -20,7 +20,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { WORKSPACE_CONTENT_SHA256_METADATA_KEY } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import type { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   dependencies,
   history,
@@ -171,6 +174,7 @@ async function setup(
   await writeFile(sourceFile, content);
   const deps = dependencies(source);
   return {
+    deps,
     source,
     traffic,
     transcript,
@@ -316,6 +320,68 @@ describe('session transfer sender', () => {
       await checkSource();
     },
   );
+
+  it('stops when a writer opens the session during packaging', async () => {
+    const { deps, source, send, traffic } = await setup(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    let writer: SessionWriterLease | undefined;
+    deps.policy = {
+      async redactHistory({ jsonl }) {
+        writer = await service.acquireSessionWriterLease(sessionId, {
+          processKind: 'acp',
+          reclaimPolicy: 'never',
+        });
+        return jsonl;
+      },
+    };
+    try {
+      await expect(send()).rejects.toMatchObject({
+        errorKind: 'session_writer_conflict',
+      });
+      expect(traffic).toEqual({ checks: 0, uploads: 0 });
+    } finally {
+      await writer?.release();
+    }
+  });
+
+  it('backs off without interrupting a legacy recorder during packaging', async () => {
+    const { deps, source, transcript, send, traffic } = await setup(false);
+    const recorder = new ChatRecordingService(
+      {
+        getSessionId: () => sessionId,
+        getProjectRoot: () => source.workspaceCwd,
+        getCliVersion: () => 'test',
+        getResumedSessionData: () => undefined,
+        getModel: () => 'test',
+        getAuthType: () => 'openai',
+        getApprovalMode: () => 'default',
+        storage: {
+          getProjectDir: () => path.dirname(path.dirname(transcript)),
+          getRuntimeBaseDir: () => source.sessionRuntimeBaseDir,
+        },
+      } as unknown as Config,
+      undefined,
+      false,
+      { lastCompletedUuid: 'assistant', turnParentUuids: [null] },
+    );
+    recorder.recordUserMessage('second prompt');
+    await recorder.flush();
+    deps.policy = {
+      async redactHistory({ jsonl }) {
+        recorder.recordAssistantTurn({ model: 'test', message: 'late reply' });
+        await recorder.flush();
+        return jsonl;
+      },
+    };
+    await expect(send()).rejects.toMatchObject({ code: 'session_changed' });
+    expect(traffic).toEqual({ checks: 0, uploads: 0 });
+    recorder.recordUserMessage('third prompt');
+    await recorder.flush();
+    const saved = await readFile(transcript, 'utf8');
+    expect(saved).toContain('second prompt');
+    expect(saved).toContain('late reply');
+    expect(saved).toContain('third prompt');
+  });
 
   it.each(['unknown', 'unsupported'] as const)(
     'does not transfer a live session with %s activity',

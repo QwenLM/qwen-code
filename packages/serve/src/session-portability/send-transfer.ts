@@ -9,10 +9,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import {
-  sessionLiveOnBridge,
-  sessionMoveIds,
-} from '../server/session-archive.js';
+import { sessionMoveIds } from '../server/session-archive.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
@@ -97,52 +94,28 @@ async function prepare(
     'Only independent sessions can be transferred.',
     409,
   );
-  // The bridge can check its own sessions, but another process may be mid-turn.
-  const lease = sessionLiveOnBridge(bridge, sessionId)
-    ? undefined
-    : await service.acquireSessionWriterLease(sessionId, {
-        processKind: 'daemon',
-        reclaimPolicy: 'local',
-        takeoverPolicy: 'certified',
-      });
-  try {
-    const { stream, artifacts, sourceVersion } = await prepareSessionBundle(
+  const { stream, artifacts, sourceVersion, assertUnchanged } =
+    await prepareSessionBundle(
       ctx,
       sessionId,
       includeArtifacts ? stage : undefined,
       new Date(exportedAt),
     );
-    await pipeline(
-      stream,
-      createWriteStream(file, { flags: 'wx', mode: 0o600 }),
-    );
-    const sizeBytes = (await stat(file)).size;
-    const digest = await fileDigest(file);
-    if (lease) {
-      await lease.assertOwnedAndUnchanged();
-    } else {
-      check(
-        sessionLiveOnBridge(bridge, sessionId),
-        'session_changed',
-        'Session unloaded while exporting.',
-        409,
-      );
-    }
-    ctx.assertCurrent();
-    return {
-      ...input,
-      exportedAt,
-      sourceVersion: sourceVersion!,
-      sizeBytes,
-      digest,
-      artifacts: artifacts.map(({ artifactId, status }) => ({
-        artifactId,
-        status: status === 'included' ? 'restored' : status,
-      })),
-    };
-  } finally {
-    await lease?.release();
-  }
+  await pipeline(stream, createWriteStream(file, { flags: 'wx', mode: 0o600 }));
+  const sizeBytes = (await stat(file)).size;
+  const digest = await fileDigest(file);
+  await assertUnchanged();
+  return {
+    ...input,
+    exportedAt,
+    sourceVersion: sourceVersion!,
+    sizeBytes,
+    digest,
+    artifacts: artifacts.map(({ artifactId, status }) => ({
+      artifactId,
+      status: status === 'included' ? 'restored' : status,
+    })),
+  };
 }
 
 async function query(

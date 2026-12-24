@@ -12,6 +12,10 @@ import { z } from 'zod';
 import yazl from 'yazl';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  hasSessionWriterFence,
+  SessionWriterConflictError,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { stageArtifacts } from './export-files.js';
@@ -123,6 +127,12 @@ export async function prepareSessionBundle(
       409,
     );
   };
+  // Taking a writer lease here would permanently stop a legacy recorder
+  // that appends while we are reading the session.
+  const assertNoWriter = async () => {
+    if (await hasSessionWriterFence(runtime.sessionRuntimeBaseDir, sessionId))
+      throw new SessionWriterConflictError();
+  };
   const live = sessionLiveOnBridge(bridge, sessionId);
   if (live) {
     assertIdle();
@@ -131,6 +141,8 @@ export async function prepareSessionBundle(
       assertCurrent();
       assertIdle();
     }
+  } else if (transferTime) {
+    await assertNoWriter();
   }
   const path = service.getSessionTranscriptPath(sessionId);
   const before = await lstat(path);
@@ -219,20 +231,32 @@ export async function prepareSessionBundle(
     'Session bundle limit exceeded.',
     413,
   );
-  if ((stage || transferTime) && sessionLiveOnBridge(bridge, sessionId))
-    assertIdle();
-  const after = await lstat(path);
-  check(
-    before.dev === after.dev &&
-      before.ino === after.ino &&
-      before.size === after.size &&
-      before.ctimeMs === after.ctimeMs &&
-      before.mtimeMs === after.mtimeMs,
-    'session_changed',
-    'Session changed while exporting.',
-    409,
-  );
-  assertCurrent();
+  const assertUnchanged = async () => {
+    if (stage || transferTime) {
+      const current = sessionLiveOnBridge(bridge, sessionId);
+      check(
+        !transferTime || current === live,
+        'session_changed',
+        'Session changed while exporting.',
+        409,
+      );
+      if (current) assertIdle();
+      else if (transferTime) await assertNoWriter();
+    }
+    const after = await lstat(path);
+    check(
+      before.dev === after.dev &&
+        before.ino === after.ino &&
+        before.size === after.size &&
+        before.ctimeMs === after.ctimeMs &&
+        before.mtimeMs === after.mtimeMs,
+      'session_changed',
+      'Session changed while exporting.',
+      409,
+    );
+    assertCurrent();
+  };
+  await assertUnchanged();
   // The SDK can preview the first stored entry without downloading the transcript.
   const zip = new yazl.ZipFile();
   // A retry rebuilds the same package instead of keeping a second copy on disk.
@@ -261,6 +285,7 @@ export async function prepareSessionBundle(
   return {
     stream: output,
     artifacts,
+    assertUnchanged,
     sourceVersion: transferTime ? sha(text) : undefined,
   };
 }
