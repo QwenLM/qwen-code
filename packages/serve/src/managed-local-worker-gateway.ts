@@ -444,8 +444,12 @@ function assertWorkerGatewayDbPathWritable(
         : constants.R_OK | constants.W_OK,
     );
   } catch {
+    const requirement =
+      kind === 'parent'
+        ? 'parent is not writable'
+        : 'target must be readable and writable';
     throw new Error(
-      `Worker gateway dbPath ${kind} is not writable: "${rawPath}" (resolved to "${resolved}").`,
+      `Worker gateway dbPath ${requirement}: "${rawPath}" (resolved to "${resolved}").`,
     );
   }
 }

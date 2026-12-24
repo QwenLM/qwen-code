@@ -334,14 +334,14 @@ describe('managed-local worker-gateway config validation edge cases', () => {
             entryPath: process.execPath,
             dbPath: readOnlyDb,
           }),
-        ).toThrow(/dbPath target is not writable/);
+        ).toThrow(/dbPath target must be readable and writable/);
         expect(() =>
           resolveManagedLocalWorkerGatewayConfig({
             enabled: true,
             entryPath: process.execPath,
             dbPath: `file:${readOnlyDb}?mode=rw`,
           }),
-        ).toThrow(/dbPath target is not writable/);
+        ).toThrow(/dbPath target must be readable and writable/);
         const readOnlyDir = path.join(root, 'readonly-dir');
         await mkdir(readOnlyDir);
         const readOnlyDirDb = path.join(readOnlyDir, 'db.sqlite');
@@ -380,7 +380,7 @@ describe('managed-local worker-gateway config validation edge cases', () => {
               entryPath: process.execPath,
               dbPath,
             }),
-          ).toThrow(/dbPath target is not writable/);
+          ).toThrow(/dbPath target must be readable and writable/);
         }
         const actualDir = path.join(root, 'alias-actual');
         await mkdir(actualDir);

@@ -554,11 +554,11 @@ describe('runManagedLocalServe front-door parity', () => {
         scenarios.push(
           {
             dbPath: readOnlyDb,
-            expected: /dbPath target is not writable/,
+            expected: /dbPath target must be readable and writable/,
           },
           {
             dbPath: `file:${readOnlyDb}?mode=rw`,
-            expected: /dbPath target is not writable/,
+            expected: /dbPath target must be readable and writable/,
           },
         );
         const writeOnlyDb = path.join(dataDirectory, 'writeonly.db');
@@ -567,11 +567,11 @@ describe('runManagedLocalServe front-door parity', () => {
         scenarios.push(
           {
             dbPath: writeOnlyDb,
-            expected: /dbPath target is not writable/,
+            expected: /dbPath target must be readable and writable/,
           },
           {
             dbPath: `file:${writeOnlyDb}?mode=rw`,
-            expected: /dbPath target is not writable/,
+            expected: /dbPath target must be readable and writable/,
           },
         );
         const actualDir = path.join(dataDirectory, 'alias-actual');
