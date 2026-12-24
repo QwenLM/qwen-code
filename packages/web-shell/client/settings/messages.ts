@@ -91,7 +91,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
   'settings.label.experimental.goalStages': 'Goal Stages Workflow',
   'settings.description.experimental.goalStages':
-    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.',
+    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -436,6 +436,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
   'settings.description.worktree.cleanArchived':
     'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
+  'settings.label.serve.sessionPrWatch.actions': 'PR Action Prompt Templates',
+  'settings.description.serve.sessionPrWatch.actions':
+    'Custom prompt templates keyed by PR event and optional role. Shared by automatic PR delivery and the composer PR suggestion bar; applies immediately without restarting. User scope only.',
   'settings.markdownSelectionActions.title': 'Markdown selection actions',
   'settings.markdownSelectionActions.description':
     'Customize the quick-action buttons shown when selecting text in Markdown previews.',
@@ -928,7 +931,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.description.experimental.emitToolUseSummaries':
     '各ツールバッチの完了後に短い LLM ラベルを生成します。完了したツールグループのラベルは汎用の Tool × N 見出しを置き換え、強制展開されたグループの下には控えめな ● <label> 行が表示されます。高速モデルの設定が必要です。',
   'settings.description.experimental.goalStages':
-    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。',
+    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。新しい Web Shell セッションには即時に適用され、実行中のセッションと CLI は再起動が必要です。',
   'settings.description.experimental.liveVoice.enabled':
     'macOS の Web Shell で実験的なリアルタイム音声対話を有効にします。',
   'settings.description.experimental.liveVoice.shortcut':
@@ -1191,6 +1194,10 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
   'settings.option.tools.workflowSizeGuideline.unrestricted':
     '制限なし（指針を出さない）',
+  'settings.label.serve.sessionPrWatch.actions':
+    'PR アクション プロンプト テンプレート',
+  'settings.description.serve.sessionPrWatch.actions':
+    'PR イベントと任意のロールをキーとするカスタム プロンプト テンプレート。自動 PR 配信と入力欄の PR 提案バーで共有され、再起動なしで即時適用されます。ユーザー スコープのみ。',
   'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
   'settings.markdownSelectionActions.description':
     'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
@@ -1803,6 +1810,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': '最大并发会话数',
   'settings.description.serve.maxSessions':
     '单个工作区同时存活的会话数上限；超出的新会话请求返回 503，接入已有会话不受影响。设为 0 表示不限制。仅在用户、系统、系统默认作用域生效；传入 qwen serve --max-sessions 时以命令行参数为准。修改后需要重启 daemon。',
+  'settings.label.serve.sessionPrWatch.actions': 'PR 动作提示词模板',
+  'settings.description.serve.sessionPrWatch.actions':
+    '按 PR 事件与角色自定义提示词模板；同时用于自动投递与输入框上方 PR 建议条，修改后立即生效。仅在用户作用域生效。',
   'settings.label.experimental.cron': '启用 Cron/Loop 工具',
   'settings.description.experimental.cron':
     '启用会话内 cron/loop 工具。启用后，模型可以用 cron_create、cron_list 和 cron_delete 创建周期性提示。也可通过 QWEN_CODE_DISABLE_CRON=1 环境变量禁用。',
@@ -1811,7 +1821,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '显示 Session Workflow DAG，并将 Plan 模式展示为计划并审阅。',
   'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
   'settings.description.experimental.goalStages':
-    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。',
+    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。对新的 Web Shell 会话立即生效；运行中的会话和 CLI 需要重启。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -2564,6 +2574,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': 'Максимум одновременных сессий',
   'settings.description.serve.maxSessions':
     'Верхняя граница одновременно живых сессий одной рабочей области; лишние новые запросы получают 503, подключение к уже существующим не затрагивается. 0 — без лимита. Действует только в областях пользователя, системы и системных умолчаний; если передан qwen serve --max-sessions, действует аргумент. После изменения нужен перезапуск daemon.',
+  'settings.label.serve.sessionPrWatch.actions': 'Шаблоны промптов действий PR',
+  'settings.description.serve.sessionPrWatch.actions':
+    'Пользовательские шаблоны промптов по типу события PR и роли. Используются автодоставкой и панелью подсказок PR над полем ввода; применяются сразу без перезапуска. Только область пользователя.',
   'settings.label.experimental.cron': 'Включить инструменты Cron/Loop',
   'settings.description.experimental.cron':
     'Включить внутрисессионные инструменты cron/loop. Тогда модель может создавать периодические подсказки через cron_create, cron_list и cron_delete. Можно отключить переменной QWEN_CODE_DISABLE_CRON=1.',
@@ -2573,7 +2586,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
   'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
   'settings.description.experimental.goalStages':
-    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow.',
+    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow. Применяется к новым сессиям Web Shell сразу; запущенным сессиям и CLI нужен перезапуск.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -3275,6 +3288,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': 'الحد الأقصى للجلسات المتزامنة',
   'settings.description.serve.maxSessions':
     'الحد الأقصى للجلسات النشطة معاً في مساحة العمل الواحدة (0 بلا حد).',
+  'settings.label.serve.sessionPrWatch.actions': 'قوالب موجهات إجراءات PR',
+  'settings.description.serve.sessionPrWatch.actions':
+    'قوالب موجهات مخصصة حسب حدث PR والدور، مشتركة بين التسليم التلقائي وشريط اقتراحات PR وتطبق فوراً في نطاق المستخدم فقط.',
   'settings.label.experimental.cron': 'تفعيل أدوات Cron/Loop',
   'settings.description.experimental.cron':
     'تفعيل أدوات الجدولة داخل الجلسة (cron_create وcron_list وcron_delete).',
@@ -3284,7 +3300,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
   'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
   'settings.description.experimental.goalStages':
-    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow.',
+    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow. يسري على جلسات Web Shell الجديدة فورًا؛ أما الجلسات قيد التشغيل وواجهة CLI فتحتاج إلى إعادة تشغيل.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',

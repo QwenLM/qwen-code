@@ -174,6 +174,7 @@ export function buildSettingsPageCategories({
   const localItems: LocalSettingItem[] = [
     { type: 'local', localKey: 'careMode' },
     { type: 'local', localKey: 'chatWidth' },
+    { type: 'local', localKey: 'chatNoiseMode' },
     { type: 'local', localKey: 'fontSize' },
   ];
   if (hasAppearance)

@@ -7,6 +7,7 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -84,6 +85,17 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('rekeys open case refs and seen versions without bumping the case revision', () => {
+  const c = store.ingest(signal).case;
+  expect(c.eventRefs).toEqual([signal.event]);
+  store.recoverRef('ci', '1', '2');
+  const updated = store.get(c.id).case;
+  expect(updated.eventRefs).toEqual([{ id: 'ci', version: '2' }]);
+  expect(updated.revision).toBe(c.revision);
+  const duplicate = store.ingest(changed);
+  expect(duplicate).toMatchObject({ accepted: false, case: { id: c.id } });
+});
+
 it('coalesces signals, not repositories or workspaces, retaining only live versions', () => {
   const c = store.ingest(signal).case;
   const review = { id: 'review', version: '1' };
@@ -274,6 +286,18 @@ it('does not publish failed writes or replace corrupt state', () => {
   writeFileSync(file, '{');
   expect(open).toThrow();
 });
+it('recovers orphaned analysis and dispatch after temporary loss of visibility without reopening', () => {
+  const c = store.ingest(signal).case;
+  store.analyze(c.id, c.revision);
+  store.recoverInterrupted(c.id);
+  expect(store.get(c.id).case.state).toBe('pending');
+  const p = dispatch();
+  store.recoverInterrupted(p.id);
+  expect(store.get(p.id).case.state).toBe('awaiting_user');
+  expect([...store.reconciling()].map((row) => row.id)).toEqual([p.id]);
+  expect(store.journal(p.id).intents[0]?.key).toBe(p.key);
+});
+
 it('quarantines uncertain delivery, reconciles once and requires current verification', () => {
   const p = dispatch();
   store = open();
@@ -378,6 +402,141 @@ it('requires a separate plan after creation', () => {
   expect(store.reserve(p.id, p.revision, p.decisionId).fresh).toBe(false);
   expect(() => propose('create_session', 'automatic')).toThrow('409');
 });
+it('cancels human-review and pending cases without a decision', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(human).toMatchObject({ state: 'awaiting_user' });
+  expect(human.decision).toBeUndefined();
+  expect(
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+  const other = store.ingest(
+    {
+      ...signal,
+      event: { id: 'question', version: '1' },
+      source: { sessionId: 's', turnId: '2' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(other.id, {
+      revision: other.revision + 1,
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const pending = store.ingest({
+    ...signal,
+    event: { id: 'other', version: '1' },
+    source: { repository: 'github.com/org/other', pr: 7 },
+  }).case;
+  expect(pending.state).toBe('pending');
+  expect(
+    store.decide(pending.id, {
+      revision: pending.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it('rejects retry for human-review notifications and keeps their state', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(human.id).case).toMatchObject({
+    state: 'awaiting_user',
+    revision: human.revision,
+  });
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  const row = legacy.find(
+    (entry: { case: { id: string } }) => entry.case.id === human.id,
+  );
+  delete row.manual;
+  writeFileSync(file, JSON.stringify(legacy));
+  store = open();
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  const ready = store.ingest(
+    {
+      ...signal,
+      event: { id: 'ready', version: '1' },
+      source: { repository: 'github.com/org/other', pr: 8 },
+    },
+    'pr_ready_to_merge',
+  ).case;
+  expect(ready).toMatchObject({ state: 'awaiting_user' });
+  expect(() =>
+    store.decide(ready.id, {
+      revision: ready.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(ready.id).case.state).toBe('awaiting_user');
+});
+
+it.each([
+  ['reject', 'awaiting_user'],
+  ['defer', 'deferred'],
+] as const)(
+  'allows %s from a stale settings revision without approving',
+  (choice, state) => {
+    const p = propose('resume_session', 'assist');
+    settings++;
+    expect(() => store.decide(p.id, { ...pick(p), choice: 'accept' })).toThrow(
+      '409',
+    );
+    expect(store.decide(p.id, { ...pick(p), choice }).state).toBe(state);
+  },
+);
+
+it('cancels a deferred stale proposal without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const deferred = store.decide(p.id, { ...pick(p), choice: 'defer' });
+  expect(
+    store.decide(p.id, {
+      revision: deferred.revision,
+      decisionId: p.decisionId,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it('redirects a stale proposal to replanning without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const redirected = store.decide(p.id, {
+    ...pick(p),
+    choice: 'redirect',
+    sessionId: 's',
+  });
+  expect(redirected).toMatchObject({ state: 'pending', sessionId: 's' });
+  expect(redirected.decision).toBeUndefined();
+});
+
 it('rejects ingest for an invisible workspace without creating a row', () => {
   visible = false;
   expect(() => store.ingest(signal)).toThrow('403');

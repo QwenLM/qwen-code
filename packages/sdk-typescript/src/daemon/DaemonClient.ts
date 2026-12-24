@@ -43,6 +43,7 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
+import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
@@ -312,6 +313,8 @@ import type {
   GoalStateResponse,
   DaemonSessionGoalStageAckRequest,
   DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1808,6 +1811,7 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
+  readonly inboxLearning = makeInboxLearning(this.jsonRequest.bind(this));
   getInboxAgentSettings(signal?: AbortSignal) {
     return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }
@@ -5267,6 +5271,26 @@ export class DaemonClient {
     return this.jsonRequest<DaemonSessionGoalStagesResponse>(
       `/session/${urlEncode(sessionId)}/goal-stages`,
       'GET /session/:id/goal-stages',
+      { clientId },
+    );
+  }
+
+  sessionTeam(
+    sessionId: string,
+    query?: DaemonSessionTeamQuery,
+    clientId?: string,
+  ): Promise<DaemonSessionTeamResponse> {
+    const params = new URLSearchParams();
+    if (query?.teamName) {
+      params.set('teamName', query.teamName);
+    }
+    if (query?.createdAt !== undefined) {
+      params.set('createdAt', String(query.createdAt));
+    }
+    const qs = params.toString();
+    return this.jsonRequest<DaemonSessionTeamResponse>(
+      `/session/${urlEncode(sessionId)}/team${qs ? `?${qs}` : ''}`,
+      'GET /session/:id/team',
       { clientId },
     );
   }

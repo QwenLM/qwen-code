@@ -138,7 +138,7 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them; Qwen Code can still save to its own managed memory.
+Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
 
 An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
 
@@ -186,7 +186,9 @@ Auto-Edit Mode instructs Qwen Code to automatically approve file edits while req
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 
-A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which run in Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
+In a [one-shot run](headless.md#tool-approval-in-one-shot-runs) this mode approves file edits only. In other sessions it also approves calls that only show information, such as web fetches and reading files outside the workspace.
+
+A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which, outside one-shot runs, use Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
 
 ### When to use Auto-Accept Edits Mode
 

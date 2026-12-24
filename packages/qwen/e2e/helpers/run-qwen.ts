@@ -82,17 +82,7 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
     };
     let settings: Record<string, unknown> = {};
     if (auth === 'settings') {
-      settings = {
-        providers: {
-          fake: {
-            type: 'openai-compatible',
-            baseUrl: fake.baseUrl,
-            apiKey: FAKE_API_KEY,
-            model: FAKE_MODEL,
-          },
-        },
-        model: { name: `fake/${FAKE_MODEL}` },
-      };
+      settings = fakeProviderSettings(fake.baseUrl);
     } else if (auth === 'openai-env') {
       env['OPENAI_API_KEY'] = FAKE_API_KEY;
       env['OPENAI_BASE_URL'] = fake.baseUrl;
@@ -117,6 +107,21 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
   } finally {
     await Promise.all([fake.close(), proxy.close()]);
   }
+}
+
+/** User settings that send every model request to the fake model. */
+export function fakeProviderSettings(baseUrl: string): Record<string, unknown> {
+  return {
+    providers: {
+      fake: {
+        type: 'openai-compatible',
+        baseUrl,
+        apiKey: FAKE_API_KEY,
+        model: FAKE_MODEL,
+      },
+    },
+    model: { name: `fake/${FAKE_MODEL}` },
+  };
 }
 
 function spawnCli(
@@ -157,7 +162,7 @@ function spawnCli(
   });
 }
 
-function killGroup(pid: number | undefined): void {
+export function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, 'SIGKILL');

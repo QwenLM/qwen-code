@@ -43,7 +43,12 @@ describe('main CI failure issue workflow — failure destination', () => {
       : null,
   });
 
-  const resolve = (prs, overrides = {}, ghScript) => {
+  const resolve = (
+    prs,
+    overrides = {},
+    ghScript,
+    { expectStatus = 0 } = {},
+  ) => {
     const tmp = mkdtempSync(join(tmpdir(), 'java-ci-destination-'));
     try {
       writeFileSync(join(tmp, 'pulls.json'), JSON.stringify(prs));
@@ -68,31 +73,27 @@ fi
       );
       chmodSync(join(tmp, 'gh'), 0o755);
       const output = join(tmp, 'output');
-      const result = spawnSync(
-        'bash',
-        ['-eo', 'pipefail', '-c', destination.run],
-        {
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            PATH: `${tmp}:${process.env.PATH}`,
-            RUNNER_TEMP: tmp,
-            GITHUB_OUTPUT: output,
-            REPO: 'QwenLM/qwen-code',
-            EVENT_NAME: 'pull_request_review',
-            HEAD_BRANCH: 'ci/java',
-            // An approval run records the BASE repository here even when
-            // the PR head lives in a fork; the step no longer consults it,
-            // and the fork cases below keep passing it to document that.
-            HEAD_REPO: 'QwenLM/qwen-code',
-            HEAD_SHA: 'tested-head',
-            // A fresh approval run, which is what the guard keeps filing.
-            RUN_ATTEMPT: '1',
-            ...overrides,
-          },
+      const result = spawnSync('bash', ['-e', '-c', destination.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${tmp}:${process.env.PATH}`,
+          RUNNER_TEMP: tmp,
+          GITHUB_OUTPUT: output,
+          REPO: 'QwenLM/qwen-code',
+          EVENT_NAME: 'pull_request_review',
+          HEAD_BRANCH: 'ci/java',
+          // An approval run records the BASE repository here even when
+          // the PR head lives in a fork; the step no longer consults it,
+          // and the fork cases below keep passing it to document that.
+          HEAD_REPO: 'QwenLM/qwen-code',
+          HEAD_SHA: 'tested-head',
+          // A fresh approval run, which is what the guard keeps filing.
+          RUN_ATTEMPT: '1',
+          ...overrides,
         },
-      );
-      expect(result.status, result.stderr).toBe(0);
+      });
+      expect(result.status, result.stderr).toBe(expectStatus);
       return {
         output: existsSync(output) ? readFileSync(output, 'utf8') : '',
         stdout: result.stdout,
@@ -164,6 +165,7 @@ fi
         gh,
       );
       expect(resolved.output).toBe('pr_number=14472\nfile_issue=true\n');
+      expect(resolved.stdout).not.toContain('::error::');
       expect(resolved.calls).toHaveLength(2);
       expect(resolved.calls[0]).toContain('api graphql');
       expect(resolved.calls[1]).toContain(
@@ -214,11 +216,12 @@ fi
     expect(resolved.stdout).toContain('::warning::');
   });
 
-  it('keeps file_issue boolean when gh exits zero with empty stdout', () => {
+  it('keeps file_issue boolean and fails loudly when gh exits zero with empty stdout', () => {
     const gh = `#!/usr/bin/env bash\nexit 0\n`;
-    const resolved = resolve([], {}, gh);
+    const resolved = resolve([], {}, gh, { expectStatus: 1 });
     expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-    expect(resolved.stdout).toContain('::warning::');
+    expect(resolved.stdout).toContain('::error::');
+    expect(resolved.stdout).not.toContain('::warning::');
   });
 
   it('rejects decoy PRs targeting a different base branch or repository', () => {
@@ -416,15 +419,111 @@ fi
     expect(resolved.stdout).toContain('::warning::');
   });
 
-  it('degrades to no destination when the PR listing fails', () => {
-    // The lookup must fail soft like its neighbouring reads: a transient
-    // API error aborting this step would fail the analyze job and lose
-    // BOTH the PR comment and the issue for a real failure.
-    for (const body of ['{"message": "Bad credentials"}', '']) {
+  it('treats commits/{sha}/pulls HTTP 422 missing-commit as a clean miss when other tiers succeed', () => {
+    const gh = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "\${RUNNER_TEMP}/calls.log"
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"data":{"search":{"nodes":[]}}}'
+elif [[ "$*" == *commits/tested-head/pulls* ]]; then
+  echo '{"message":"No commit found for SHA: tested-head","status":"422"}'
+  echo 'gh: No commit found for SHA: tested-head (HTTP 422)' >&2
+  exit 1
+else
+  cat "\${RUNNER_TEMP}/pulls.json"
+fi
+`;
+    const miss = resolve([], {}, gh);
+    expect(miss.output).toBe('pr_number=\nfile_issue=false\n');
+    expect(miss.stdout).toContain('::warning::');
+    expect(miss.stdout).not.toContain('::error::');
+    expect(miss.calls).toHaveLength(3);
+
+    const matched = resolve(
+      [
+        pr({
+          head: {
+            sha: 'tested-head',
+            repo: { full_name: 'CanReader/qwen-code' },
+          },
+        }),
+      ],
+      {},
+      gh,
+    );
+    expect(matched.output).toBe('pr_number=14472\nfile_issue=false\n');
+    expect(matched.stdout).not.toContain('::warning::');
+    expect(matched.stdout).not.toContain('::error::');
+  });
+
+  it('fails loudly with ::error:: when the PR lookup fails due to API errors or rate limits', () => {
+    // When no destination is resolved because GitHub API lookups errored
+    // (for example HTTP 403 rate limits or bad credentials), exiting green
+    // with a warning silently drops both the PR comment and any merged-PR
+    // issue. Emit an error annotation and exit non-zero so the missed report
+    // is observable.
+    for (const body of [
+      '{"message":"API rate limit exceeded for installation"}',
+      '{"message":"Bad credentials"}',
+      '',
+    ]) {
       const gh = `#!/usr/bin/env bash\nprintf '%s' '${body}'\nexit 1\n`;
-      const resolved = resolve([], {}, gh);
+      const resolved = resolve([], {}, gh, { expectStatus: 1 });
       expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-      expect(resolved.stdout).toContain('::warning::');
+      expect(resolved.stdout).toContain('::error::');
+      expect(resolved.stdout).not.toContain('::warning::');
+    }
+  });
+
+  it('fails loudly when any lookup tier errors and no fallback matches a PR', () => {
+    const cases = [
+      // GraphQL returns rate-limit errors with exit 0 while REST returns 403.
+      `#!/usr/bin/env bash
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"errors":[{"message":"API rate limit already exceeded"}]}'
+else
+  echo '{"message":"API rate limit exceeded"}'
+  exit 1
+fi
+`,
+      // GraphQL returns rate-limit errors with exit 0 while REST returns empty
+      // arrays — cannot certify a clean miss (for example a merged fork PR).
+      `#!/usr/bin/env bash
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"errors":[{"message":"API rate limit already exceeded"}]}'
+else
+  echo '[]'
+fi
+`,
+      // GraphQL succeeds empty, commits/{sha}/pulls fails with 500, open PRs
+      // returns empty — cannot certify a clean miss.
+      `#!/usr/bin/env bash
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"data":{"search":{"nodes":[]}}}'
+elif [[ "$*" == *commits/tested-head/pulls* ]]; then
+  echo '{"message":"Internal Server Error"}'
+  exit 1
+else
+  echo '[]'
+fi
+`,
+      // GraphQL and commits/{sha}/pulls succeed empty, open PRs fails with 403
+      // — cannot certify a clean miss for an unindexed open fork PR.
+      `#!/usr/bin/env bash
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"data":{"search":{"nodes":[]}}}'
+elif [[ "$*" == *commits/tested-head/pulls* ]]; then
+  echo '[]'
+else
+  echo '{"message":"API rate limit exceeded"}'
+  exit 1
+fi
+`,
+    ];
+    for (const gh of cases) {
+      const resolved = resolve([], {}, gh, { expectStatus: 1 });
+      expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
+      expect(resolved.stdout).toContain('::error::');
+      expect(resolved.stdout).not.toContain('::warning::');
     }
   });
 });
