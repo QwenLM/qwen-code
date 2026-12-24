@@ -157,19 +157,27 @@ describe('Session scheduled delivery follow-up', () => {
     await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
   });
 
-  it('waits for all of the work and delivers only the last reply', async () => {
+  it('waits for all of the work and keeps the report a later reply follows', async () => {
     await runTask(['first', 'second'], 'Waiting for the batch.');
 
     send
-      .mockResolvedValueOnce(say('One of two is done.'))
-      .mockResolvedValueOnce(say('72 rows verified.'));
+      .mockResolvedValueOnce(say('72 rows verified.'))
+      .mockResolvedValueOnce(say('Timer stopped, nothing left to do.'));
     finishShell('first');
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
     await idle();
     expect(delivered()).toEqual([interim]);
 
     finishShell('second');
-    await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
+    await vi.waitFor(() =>
+      expect(delivered()).toEqual([
+        interim,
+        {
+          ...final,
+          text: '72 rows verified.\n\nTimer stopped, nothing left to do.',
+        },
+      ]),
+    );
   });
 
   it('counts a loop wakeup the run armed as its work', async () => {

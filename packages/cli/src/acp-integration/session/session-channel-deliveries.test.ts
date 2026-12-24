@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_CHANNEL_DELIVERY_TEXT_LENGTH } from '../../runtime/channel-delivery.js';
 import { SessionChannelDeliveries } from './session-channel-deliveries.js';
 
 const CHAIN = 'session########cron1';
@@ -50,7 +51,7 @@ describe('SessionChannelDeliveries', () => {
     expect(deliveries.owesLastReply(CHAIN)).toBe(false);
   });
 
-  it('sends the first reply at once and the last one after the work settles', async () => {
+  it('sends the first reply at once and the later ones after the work settles', async () => {
     pending.add(CHAIN);
     deliveries.submitScheduledRun(CHAIN, delivery, 'waiting for the batch');
     await flush();
@@ -73,9 +74,26 @@ describe('SessionChannelDeliveries', () => {
     expect(submit).toHaveBeenLastCalledWith({
       ...fire,
       deliveryId: 'task-1:2000:final',
-      text: '72 rows verified',
+      text: 'one of two finished\n\n72 rows verified',
       stage: 'final',
     });
+  });
+
+  it('drops the oldest text when the later replies exceed the limit', async () => {
+    pending.add(CHAIN);
+    deliveries.submitScheduledRun(CHAIN, delivery, 'waiting');
+    deliveries.recordReply(
+      CHAIN,
+      'x'.repeat(MAX_CHANNEL_DELIVERY_TEXT_LENGTH - 10),
+    );
+    deliveries.recordReply(CHAIN, '72 rows verified');
+    deliveries.recordReply(CHAIN, 'timer stopped');
+    pending.clear();
+    await settle();
+
+    const { text } = submit.mock.calls[1]![0];
+    expect(text).toHaveLength(MAX_CHANNEL_DELIVERY_TEXT_LENGTH);
+    expect(text.endsWith('x\n\n72 rows verified\n\ntimer stopped')).toBe(true);
   });
 
   it('waits for the interim batch before submitting its final batch', async () => {

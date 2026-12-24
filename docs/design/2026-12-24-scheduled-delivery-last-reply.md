@@ -1,4 +1,4 @@
-# Delivering the last reply of a scheduled run
+# Delivering the later replies of a scheduled run
 
 [English](2026-12-24-scheduled-delivery-last-reply.md) | [简体中文](2026-12-24-scheduled-delivery-last-reply.zh-CN.md)
 
@@ -10,7 +10,7 @@ A turn can end while work it started is still running. A run that starts a batch
 
 ## Goals and scope
 
-- The Channel receives the last reply of the run once the work the run started has settled.
+- The Channel receives the report a run writes after its first turn, once the work the run started has settled.
 - Runs that finish within their first turn behave as before: one message, same id.
 - Nothing said about other work in the same session reaches the Channel.
 
@@ -20,7 +20,9 @@ Out of scope: how a model waits, `per_run` tasks (they cannot deliver), prompts 
 
 ### Two messages
 
-If work is still pending when the first turn ends, its reply is delivered at once as the interim message. When the work has settled, the last reply written since then is delivered as the final message. A run sends at most these two. If no later turn wrote a reply, nothing more is sent.
+If work is still pending when the first turn ends, its reply is delivered at once as the interim message. When the work has settled, the replies written since then are delivered together as the final message, in order. A run sends at most these two. If no later turn wrote a reply, nothing more is sent.
+
+The final message is not only the last reply, because the report is not always last. A run that has reported can still get a notice, for example about a timer it stopped or a wait that ran out, and the turn this starts ends with a short remark. Sending only that remark would lose the report. If the replies exceed the delivery size limit, the oldest text is dropped, so the end of the run is kept.
 
 The alternative is to hold the first reply and send one message. It needs a time limit, because a run may start a server that never exits, and a daemon restart while waiting would lose the only message. With two messages the first one is never worse than today, so no limit is needed.
 
@@ -63,7 +65,9 @@ The kind of task, the kind it was registered as, and the order of edits and fire
 ## Validation and acceptance
 
 - One message, without a stage, when no work outlives the first turn.
-- Interim at once, then the last reply once after all work of the run has settled, for a background shell and for a loop wakeup.
+- Interim at once, then the later replies in one message after all work of the run has settled, for a background shell and for a loop wakeup.
+- A report stays in the final message when a later notice of the same run produces another reply.
+- Later replies above the size limit lose their oldest text, not their newest.
 - Replies to other work in the session are not delivered; a failed later turn adds nothing.
 - The daemon refuses a final message without an interim one, a repeated one, and one with another id, target, session or workspace.
 - After edits by another daemon that this one has not seen, including a change between one-shot and recurring, a final message reaches only the current targets, and is not lost when the scheduler removed the task.
