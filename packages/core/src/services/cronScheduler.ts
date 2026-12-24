@@ -25,6 +25,7 @@ import type {
 import {
   addCronTask,
   annotateCronRunSession,
+  cronTaskAutoRemovalId,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   isCronTaskDeletionObservationIntact,
@@ -809,6 +810,11 @@ export class CronScheduler {
     return this.wakeups.size > 0;
   }
 
+  /** The work chain that armed the pending wakeup; a session holds only one. */
+  get pendingWakeupWorkChainId(): string | undefined {
+    return this.wakeups.values().next().value?.todoWorkChainId;
+  }
+
   /**
    * Whether any gate is still running, durable jobs included. A started gate
    * is a fire this process has already consumed — a durable catch-up's stamp
@@ -1482,16 +1488,21 @@ export class CronScheduler {
     const selected = delivered.map(
       (task) => [task.id, task.sessionId] as const,
     );
+    const deletionIds: string[] = [];
     this.trackPersist(
-      updateCronTasks(this.projectRoot, (tasks) =>
-        tasks.filter(
-          (task) =>
-            !selected.some(
+      updateCronTasks(
+        this.projectRoot,
+        (tasks) =>
+          tasks.filter((task) => {
+            const isRemoved = selected.some(
               ([id, sessionId]) =>
                 task.id === id &&
                 (task.sessionId ?? null) === (sessionId ?? null),
-            ),
-        ),
+            );
+            if (isRemoved) deletionIds.push(...cronTaskAutoRemovalId(task));
+            return !isRemoved;
+          }),
+        { deletionIds },
       ),
     );
   }
@@ -2221,6 +2232,7 @@ export class CronScheduler {
         this.armedDurableOneShots.delete(id);
       }
       const removed = new Set(removedIds);
+      const deletionIds: string[] = [];
       const removedByFire = new Set<string>();
       let removalGenerations: ReadonlyMap<string, number> = new Map();
       let removalHistory: CronTaskDeletionHistory | undefined;
@@ -2266,6 +2278,7 @@ export class CronScheduler {
                 const key = durableTaskKey(t.id, t.sessionId);
                 if (!removed.has(key)) return true;
                 removedByFire.add(key);
+                deletionIds.push(...cronTaskAutoRemovalId(t));
                 const snapshot = this.restorablePerRunOneShots.get(key);
                 if (snapshot) {
                   snapshot.task = {
@@ -2330,6 +2343,7 @@ export class CronScheduler {
                 };
               }),
           {
+            deletionIds,
             observeDeletionIds: (tasks) => [
               ...removedIds,
               ...tasks.flatMap((task) => {

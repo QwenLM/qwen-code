@@ -920,6 +920,7 @@ const {
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
     getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
+    getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
     acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
@@ -5163,6 +5164,10 @@ beforeEach(() => {
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
   mockSessionActions.getGoalStages.mockResolvedValue({ stages: [] });
+  mockSessionActions.getTeam.mockResolvedValue({
+    state: 'not_found',
+    team: null,
+  });
   mockSessionActions.acknowledgeGoalStage.mockResolvedValue({ stages: [] });
   mockSessionActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },

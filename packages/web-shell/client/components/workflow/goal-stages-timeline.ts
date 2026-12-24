@@ -32,62 +32,68 @@ export interface GoalStageTimelineFrame {
   activeStageId?: string;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
 
-function readTrimmedString(value: unknown): string | undefined {
+const readStr = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
-}
+};
 
-function readStageStatus(value: unknown): TodoItem['status'] | undefined {
-  return value === 'pending' || value === 'in_progress' || value === 'completed'
+const readStageStatus = (value: unknown): TodoItem['status'] | undefined =>
+  value === 'pending' || value === 'in_progress' || value === 'completed'
     ? value
     : undefined;
-}
-
-function extractCreatedStageId(
-  tool: ACPToolCall,
-  stagesBySubject: ReadonlyMap<string, string>,
-  nextFallbackIndex: () => string | undefined,
-): string | undefined {
-  const raw = asRecord(tool.rawOutput);
-  const taskRecord = asRecord(raw?.['task']);
-  const direct =
-    readTrimmedString(taskRecord?.['id']) ??
-    readTrimmedString(raw?.['taskId']) ??
-    readTrimmedString(raw?.['id']);
-  if (direct) return direct;
-  const subject = readTrimmedString(tool.args?.['subject']);
-  if (subject) {
-    const matched = stagesBySubject.get(subject.toLowerCase());
-    if (matched) return matched;
-  }
-  return nextFallbackIndex();
-}
-
-function extractToolTimestamp(
-  tool: ACPToolCall,
-  messageTimestamp?: number,
-): number | undefined {
-  return tool.endTime ?? tool.startTime ?? messageTimestamp;
-}
 
 function parseTimestamp(
   value: string | number | undefined,
 ): number | undefined {
-  if (typeof value === 'number') {
+  if (typeof value === 'number')
     return Number.isFinite(value) ? value : undefined;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
+  if (typeof value === 'string' && value.trim()) {
     const parsed = Date.parse(value);
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
+}
+
+function forEachCompletedTool(
+  messages: readonly Message[],
+  visit: (tool: ACPToolCall, timestamp: number | undefined) => void,
+): void {
+  for (const message of messages) {
+    if (message.role !== 'tool_group') continue;
+    for (const tool of message.tools) {
+      if (tool.status === 'completed') {
+        visit(tool, tool.endTime ?? tool.startTime ?? message.timestamp);
+      }
+    }
+  }
+}
+
+function createStageIdResolver(
+  stages: readonly DaemonSessionGoalStage[],
+  fallbackIds: readonly string[],
+): (tool: ACPToolCall) => string | undefined {
+  const bySubject = new Map(
+    stages.map((s) => [s.subject.trim().toLowerCase(), s.id]),
+  );
+  let cursor = 0;
+  return (tool) => {
+    const raw = asRecord(tool.rawOutput);
+    const direct =
+      readStr(asRecord(raw?.['task'])?.['id']) ??
+      readStr(raw?.['taskId']) ??
+      readStr(raw?.['id']);
+    if (direct) return direct;
+    const subject = readStr(tool.args?.['subject']);
+    const matched = subject ? bySubject.get(subject.toLowerCase()) : undefined;
+    if (matched) return matched;
+    return fallbackIds[cursor++];
+  };
 }
 
 export function buildGoalStageLogEntries(
@@ -96,255 +102,239 @@ export function buildGoalStageLogEntries(
   artifacts: readonly DaemonSessionArtifact[],
   goalSnapshot: GoalSnapshotV2 | null,
 ): GoalStageLogEntry[] {
-  const stageById = new Map(stages.map((stage) => [stage.id, stage]));
-  const stageIdBySubject = new Map(
-    stages.map((stage) => [stage.subject.trim().toLowerCase(), stage.id]),
+  const stageById = new Map(stages.map((s) => [s.id, s]));
+  const resolveCreatedId = createStageIdResolver(
+    stages,
+    stages.map((s) => s.id),
   );
   const entries: Array<Omit<GoalStageLogEntry, 'seq'>> = [];
-  let createdCursor = 0;
-  const nextCreatedStageId = () => {
-    const stage = stages[createdCursor];
-    createdCursor += 1;
-    return stage?.id;
+  const loggedStages = new Set<string>();
+  const loggedGates = new Set<string>();
+  const loggedArtifacts = new Set<string>();
+
+  const pushEntry = (
+    base: Pick<GoalStageLogEntry, 'id' | 'kind' | 'actor' | 'title'>,
+    extra: Partial<
+      Pick<
+        GoalStageLogEntry,
+        'timestamp' | 'detail' | 'stageId' | 'artifactId' | 'status'
+      >
+    > = {},
+  ) => {
+    const entry: Omit<GoalStageLogEntry, 'seq'> = { ...base };
+    if (extra.timestamp !== undefined) entry.timestamp = extra.timestamp;
+    if (extra.detail) entry.detail = extra.detail;
+    if (extra.stageId) entry.stageId = extra.stageId;
+    if (extra.artifactId) entry.artifactId = extra.artifactId;
+    if (extra.status) entry.status = extra.status;
+    entries.push(entry);
   };
-  const loggedStageIds = new Set<string>();
-  const loggedGateKeys = new Set<string>();
-  const loggedArtifactIds = new Set<string>();
 
-  for (const message of messages) {
-    if (message.role !== 'tool_group') continue;
-    for (const tool of message.tools) {
-      if (tool.status !== 'completed') continue;
-      const timestamp = extractToolTimestamp(tool, message.timestamp);
-      const args = tool.args;
+  forEachCompletedTool(messages, (tool, timestamp) => {
+    const args = tool.args;
+    const id = `tool-${tool.callId}`;
 
-      if (tool.toolName === 'task_create') {
-        if (tool.status !== 'completed') continue;
-        const stageId = extractCreatedStageId(
-          tool,
-          stageIdBySubject,
-          nextCreatedStageId,
-        );
-        const stage = stageId ? stageById.get(stageId) : undefined;
-        const title =
-          readTrimmedString(args?.['subject']) ??
-          stage?.subject ??
-          readTrimmedString(tool.title) ??
-          'Stage';
-        const detail =
-          readTrimmedString(args?.['description']) ?? stage?.description;
-        if (stageId) loggedStageIds.add(stageId);
-        entries.push({
-          id: `tool-${tool.callId}`,
-          timestamp,
+    if (tool.toolName === 'task_create') {
+      const stageId = resolveCreatedId(tool);
+      const stage = stageId ? stageById.get(stageId) : undefined;
+      if (stageId) loggedStages.add(stageId);
+      pushEntry(
+        {
+          id,
           kind: 'stage',
           actor: 'stage',
-          title,
-          ...(detail ? { detail } : {}),
-          ...(stageId ? { stageId } : {}),
-          status: 'pending',
-        });
-        continue;
-      }
-
-      if (tool.toolName === 'task_update') {
-        if (tool.status !== 'completed') continue;
-        const stageId =
-          readTrimmedString(args?.['taskId']) ??
-          readTrimmedString(args?.['id']);
-        const stage = stageId ? stageById.get(stageId) : undefined;
-        const metadata = asRecord(args?.['metadata']);
-        const pendingAction = readTrimmedString(metadata?.['pendingAction']);
-        const summary = readTrimmedString(metadata?.['summary']);
-        const status = readTrimmedString(args?.['status']);
-        const title =
-          readTrimmedString(args?.['subject']) ??
-          stage?.subject ??
-          (stageId
-            ? `Stage ${stageId}`
-            : (readTrimmedString(tool.title) ?? 'Stage'));
-        if (pendingAction) {
-          if (stageId) loggedGateKeys.add(`${stageId}\0${pendingAction}`);
-          entries.push({
-            id: `tool-${tool.callId}`,
-            timestamp,
-            kind: 'gate',
-            actor: 'gate',
-            title,
-            detail: pendingAction,
-            ...(stageId ? { stageId } : {}),
-            status: 'attention',
-          });
-        } else {
-          if (stageId) loggedStageIds.add(stageId);
-          const detail = summary ?? status;
-          entries.push({
-            id: `tool-${tool.callId}`,
-            timestamp,
-            kind: 'stage',
-            actor: 'stage',
-            title,
-            ...(detail ? { detail } : {}),
-            ...(stageId ? { stageId } : {}),
-            ...(status ? { status } : {}),
-          });
-        }
-        continue;
-      }
-
-      if (
-        tool.toolName === 'artifact' ||
-        tool.toolName === 'publish_artifact' ||
-        tool.toolName === 'create_artifact'
-      ) {
-        if (tool.status !== 'completed') continue;
-        const raw = asRecord(tool.rawOutput);
-        const refs = [
-          readTrimmedString(raw?.['id']),
-          readTrimmedString(raw?.['artifactId']),
-          readTrimmedString(args?.['path']),
-          readTrimmedString(args?.['workspacePath']),
-          readTrimmedString(args?.['title']),
-        ].filter((value): value is string => Boolean(value));
-        const matched = matchStageArtifacts(refs, artifacts)[0];
-        if (matched) loggedArtifactIds.add(matched.id);
-        const title = matched
-          ? artifactDisplayName(matched)
-          : (readTrimmedString(args?.['title']) ??
-            readTrimmedString(args?.['path']) ??
-            readTrimmedString(tool.title) ??
-            'Artifact');
-        const detail =
-          matched?.kind ?? readTrimmedString(args?.['kind']) ?? undefined;
-        entries.push({
-          id: `tool-${tool.callId}`,
+          title:
+            readStr(args?.['subject']) ??
+            stage?.subject ??
+            readStr(tool.title) ??
+            'Stage',
+        },
+        {
           timestamp,
+          detail: readStr(args?.['description']) ?? stage?.description,
+          stageId,
+          status: 'pending',
+        },
+      );
+      return;
+    }
+
+    if (tool.toolName === 'task_update') {
+      const stageId = readStr(args?.['taskId']) ?? readStr(args?.['id']);
+      const stage = stageId ? stageById.get(stageId) : undefined;
+      const meta = asRecord(args?.['metadata']);
+      const pendingAction = readStr(meta?.['pendingAction']);
+      const status = readStr(args?.['status']);
+      const title =
+        readStr(args?.['subject']) ??
+        stage?.subject ??
+        (stageId ? `Stage ${stageId}` : (readStr(tool.title) ?? 'Stage'));
+      if (pendingAction) {
+        if (stageId) loggedGates.add(`${stageId}\0${pendingAction}`);
+        pushEntry(
+          { id, kind: 'gate', actor: 'gate', title },
+          { timestamp, detail: pendingAction, stageId, status: 'attention' },
+        );
+      } else {
+        if (stageId) loggedStages.add(stageId);
+        pushEntry(
+          { id, kind: 'stage', actor: 'stage', title },
+          {
+            timestamp,
+            detail: readStr(meta?.['summary']) ?? status,
+            stageId,
+            status,
+          },
+        );
+      }
+      return;
+    }
+
+    if (
+      tool.toolName === 'artifact' ||
+      tool.toolName === 'publish_artifact' ||
+      tool.toolName === 'create_artifact'
+    ) {
+      const raw = asRecord(tool.rawOutput);
+      const refs = [
+        readStr(raw?.['id']),
+        readStr(raw?.['artifactId']),
+        readStr(args?.['path']),
+        readStr(args?.['workspacePath']),
+        readStr(args?.['title']),
+      ].filter((v): v is string => Boolean(v));
+      const matched = matchStageArtifacts(refs, artifacts)[0];
+      if (matched) loggedArtifacts.add(matched.id);
+      pushEntry(
+        {
+          id,
           kind: 'artifact',
           actor: 'artifact',
-          title,
-          ...(detail ? { detail } : {}),
-          ...(matched ? { artifactId: matched.id } : {}),
-        });
-        continue;
-      }
-
-      if (tool.toolName === 'update_goal' || tool.toolName === 'set_goal') {
-        if (tool.status !== 'completed') continue;
-        const status = readTrimmedString(args?.['status']);
-        const detail =
-          readTrimmedString(args?.['reason']) ?? status ?? undefined;
-        const title =
-          readTrimmedString(args?.['objective']) ??
-          goalSnapshot?.goal?.objective ??
-          readTrimmedString(tool.title) ??
-          'Goal';
-        entries.push({
-          id: `tool-${tool.callId}`,
+          title: matched
+            ? artifactDisplayName(matched)
+            : (readStr(args?.['title']) ??
+              readStr(args?.['path']) ??
+              readStr(tool.title) ??
+              'Artifact'),
+        },
+        {
           timestamp,
+          detail: matched?.kind ?? readStr(args?.['kind']),
+          artifactId: matched?.id,
+        },
+      );
+      return;
+    }
+
+    if (tool.toolName === 'update_goal' || tool.toolName === 'set_goal') {
+      const status = readStr(args?.['status']);
+      pushEntry(
+        {
+          id,
           kind: 'goal',
           actor: 'goal',
-          title,
-          ...(detail ? { detail } : {}),
-          ...(status ? { status } : {}),
-        });
-        continue;
-      }
-
-      if (isSubAgentToolCall(tool)) {
-        const actor = readTrimmedString(args?.['subagent_type']) ?? 'agent';
-        const title =
-          readTrimmedString(tool.title) ??
-          readTrimmedString(args?.['description']) ??
-          'Agent';
-        entries.push({
-          id: `tool-${tool.callId}`,
-          timestamp,
-          kind: 'agent',
-          actor,
-          title,
-          status: tool.status,
-        });
-      }
+          title:
+            readStr(args?.['objective']) ??
+            goalSnapshot?.goal?.objective ??
+            readStr(tool.title) ??
+            'Goal',
+        },
+        { timestamp, detail: readStr(args?.['reason']) ?? status, status },
+      );
+      return;
     }
-  }
+
+    if (isSubAgentToolCall(tool)) {
+      pushEntry(
+        {
+          id,
+          kind: 'agent',
+          actor: readStr(args?.['subagent_type']) ?? 'agent',
+          title:
+            readStr(tool.title) ?? readStr(args?.['description']) ?? 'Agent',
+        },
+        { timestamp, status: tool.status },
+      );
+    }
+  });
 
   // Fallback for compacted / restored sessions where transcript tool calls are sparse.
   const goal = goalSnapshot?.goal;
-  if (goal && !entries.some((entry) => entry.kind === 'goal')) {
-    entries.push({
-      id: `goal-${goal.goalId}`,
-      timestamp: goal.createdAt,
-      kind: 'goal',
-      actor: 'goal',
-      title: goal.objective,
-      ...(goal.lastReason ? { detail: goal.lastReason } : {}),
-      status: goal.status,
-    });
+  if (goal && !entries.some((e) => e.kind === 'goal')) {
+    pushEntry(
+      {
+        id: `goal-${goal.goalId}`,
+        kind: 'goal',
+        actor: 'goal',
+        title: goal.objective,
+      },
+      {
+        timestamp: goal.createdAt,
+        detail: goal.lastReason,
+        status: goal.status,
+      },
+    );
   }
   for (const stage of stages) {
-    if (!loggedStageIds.has(stage.id)) {
-      const detail =
-        readTrimmedString(stage.summary) ??
-        readTrimmedString(stage.description);
-      entries.push({
-        id: `stage-${stage.id}`,
-        kind: 'stage',
-        actor: 'stage',
-        title: stage.subject,
-        ...(detail ? { detail } : {}),
-        stageId: stage.id,
-        status: stage.status,
-      });
+    if (!loggedStages.has(stage.id)) {
+      pushEntry(
+        {
+          id: `stage-${stage.id}`,
+          kind: 'stage',
+          actor: 'stage',
+          title: stage.subject,
+        },
+        {
+          detail: readStr(stage.summary) ?? readStr(stage.description),
+          stageId: stage.id,
+          status: stage.status,
+        },
+      );
     }
-    const pendingAction = readTrimmedString(stage.pendingAction);
+    const pendingAction = readStr(stage.pendingAction);
     if (
       pendingAction &&
       goal?.status !== 'complete' &&
-      !loggedGateKeys.has(`${stage.id}\0${pendingAction}`)
+      !loggedGates.has(`${stage.id}\0${pendingAction}`)
     ) {
-      entries.push({
-        id: `gate-${stage.id}`,
-        kind: 'gate',
-        actor: 'gate',
-        title: stage.subject,
-        detail: pendingAction,
-        stageId: stage.id,
-        status: 'attention',
-      });
+      pushEntry(
+        {
+          id: `gate-${stage.id}`,
+          kind: 'gate',
+          actor: 'gate',
+          title: stage.subject,
+        },
+        { detail: pendingAction, stageId: stage.id, status: 'attention' },
+      );
     }
   }
-
   for (const artifact of artifacts) {
-    if (loggedArtifactIds.has(artifact.id)) continue;
-    const timestamp = parseTimestamp(artifact.updatedAt);
-    entries.push({
-      id: `artifact-${artifact.id}`,
-      ...(timestamp !== undefined ? { timestamp } : {}),
-      kind: 'artifact',
-      actor: 'artifact',
-      title: artifactDisplayName(artifact),
-      detail: artifact.kind,
-      artifactId: artifact.id,
-    });
+    if (loggedArtifacts.has(artifact.id)) continue;
+    pushEntry(
+      {
+        id: `artifact-${artifact.id}`,
+        kind: 'artifact',
+        actor: 'artifact',
+        title: artifactDisplayName(artifact),
+      },
+      {
+        timestamp: parseTimestamp(artifact.updatedAt),
+        detail: artifact.kind,
+        artifactId: artifact.id,
+      },
+    );
   }
 
-  return entries.map((entry, index) => ({
-    ...entry,
-    seq: index + 1,
-  }));
+  return entries.map((entry, index) => ({ ...entry, seq: index + 1 }));
 }
 
-function snapshotSignature(
+const snapshotSignature = (
   todos: readonly TodoItem[],
   pendingIds: ReadonlySet<string>,
-): string {
-  return todos
-    .map(
-      (todo) =>
-        `${todo.id}:${todo.status}:${pendingIds.has(todo.id) ? '1' : '0'}`,
-    )
+) =>
+  todos
+    .map((t) => `${t.id}:${t.status}:${pendingIds.has(t.id) ? '1' : '0'}`)
     .join('|');
-}
 
 export function buildGoalStageTimelineFrames(
   messages: readonly Message[],
@@ -354,33 +344,22 @@ export function buildGoalStageTimelineFrames(
 ): GoalStageTimelineFrame[] {
   if (adaptedTodos.length === 0) return [];
 
-  const todoById = new Map(adaptedTodos.map((todo) => [todo.id, todo]));
-  const stageIdBySubject = new Map(
-    stages.map((stage) => [stage.subject.trim().toLowerCase(), stage.id]),
+  const todoById = new Map(adaptedTodos.map((t) => [t.id, t]));
+  const resolveCreatedId = createStageIdResolver(
+    stages,
+    adaptedTodos.map((t) => t.id),
   );
-  const rawFrames: Array<{
-    label: string;
-    timestamp?: number;
-    todos: TodoItem[];
-    pendingActionTodoIds: Set<string>;
-    activeStageId?: string;
-    signature: string;
-  }> = [];
-
+  const rawFrames: Array<
+    Omit<GoalStageTimelineFrame, 'index'> & { signature: string }
+  > = [];
   const statusById = new Map<string, TodoItem['status']>();
   const pendingById = new Set<string>();
-  const createdOrder: string[] = [];
-  let createdCursor = 0;
-  const nextCreatedStageId = () => {
-    const todo = adaptedTodos[createdCursor];
-    createdCursor += 1;
-    return todo?.id;
-  };
+  const createdIds = new Set<string>();
 
   const pushFrame = (
     label: string,
     todos: TodoItem[],
-    pendingSet: Set<string>,
+    pendingSet: ReadonlySet<string>,
     timestamp?: number,
     activeStageId?: string,
   ) => {
@@ -396,120 +375,93 @@ export function buildGoalStageTimelineFrames(
     });
   };
 
-  const buildCurrentTodosFromState = (): TodoItem[] => {
-    const visibleIds = new Set(createdOrder);
-    return adaptedTodos
-      .filter((todo) => visibleIds.has(todo.id))
-      .map((todo) => ({
-        ...todo,
-        status: statusById.get(todo.id) ?? 'pending',
-      }));
-  };
+  const buildCurrentTodos = (): TodoItem[] =>
+    adaptedTodos
+      .filter((t) => createdIds.has(t.id))
+      .map((t) => ({ ...t, status: statusById.get(t.id) ?? 'pending' }));
 
-  for (const message of messages) {
-    if (message.role !== 'tool_group') continue;
-    for (const tool of message.tools) {
-      if (tool.status !== 'completed') continue;
-      const timestamp = extractToolTimestamp(tool, message.timestamp);
-      if (tool.toolName === 'task_create') {
-        if (tool.status !== 'completed') continue;
-        const stageId = extractCreatedStageId(
-          tool,
-          stageIdBySubject,
-          nextCreatedStageId,
-        );
-        if (!stageId || !todoById.has(stageId)) continue;
-        if (!createdOrder.includes(stageId)) createdOrder.push(stageId);
-        statusById.set(stageId, 'pending');
-        const label = todoById.get(stageId)?.content ?? stageId;
-        pushFrame(
-          label,
-          buildCurrentTodosFromState(),
-          pendingById,
-          timestamp,
-          stageId,
-        );
-      } else if (tool.toolName === 'task_update') {
-        const stageId =
-          readTrimmedString(tool.args?.['taskId']) ??
-          readTrimmedString(tool.args?.['id']);
-        if (!stageId || !todoById.has(stageId)) continue;
-        if (!createdOrder.includes(stageId)) createdOrder.push(stageId);
-        const nextStatus = readStageStatus(tool.args?.['status']);
-        if (nextStatus) {
-          statusById.set(stageId, nextStatus);
-        }
-        const metadata = asRecord(tool.args?.['metadata']);
-        if (metadata && 'pendingAction' in metadata) {
-          const pendingAction = readTrimmedString(metadata['pendingAction']);
-          if (pendingAction) {
-            pendingById.add(stageId);
-          } else {
-            pendingById.delete(stageId);
-          }
-        }
-        const label = todoById.get(stageId)?.content ?? stageId;
-        pushFrame(
-          label,
-          buildCurrentTodosFromState(),
-          pendingById,
-          timestamp,
-          stageId,
-        );
-      }
+  forEachCompletedTool(messages, (tool, timestamp) => {
+    if (tool.toolName === 'task_create') {
+      const stageId = resolveCreatedId(tool);
+      if (!stageId || !todoById.has(stageId)) return;
+      createdIds.add(stageId);
+      statusById.set(stageId, 'pending');
+      pushFrame(
+        todoById.get(stageId)!.content,
+        buildCurrentTodos(),
+        pendingById,
+        timestamp,
+        stageId,
+      );
+      return;
     }
-  }
+    if (tool.toolName === 'task_update') {
+      const stageId =
+        readStr(tool.args?.['taskId']) ?? readStr(tool.args?.['id']);
+      if (!stageId || !todoById.has(stageId)) return;
+      createdIds.add(stageId);
+      const nextStatus = readStageStatus(tool.args?.['status']);
+      if (nextStatus) statusById.set(stageId, nextStatus);
+      const meta = asRecord(tool.args?.['metadata']);
+      if (meta && 'pendingAction' in meta) {
+        if (readStr(meta['pendingAction'])) pendingById.add(stageId);
+        else pendingById.delete(stageId);
+      }
+      pushFrame(
+        todoById.get(stageId)!.content,
+        buildCurrentTodos(),
+        pendingById,
+        timestamp,
+        stageId,
+      );
+    }
+  });
 
   // Deterministic milestone fallback when transcript doesn't contain granular mutations.
   if (rawFrames.length < 2) {
     rawFrames.length = 0;
-    const firstProgressedIndex = adaptedTodos.findIndex(
-      (todo) => todo.status !== 'pending',
+    const firstProgressed = adaptedTodos.findIndex(
+      (t) => t.status !== 'pending',
     );
-    const initialTodos = adaptedTodos.map((todo, idx) => ({
-      ...todo,
-      status: (idx === firstProgressedIndex
-        ? 'in_progress'
-        : 'pending') as TodoItem['status'],
-    }));
     const initialStage =
-      firstProgressedIndex >= 0
-        ? adaptedTodos[firstProgressedIndex]!
-        : adaptedTodos[0]!;
+      firstProgressed >= 0 ? adaptedTodos[firstProgressed]! : adaptedTodos[0]!;
     pushFrame(
       initialStage.content,
-      initialTodos,
+      adaptedTodos.map((t, idx) => ({
+        ...t,
+        status: idx === firstProgressed ? 'in_progress' : 'pending',
+      })),
       new Set<string>(),
       undefined,
       initialStage.id,
     );
 
-    for (let i = 0; i < adaptedTodos.length; i += 1) {
-      const stage = adaptedTodos[i]!;
-      if (stage.status === 'pending') continue;
-      const nextProgressedIndex = adaptedTodos.findIndex(
-        (todo, idx) => idx > i && todo.status !== 'pending',
+    adaptedTodos.forEach((stage, i) => {
+      if (stage.status === 'pending') return;
+      const nextProgressed = adaptedTodos.findIndex(
+        (t, idx) => idx > i && t.status !== 'pending',
       );
-      const milestoneTodos = adaptedTodos.map((todo, idx) => {
-        if (todo.status === 'pending') {
-          return { ...todo, status: 'pending' as const };
-        }
-        if (idx <= i) return { ...todo, status: todo.status };
-        if (idx === nextProgressedIndex) {
-          return { ...todo, status: 'in_progress' as const };
-        }
-        return { ...todo, status: 'pending' as const };
-      });
-      const milestonePending = new Set<string>();
-      for (let j = 0; j <= i; j += 1) {
-        const todo = adaptedTodos[j]!;
-        if (
-          pendingActionStageIds.has(todo.id) &&
-          milestoneTodos[j]!.status === todo.status
-        ) {
-          milestonePending.add(todo.id);
-        }
-      }
+      const milestoneTodos = adaptedTodos.map((t, idx) => ({
+        ...t,
+        status:
+          t.status === 'pending'
+            ? ('pending' as const)
+            : idx <= i
+              ? t.status
+              : idx === nextProgressed
+                ? ('in_progress' as const)
+                : ('pending' as const),
+      }));
+      const milestonePending = new Set(
+        adaptedTodos
+          .slice(0, i + 1)
+          .filter(
+            (t, j) =>
+              pendingActionStageIds.has(t.id) &&
+              milestoneTodos[j]!.status === t.status,
+          )
+          .map((t) => t.id),
+      );
       pushFrame(
         stage.content,
         milestoneTodos,
@@ -517,17 +469,12 @@ export function buildGoalStageTimelineFrames(
         undefined,
         stage.id,
       );
-    }
+    });
   }
 
   // Always guarantee the final frame matches exact live state.
   const liveSignature = snapshotSignature(adaptedTodos, pendingActionStageIds);
-  const liveLabel =
-    adaptedTodos.find((todo) => pendingActionStageIds.has(todo.id))?.content ??
-    adaptedTodos.find((todo) => todo.status === 'in_progress')?.content ??
-    adaptedTodos.at(-1)?.content ??
-    'Live';
-  const liveTodos = adaptedTodos.map((todo) => ({ ...todo }));
+  const liveTodos = adaptedTodos.map((t) => ({ ...t }));
   if (rawFrames.at(-1)?.signature === liveSignature) {
     rawFrames[rawFrames.length - 1] = {
       ...rawFrames[rawFrames.length - 1]!,
@@ -535,6 +482,11 @@ export function buildGoalStageTimelineFrames(
       pendingActionTodoIds: new Set(pendingActionStageIds),
     };
   } else {
+    const liveLabel =
+      adaptedTodos.find((t) => pendingActionStageIds.has(t.id))?.content ??
+      adaptedTodos.find((t) => t.status === 'in_progress')?.content ??
+      adaptedTodos.at(-1)?.content ??
+      'Live';
     rawFrames.push({
       label: liveLabel,
       todos: liveTodos,
@@ -543,12 +495,8 @@ export function buildGoalStageTimelineFrames(
     });
   }
 
-  return rawFrames.map((frame, index) => ({
+  return rawFrames.map(({ signature: _sig, ...frame }, index) => ({
     index,
-    label: frame.label,
-    ...(frame.timestamp !== undefined ? { timestamp: frame.timestamp } : {}),
-    todos: frame.todos,
-    pendingActionTodoIds: frame.pendingActionTodoIds,
-    ...(frame.activeStageId ? { activeStageId: frame.activeStageId } : {}),
+    ...frame,
   }));
 }
