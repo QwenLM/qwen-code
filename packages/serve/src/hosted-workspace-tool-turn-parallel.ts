@@ -308,7 +308,11 @@ export function formatHostedBrokerToolResult(params: {
           call.name,
           call.callId,
           modelParts,
-          result.error?.message ?? `Runtime tool ${result.executionStatus}.`,
+          result.executionStatus === 'not_started' &&
+            result.error?.type === 'managed_mcp_binding_conflict'
+            ? 'The MCP connection was replaced, so this tool was not started. Call it again.'
+            : (result.error?.message ??
+                `Runtime tool ${result.executionStatus}.`),
         );
   const response = converted[0]?.functionResponse;
   if (!response || converted.length !== 1)

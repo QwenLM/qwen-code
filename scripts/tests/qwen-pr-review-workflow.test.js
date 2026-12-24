@@ -441,14 +441,21 @@ describe('qwen pr review runner routing', () => {
       'GITHUB_TOKEN',
       'REVIEW_API_KEY_CANARY',
       'REVIEW_BASE_URL_CANARY',
+      'REVIEW_OPENAI_POOL_ENABLED',
       'REVIEW_OPENAI_POOL_JSON',
       'REVIEW_OPENAI_POOL_WEIGHTS',
       'SECURITY_GITHUB_TOKEN',
     ]);
+    expect(review.env.REVIEW_OPENAI_POOL_ENABLED).toBe(
+      '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}',
+    );
     expect(review.env.REVIEW_OPENAI_POOL_JSON).toBe(
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}",
     );
     expect(review.run).toContain('UPSTREAM_POOL_FILE="$proxy_pool"');
+    expect(review.run).toContain(
+      '[ "${REVIEW_OPENAI_POOL_ENABLED:-}" = \'true\' ]',
+    );
     expect(review.run).toContain(
       '[ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]',
     );

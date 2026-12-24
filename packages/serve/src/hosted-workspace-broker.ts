@@ -152,6 +152,21 @@ export function isHostedFileHistoryRefusal(
   );
 }
 
+/** An External worker that restarted in place knows nothing of the Session and
+ * refuses a file history request before it touches a file: without the context,
+ * or, once that is installed again, without the binding. */
+export function isRestartedWorkerRefusal(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 409 &&
+    (cause.code === 'managed_context_unavailable' ||
+      cause.code === 'managed_runtime_identity_conflict')
+  );
+}
+
+/** No connection to the External worker opened, so it received nothing. */
+export const RUNTIME_UNREACHABLE = 'managed_runtime_unreachable';
+
 /** The execution states the Broker can report: the four live states it
  * answers for a record it tracks, `unknown` for a still-reconcilable
  * outcome gap, and `abandoned` for a record it fenced terminally (see

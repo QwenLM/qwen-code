@@ -18,6 +18,12 @@ import type {
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import type { WebShellRightPanelItem } from '../../customization';
 import {
+  TableComposerProvider,
+  MarkdownSourceContext,
+  type TableComposer,
+} from '../table-selection/TableSelectionAction';
+import { matchesTableOwner } from '../table-selection/spreadsheet';
+import {
   useConnection,
   useWorkspace,
   type DaemonContextMemoryDetail,
@@ -595,6 +601,7 @@ interface ArtifactPanelProps {
   trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
+  tableComposer?: TableComposer;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
@@ -805,6 +812,7 @@ function WorkspaceFilesPane({
             <WorkspaceFilePreview
               key={`${path}:${source}:${version}`}
               workspacePath={path}
+              artifactVersion={String(version)}
               workspaceActions={actions}
               previewKind={source ? 'source' : undefined}
               sourceRenderer={(content) => (
@@ -862,6 +870,7 @@ export function ArtifactPanel({
   trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
+  tableComposer,
   onOpenWebPreview,
   onWebPreviewChange,
   onInsertPreviewContext,
@@ -1458,7 +1467,13 @@ export function ArtifactPanel({
       : []),
   ];
 
-  return (
+  const panelComposer =
+    !restoring &&
+    matchesTableOwner(activeTab, filesOwner, currentSessionId) &&
+    (activeTab?.kind === 'files' || activeWorkspaceActions)
+      ? tableComposer
+      : undefined;
+  const panel = (
     <RightPanelShell
       tabs={tabDescriptors}
       activeTabId={activeTabId}
@@ -1549,14 +1564,19 @@ export function ArtifactPanel({
                   workspaceCwd={boundScope ? boundScope.cwd : workspaceCwd}
                   onInsertContext={onInsertPreviewContext}
                 >
-                  <WorkspaceFilesPane
-                    fileScope={boundScope}
-                    onClose={() => onCloseTab(tab.id)}
-                    tab={tab}
-                    workspaceCwd={workspaceCwd}
-                    onOpenFilePreview={onOpenFilePreview}
-                    onReferenceFile={onReferenceFile}
-                  />
+                  <TableComposerProvider
+                    value={panelComposer}
+                    blocked={tab !== activeTab}
+                  >
+                    <WorkspaceFilesPane
+                      fileScope={boundScope}
+                      onClose={() => onCloseTab(tab.id)}
+                      tab={tab}
+                      workspaceCwd={workspaceCwd}
+                      onOpenFilePreview={onOpenFilePreview}
+                      onReferenceFile={onReferenceFile}
+                    />
+                  </TableComposerProvider>
                 </PreviewInsertScope>
               </div>
             );
@@ -1979,6 +1999,9 @@ export function ArtifactPanel({
         ) : null}
       </PreviewInsertScope>
     </RightPanelShell>
+  );
+  return (
+    <TableComposerProvider value={panelComposer}>{panel}</TableComposerProvider>
   );
 }
 
@@ -4693,6 +4716,7 @@ function WorkspaceFilePreview({
           }
         >
           <SpreadsheetPreview
+            key={JSON.stringify([workspacePath, artifactVersion])}
             workspacePath={workspacePath}
             workspaceActions={workspaceActions}
             data={previewData}
@@ -4763,11 +4787,13 @@ function WorkspaceFilePreview({
       />
     ) : resolvedPreviewKind === 'markdown' ? (
       <MarkdownArtifactPreview
+        key={JSON.stringify([workspacePath, artifactVersion])}
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
       />
     ) : resolvedPreviewKind === 'delimited' ? (
       <DelimitedTablePreview
+        key={JSON.stringify([workspacePath, artifactVersion])}
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
         mimeType={previewMimeType}
@@ -5447,7 +5473,11 @@ function MarkdownArtifactPreview({
               content={content}
               workspacePath={workspacePath}
             >
-              <Markdown content={content} />
+              <MarkdownSourceContext.Provider
+                value={{ path: workspacePath, version: artifactVersion }}
+              >
+                <Markdown content={content} />
+              </MarkdownSourceContext.Provider>
             </MarkdownSelectionMenu>
           )}
         </LargeDocumentPreview>
