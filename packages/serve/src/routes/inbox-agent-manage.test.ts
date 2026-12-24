@@ -415,7 +415,7 @@ describe('registerInboxAgentManageRoutes', () => {
     expect(m7.applied.proposal?.status).toBe('dismissed');
   });
 
-  it('enforces no-store, 401/403/400/404/409/503, AbortSignal disconnect, and route timeout', async ({
+  it('enforces no-store, 401/403/400/409/503, AbortSignal disconnect, and route timeout', async ({
     onTestFinished,
   }) => {
     const h = await startServer(onTestFinished);
@@ -467,6 +467,25 @@ describe('registerInboxAgentManageRoutes', () => {
       },
     });
     expect((await req(base, { body: { message: 'Fix PR' } })).status).toBe(403);
+    h.setReply({
+      kind: 'proposal',
+      operation: 'disable_policy',
+      summary: 'Disable missing',
+      payload: { policyId: 'pol-missing' },
+    });
+    expect(
+      (await req(base, { body: { message: 'Disable missing rule' } })).status,
+    ).toBe(409);
+    h.setReply({
+      kind: 'proposal',
+      operation: 'rollback_policy',
+      summary: 'Rollback missing',
+      payload: { proposalId: 'prop-missing' },
+    });
+    expect(
+      (await req(base, { body: { message: 'Rollback missing proposal' } }))
+        .status,
+    ).toBe(409);
     expect(
       (
         await req(`${base}/apply`, {
@@ -476,7 +495,7 @@ describe('registerInboxAgentManageRoutes', () => {
           },
         })
       ).status,
-    ).toBe(404);
+    ).toBe(409);
 
     // 409 conflict, replay, and TTL expiry
     h.setReply({

@@ -4,249 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import {
-  DEFAULT_INBOX_AGENT_LEARNING,
-  DEFAULT_INBOX_AGENT_SETTINGS,
-  inboxAgentSettingsSchema,
-  type InboxAgentPolicy,
-  type InboxAgentSettings,
-} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  InboxAgentSettingsError,
-  type InboxAgentSettingsService,
-  type SettingsView,
-} from './agent-settings.js';
-import { createInboxCaseStore } from './case-store.js';
-import { createInboxEpisodeStore } from './episode-store.js';
-import { createInboxExperienceStore } from './experience-store.js';
-import {
-  MAX_MANAGE_PROPOSAL_TTL_MS,
-  createInboxManageAgent,
-  type InboxManagementProposal,
-} from './manage-agent.js';
-import {
-  createInboxPolicyProposalService,
-  resolveInboxProposalsFilePath,
-  SUPPORTED_PROPOSAL_PLAYBOOKS,
-} from './policy-proposals.js';
+  appendAcceptedWsB,
+  appendRejectedWsB,
+  cleanupApplyHarnessDirs,
+  createApplyHarness,
+  makePolicy,
+} from './manage-agent.apply.test-helper.js';
+import { MAX_MANAGE_PROPOSAL_TTL_MS } from './manage-agent.js';
+import { SUPPORTED_PROPOSAL_PLAYBOOKS } from './policy-proposals.js';
 import { replayInboxPolicies } from './policy-replay.js';
 import { hasDisableEscalation } from './policy-proposal-scope.js';
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
-
-const makePolicy = (
-  overrides: Partial<InboxAgentPolicy> = {},
-): InboxAgentPolicy => ({
-  id: 'pol-existing',
-  name: 'Existing Policy',
-  enabled: true,
-  workspaceIds: ['ws-a'],
-  eventKinds: ['turn_completed'],
-  instructions: 'Dismiss routine completions.',
-  mode: 'assist',
-  allowedActions: ['dismiss_event', 'defer'],
-  allowedPlaybooks: [],
-  ...overrides,
-});
-
-function createApplyHarness(options?: {
-  proposalTtlMs?: number;
-  maxPendingProposals?: number;
-}) {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-manage-apply-'));
-  tempDirs.push(dir);
-  const state = {
-    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
-    revision: 10,
-    visible: new Set(['ws-a', 'ws-b']),
-    modelServiceIds: ['model-1'],
-    failNextSettingsUpdate: false,
-    settings: {
-      ...DEFAULT_INBOX_AGENT_SETTINGS,
-      mode: 'assist',
-      modelServiceId: 'model-1',
-      workspaceIds: ['ws-a', 'ws-b'],
-      policies: [makePolicy()],
-      learning: {
-        ...DEFAULT_INBOX_AGENT_LEARNING,
-        enabled: true,
-        minPatternSupport: 3,
-        minAgreementRate: 0.75,
-      },
-    } as InboxAgentSettings,
-  };
-  const isVisible = (ws: string) => state.visible.has(ws);
-  const view = (): SettingsView =>
-    structuredClone({
-      revision: state.revision,
-      settings: state.settings,
-      workspaceIds: [...state.visible],
-      modelServiceIds: [...state.modelServiceIds],
-    });
-  const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
-    {
-      current: view,
-      update(input: unknown): SettingsView {
-        if (state.failNextSettingsUpdate) {
-          state.failNextSettingsUpdate = false;
-          throw new Error('disk EIO on /private/settings.json');
-        }
-        const req = input as { revision: number; settings: InboxAgentSettings };
-        const parsed = inboxAgentSettingsSchema.safeParse(req.settings);
-        if (!parsed.success)
-          throw new InboxAgentSettingsError(400, 'Invalid settings');
-        if (req.revision !== state.revision)
-          throw new InboxAgentSettingsError(
-            409,
-            'Inbox Agent settings changed',
-          );
-        state.settings = structuredClone(parsed.data);
-        state.revision++;
-        return view();
-      },
-    };
-  const caseStore = createInboxCaseStore({
-    file: join(dir, 'inbox.cases.json'),
-    visible: isVisible,
-    settingsRevision: () => state.revision,
-    canRedirect: () => true,
-  });
-  const episodeStore = createInboxEpisodeStore({
-    file: join(dir, 'inbox.episodes.json'),
-    visible: isVisible,
-    learning: () => state.settings.learning!,
-    now: () => state.nowMs,
-  });
-  for (let i = 0; i < 3; i++) {
-    episodeStore.append({
-      id: `ep-b-${i}`,
-      source: 'live',
-      workspaceId: 'ws-b',
-      correlationKey: `corr-b-${i}`,
-      eventKind: 'turn_completed',
-      prSignals: [],
-      sessionOwnership: 'developer',
-      hadActiveWatch: false,
-      proposedAction: 'dismiss_event',
-      humanAction: 'accept',
-      outcome: 'completed',
-      summary: `Accepted dismiss on ws-b ${i}`,
-      recordedAt: state.nowMs - 20_000 + i * 1_000,
-    });
-  }
-  for (let i = 0; i < 2; i++) {
-    episodeStore.append({
-      id: `ep-a-rej-${i}`,
-      source: 'live',
-      workspaceId: 'ws-a',
-      correlationKey: `corr-a-rej-${i}`,
-      eventKind: 'pr_attention',
-      prSignals: ['failingCi'],
-      sessionOwnership: 'developer',
-      hadActiveWatch: false,
-      humanAction: 'reject',
-      outcome: 'escalated',
-      summary: `Rejected CI auto action ${i}`,
-      recordedAt: state.nowMs - 15_000 + i * 1_000,
-    });
-  }
-  const experienceStore = createInboxExperienceStore({
-    file: join(dir, 'inbox.experience.json'),
-    isWorkspaceAuthorized: isVisible,
-    now: () => state.nowMs,
-  });
-  const proposalService = createInboxPolicyProposalService({
-    file: resolveInboxProposalsFilePath(join(dir, 'inbox.audit.json')),
-    isWorkspaceVisible: isVisible,
-    episodeStore,
-    settingsService,
-    experienceStore,
-    now: () => state.nowMs,
-  });
-  let reply = '';
-  const agent = createInboxManageAgent({
-    isWorkspaceVisible: isVisible,
-    settingsService,
-    caseStore,
-    episodeStore,
-    experienceStore,
-    proposalService,
-    completeModel: async () => reply,
-    proposalTtlMs: options?.proposalTtlMs,
-    maxPendingProposals: options?.maxPendingProposals,
-    now: () => state.nowMs,
-  });
-  return {
-    state,
-    agent,
-    episodeStore,
-    experienceStore,
-    proposalService,
-    async propose(payload: unknown, workspaceId?: string) {
-      reply = typeof payload === 'string' ? payload : JSON.stringify(payload);
-      const res = await agent.manage({
-        message: 'Execute management change',
-        ...(workspaceId ? { workspaceId } : {}),
-      });
-      if (res.kind !== 'proposal') throw new Error('Expected proposal');
-      return res.proposal;
-    },
-    apply({ id: proposalId, settingsRevision }: InboxManagementProposal) {
-      return agent.apply({ proposalId, settingsRevision });
-    },
-  };
-}
-
-function appendAcceptedWsB(
-  h: ReturnType<typeof createApplyHarness>,
-  start: number,
-  end: number,
-) {
-  for (let i = start; i < end; i++) {
-    h.episodeStore.append({
-      id: `ep-b-${i}`,
-      source: 'live',
-      workspaceId: 'ws-b',
-      correlationKey: `corr-b-${i}`,
-      eventKind: 'turn_completed',
-      prSignals: [],
-      sessionOwnership: 'developer',
-      hadActiveWatch: false,
-      proposedAction: 'dismiss_event',
-      humanAction: 'accept',
-      outcome: 'completed',
-      summary: `Accepted dismiss on ws-b ${i}`,
-      recordedAt: h.state.nowMs - 18_000 + i * 1_000,
-    });
-  }
-}
-function appendRejectedWsB(h: ReturnType<typeof createApplyHarness>) {
-  h.episodeStore.append({
-    id: 'ep-b-reject',
-    source: 'live',
-    workspaceId: 'ws-b',
-    correlationKey: 'corr-b-reject',
-    eventKind: 'turn_completed',
-    prSignals: [],
-    sessionOwnership: 'developer',
-    hadActiveWatch: false,
-    proposedAction: 'dismiss_event',
-    humanAction: 'reject',
-    outcome: 'escalated',
-    summary: 'Rejected auto dismiss on ws-b',
-    recordedAt: h.state.nowMs - 5_000,
-  });
-}
+afterEach(cleanupApplyHarnessDirs);
 
 describe('createInboxManageAgent - apply phase', () => {
   it('applies all 7 operations (including editedPolicy guard) via CAS settings, experienceStore, and proposalService', async () => {
@@ -416,14 +187,14 @@ describe('createInboxManageAgent - apply phase', () => {
     expect(h.experienceStore.get(entry.id).prSignals).toBeUndefined();
   });
 
-  it('enforces 400/404, 409 single-use replay, 409 clamped 15m TTL expiry, and 409 CAS conflict', async () => {
+  it('enforces 400/409, 409 single-use replay, 409 clamped 15m TTL expiry, and 409 CAS conflict', async () => {
     const h = createApplyHarness({ proposalTtlMs: 60 * 60 * 1000 });
     expect(() => h.agent.apply({ proposalId: '' })).toThrowError(
       expect.objectContaining({ status: 400 }),
     );
     expect(() =>
       h.agent.apply({ proposalId: 'mgmt-missing', settingsRevision: 10 }),
-    ).toThrowError(expect.objectContaining({ status: 404 }));
+    ).toThrowError(expect.objectContaining({ status: 409 }));
 
     const p1 = await h.propose({
       kind: 'proposal',
@@ -518,7 +289,7 @@ describe('createInboxManageAgent - apply phase', () => {
     });
     expect(h.agent.pendingCount()).toBe(2);
     expect(() => h.apply(pUpsert)).toThrowError(
-      expect.objectContaining({ status: 404 }),
+      expect.objectContaining({ status: 409 }),
     );
 
     // pMode succeeds after downstream recovery; p3 then hits 409 because revision advanced

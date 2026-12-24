@@ -105,8 +105,13 @@ const opaqueId = z
   .min(1)
   .max(512)
   .refine((v) => v === v.trim() && !HAS_CC_RE.test(v));
+const exactPolicyId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((v) => !HAS_CC_RE.test(v));
 const proposalIdSchema = z.strictObject({ proposalId: opaqueId });
-const policyIdSchema = z.strictObject({ policyId: opaqueId });
+const policyIdSchema = z.strictObject({ policyId: exactPolicyId });
 
 export const inboxManageOperationSchema = z.enum(INBOX_MANAGE_OPERATIONS);
 export const inboxManageRequestSchema = z.strictObject({
@@ -179,7 +184,7 @@ export interface InboxManageAgentDeps {
   now?: () => number;
 }
 
-type ManageErrorStatus = 400 | 403 | 404 | 409 | 503;
+type ManageErrorStatus = 400 | 403 | 409 | 503;
 
 export class InboxManageError extends Error {
   constructor(
@@ -280,7 +285,7 @@ function deny(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new InboxManageError(403, msg);
 }
 function found(cond: unknown, msg: string): asserts cond {
-  if (!cond) throw new InboxManageError(404, msg);
+  if (!cond) throw new InboxManageError(409, msg);
 }
 function conflict(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new InboxManageError(409, msg);
@@ -343,9 +348,10 @@ function mapDownstreamError(error: unknown): never {
     error instanceof InboxEpisodeError ||
     error instanceof CaseError
   ) {
+    const status = error.status === 404 ? 409 : error.status;
     throw new InboxManageError(
-      error.status,
-      error.status === 503 ? 'Inbox management unavailable' : error.message,
+      status,
+      status === 503 ? 'Inbox management unavailable' : error.message,
     );
   }
   throw new InboxManageError(503, 'Inbox management unavailable');
@@ -521,7 +527,6 @@ function validateRollback(
         sameSet(prev.workspaceIds, [target.workspaceId]),
       'Invalid rollback scope',
     );
-    deny(live.enabled || !prev.enabled, 'Cannot re-enable a disabled policy');
     try {
       assertDraftPolicyNoEscalation({
         kind: 'update_policy',
@@ -584,20 +589,23 @@ function formatPolicyDiff(
   }
   const j = (xs?: readonly string[], empty = '') =>
     `[${xs?.join(', ') || empty}]`;
-  return formatDiff(`~ policy ${next.id} (${name})${sfx}`, [
-    ['name', sanitizeProposalText(prev.name, 512), name],
-    ['enabled', String(prev.enabled), String(next.enabled)],
-    ['mode', prev.mode, next.mode],
-    ['events', j(prev.eventKinds), j(next.eventKinds)],
-    ['prSignals', j(prev.prSignals, '(any)'), j(next.prSignals, '(any)')],
-    ['actions', j(prev.allowedActions), j(next.allowedActions)],
-    ['playbooks', j(prev.allowedPlaybooks), j(next.allowedPlaybooks)],
+  return formatDiff(
+    `~ policy ${next.id} (${name})${sfx}\n  workspaces: ${next.workspaceIds.join(', ') || '(none)'}`,
     [
-      'instructions',
-      JSON.stringify(prev.instructions),
-      JSON.stringify(next.instructions),
+      ['name', sanitizeProposalText(prev.name, 512), name],
+      ['enabled', String(prev.enabled), String(next.enabled)],
+      ['mode', prev.mode, next.mode],
+      ['events', j(prev.eventKinds), j(next.eventKinds)],
+      ['prSignals', j(prev.prSignals, '(any)'), j(next.prSignals, '(any)')],
+      ['actions', j(prev.allowedActions), j(next.allowedActions)],
+      ['playbooks', j(prev.allowedPlaybooks), j(next.allowedPlaybooks)],
+      [
+        'instructions',
+        JSON.stringify(prev.instructions),
+        JSON.stringify(next.instructions),
+      ],
     ],
-  ]);
+  );
 }
 
 function formatExperienceDiff(
@@ -847,9 +855,18 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     );
   }
 
-  function loadAllEpisodes(workspaceIds: readonly string[]): InboxEpisode[] {
+  function loadAllEpisodes(
+    workspaceIds: readonly string[],
+    cache?: Map<string, InboxEpisode[]>,
+  ): InboxEpisode[] {
     const all: InboxEpisode[] = [];
     for (const ws of uniqSorted(workspaceIds)) {
+      const cached = cache?.get(ws);
+      if (cached) {
+        all.push(...cached);
+        continue;
+      }
+      const workspaceEpisodes: InboxEpisode[] = [];
       let cursor: string | undefined;
       for (let page = 0; page < MAX_EPISODE_PAGES; page++) {
         let res;
@@ -862,16 +879,22 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         } catch (error) {
           mapDownstreamError(error);
         }
-        all.push(...res.items);
+        workspaceEpisodes.push(...res.items);
         if (!res.nextCursor) break;
         cursor = res.nextCursor;
       }
+      cache?.set(ws, workspaceEpisodes);
+      all.push(...workspaceEpisodes);
     }
     return all;
   }
 
-  function assertEvidence(ws: string, ids: string[]) {
-    const visible = new Set(loadAllEpisodes([ws]).map((ep) => ep.id));
+  function assertEvidence(
+    ws: string,
+    ids: string[],
+    cache?: Map<string, InboxEpisode[]>,
+  ) {
+    const visible = new Set(loadAllEpisodes([ws], cache).map((ep) => ep.id));
     bad(
       ids.every((id) => visible.has(id)),
       'Unknown evidenceEpisodeIds for workspace',
@@ -1058,11 +1081,12 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     authWs: readonly string[],
     targetWs: readonly string[],
     nowMs: number,
+    cache?: Map<string, InboxEpisode[]>,
   ): InboxReplayReport {
     return replayInboxPolicies({
       baselineSettings: base,
       candidateSettings: cand,
-      episodes: loadAllEpisodes(targetWs),
+      episodes: loadAllEpisodes(targetWs, cache),
       authorizedWorkspaceIds: authWs,
       workspaceIds: targetWs,
       now: nowMs,
@@ -1078,6 +1102,12 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     try {
       target = deps.proposalService.get(id, 'preview');
     } catch (error) {
+      if (error instanceof InboxProposalError && error.status === 404) {
+        throw new InboxManageError(
+          409,
+          'Inbox proposal not found; refresh and select again',
+        );
+      }
       mapDownstreamError(error);
     }
     deny(authSet.has(target.workspaceId), 'Workspace not authorized');
@@ -1088,11 +1118,18 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     return target;
   }
 
-  function assertProposalEvidence(target: InboxPolicyProposal) {
-    assertEvidence(target.workspaceId, [
-      ...target.evidenceEpisodeIds,
-      ...(target.draftExperience?.evidenceEpisodeIds ?? []),
-    ]);
+  function assertProposalEvidence(
+    target: InboxPolicyProposal,
+    cache?: Map<string, InboxEpisode[]>,
+  ) {
+    assertEvidence(
+      target.workspaceId,
+      [
+        ...target.evidenceEpisodeIds,
+        ...(target.draftExperience?.evidenceEpisodeIds ?? []),
+      ],
+      cache,
+    );
   }
 
   function lookupExperience(id: string): InboxExperienceEntry | undefined {
@@ -1177,6 +1214,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const authSet = new Set(authWs);
     deny(reqWs === undefined || authSet.has(reqWs), 'Workspace not authorized');
     const cur = commitView.settings;
+    const episodeCache = new Map<string, InboxEpisode[]>();
     let plan: StoredPlan;
     let diffPreview: string;
     let replayReport: InboxReplayReport | undefined;
@@ -1211,6 +1249,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           authWs,
           reqWs !== undefined ? [reqWs] : authWs,
           nowMs,
+          episodeCache,
         );
         replayWorkspaces = reqWs !== undefined ? [reqWs] : authWs;
         diffPreview = sanitizeManageMultilineText(
@@ -1237,6 +1276,9 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         bad(parsed.success, 'Invalid policy in upsert_policy');
         const nextPolicy = parsed.data;
         const existing = cur.policies.find((p) => p.id === nextPolicy.id);
+        if (!existing) {
+          bad(opaqueId.safeParse(nextPolicy.id).success, 'Invalid policy id');
+        }
         bad(
           !isDeepStrictEqual(existing, nextPolicy),
           'Policy already matches the proposed state',
@@ -1259,6 +1301,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           authWs,
           nextPolicy.workspaceIds,
           nowMs,
+          episodeCache,
         );
         replayWorkspaces = [...nextPolicy.workspaceIds];
         diffPreview = formatPolicyDiff(existing, nextPolicy);
@@ -1275,7 +1318,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         const parsed = policyIdSchema.safeParse(rawPayload);
         bad(parsed.success, 'Invalid disable_policy payload');
         const target = cur.policies.find((p) => p.id === parsed.data.policyId);
-        found(target, 'Inbox policy not found');
+        found(target, 'Inbox policy not found; refresh and select again');
         deny(
           target.workspaceIds.every((w) => authSet.has(w)),
           'Workspace not authorized',
@@ -1294,6 +1337,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           authWs,
           target.workspaceIds,
           nowMs,
+          episodeCache,
         );
         replayWorkspaces = [...target.workspaceIds];
         diffPreview = formatPolicyDiff(target, disabled);
@@ -1325,7 +1369,14 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               policies: cur.policies.filter((p) => p.id !== restoreId),
             };
         const targetWs = [targetProp.workspaceId];
-        replayReport = runReplay(cur, candidate, authWs, targetWs, nowMs);
+        replayReport = runReplay(
+          cur,
+          candidate,
+          authWs,
+          targetWs,
+          nowMs,
+          episodeCache,
+        );
         replayWorkspaces = targetWs;
         diffPreview =
           prev === null
@@ -1376,7 +1427,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         const parsedExp = inboxExperienceUpsertSchema.safeParse(merged);
         bad(parsedExp.success, 'Invalid update_experience payload');
         const val = parsedExp.data;
-        assertEvidence(targetWs, val.evidenceEpisodeIds);
+        assertEvidence(targetWs, val.evidenceEpisodeIds, episodeCache);
         bad(
           !isDeepStrictEqual(base, val),
           'Experience already matches the proposed state',
@@ -1405,7 +1456,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           targetProp.status === 'pending',
           'Inbox proposal is no longer pending',
         );
-        assertProposalEvidence(targetProp);
+        assertProposalEvidence(targetProp, episodeCache);
         if (targetProp.kind === 'experience_candidate') {
           bad(
             rawPayload['editedPolicy'] === undefined,
@@ -1468,6 +1519,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           authWs,
           [targetProp.workspaceId],
           nowMs,
+          episodeCache,
         );
         replayWorkspaces = [targetProp.workspaceId];
         diffPreview = formatPolicyDiff(
@@ -1521,7 +1573,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
 
     const id = `mgmt-${randomUUID()}`;
     const expiresAt = nowMs + ttlMs;
-    if (replayReport) unavail(replayWorkspaces && replayWorkspaces.length > 0);
+    if (replayReport) unavail(replayWorkspaces !== undefined);
     return {
       responseProposal: {
         id,
@@ -1698,7 +1750,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       bad(parsed.success, 'Invalid management apply request');
       const { proposalId, settingsRevision } = parsed.data;
       const record = pending.get(proposalId);
-      found(record, 'Management proposal not found');
+      found(record, 'Management proposal not found; create a new preview');
       conflict(
         record.status !== 'applied',
         'Management proposal already applied',
@@ -1720,6 +1772,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       const authSet = new Set(authWs);
       const cur = liveView.settings;
       const { plan } = record;
+      const episodeCache = new Map<string, InboxEpisode[]>();
 
       // Re-verify live workspace authorization first so revocation fails closed with 403.
       deny(
@@ -1766,6 +1819,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           authWs,
           record.replay.workspaceIds,
           getNow(),
+          episodeCache,
         );
         if (fresh.id !== record.replay.id) {
           record.replayStale = true;
@@ -1856,7 +1910,11 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
                 'Experience changed',
               );
             }
-            assertEvidence(entry.workspaceId, entry.evidenceEpisodeIds);
+            assertEvidence(
+              entry.workspaceId,
+              entry.evidenceEpisodeIds,
+              episodeCache,
+            );
             deps.experienceStore.upsert(entry);
             return applied();
           }
@@ -1866,7 +1924,6 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               targetProp.status === 'pending',
               'Inbox proposal is no longer pending',
             );
-            assertProposalEvidence(targetProp);
             let expectedReplayId: string;
             if (targetProp.kind !== 'experience_candidate') {
               const candidatePolicy =
@@ -1883,7 +1940,9 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               const fresh = verifyReplay(candidate);
               unavail(fresh);
               expectedReplayId = fresh.id;
+              assertProposalEvidence(targetProp, episodeCache);
             } else {
+              assertProposalEvidence(targetProp, episodeCache);
               const experienceReplayId = targetProp.replaySummary.id;
               unavail(experienceReplayId);
               expectedReplayId = experienceReplayId;
