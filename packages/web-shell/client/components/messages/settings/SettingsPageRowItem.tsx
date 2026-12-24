@@ -53,6 +53,7 @@ import {
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
+import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
   formatDefaultSettingValue,
   isSettingHonoredInScope,
@@ -590,6 +591,14 @@ export function SettingsPageRowItem({
       <div key={item.localKey}>
         {separator}
         <FontSizeSettingsControl />
+      </div>
+    );
+  }
+  if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <ChatNoiseModeSettingsRow />
       </div>
     );
   }
