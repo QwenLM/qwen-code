@@ -194,6 +194,12 @@ describe('session agent routes', () => {
         ([options]) => (options as { workspaceCwd: string }).workspaceCwd,
       ),
     ).toEqual(['/work/a', '/work/b']);
+    const collaborationFlags = ensureOrchestrator.mock.calls.map(([options]) =>
+      (
+        options as { collaborationEnabled?: () => boolean }
+      ).collaborationEnabled?.(),
+    );
+    expect(collaborationFlags).toEqual([true, false]);
   });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });

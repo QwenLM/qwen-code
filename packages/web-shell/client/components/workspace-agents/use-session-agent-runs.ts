@@ -33,34 +33,42 @@ export function useSessionRunStream(
   );
   useEffect(() => {
     if (!api || !sessionId || collaboration) return;
+    const probeApi = api;
+    const probeSession = sessionId;
     let disposed = false;
     let attempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const clearRetry = () => {
+    function clearRetry() {
       if (retryTimer !== undefined) {
         clearTimeout(retryTimer);
         retryTimer = undefined;
       }
-    };
-    const probe = () => {
+    }
+    function scheduleRetry() {
+      if (disposed) return;
+      const delay = STREAM_PROBE_BACKOFF_MS[attempt];
+      if (delay === undefined) return;
+      attempt++;
+      retryTimer = setTimeout(probe, delay);
+    }
+    function probe() {
       clearRetry();
       if (disposed) return;
       if (availability && availability.getSnapshot() !== 'available') return;
-      void api.listRuns(sessionId).then(
-        ({ frames }) => {
-          if (disposed) return;
+      void probeApi.listRuns(probeSession).then(({ frames, authoritative }) => {
+        if (disposed) return;
+        if (frames?.length) {
           attempt = 0;
-          if (frames?.length) activate(sessionId);
-        },
-        () => {
-          if (disposed) return;
-          const delay = STREAM_PROBE_BACKOFF_MS[attempt];
-          if (delay === undefined) return;
-          attempt++;
-          retryTimer = setTimeout(probe, delay);
-        },
-      );
-    };
+          activate(probeSession);
+          return;
+        }
+        if (authoritative === false) {
+          scheduleRetry();
+          return;
+        }
+        attempt = 0;
+      }, scheduleRetry);
+    }
     let wasAvailable = availability?.getSnapshot() === 'available';
     const unsubscribe = availability?.subscribe(() => {
       if (disposed) return;

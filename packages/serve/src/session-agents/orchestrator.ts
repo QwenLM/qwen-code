@@ -323,6 +323,8 @@ export interface SessionAgentOrchestratorOptions {
   /** Test seams. */
   readAgents?: (workspaceCwd: string) => Promise<WorkspaceAgent[]>;
   readSquads?: (workspaceCwd: string) => Promise<SessionSquad[]>;
+  /** Whether named collaboration is enabled for this workspace. */
+  collaborationEnabled?: () => boolean;
   loadRecords?: (
     sessionId: string,
   ) => Promise<readonly ConversationRecordLike[]>;
@@ -800,6 +802,9 @@ export class SessionAgentOrchestrator {
   private readonly readSquads: (
     workspaceCwd: string,
   ) => Promise<SessionSquad[]>;
+  private readonly collaborationEnabled: () => boolean;
+  private collaborationRecovered = false;
+  private collaborationRecovery: Promise<void> | undefined;
   /** Squad names by id, as last read (frames carry them). */
   private readonly squadNames = new Map<string, string>();
   private readonly loadRecords: (
@@ -857,6 +862,7 @@ export class SessionAgentOrchestrator {
       options.tokenBudget ?? (() => DEFAULT_AGENT_TOKEN_BUDGET);
     this.readAgents = options.readAgents ?? readWorkspaceAgents;
     this.readSquads = options.readSquads ?? readWorkspaceSquads;
+    this.collaborationEnabled = options.collaborationEnabled ?? (() => true);
     this.getWorktreeRoot = options.getWorktreeRoot;
     this.loadRecords =
       options.loadRecords ??
@@ -1435,7 +1441,7 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
-    await this.recovered;
+    await this.ready();
     const frames = [...this.live.values()]
       .filter((live) => live.sessionId === sessionId)
       .map((live) => this.buildFrame(live));
@@ -1453,7 +1459,7 @@ export class SessionAgentOrchestrator {
    * startup recovery, so a run recovered from disk is never missed.
    */
   async liveRuns(): Promise<SessionAgentLiveRunSummary[]> {
-    await this.recovered;
+    await this.ready();
     return [...this.live.values()].map((live) => ({
       sessionId: live.sessionId,
       runId: live.run.id,
@@ -1469,8 +1475,9 @@ export class SessionAgentOrchestrator {
    * `completeHostTurn`, so a Host whose run is being re-adopted is not
    * told `unknown_run` in that window.
    */
-  ready(): Promise<void> {
-    return this.recovered;
+  async ready(): Promise<void> {
+    await this.recovered;
+    await this.resumeCollaborationRecovery();
   }
 
   /**
@@ -1887,8 +1894,13 @@ export class SessionAgentOrchestrator {
         // one in-memory state per session, always.
         const recovered = this.startupStates.get(sessionId);
         if (recovered) return recovered;
+        await this.resumeCollaborationRecovery();
         const file = await readSessionAgents(this.workspaceCwd, sessionId);
-        return this.adopt(file, undefined);
+        return this.adopt(
+          file,
+          undefined,
+          this.collaborationEnabled() ? 'all' : 'builtin',
+        );
       });
       this.sessions.set(sessionId, state);
       // A failed read must not poison the session for the daemon's life.
@@ -1916,6 +1928,7 @@ export class SessionAgentOrchestrator {
   private adopt(
     file: SessionAgentsFile,
     roster: readonly WorkspaceAgent[] | undefined,
+    scope: 'all' | 'builtin' | 'nonBuiltin' = 'all',
   ): SessionState {
     const state: SessionState = {
       sessionId: file.sessionId,
@@ -1923,6 +1936,22 @@ export class SessionAgentOrchestrator {
       writeChain: Promise.resolve(),
     };
     this.states.set(file.sessionId, state);
+    let changed = this.adoptRuns(state, roster, scope);
+    if (scope !== 'builtin') {
+      this.restorePendingWakes(state, roster);
+      // Member runs that died with the previous daemon wake no leader.
+      if (this.settleEngagements(state)) changed = true;
+    }
+    if (changed) void this.persist(state).catch(() => {});
+    return state;
+  }
+
+  private adoptRuns(
+    state: SessionState,
+    roster: readonly WorkspaceAgent[] | undefined,
+    scope: 'all' | 'builtin' | 'nonBuiltin',
+  ): boolean {
+    const { file } = state;
     const now = this.now();
     let changed = false;
     const agentFor = (run: SessionAgentRun) =>
@@ -1942,6 +1971,12 @@ export class SessionAgentOrchestrator {
         : { agentId: run.agentId, name: run.agentId };
     };
     for (const run of file.runs) {
+      if (
+        (scope === 'builtin' && run.agentId !== BUILTIN_CODEX.id) ||
+        (scope === 'nonBuiltin' && run.agentId === BUILTIN_CODEX.id)
+      ) {
+        continue;
+      }
       if (isTerminalSessionAgentRunStatus(run.status)) {
         // A run cancelled while a Host ran it keeps its lease (finishRun).
         if (
@@ -1999,11 +2034,45 @@ export class SessionAgentOrchestrator {
         },
       });
     }
-    this.restorePendingWakes(state, roster);
-    // Member runs that died with the previous daemon wake no leader.
-    if (this.settleEngagements(state)) changed = true;
-    if (changed) void this.persist(state).catch(() => {});
-    return state;
+    return changed;
+  }
+
+  /**
+   * Takes over runs that were preserved while named collaboration was off
+   * once it is enabled again (queued remote runs for pickup, leased remote
+   * runs for renewal, and unrecorded/cancelled terminal runs). No-op until
+   * collaboration is enabled or after the workspace has already recovered.
+   */
+  private resumeCollaborationRecovery(): Promise<void> {
+    if (this.collaborationRecovered || !this.collaborationEnabled()) {
+      return Promise.resolve();
+    }
+    if (!this.collaborationRecovery) {
+      this.collaborationRecovery = (async () => {
+        await this.recovered;
+        if (this.collaborationRecovered || !this.collaborationEnabled()) return;
+        const roster = await this.readAgents(this.workspaceCwd);
+        const changed = new Set<SessionState>();
+        for (const state of this.states.values()) {
+          if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
+          this.restorePendingWakes(state, roster);
+          if (this.settleEngagements(state)) changed.add(state);
+        }
+        for (const state of changed) {
+          await this.persist(state).catch(() => {});
+        }
+        this.collaborationRecovered = true;
+      })()
+        .catch((error) => {
+          writeStderrLine(
+            `qwen serve: session agent collaboration recovery failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+          );
+        })
+        .finally(() => {
+          this.collaborationRecovery = undefined;
+        });
+    }
+    return this.collaborationRecovery;
   }
 
   /**
@@ -2100,6 +2169,8 @@ export class SessionAgentOrchestrator {
   }
 
   private async recoverOnStartup(): Promise<void> {
+    const collaboration = this.collaborationEnabled();
+    this.collaborationRecovered = collaboration;
     const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
     if (ids.length === 0) return;
     let roster: WorkspaceAgent[] | undefined;
@@ -2127,7 +2198,7 @@ export class SessionAgentOrchestrator {
         continue;
       }
       roster ??= await this.readAgents(this.workspaceCwd);
-      const state = this.adopt(file, roster);
+      const state = this.adopt(file, roster, collaboration ? 'all' : 'builtin');
       this.startupStates.set(sessionId, state);
       if (!this.sessions.has(sessionId)) {
         this.sessions.set(sessionId, Promise.resolve(state));

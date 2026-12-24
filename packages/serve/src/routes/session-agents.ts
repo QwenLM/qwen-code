@@ -279,6 +279,8 @@ export function registerSessionAgentRoutes(
           : [],
       readSquads: async (cwd) =>
         deps.isAgentCollaborationEnabledFor(cwd) ? readSquads(cwd) : [],
+      collaborationEnabled: () =>
+        deps.isAgentCollaborationEnabledFor(workspaceCwd),
       workspaceCwd,
       bridge: runtime.bridge,
       codexCwd: (id) => codexCwd(runtime, id),

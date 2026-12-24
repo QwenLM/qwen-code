@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { WorkspaceAgent } from '@qwen-code/qwen-code-core/agents/workspace-agents/types.js';
 import type {
   AgentAdapterTurnInput,
   AgentAdapterTurnResult,
@@ -30,6 +31,12 @@ type RecordRequest = Parameters<
   SessionAgentRecordWriter['appendExternalRecord']
 >[1];
 const SESSION = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const remote: WorkspaceAgent = {
+  id: 'ag_remote',
+  name: 'remote',
+  createdAt: 1,
+  execution: { mode: 'managed-host', hostIds: ['h1'], provider: 'claude' },
+};
 
 class FakeBridge {
   records: ConversationRecordLike[] = [];
@@ -210,4 +217,166 @@ it('restores Codex identity on runs adopted after a restart', async () => {
       },
     },
   ]);
+});
+
+it('preserves remote runs and leases while collaboration is off, then adopts them', async () => {
+  let collaboration = false;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_remote_queued',
+        agentId: remote.id,
+        status: 'queued',
+        triggerRecordIds: ['rec-q'],
+        chainDepth: 0,
+        createdAt: 1,
+        attempts: 0,
+      },
+      {
+        id: 'sr_remote_running',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-r'],
+        chainDepth: 0,
+        createdAt: 2,
+        startedAt: 3,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'L1',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 4,
+        },
+      },
+    );
+  });
+  const { orchestrator } = harness({
+    readAgents: async () => (collaboration ? [remote] : []),
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  let file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs).toMatchObject([
+    { id: 'sr_remote_queued', status: 'queued' },
+    {
+      id: 'sr_remote_running',
+      status: 'running',
+      lease: {
+        hostId: 'h1',
+        leaseId: 'L1',
+        attempt: 1,
+        expiresAt: 1_234_567_890,
+        lastSequence: 4,
+      },
+    },
+  ]);
+  expect(await orchestrator.liveRuns()).toEqual([]);
+
+  collaboration = true;
+  await orchestrator.ready();
+  file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs.find((run) => run.id === 'sr_remote_queued')?.status).toBe(
+    'queued',
+  );
+  expect(file.runs.find((run) => run.id === 'sr_remote_running')).toMatchObject(
+    {
+      status: 'running',
+      lease: { hostId: 'h1', leaseId: 'L1', attempt: 1, lastSequence: 4 },
+    },
+  );
+  expect(
+    file.runs.find((run) => run.id === 'sr_remote_running')?.lease?.expiresAt,
+  ).toBeGreaterThan(1_234_567_890);
+  expect(
+    (await orchestrator.liveRuns()).map((run) => run.runId).sort(),
+  ).toEqual(['sr_remote_queued', 'sr_remote_running']);
+  expect(orchestrator.renewLease('h1', 'sr_remote_running', 1, 'L1').ok).toBe(
+    true,
+  );
+});
+
+it('keeps remote runs while recovering only Codex when collaboration is off', async () => {
+  let collaboration = false;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_codex_mixed',
+        agentId: 'builtin:codex',
+        status: 'running',
+        triggerRecordIds: ['rec-c'],
+        chainDepth: 0,
+        createdAt: 3,
+        startedAt: 4,
+        attempts: 1,
+      },
+      {
+        id: 'sr_remote_mixed',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-rm'],
+        chainDepth: 0,
+        createdAt: 5,
+        startedAt: 6,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'L2',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 7,
+        },
+      },
+    );
+  });
+  const { orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    readAgents: async () => (collaboration ? [remote] : []),
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  await vi.waitFor(async () => {
+    const disk = await readSessionAgents(projectRoot, SESSION);
+    expect(disk.runs.find((run) => run.id === 'sr_codex_mixed')).toMatchObject({
+      status: 'failed',
+      error: 'daemon restarted',
+      recorded: false,
+    });
+  });
+  let file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs.find((run) => run.id === 'sr_remote_mixed')).toMatchObject({
+    status: 'running',
+    lease: {
+      leaseId: 'L2',
+      attempt: 1,
+      lastSequence: 7,
+      expiresAt: 1_234_567_890,
+    },
+  });
+  expect(await orchestrator.liveRuns()).toEqual([]);
+
+  collaboration = true;
+  await orchestrator.ready();
+  file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs.find((run) => run.id === 'sr_codex_mixed')?.status).toBe(
+    'failed',
+  );
+  expect(file.runs.find((run) => run.id === 'sr_remote_mixed')).toMatchObject({
+    status: 'running',
+    lease: { leaseId: 'L2', attempt: 1, lastSequence: 7 },
+  });
+  expect((await orchestrator.liveRuns()).map((run) => run.runId)).toEqual([
+    'sr_remote_mixed',
+  ]);
+  expect(orchestrator.renewLease('h1', 'sr_remote_mixed', 1, 'L2').ok).toBe(
+    true,
+  );
+  const frames = await orchestrator.snapshot(SESSION);
+  expect(
+    frames.find((frame) => frame.runId === 'sr_codex_mixed'),
+  ).toMatchObject({
+    status: 'failed',
+    retryable: true,
+    author: { agentId: 'builtin:codex', name: 'Codex', program: 'codex' },
+  });
 });
