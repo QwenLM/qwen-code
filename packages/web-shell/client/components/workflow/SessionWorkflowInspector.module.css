@@ -30,7 +30,23 @@
 .empty p,
 .eyebrow,
 .textToggleButton,
-.sectionHeading > div > span {
+.sectionHeading > div > span,
+.status,
+.stateLabel,
+.dependencies dt,
+.dependencies dd,
+.dependencyLink,
+.dependencyNumber,
+.deliverables strong,
+.deliverables p,
+.linkedAgents h3,
+.linkedAgents p,
+.linkedAgents button strong,
+.stageNarrative h3,
+.stageNarrative p,
+.stagePendingAction strong,
+.stagePendingAction p,
+.stageDeliverables h3 {
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
@@ -44,6 +60,7 @@
 .attentionSelectButton,
 .goalCard,
 .sectionHeading > div,
+.detail,
 .timelineSlider {
   font-size: var(
     --web-shell-text-base,
@@ -73,7 +90,6 @@
 .goalCardObjective,
 .spotlightRunning strong,
 .capsuleCount,
-.stagesSectionHeading h2,
 .stageCardIdentity strong,
 .logTitle {
   font-size: var(
@@ -1368,6 +1384,7 @@
 .stagesSectionHeading h2 {
   margin: 0;
   color: var(--foreground);
+  font-size: calc(13px * var(--web-shell-font-scale, 1));
   font-weight: 600;
   letter-spacing: -0.01em;
 }
