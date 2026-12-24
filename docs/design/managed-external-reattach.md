@@ -16,10 +16,12 @@ A Worker process can restart with its original boot document at its original end
 - **MCP connections.** A Worker numbers its connections from its start time, so a restarted one never reuses a generation that a saved record still names. When the Worker no longer knows a settled connection, the Harness loads the saved catalog, finds the connection gone on its next discovery, connects again and retires the old record. A release that names an unknown connection has nothing left to release.
 - **Calls in flight.** A call that was running when the Worker stopped keeps its unknown outcome and is never sent again.
 - **Extension packages.** A Worker keeps the prepared packages on disk and the activation in memory. At the start of a Turn the Harness asks an external Worker for the state of the active operation. When the answer is not active, the Harness prepares and activates the same operation again, and Hooks acquire their owner again. A failure is logged and does not end the Turn, because the Turn may not need the Worker.
+- **Turns that wait for an approval.** The Harness prepares the Worker again before it dispatches the approved calls. An approved MCP call belongs to the lost connection, so it is not started, and the model has to call the tool again. See [External worker restart while a Turn is active](2026-12-23-managed-external-worker-restart-active-turns.md).
 
-The extension cache directory must survive the restart. Two cases remain:
+The extension cache directory must survive the restart. Three cases remain:
 
-- A Turn that is running, or waiting for an approval, while its Worker restarts is not repaired. A tool that is approved afterwards ends with an unknown outcome and is not sent again. In a test, that Turn stayed active for the whole observation and cancelling it did not end it within 25 seconds, so the Session accepted no new message. Restart a Worker only when no Turn is active on it.
+- A Turn whose tool is running while its Worker restarts is not repaired. The outcome of that tool stays unknown, cancelling the Turn does not end it, and other Sessions on the same Worker cannot start tools. Restart a Worker only when no tool is running on it.
+- A Turn requires recovery when its Worker restarts between a file change and the snapshot of its history.
 - A Session whose definition pins a Hook catalog, without MCP or extension packages, keeps its old acquisition until its Harness loads the Session again. Its Hooks fail until then.
 
 ## Compatibility and validation
