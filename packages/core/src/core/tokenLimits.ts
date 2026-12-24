@@ -233,11 +233,12 @@ export function normalize(model: string): string {
   s = s.replace(/-preview/g, '');
   // Special handling for model names that include date/version as part of the model identifier
   // - Qwen models: qwen-plus-latest, qwen-flash-latest, qwen-vl-max-latest
+  // - gemini-pro-latest: bare gemini-pro is the legacy 1.0 Pro
   // - Kimi models: kimi-k2-0905, kimi-k2-0711, etc. (keep date for version distinction)
   // - DeepSeek V4: the trailing -v4 IS the generation the limit tables key
   //   on; stripping it drops the bare alias onto the generic ^deepseek row
   if (
-    !s.match(/^qwen-(?:plus|flash|vl-max)-latest$/) &&
+    !s.match(/^(?:qwen-(?:plus|flash|vl-max)|gemini-pro)-latest$/) &&
     !s.match(/^kimi-k2-\d{4}$/) &&
     !s.match(/^deepseek-v4/)
   ) {
@@ -394,9 +395,22 @@ const PATTERNS: PatternEntry[] = [
  */
 const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
-  [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
-  [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
-  [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
+  // Gemini 3.x and 4.x image models get no row, here or in the fallback
+  // below, so the catalog's own cap applies (4,096 for 3.1 Flash-Lite Image).
+  [/^(?!.*-image(?:-|$))gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
+  [/^(?!.*-image(?:-|$))gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
+  [/^gemini-2[.-]5-computer-use/, 64_000 as TokenCount], // Gemini 2.5 Computer Use: 64,000
+  // Gemini 2.5 Pro, Flash and Flash-Lite: 64K. The image, TTS, live and
+  // native-audio variants keep the 8K fallback below.
+  [
+    /^(?!.*-(?:image|tts|live|native-audio))gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?:-|$)/,
+    LIMITS['64k'],
+  ],
+  // `gemini-flash-latest` and `gemini-flash-lite-latest` (normalized without
+  // `-latest`) point at the 2.5 generation.
+  [/^gemini-flash(?:-lite)?$/, LIMITS['64k']],
+  [/^gemini-pro-latest$/, LIMITS['64k']],
+  [/^(?!gemini-[34].*-image(?:-|$))gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
   [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K

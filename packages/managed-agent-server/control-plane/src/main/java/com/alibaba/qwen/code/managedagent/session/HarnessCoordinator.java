@@ -4,14 +4,14 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessDisabledException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -43,14 +43,11 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -110,7 +107,6 @@ public class HarnessCoordinator {
             HarnessCoordinator.class);
     private final AgentStateStore store;
     private final HarnessConnector harness;
-    private final HarnessEventProjector projector;
     private final RuntimeWarmer runtimeWarmer;
     private final ExecutorService executor;
     private final Clock clock;
@@ -121,9 +117,6 @@ public class HarnessCoordinator {
     private final Duration preparationTimeout;
     private final int maxPreAdmissionRetries;
     private final int maxPostAdmissionRetries;
-    private final Duration batchInterval;
-    private final int batchMaxEvents;
-    private final int batchMaxBytes;
     private final Duration claimDeadline;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
@@ -133,6 +126,7 @@ public class HarnessCoordinator {
     // per Turn, far below the ~500ms lease-renewal cadence that re-runs
     // the coded-refusal pair (the round-10 hot loop).
     private static final long TAKEOVER_LOAD_MIN_INTERVAL_MS = 5_000;
+    private static final int TAKEOVER_PACE_PRUNE_THRESHOLD = 256;
     private final Map<String, Long> takeoverPace = new ConcurrentHashMap<>();
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
@@ -159,12 +153,11 @@ public class HarnessCoordinator {
             Duration.ofMillis(100);
 
     public HarnessCoordinator(AgentStateStore store,
-            HarnessConnector harness, HarnessEventProjector projector,
+            HarnessConnector harness,
             RuntimeWarmer runtimeWarmer, @Qualifier("managedAgentExecutor") ExecutorService executor,
             @Qualifier("managedAgentClock") Clock clock, ManagedAgentSettings properties) {
         this.store = store;
         this.harness = harness;
-        this.projector = projector;
         this.runtimeWarmer = runtimeWarmer;
         this.executor = executor;
         this.clock = clock;
@@ -184,17 +177,9 @@ public class HarnessCoordinator {
                 .getMaxPreAdmissionRetries();
         this.maxPostAdmissionRetries = properties.getDispatch()
                 .getMaxPostAdmissionRetries();
-        this.batchInterval = properties.getEvents().getBatchInterval();
-        this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
-        this.batchMaxBytes = properties.getEvents().getBatchMaxBytes();
         if (preparationTimeout.isNegative() || preparationTimeout.isZero()) {
             throw new IllegalStateException(
                     "Managed Runtime preparation timeout must be positive");
-        }
-        if (batchInterval.isNegative() || batchInterval.isZero()
-                || batchMaxEvents <= 0 || batchMaxBytes <= 0) {
-            throw new IllegalStateException(
-                    "Managed event batch limits must be positive");
         }
         int maxOperationRetries = properties.getDispatch()
                 .getMaxOperationRetries();
@@ -357,9 +342,29 @@ public class HarnessCoordinator {
         private String errorCode;
         private boolean terminal;
         private boolean error;
+        private TurnPhaseTimingCollector.Scope timingScope;
+        private TurnPhaseTimings lastFlushedTimings;
     }
 
     private final ThreadLocal<DispatchSpanState> dispatchSpanState = new ThreadLocal<>();
+
+    private void flushPhaseTimings(String tenantId, String sessionId, String turnId) {
+        DispatchSpanState state = dispatchSpanState.get();
+        if (state == null || state.timingScope == null) {
+            return;
+        }
+        TurnPhaseTimings snapshot = state.timingScope.snapshot();
+        if (snapshot.isEmpty() || snapshot.equals(state.lastFlushedTimings)) {
+            return;
+        }
+        try {
+            store.mergeTurnPhaseTimings(tenantId, sessionId, turnId, snapshot);
+            state.lastFlushedTimings = snapshot;
+        } catch (RuntimeException error) {
+            LOG.debug("Best-effort Turn phase timings write skipped tenant={} session={} turn={}",
+                    tenantId, sessionId, turnId, error);
+        }
+    }
 
     private void recordDispatchState(String outcome, String errorCode, boolean terminal, boolean error) {
         DispatchSpanState state = dispatchSpanState.get();
@@ -378,7 +383,7 @@ public class HarnessCoordinator {
         Runnable cancelOnLostLease = tracer.wrap(() -> cancelAdmittedTurn(
                 tenantId, sessionId, turnId, true));
         var renewal = runner.startFixedRate(
-                renewInterval.toMillis(),
+                leaseDuration, renewInterval.toMillis(),
                 () -> store.renewTurn(tenantId, sessionId, turnId, owner,
                         leaseDuration),
                 () -> executor.execute(cancelOnLostLease),
@@ -393,6 +398,9 @@ public class HarnessCoordinator {
         AtomicBoolean recoveryPath = new AtomicBoolean();
         Throwable failure = null;
         DispatchSpanState state = new DispatchSpanState();
+        TurnPhaseTimingCollector.Scope timingScope = TurnPhaseTimingCollector.open();
+        state.timingScope = timingScope;
+        TurnPhaseTimingCollector.recordDispatchAttempts(claimed.retryCount() + 1);
         dispatchSpanState.set(state);
         try {
             try {
@@ -401,7 +409,9 @@ public class HarnessCoordinator {
                 requireLease(leaseLost);
                 TurnRecord current = store.findTurn(tenantId, sessionId, turnId).orElseThrow();
                 // Re-enter binding, snapshot and watermark handling; never replay a leaf submit blindly.
-                keepLease = runClaimed(current, leaseLost, submissionAttempted, recoveryPath);
+                // The claim gated the worktree the first pass saw; this pass checks it again.
+                keepLease = ("CANCELLING".equals(current.status()) || worktreeReady(tenantId, sessionId))
+                        && runClaimed(current, leaseLost, submissionAttempted, recoveryPath);
             }
         } catch (HarnessCapabilityFailure error) {
             failure = error;
@@ -569,6 +579,8 @@ public class HarnessCoordinator {
             keepLease = transientFailure(claimed,
                     submissionAttempted.get(), error, false);
         } finally {
+            flushPhaseTimings(tenantId, sessionId, turnId);
+            timingScope.close();
             dispatchSpanState.remove();
             boolean isTerminal = state.outcome != null ? state.terminal : keepLease;
             String resolvedOutcome = state.outcome != null
@@ -600,6 +612,8 @@ public class HarnessCoordinator {
      */
     private Attachment attach(SessionRecord session, TurnRecord claimed,
             boolean recoveringCancellation, AtomicBoolean leaseLost) {
+        int readinessRetries = 0;
+        long readinessDeadline = 0;
         while (true) {
             try {
                 if (session.harnessBootId() == null) {
@@ -627,6 +641,66 @@ public class HarnessCoordinator {
                         || !claimed.status().equals(current.status())) {
                     return null;
                 }
+            } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
+                // Preserve ordinary retries, including on a mixed fleet. Only a
+                // known readiness refusal on the prepared, unsubmitted load may
+                // outlast them, granted a fresh window measured from the first
+                // refusal seen here: the charged retries that opened this gate
+                // may already have outlasted several load timeouts.
+                if (session.workspace() == null || recoveringCancellation || claimed.submissionAttempted()
+                        || claimed.harnessEventEpoch() != null || !isLoadReadinessRefusal(refusal)
+                        || claimed.consecutiveFailures() - claimed.budgetExemptFailures() < maxPreAdmissionRetries
+                        || !runtimeWarmer.isEnabled()) {
+                    throw refusal;
+                }
+                if (readinessRetries == 0) {
+                    readinessDeadline = System.nanoTime() + preparationTimeout.toNanos();
+                }
+                if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
+                        readinessRetries++)) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    private static boolean isLoadReadinessRefusal(RuntimeException error) {
+        if (error instanceof HarnessSessionRefusedFailure refusal) {
+            return refusal.getStatusCode() == 503 && ("workspace_runtime_unavailable".equals(refusal.getCode())
+                    || ("managed_session_open_failed".equals(refusal.getCode())
+                            && "tenant_guard_contended".equals(refusal.getReason())));
+        }
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "workspace_unavailable".equals(http.getErrorCode());
+    }
+
+    private boolean waitForPreparedLoad(TurnRecord turn, AtomicBoolean leaseLost,
+            RuntimeException refusal, long deadline, int attempt) {
+        long retryAt = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(retryDelay(retryInitialDelay, retryMaxDelay, attempt));
+        while (true) {
+            if (leaseLost.get() || !preparationTurnActive(turn)) {
+                return false;
+            }
+            long now = System.nanoTime();
+            long remaining = deadline - now;
+            if (remaining <= 0) {
+                throw refusal;
+            }
+            long delay = retryAt - now;
+            if (delay <= 0) {
+                return true;
+            }
+            if (delay > remaining) {
+                // The next reload cannot fit the remaining window; fail now
+                // with the original refusal rather than sleep past it.
+                throw refusal;
+            }
+            try {
+                TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.SECONDS.toNanos(1), Math.min(delay, remaining)));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
             }
         }
     }
@@ -648,10 +722,6 @@ public class HarnessCoordinator {
             AtomicBoolean recoveryPath) {
         SessionRecord session = store.requireSession(claimed.tenantId(),
                 claimed.sessionId());
-        if (!"CANCELLING".equals(claimed.status())
-                && !worktreeReady(claimed.tenantId(), claimed.sessionId())) {
-            return false;
-        }
         if (!"CANCELLING".equals(claimed.status())
                 && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(claimed.errorCode())) {
             return observeBlockedHarness(claimed, session, leaseLost);
@@ -1012,17 +1082,12 @@ public class HarnessCoordinator {
                 store.markSubmissionAttempted(current.tenantId(),
                         current.sessionId(), current.turnId(), owner);
                 submissionAttempted.set(true);
-                boolean ingest = harness.supportsEventIngest();
                 Admission admission = null;
                 try {
-                    admission = ingest
-                            ? harness.submit(session.tenantId(), session.sessionId(),
-                                    current.promptId(), current.input(),
-                                    current.payloadDigest(), current.turnId(),
-                                    () -> !leaseLost.get())
-                            : harness.submit(session.tenantId(),
-                                    session.sessionId(), current.promptId(),
-                                    current.input(), current.payloadDigest());
+                    admission = harness.submit(session.tenantId(), session.sessionId(),
+                            current.promptId(), current.input(),
+                            current.payloadDigest(), current.turnId(),
+                            () -> !leaseLost.get());
                     requireLease(leaseLost);
                 } catch (HarnessHttpFailure error) {
                     // A coded 409 on this prompt proves the mark's lineage:
@@ -1104,11 +1169,7 @@ public class HarnessCoordinator {
                     }
                 }
                 if (admission != null) {
-                    if (!ingest) {
-                        store.recordAdmission(current.tenantId(),
-                                current.sessionId(), current.turnId(), owner,
-                                admission.eventEpoch(), admission.lastEventId());
-                    } else if (store.recordAdmissionHandOff(current.tenantId(),
+                    if (store.recordAdmissionHandOff(current.tenantId(),
                             current.sessionId(), current.turnId(), owner,
                             admission.eventEpoch(), admission.lastEventId(),
                             AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + attachment.bootId(),
@@ -1130,42 +1191,24 @@ public class HarnessCoordinator {
         }
         String holder = harness.pullHolderBoot(session.tenantId(), session.sessionId());
         if (holder != null) {
-            return handOffToHolder(current, holder, leaseLost);
+            try {
+                return handOffToHolder(current, holder, leaseLost);
+            } catch (HarnessHttpFailure refused) {
+                // The Harness may still be running the Turn, so even a 4xx is retried within the budget.
+                return transientFailure(current, true, refused, false);
+            }
         }
-        if (harness.supportsEventIngest()) {
-            throw new ManagedAgentException(409, "harness_placement_released",
-                    "The Session waits for a Harness poller to claim it.");
-        }
-        long lastEventId = current.harnessLastEventId() == null ? 0
-                : current.harnessLastEventId();
-        try (SourceStream stream = harness.stream(
-                session.tenantId(), session.sessionId(), lastEventId,
-                current.harnessEventEpoch())) {
-            return consumeStream(current, attachment.bootId(), stream,
-                    leaseLost);
-        }
+        throw new ManagedAgentException(409, "harness_placement_released",
+                "The Session waits for a Harness poller to claim it.");
     }
 
     private boolean observeBlockedHarness(TurnRecord turn, SessionRecord session,
             AtomicBoolean leaseLost) {
-        long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
         try {
             String holder = harness.pullHolderBoot(turn.tenantId(), turn.sessionId());
             if (holder != null) {
                 // The holder's pusher reports a block that persists with its own end marker.
                 return handOffToHolder(turn, holder, leaseLost);
-            }
-            if (!harness.supportsEventIngest()) {
-                try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
-                        session.harnessBootId(), lastEventId, turn.harnessEventEpoch())) {
-                    requireLease(leaseLost);
-                    if (!Objects.equals(turn.harnessEventEpoch(), stream.eventEpoch())) {
-                        throw new IllegalStateException("Hosted Harness event epoch changed");
-                    }
-                    if (!stream.recoveryBlocked(lastEventId)) {
-                        return consumeStream(turn, session.harnessBootId(), stream, leaseLost);
-                    }
-                }
             }
         } catch (RuntimeException error) {
             LOG.warn("Managed Harness recovery observation deferred tenant={} session={} turn={}",
@@ -1188,7 +1231,8 @@ public class HarnessCoordinator {
 
     // A Session whose work poller is reached only through its poll never streams. The holder takes the Turn's
     // lease first, since a pusher that starts before it would be refused, and then pushes from the consumed
-    // cursor. A failed push leaves the lease to lapse into today's recovery.
+    // cursor. A push the Harness refuses takes the lease back and throws, so the caller can retry or park the
+    // Turn. Any other failure may hide a pusher that did start, so its lease is left to lapse.
     private boolean handOffToHolder(TurnRecord turn, String holderBoot, AtomicBoolean leaseLost) {
         requireLease(leaseLost);
         long deadlineNanos = System.nanoTime() + leaseDuration.toNanos();
@@ -1204,135 +1248,18 @@ public class HarnessCoordinator {
             recordDispatchState("handed_off", null, false, false);
         } catch (RuntimeException failure) {
             recordDispatchState("handed_off_push_failed", ManagedTracer.errorCodeOf(failure), false, true);
-            LOG.warn("Managed Harness event push failed; the Turn waits for its lease to lapse tenant={}"
-                            + " session={} turn={} failure={}", turn.tenantId(), turn.sessionId(),
-                    turn.turnId(), failure.getClass().getSimpleName());
+            LOG.warn("Managed Harness event push failed tenant={} session={} turn={} failure={} status={} code={}",
+                    turn.tenantId(), turn.sessionId(), turn.turnId(), failure.getClass().getSimpleName(),
+                    failure instanceof HarnessHttpFailure http ? http.getStatusCode() : null,
+                    ManagedTracer.errorCodeOf(failure));
+            if (failure instanceof HarnessHttpFailure
+                    && store.recordStreamHandOff(turn.tenantId(), turn.sessionId(), turn.turnId(),
+                            AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + holderBoot,
+                            turn.harnessEventEpoch(), owner, leaseDuration)) {
+                throw failure;
+            }
         }
         return true;
-    }
-
-    private boolean consumeStream(TurnRecord turn, String bootId,
-            SourceStream stream, AtomicBoolean leaseLost) {
-        int capacity = Math.max(128, batchMaxEvents * 2);
-        BlockingQueue<StreamItem> incoming =
-                new ArrayBlockingQueue<>(capacity);
-        Future<?> reader = executor.submit(() -> readStream(stream,
-                incoming));
-        HarnessEventRecorder recorder = new HarnessEventRecorder(store,
-                projector, turn, owner, bootId, stream.eventEpoch(),
-                batchMaxEvents, batchMaxBytes, true, () -> requireLease(leaseLost));
-        long flushAt = 0;
-        long statusAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
-        try {
-            while (true) {
-                if (System.nanoTime() >= statusAt) {
-                    recorder.flush();
-                    flushAt = 0;
-                    // An unavailable advisory read must not replace the stream's
-                    // authoritative terminal event or its bounded idle failure.
-                    boolean recoveryBlocked = false;
-                    try {
-                        recoveryBlocked = incoming.isEmpty() && stream.recoveryBlocked(lastEventId);
-                    } catch (HarnessTransportFailure error) {
-                        LOG.warn("Managed Harness recovery probe is unavailable"
-                                        + " tenant={} session={} turn={} failure={}",
-                                turn.tenantId(), turn.sessionId(), turn.turnId(),
-                                error.getClass().getSimpleName());
-                    }
-                    if (recoveryBlocked && incoming.isEmpty()) {
-                        requireLease(leaseLost);
-                        boolean parked = store.markTurnRecoveryBlocked(turn.tenantId(),
-                                turn.sessionId(), turn.turnId(), owner,
-                                AgentStateStore.HARNESS_RECOVERY_BLOCKED,
-                                "The Hosted Harness stopped with recovery blocked;"
-                                        + " reconcile its saved execution before continuing.");
-                        if (parked) {
-                            recordDispatchState("parked_harness_recovery",
-                                    AgentStateStore.HARNESS_RECOVERY_BLOCKED, false, true);
-                        } else {
-                            LOG.warn("Managed Harness recovery-blocked mark lost to a lease CAS"
-                                            + " tenant={} session={} turn={}",
-                                    turn.tenantId(), turn.sessionId(), turn.turnId());
-                        }
-                        return parked;
-                    }
-                    statusAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                }
-                StreamItem item = take(incoming, recorder.isEmpty(), flushAt, statusAt);
-                if (item == null) {
-                    recorder.flush();
-                    flushAt = 0;
-                    continue;
-                }
-                if (item.error() != null) {
-                    throw item.error();
-                }
-                if (item.end()) {
-                    recorder.flush();
-                    if (store.parkTurnForAction(turn.tenantId(), turn.sessionId(),
-                            turn.turnId(), owner)) {
-                        recordDispatchState("parked_action", null, false, false);
-                        return true;
-                    }
-                    throw new IllegalStateException(
-                            "Hosted Harness stream ended before a terminal"
-                                    + " event");
-                }
-                SourceEvent source = item.event();
-                requireLease(leaseLost);
-                if (source.id() != null) {
-                    lastEventId = Math.max(lastEventId, source.id());
-                }
-                boolean wasEmpty = recorder.isEmpty();
-                if (recorder.accept(source)) {
-                    return true;
-                }
-                if (recorder.isEmpty()) {
-                    flushAt = 0;
-                } else if (wasEmpty) {
-                    flushAt = System.nanoTime() + batchInterval.toNanos();
-                }
-            }
-        } finally {
-            reader.cancel(true);
-        }
-    }
-
-    private static void readStream(SourceStream stream,
-            BlockingQueue<StreamItem> incoming) {
-        try {
-            for (SourceEvent event = stream.next(); event != null;
-                    event = stream.next()) {
-                incoming.put(new StreamItem(event, null, false));
-            }
-            incoming.put(new StreamItem(null, null, true));
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-        } catch (RuntimeException error) {
-            try {
-                incoming.put(new StreamItem(null, error, false));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    private StreamItem take(BlockingQueue<StreamItem> incoming,
-            boolean batchEmpty, long flushAt, long statusAt) {
-        try {
-            long deadline = batchEmpty ? statusAt : Math.min(flushAt, statusAt);
-            long remaining = Math.max(1, deadline - System.nanoTime());
-            return incoming.poll(remaining, TimeUnit.NANOSECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(
-                    "Managed event batching was interrupted", error);
-        }
-    }
-
-    private record StreamItem(SourceEvent event, RuntimeException error,
-            boolean end) {
     }
 
     private CompletableFuture<Void> warmRuntime(SessionRecord session,
@@ -1370,18 +1297,7 @@ public class HarnessCoordinator {
         try {
             while (true) {
                 requireLease(leaseLost);
-                TurnRecord current = store.findTurn(turn.tenantId(),
-                        turn.sessionId(), turn.turnId()).orElse(null);
-                if (current == null || !owner.equals(current.dispatchOwner())
-                        || current.dispatchLeaseUntil() == null
-                        || current.dispatchLeaseUntil() < store.databaseNow()
-                        || !Set.of("ACCEPTED", "RUNNING", "CANCELLING")
-                                .contains(current.status())) {
-                    return false;
-                }
-                if ("CANCELLING".equals(current.status())) {
-                    store.cancelBeforeAdmission(turn.tenantId(),
-                            turn.sessionId(), turn.turnId(), owner);
+                if (!preparationTurnActive(turn)) {
                     return false;
                 }
                 if (ready) {
@@ -1391,7 +1307,7 @@ public class HarnessCoordinator {
                         : harness.unclaimedDemandAgeMillis(
                                 session.tenantId(), session.sessionId());
                 long claimLeft = demandAge == null ? Long.MAX_VALUE
-                        : claimWaitLeft(current, demandAge);
+                        : claimWaitLeft(turn, demandAge);
                 if (claimLeft <= 0) {
                     throw new HarnessClaimWait(demandAge);
                 }
@@ -1468,7 +1384,24 @@ public class HarnessCoordinator {
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Managed Runtime preparation was interrupted", error);
+        } finally {
+            long provisionMs = TimeUnit.NANOSECONDS.toMillis(
+                    Math.max(0L, System.nanoTime() - started));
+            TurnPhaseTimingCollector.recordEnvironmentProvisionMs(provisionMs);
         }
+    }
+
+    private boolean preparationTurnActive(TurnRecord turn) {
+        TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId()).orElse(null);
+        if (current == null || !owner.equals(current.dispatchOwner()) || current.dispatchLeaseUntil() == null
+                || current.dispatchLeaseUntil() < store.databaseNow()) {
+            return false;
+        }
+        if ("CANCELLING".equals(current.status())) {
+            store.cancelBeforeAdmission(turn.tenantId(), turn.sessionId(), turn.turnId(), owner);
+            return false;
+        }
+        return "ACCEPTED".equals(current.status()) || "RUNNING".equals(current.status());
     }
 
     long placementDrainRetryDelayNanos(int retryCount) {
@@ -1644,6 +1577,10 @@ public class HarnessCoordinator {
                                         < TAKEOVER_LOAD_MIN_INTERVAL_MS) {
                             return;
                         }
+                        if (takeoverPace.size() >= TAKEOVER_PACE_PRUNE_THRESHOLD) {
+                            takeoverPace.entrySet().removeIf(entry ->
+                                    now - entry.getValue() >= TAKEOVER_LOAD_MIN_INTERVAL_MS);
+                        }
                         takeoverPace.put(paceKey, now);
                         Attachment takeover =
                                 recoverOriginalCancellation(session, turn);
@@ -1788,15 +1725,8 @@ public class HarnessCoordinator {
             if (holder != null) {
                 return handOffToHolder(current, holder, new AtomicBoolean());
             }
-            if (harness.supportsEventIngest()) {
-                throw new ManagedAgentException(409, "harness_placement_released",
-                        "The Session waits for a Harness poller to claim it.");
-            }
-            try (SourceStream stream = harness.stream(current.tenantId(), current.sessionId(),
-                    current.harnessLastEventId() == null ? 0 : current.harnessLastEventId(),
-                    current.harnessEventEpoch())) {
-                return consumeStream(current, attachment.bootId(), stream, new AtomicBoolean());
-            }
+            throw new ManagedAgentException(409, "harness_placement_released",
+                    "The Session waits for a Harness poller to claim it.");
         } catch (RuntimeException unavailable) {
             LOG.warn("Managed settled Turn projection remains pending tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId(), unavailable);

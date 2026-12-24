@@ -7,10 +7,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
-import { OAuthSessionCard } from './OAuthSessionCard';
+import { OAuthSessionCard, type OAuthSessionItem } from './OAuthSessionCard';
 import {
   OAUTH_SESSION_MESSAGES_AR,
   OAUTH_SESSION_MESSAGES_EN,
+  OAUTH_SESSION_MESSAGES_JA,
   OAUTH_SESSION_MESSAGES_RU,
   OAUTH_SESSION_MESSAGES_ZH,
   OAUTH_SESSION_MESSAGES_ZH_TW,
@@ -125,6 +126,7 @@ describe('OAuthSessionCard', () => {
       OAUTH_SESSION_MESSAGES_ZH_TW,
       OAUTH_SESSION_MESSAGES_RU,
       OAUTH_SESSION_MESSAGES_AR,
+      OAUTH_SESSION_MESSAGES_JA,
     ]) {
       expect(Object.keys(messages).sort()).toEqual(
         [...OAUTH_SESSION_KEYS].sort(),
@@ -135,6 +137,7 @@ describe('OAuthSessionCard', () => {
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH_TW).toEqual({});
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_RU).toEqual({});
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_AR).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_JA).toEqual({});
   });
 
   it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
@@ -519,5 +522,43 @@ describe('OAuthSessionCard', () => {
     expect(container.textContent).toContain('Alice Current');
     expect(container.textContent).not.toContain('Bob Other');
     workspaceState.token = undefined;
+  });
+
+  it('renders an active DingTalk OAuth session', async () => {
+    const dtSession: OAuthSessionItem = {
+      id: 'dt-session-1',
+      providerId: 'dingtalk',
+      providerType: 'dingtalk',
+      subject: 'union-alice-1',
+      displayName: 'Alice Ding',
+      createdAt: Date.now() - 10_000,
+      lastSeenAt: Date.now(),
+      expiresAt: Date.now() + 3600_000,
+      idleExpiresAt: Date.now() + 1800_000,
+      current: true,
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        enabled: true,
+        allowBearer: true,
+        authenticatedVia: 'oauth',
+        currentSession: dtSession,
+        sessions: [dtSession],
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain('Alice Ding');
+    expect(container.textContent).toContain('dingtalk');
   });
 });

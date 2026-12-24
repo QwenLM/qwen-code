@@ -585,10 +585,6 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       container.querySelector(`.${sidebarStyles.sessionStatusDot}`);
     const fallback = () =>
       container.querySelector(`.${sidebarStyles.sessionLoading}`);
-    const isBackgroundBusy = () =>
-      busyMarker()?.classList.contains(
-        sidebarStyles.sessionConcurrentBackground,
-      ) === true;
     await update(true, true);
     expect(
       container.querySelector('[data-web-shell-session-running]'),
@@ -602,7 +598,10 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(busyMarker()?.getAttribute('title')).toBe(
       'Running · Background tasks running',
     );
-    expect(isBackgroundBusy()).toBe(true);
+    expect(
+      busyMarker()?.getAttribute('data-web-shell-session-status-icon'),
+    ).toBe('running');
+    expect(busyMarker()?.querySelector('svg')).not.toBeNull();
     expect(fallback()).toBeNull();
     await update(false, true);
     expect(fallback()).toBeNull();
@@ -613,7 +612,10 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       '[data-web-shell-session-background-running]',
     );
     expect(icon?.getAttribute('aria-label')).toBe('Background tasks running');
-    expect(icon?.querySelector('svg')).toBeNull();
+    expect(icon?.getAttribute('data-web-shell-session-status-icon')).toBe(
+      'background',
+    );
+    expect(icon?.querySelector('svg')).not.toBeNull();
     expect(container.querySelector('[aria-label="Active work"]')).toBeNull();
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
@@ -624,7 +626,6 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       container.querySelectorAll('[aria-label="Background tasks running"]')
         .length,
     ).toBe(1);
-    expect(isBackgroundBusy()).toBe(false);
     expect(
       icon?.classList.contains(sidebarStyles.sessionBackgroundRunning),
     ).toBe(true);
@@ -632,16 +633,15 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
     expect(
       busyMarker()?.hasAttribute('data-web-shell-session-completed-unread'),
     ).toBe(true);
+    expect(busyMarker()?.querySelector('svg')).toBeNull();
     expect(fallback()?.getAttribute('aria-label')).toBe('Active work');
     await update(false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
-    expect(isBackgroundBusy()).toBe(false);
   });
 
   it('keeps the busy marker when background work is the only activity', async () => {
@@ -4152,5 +4152,33 @@ describe('Recent sessions shared rows', () => {
       ];
       vi.useRealTimers();
     }
+  });
+  it('R12-3: a collapsed primary still loads groups on live state', async () => {
+    // Expansion-scoped groups: a collapsed primary has no catalog to await.
+    const features = ['session_organization', 'workspace_session_live_state'];
+    const workspaces = [
+      { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+    ];
+    connection.capabilities = { v: 1, features, workspaces };
+    workspace.capabilities = { v: 1, features, workspaces };
+    const client = workspace.client as unknown as Record<string, unknown>;
+    client.getWorkspaceSessionLiveState = vi.fn().mockResolvedValue({
+      v: 1,
+      catalogVersion: { revision: 1 },
+      sessions: [],
+    });
+    client.listSessionsCatalog = vi
+      .fn()
+      .mockResolvedValue({ v: 1, workspaces: [] });
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:ws-a',
+      'false',
+    );
+    workspaceActions.listSessionGroups.mockClear();
+    renderSidebar();
+    await act(async () => {
+      for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    });
+    expect(workspaceActions.listSessionGroups).toHaveBeenCalled();
   });
 });

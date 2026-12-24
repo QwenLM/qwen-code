@@ -5,15 +5,13 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { recordAutoSkillUsage } from '@qwen-code/qwen-code-core/skills/skill-curator.js';
 import {
-  getTurnSkillSnapshot,
-  getSkillSource,
-  createDebugLogger,
-  appendToLastTextPart,
   buildSkillLlmContent,
   applySkillSideEffects,
-  recordAutoSkillUsage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import {
@@ -159,16 +157,7 @@ export class SkillCommandLoader implements ICommandLoader {
               : {}),
           },
           action: async (context, _args): Promise<SlashCommandActionReturn> => {
-            const snapshot = getTurnSkillSnapshot();
-            const selected = snapshot
-              ? snapshot.skills.find(
-                  (candidate) =>
-                    candidate.name === skill.name &&
-                    candidate.level === skill.level &&
-                    candidate.extensionName === skill.extensionName,
-                )
-              : skill;
-            if (!selected || selected.userInvocable === false) {
+            if (skill.userInvocable === false) {
               return {
                 type: 'message',
                 messageType: 'error',
@@ -184,14 +173,23 @@ export class SkillCommandLoader implements ICommandLoader {
                   'Skill commands are not yet supported with tools.executionSandbox.',
               };
             }
-            if (
-              this.config &&
-              !this.config.isSkillEnabled(getSkillSource(selected))
-            ) {
+            if (this.config && !this.config.isSkillEnabled(skill)) {
               return {
                 type: 'message',
                 messageType: 'error',
                 content: `Skill "${skill.name}" is disabled.`,
+              };
+            }
+            // Read the body before applying side effects so a damaged skill
+            // cannot arm grants/hooks when its instructions fail.
+            let selectedBody: string;
+            try {
+              selectedBody = skill.body;
+            } catch (error) {
+              return {
+                type: 'message',
+                messageType: 'error',
+                content: `Skill "${skill.name}" could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
               };
             }
             // Apply the skill's declared side effects — allowedTools and
@@ -199,11 +197,11 @@ export class SkillCommandLoader implements ICommandLoader {
             // Skill tool does when the model invokes it. Registering only the
             // allowedTools here let a skill's PreToolUse gate silently fail
             // open on this path (#11067).
-            await applySkillSideEffects(this.config, selected);
+            await applySkillSideEffects(this.config, skill);
 
             const body = buildSkillLlmContent(
-              dirname(selected.filePath),
-              selected.body,
+              dirname(skill.filePath),
+              selectedBody,
             );
 
             // See BundledSkillLoader: the arguments are written down for the

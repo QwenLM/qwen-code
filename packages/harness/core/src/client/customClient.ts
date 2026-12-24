@@ -10,6 +10,7 @@ import type { CustomApi } from './api/custom.js';
 
 /** The client-facing facade for user-configured model services. */
 export interface CustomClient extends ModelStreamClient {
+  readonly endpointOrigin?: string;
   /** The custom-provider API facade owned by this client. */
   readonly api: CustomApi;
 }

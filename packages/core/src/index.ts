@@ -123,6 +123,11 @@ export * from './tools/tools.js';
 export * from './tools/mcp-client.js';
 export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
+export {
+  expandMcpEnvString,
+  resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
+} from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
 export * from './tools/mcp-resource-content.js';
@@ -217,14 +222,9 @@ export type {
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
 export {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from './extension/turn-resource-work.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -564,6 +564,7 @@ export * from './services/worktreeSessionService.js';
 export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
 export * from './services/session-goal-sidecar.js';
+export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,

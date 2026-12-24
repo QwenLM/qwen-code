@@ -20,12 +20,22 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryReposit
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcPrWatchInjectionRepository;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelHealthQueries;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelHealthStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
+import com.alibaba.qwen.code.managedagent.workspace.SshSessionWorktreeOperations;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfigurationExcludeFilter;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -39,13 +49,17 @@ import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Controller;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Optional;
 
 /**
  * Explicitly imports the control plane into the caller's application context, without servlet
@@ -55,7 +69,10 @@ import java.util.ArrayList;
 @EnableConfigurationProperties(ManagedAgentProperties.class)
 @EnableScheduling
 @EnableTransactionManagement(proxyTargetClass = true)
-@ImportAutoConfiguration(ExtensionArchiveStorageAutoConfiguration.class)
+@ImportAutoConfiguration({
+    ExtensionArchiveStorageAutoConfiguration.class,
+    AliyunToolPublicationStorageAutoConfiguration.class
+})
 @Import({
     ManagedAgentConfiguration.PersistenceImport.class,
     ManagedTelemetryConfiguration.class,
@@ -68,8 +85,7 @@ import java.util.ArrayList;
     ToolPublicationConfiguration.class,
     SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
-    ManagedMemoryConfiguration.class,
-    AliyunToolPublicationStorageAutoConfiguration.class
+    ManagedMemoryConfiguration.class
 })
 @ComponentScan(
         basePackages = {
@@ -119,8 +135,17 @@ import java.util.ArrayList;
         })
 public class ManagedAgentConfiguration {
     @Bean
-    public WorktreeFiles managedWorktreeFiles() {
-        return new LocalWorktreeFiles();
+    public WorktreeFiles managedWorktreeFiles(
+            ObjectProvider<SshSessionWorktreeOperations> sshWorktrees) {
+        SshSessionWorktreeOperations operations = sshWorktrees.getIfAvailable();
+        if (operations == null) {
+            return new LocalWorktreeFiles();
+        }
+        return new LocalWorktreeFiles((plan, savedIdentity) ->
+                TransactionSynchronizationManager.isActualTransactionActive()
+                        ? LocalWorktreeFiles.verifyRemoteIdentity(savedIdentity)
+                        : operations.verify(SessionWorktreeStore.storageBinding(plan), plan,
+                                savedIdentity));
     }
 
     @Bean
@@ -139,21 +164,43 @@ public class ManagedAgentConfiguration {
         return new WorkspaceFileProcess();
     }
 
-    @Bean(destroyMethod = "close")
     public SshConnections managedSshConnections(ManagedAgentProperties properties) {
+        return managedSshConnections(properties, null);
+    }
+
+    @Bean(destroyMethod = "close")
+    public SshConnections managedSshConnections(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime) {
         if (!RuntimeBackendSelection.from(properties)
                 .includes(RuntimeProviderKinds.SSH_PROCESS)) {
             return null;
         }
         var registry = new RuntimeProviderRegistry();
-        registry.validateSelected(properties);
+        registry.validateSelected(properties, externalDependencies(externalRuntime, null));
         return registry.ssh().createConnections(URI.create(properties.getToolPublication().getServiceBaseUrl()));
+    }
+
+    private static RuntimeProviderDependencies externalDependencies(
+            ExternalRuntimeClient externalRuntime,
+            WorkspacePhysicalTransport externalRuntimeTransport) {
+        return new RuntimeProviderDependencies() {
+            @Override
+            public Optional<ExternalRuntimeClient> externalRuntime() {
+                return Optional.ofNullable(externalRuntime);
+            }
+
+            @Override
+            public Optional<WorkspacePhysicalTransport> externalRuntimeTransport() {
+                return Optional.ofNullable(externalRuntimeTransport);
+            }
+        };
     }
 
     @Bean
     public ChannelRouteRepository managedChannelRoutes(
-            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        return new JdbcChannelRouteRepository(jdbc);
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        return new JdbcChannelRouteRepository(jdbc, manager);
     }
 
     @Bean
@@ -173,8 +220,22 @@ public class ManagedAgentConfiguration {
 
     @Bean
     public PrWatchInjectionRepository managedPrWatchInjections(
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        return new JdbcPrWatchInjectionRepository(jdbc, manager);
+    }
+
+    @Bean
+    public ManagedModelHealthStore managedModelHealthStore(
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        return new JdbcPrWatchInjectionRepository(jdbc);
+        return new ManagedModelHealthQueries(jdbc);
+    }
+
+    @Bean
+    public ManagedModelHealthService managedModelHealthService(
+            ManagedModelHealthStore store,
+            ManagedWorkspaceRegistry workspaces) {
+        return new ManagedModelHealthService(store, workspaces);
     }
 
     @Bean
@@ -189,7 +250,19 @@ public class ManagedAgentConfiguration {
     }
 
     public ManagedAgentConfiguration(ManagedAgentProperties properties) {
-        properties.validateRuntimeProvider();
+        this(properties, null);
+    }
+
+    public ManagedAgentConfiguration(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime) {
+        this(properties, externalRuntime, null);
+    }
+
+    @Autowired
+    public ManagedAgentConfiguration(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime,
+            @Nullable WorkspacePhysicalTransport externalRuntimeTransport) {
+        properties.validateRuntimeProvider(externalDependencies(externalRuntime, externalRuntimeTransport));
         BrokerSecurity.checkPublicationTransport(properties, new ArrayList<>());
     }
 

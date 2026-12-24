@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { LoaderCircleIcon } from 'lucide-react';
 import {
   useEffect,
   useId,
@@ -17,6 +18,7 @@ import type {
   ContextCompressionControls,
 } from '../../hooks/useContextUsageControls';
 import { useI18n } from '../../i18n';
+import { contextCompressionDisabledReasonMessageKey } from '../context-compression-ux-messages';
 import { Button } from '../ui/button';
 import { MAX_COMPRESS_INSTRUCTIONS_CHARS } from './context-compression-modes-messages';
 import styles from './ContextCompressionActions.module.css';
@@ -27,7 +29,6 @@ const INSTRUCTIONS_COUNTER_THRESHOLD = 1600;
 export interface ContextCompressionActionsProps {
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
-  onOpenCompactionSettings?: () => void;
   onShowSnapshot?: () => void;
   preserveFocus?: () => void;
   onRequestPin?: () => void;
@@ -36,12 +37,12 @@ export interface ContextCompressionActionsProps {
   getLatestInstructions: () => string;
   instructionsOpen: boolean;
   onInstructionsOpenChange: (open: boolean) => void;
+  disabledReasonId?: string;
 }
 
 export function ContextCompressionActions({
   controls,
   onOpenDetails,
-  onOpenCompactionSettings,
   onShowSnapshot,
   preserveFocus,
   onRequestPin,
@@ -50,6 +51,7 @@ export function ContextCompressionActions({
   getLatestInstructions,
   instructionsOpen,
   onInstructionsOpenChange,
+  disabledReasonId,
 }: ContextCompressionActionsProps) {
   const { t } = useI18n();
   const id = useId();
@@ -89,6 +91,13 @@ export function ContextCompressionActions({
   const charCount = instructions.length;
   const atLimit = charCount >= MAX_COMPRESS_INSTRUCTIONS_CHARS;
   const showCounter = charCount >= INSTRUCTIONS_COUNTER_THRESHOLD || atLimit;
+  const disabledReason =
+    controls && !controls.compressing && !controls.canCompress
+      ? controls.disabledReason
+      : undefined;
+  const disabledReasonText = disabledReason
+    ? t(contextCompressionDisabledReasonMessageKey(disabledReason))
+    : undefined;
 
   const submitInstructions = async () => {
     if (
@@ -144,13 +153,7 @@ export function ContextCompressionActions({
     void submitInstructions();
   };
 
-  if (
-    !controls &&
-    !onOpenDetails &&
-    !onOpenCompactionSettings &&
-    !onShowSnapshot
-  )
-    return null;
+  if (!controls && !onOpenDetails && !onShowSnapshot) return null;
 
   return (
     <div className={styles.root}>
@@ -159,39 +162,61 @@ export function ContextCompressionActions({
           <span
             title={
               !controls.canCompress && !controls.compressing
-                ? t('contextUsage.compressUnavailable')
+                ? (disabledReasonText ?? t('contextUsage.compressUnavailable'))
                 : undefined
             }
           >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={styles.actionButton}
-              disabled={!controls.canCompress}
-              onClick={() => {
-                preserveFocus?.();
-                void controls.compress();
-              }}
-            >
-              {t(
-                controls.compressing
-                  ? 'contextUsage.compressing'
-                  : 'contextUsage.compress',
-              )}
-            </Button>
+            {controls.compressing ? (
+              controls.canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={styles.actionButton}
+                  disabled={Boolean(controls.cancelling)}
+                  onClick={() => {
+                    preserveFocus?.();
+                    void (controls.cancel ?? controls.cancelCompress)?.();
+                  }}
+                >
+                  {t(
+                    controls.cancelling
+                      ? 'contextCompressionUx.cancelling'
+                      : 'contextCompressionUx.cancel',
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={styles.actionButton}
+                  disabled
+                  aria-label={t('contextUsage.compressing')}
+                >
+                  <LoaderCircleIcon
+                    aria-hidden="true"
+                    className="size-3.5 animate-spin motion-reduce:animate-none"
+                  />
+                </Button>
+              )
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={styles.actionButton}
+                disabled={!controls.canCompress}
+                aria-describedby={disabledReason ? disabledReasonId : undefined}
+                onClick={() => {
+                  preserveFocus?.();
+                  void controls.compress();
+                }}
+              >
+                {t('contextUsage.compress')}
+              </Button>
+            )}
           </span>
-        )}
-        {onOpenCompactionSettings && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={styles.actionButton}
-            onClick={onOpenCompactionSettings}
-          >
-            {t('contextUsage.compactionSettings')}
-          </Button>
         )}
         {onOpenDetails && (
           <Button

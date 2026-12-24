@@ -169,9 +169,8 @@ describe('Skill activation within per-spawn constraints', () => {
         .mockImplementation(async (params) => {
           const child = params.schedulerContext!;
           expect(child.agentDepth).toBe(2);
-          const names = params.toolRegistry
-            .getSchema('test')
-            .map((tool) => tool.name);
+          const schemas = await params.toolRegistry.getSchema('test');
+          const names = schemas.map((tool) => tool.name);
           expect(names).toContain('Bash');
           expect(names).not.toContain('Write');
           for (const command of ['ls', 'git status && ls', 'git log']) {

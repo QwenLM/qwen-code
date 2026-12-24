@@ -652,20 +652,33 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '@container (min-width: 270px)',
         selectors: ['& ~ .inputRow .editorArea'],
-        decls: ['margin-inline-end: 88px', '<nested rule>'],
+        decls: ['margin-inline-end: 88px'],
+      },
+    ]);
+
+    const idlePlaceholder = entries((selector) =>
+      selector.endsWith('.editorArea .mobileTextarea::placeholder'),
+    );
+    expect(idlePlaceholder).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          ".editorShell .mobileEditingActions[data-idle='true']:not([data-focus-visible='true']) ~ .inputRow .editorArea .mobileTextarea::placeholder",
+        ],
+        decls: ['white-space: nowrap', 'text-overflow: ellipsis'],
       },
     ]);
 
     const collapseArea = entries(
       (selector) =>
         selector ===
-        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
     );
     expect(collapseArea).toEqual([
       {
         at: '@container (min-width: 270px)',
         selectors: [
-          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+          "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
         ],
         decls: ['margin-inline-end: 132px'],
       },
@@ -684,6 +697,41 @@ describe('Composer shell alignment and compact icon contrast', () => {
   });
 });
 
+describe('Shell mode visual state', () => {
+  it('styles the warning frame and monospace input with exactly these rules', () => {
+    const shellEntries = entries((selector) =>
+      selector.includes('[data-web-shell-shell-mode]'),
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map(tidy),
+    }));
+    expect(sorted(shellEntries)).toEqual(
+      sorted([
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .container:not([data-image-drag-active]) .content',
+            '.editorShell[data-web-shell-shell-mode] .container:focus-within:not([data-image-drag-active]) .content',
+          ],
+          decls: [
+            'border-color: color-mix(in srgb, var(--warning-color) 72%, transparent)',
+            'background: color-mix( in srgb, var(--warning-color) 7%, var(--chat-editor-bg-primary) )',
+          ],
+        },
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content)',
+            '.editorShell[data-web-shell-shell-mode] .mobileTextarea',
+            '.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea',
+            '.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea',
+          ],
+          decls: ['font-family: var(--font-mono, ui-monospace, monospace)'],
+        },
+      ]),
+    );
+  });
+});
 describe('Composer font-scale contract', () => {
   const single = (selector: string) =>
     entries((candidate) => candidate === selector)[0]?.decls ?? [];
@@ -748,5 +796,53 @@ describe('Composer font-scale contract', () => {
     expect(captionText).toContain('overflow: hidden');
     expect(captionText).toContain('text-overflow: ellipsis');
     expect(captionText).toContain('white-space: nowrap');
+  });
+});
+
+describe('Model picker selected row highlight', () => {
+  it('gives the active model row a subtle background tint without changing font weight', () => {
+    const activeRules = entries(
+      (selector) =>
+        selector === '.dropdownCheck .dropdownItemActive' ||
+        selector === '.dropdownCheck .dropdownItemActive:hover',
+    );
+    expect(activeRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.dropdownCheck .dropdownItemActive',
+          '.dropdownCheck .dropdownItemActive:hover',
+        ],
+        decls: [
+          'background: color-mix(in oklab, var(--accent), var(--foreground) 6%)',
+        ],
+      },
+    ]);
+
+    const indicatorRules = entries(
+      (selector) => selector === '.dropdownItemActive .modelIndicator',
+    );
+    expect(indicatorRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.dropdownItemActive .dropdownItemIcon',
+          '.dropdownItemActive .dropdownItemCheck',
+          '.dropdownItemActive .modelIndicator',
+        ],
+        decls: ['color: var(--secondary-foreground)'],
+      },
+    ]);
+
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericHoverIndex = allSelectors.indexOf('.dropdownItem:hover');
+    const activeCheckIndex = allSelectors.indexOf(
+      '.dropdownCheck .dropdownItemActive',
+    );
+    expect(genericHoverIndex).toBeGreaterThan(-1);
+    expect(activeCheckIndex).toBeGreaterThan(genericHoverIndex);
   });
 });

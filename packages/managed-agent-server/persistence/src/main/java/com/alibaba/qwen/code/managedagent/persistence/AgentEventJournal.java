@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity.Identity;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
@@ -72,7 +73,10 @@ final class AgentEventJournal {
 
     List<EventRecord> findEvents(String tenantId, String sessionId,
             long afterSequence, int limit) {
-        storeRows.requireSession(tenantId, sessionId);
+        long lastSequence = requirePublicSessionStreamLastSequence(tenantId, sessionId);
+        if (afterSequence >= lastSequence) {
+            return List.of();
+        }
         return jdbc.query(
                 "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id = ''"
                     + " AND tenant_id = ? AND session_id = ? AND sequence_id > ? ORDER BY"
@@ -82,6 +86,29 @@ final class AgentEventJournal {
                 sessionId,
                 afterSequence,
                 limit);
+    }
+
+    private long requirePublicSessionStreamLastSequence(String tenantId, String sessionId) {
+        List<Long> rows = jdbc.query(
+                "SELECT es.last_sequence, es.replay_floor_sequence FROM ma_session s"
+                        + " LEFT JOIN ma_event_stream es ON es.tenant_id = s.tenant_id"
+                        + " AND es.session_id = s.session_id AND es.stream_kind = 'SESSION'"
+                        + " AND es.stream_id = ''"
+                        + " WHERE s.session_kind = 'PUBLIC' AND s.tenant_id = ? AND s.session_id = ?",
+                (result, row) -> {
+                    if (result.getObject("last_sequence") == null
+                            || result.getObject("replay_floor_sequence") == null) {
+                        throw new IllegalStateException("Session stream is unavailable.");
+                    }
+                    return result.getLong("last_sequence");
+                },
+                tenantId,
+                sessionId);
+        if (rows.isEmpty()) {
+            throw new ManagedAgentException(404, "session_not_found",
+                    "The Session was not found.");
+        }
+        return rows.getFirst();
     }
 
     /** Bounds one tail read's parameter list; larger requests are split. */
@@ -288,6 +315,92 @@ final class AgentEventJournal {
         }
     }
 
+    void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        storeRows.requireSessionForUpdate(tenantId, sessionId);
+        long now = clock.millis();
+        if (entries.size() == 1) {
+            var single = entries.getFirst();
+            if (!hasSourceEvent(tenantId, sessionId, single.sourceKey())) {
+                appendEvent(tenantId, sessionId, single.turnId(), single.type(), single.data(),
+                        single.terminal(), single.sourceKey(), now);
+            }
+            return;
+        }
+        List<String> keys = entries.stream()
+                .map(com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite::sourceKey)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        java.util.Set<String> existingKeys = new java.util.HashSet<>();
+        final int keyBatchSize = 200;
+        for (int offset = 0; offset < keys.size(); offset += keyBatchSize) {
+            List<String> batch = keys.subList(offset, Math.min(offset + keyBatchSize, keys.size()));
+            String placeholders = String.join(", ", Collections.nCopies(batch.size(), "?"));
+            List<Object> args = new ArrayList<>(batch.size() + 2);
+            args.add(tenantId);
+            args.add(sessionId);
+            args.addAll(batch);
+            existingKeys.addAll(jdbc.queryForList(
+                    "SELECT source_key FROM ma_public_event WHERE stream_kind = 'SESSION'"
+                            + " AND stream_id = '' AND tenant_id = ? AND session_id = ?"
+                            + " AND source_key IN (" + placeholders + ")",
+                    String.class, args.toArray()));
+        }
+        List<com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore.PublicEventWrite> toWrite =
+                new ArrayList<>(entries.size());
+        for (var entry : entries) {
+            if (entry.sourceKey() == null || existingKeys.add(entry.sourceKey())) {
+                toWrite.add(entry);
+            }
+        }
+        if (toWrite.isEmpty()) {
+            return;
+        }
+        Long sequence = jdbc.queryForObject(
+                "SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
+                        + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                Long.class, tenantId, sessionId);
+        if (sequence == null) {
+            throw new IllegalStateException("Session sequence is unavailable");
+        }
+        long next = sequence;
+        Identity previous = findIdentity(tenantId, sessionId, sequence, toWrite.getFirst().type());
+        List<EventRecord> records = new ArrayList<>(toWrite.size());
+        for (var entry : toWrite) {
+            previous = EventIdentity.of(entry.type(), entry.turnId(), ++next, entry.data(), previous);
+            records.add(new EventRecord(tenantId, sessionId, next,
+                    AgentStoreRows.publicId("evt"), entry.turnId(), entry.type(), entry.data(),
+                    entry.terminal(), entry.sourceKey(), now, EventIdentity.SCHEMA_VERSION,
+                    EventIdentity.PROJECTION_VERSION, previous.itemId(), previous.contentPartId()));
+        }
+        jdbc.update("UPDATE ma_event_stream SET projection_due_at = 0, last_sequence = ?,"
+                        + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
+                        + " AND stream_kind = 'SESSION' AND stream_id = ''",
+                next, now, tenantId, sessionId);
+        jdbc.batchUpdate(INSERT_EVENT, records, records.size(),
+                (statement, event) -> {
+                    statement.setString(1, event.tenantId());
+                    statement.setString(2, event.sessionId());
+                    statement.setLong(3, event.sequence());
+                    statement.setString(4, event.eventId());
+                    statement.setString(5, event.turnId());
+                    statement.setString(6, event.type());
+                    statement.setString(7, storeRows.writeJson(event.data()));
+                    statement.setBoolean(8, event.terminal());
+                    statement.setString(9, event.sourceKey());
+                    statement.setLong(10, event.createdAt());
+                    statement.setInt(11, event.schemaVersion());
+                    statement.setInt(12, event.projectionVersion());
+                    statement.setString(13, event.itemId());
+                    statement.setString(14, event.contentPartId());
+                });
+        publishAfterCommit(List.copyOf(records));
+    }
+
     void appendLiveSessionEventIfAbsent(String tenantId,
             String sessionId, String type, Map<String, Object> data,
             String sourceKey) {
@@ -355,38 +468,57 @@ final class AgentEventJournal {
     // derived again as the rebuilt Items will name them.
     void reassignIdentity(String tenantId, String sessionId,
             long fromSequence) {
-        List<EventRecord> events =
-                jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
-                            + " = '' AND tenant_id = ? AND session_id = ? AND sequence_id >= ?"
-                            + " ORDER BY sequence_id ASC",
-                        eventMapper,
-                        tenantId,
-                        sessionId,
-                        fromSequence - 1);
+        final int pageSize = 500;
+        long cursor = fromSequence - 1;
         Identity previous = null;
-        for (EventRecord event : events) {
-            if (event.sequence() < fromSequence) {
-                previous = new Identity(event.type(), event.itemId(),
-                        event.contentPartId());
-                continue;
+        while (true) {
+            List<EventRecord> events =
+                    jdbc.query(
+                            "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns()
+                                    + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
+                                    + " = '' AND tenant_id = ? AND session_id = ? AND sequence_id >= ?"
+                                    + " ORDER BY sequence_id ASC LIMIT ?",
+                            eventMapper,
+                            tenantId,
+                            sessionId,
+                            cursor,
+                            pageSize);
+            if (events.isEmpty()) {
+                break;
             }
-            Identity identity = EventIdentity.of(event.type(),
-                    event.turnId(), event.sequence(), event.data(), previous);
-            if (!Objects.equals(identity.itemId(), event.itemId())
-                    || !Objects.equals(identity.contentPartId(),
-                            event.contentPartId())) {
-                jdbc.update(
+            List<Object[]> updates = new ArrayList<>();
+            for (EventRecord event : events) {
+                if (event.sequence() < fromSequence) {
+                    previous = new Identity(event.type(), event.itemId(),
+                            event.contentPartId());
+                    continue;
+                }
+                Identity identity = EventIdentity.of(event.type(),
+                        event.turnId(), event.sequence(), event.data(), previous);
+                if (!Objects.equals(identity.itemId(), event.itemId())
+                        || !Objects.equals(identity.contentPartId(),
+                                event.contentPartId())) {
+                    updates.add(new Object[] {
+                            identity.itemId(),
+                            identity.contentPartId(),
+                            tenantId,
+                            sessionId,
+                            event.sequence()
+                    });
+                }
+                previous = identity;
+            }
+            if (!updates.isEmpty()) {
+                jdbc.batchUpdate(
                         "UPDATE ma_public_event SET item_id = ?, content_part_id = ? WHERE"
-                            + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
-                            + " stream_id = '' AND sequence_id = ?",
-                        identity.itemId(),
-                        identity.contentPartId(),
-                        tenantId,
-                        sessionId,
-                        event.sequence());
+                                + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
+                                + " stream_id = '' AND sequence_id = ?",
+                        updates);
             }
-            previous = identity;
+            if (events.size() < pageSize) {
+                break;
+            }
+            cursor = events.getLast().sequence() + 1;
         }
     }
 

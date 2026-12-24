@@ -8,8 +8,26 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
+import { MAX_VOICE_LANGUAGE_LENGTH } from '../../validation-limits.js';
 
 export type VoiceMode = 'hold' | 'tap';
+
+export type VoiceLanguageValidation =
+  | { ok: true; language: string }
+  | { ok: false; reason: 'type' | 'control' | 'length' };
+
+export function validateVoiceLanguageValue(
+  value: unknown,
+): VoiceLanguageValidation {
+  if (typeof value !== 'string') return { ok: false, reason: 'type' };
+  if (/[\p{Cc}\u2028\u2029]/u.test(value)) {
+    return { ok: false, reason: 'control' };
+  }
+  if (value.length > MAX_VOICE_LANGUAGE_LENGTH) {
+    return { ok: false, reason: 'length' };
+  }
+  return { ok: true, language: value.trim() };
+}
 
 export function readVoiceModel(settings: {
   merged?: { voiceModel?: unknown };

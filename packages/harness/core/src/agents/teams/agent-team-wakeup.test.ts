@@ -13,7 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLoopContext } from '../../config/agent-loop-context.js';
-import type { Config } from '../../config/config.js';
+import { AgentRegistry } from '../registry/agentRegistry.js';
+import { makeFakeConfig } from '../../test-utils/config.js';
 import {
   clearCommandQueue,
   getCommandQueueSnapshot,
@@ -76,21 +77,22 @@ const localDefinition = {
 };
 
 function makeContext(definition: unknown = localDefinition): AgentLoopContext {
-  return {
-    config: {
-      getSessionId: () => 'leader-session',
-      getProjectRoot: () => '/workspace/.qwen/worktrees/leader/apps',
-      getSessionArtifactProjectRoot: () => '/workspace/apps',
-      getActiveSessionTranscriptPath(this: Config): string {
-        return getSessionTranscriptPath(this.getSessionArtifactProjectRoot(), this.getSessionId());
-      },
-      getActiveModel: () => 'ultimate',
-      getModel: () => 'ultimate',
-      getAgentRegistry: () => ({
-        getDefinition: () => definition,
-      }),
-    } as unknown as Config,
-  } as AgentLoopContext;
+  const config = makeFakeConfig({
+    sessionId: 'leader-session',
+    model: 'ultimate',
+  });
+  vi.spyOn(config, 'getProjectRoot').mockReturnValue(
+    '/workspace/.qwen/worktrees/leader/apps',
+  );
+  vi.spyOn(config, 'getSessionArtifactProjectRoot').mockReturnValue(
+    '/workspace/apps',
+  );
+  const registry = new AgentRegistry(config);
+  vi.spyOn(registry, 'getDefinition').mockReturnValue(
+    definition as ReturnType<AgentRegistry['getDefinition']>,
+  );
+  vi.spyOn(config, 'getAgentRegistry').mockReturnValue(registry);
+  return { config } as AgentLoopContext;
 }
 
 describe('agent-team-wakeup', () => {
@@ -387,5 +389,69 @@ describe('agent-team-wakeup', () => {
         'agent-frontend',
       );
     });
+  });
+
+  it('keeps a woken teammate idle and sends continuation guidance when it reaches maxTurns', async () => {
+    await upsertAgentTeamMember({
+      teamName: 'session-abcdef12',
+      leadSessionId: 'leader-session',
+      member: {
+        name: 'frontend',
+        agentId: 'agent-frontend',
+        taskId: 'task-frontend',
+        agentType: 'Reviewer',
+        sessionId: 'leader-session',
+        status: 'idle',
+      },
+    });
+    vi.mocked(runLocalAgentInvocation).mockImplementationOnce(async (params) => {
+      params.onTaskRegistered?.({
+        executionId: 1,
+        taskId: 'task-frontend',
+        agentId: 'agent-frontend',
+        outputPath: '/tmp/output',
+        transcriptPath: '',
+      });
+      return {
+        taskId: 'task-frontend',
+        agentId: 'agent-frontend',
+        finalResult: 'Inspected 2 of 4 modules.',
+        terminateReason: AgentTerminateMode.MAX_TURNS,
+        terminationDetails: { maxTurns: 3 },
+        toolResult: {
+          llmContent: 'Inspected 2 of 4 modules.',
+          returnDisplay: 'Inspected 2 of 4 modules.',
+        },
+      };
+    });
+    const updateTask = vi.fn();
+
+    await wakeTeamMemberIfIdle({
+      context: {
+        ...makeContext(),
+        taskRegistry: { update: updateTask },
+      } as unknown as AgentLoopContext,
+      teamName: 'session-abcdef12',
+      memberName: 'frontend',
+      senderName: 'team-lead',
+      message: 'Continue reviewing.',
+    });
+
+    await vi.waitFor(() => expect(getCommandQueueSnapshot()).toHaveLength(1));
+    expect(
+      (await readAgentTeamConfig('session-abcdef12'))?.members.find(
+        (m) => m.name === 'frontend',
+      )?.status,
+    ).toBe('idle');
+    expect(updateTask).toHaveBeenLastCalledWith('a-agent-frontend', {
+      status: 'running',
+      isIdle: true,
+      result: 'Inspected 2 of 4 modules.',
+    });
+    const queuedPrompt = getCommandQueueSnapshot()[0]?.prompt ?? '';
+    expect(queuedPrompt).toContain('"idleReason":"available"');
+    expect(queuedPrompt).not.toContain('"failureReason"');
+    expect(queuedPrompt).toContain('SendMessage({ to: \\"frontend\\"');
+    expect(queuedPrompt).toContain('Partial result:\\nInspected 2 of 4 modules.');
   });
 });

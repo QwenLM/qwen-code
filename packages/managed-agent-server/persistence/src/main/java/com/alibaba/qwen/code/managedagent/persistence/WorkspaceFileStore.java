@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -26,12 +27,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 @Component
 public class WorkspaceFileStore {
@@ -141,13 +145,20 @@ public class WorkspaceFileStore {
         }
     }
 
+    private static final int MAX_INSTRUCTION_CALLS = 12;
+    private static final long MAX_INSTRUCTION_IMPORT_NANOS = TimeUnit.SECONDS.toNanos(30);
+
     /**
-     * Reads a root Workspace's instruction files for the one-time import,
-     * outside any transaction and without an actor: the caller has already
-     * decided the Workspace is the one to import. Returns null when this
-     * server cannot read the storage; any other failure throws.
+     * Reads a root Workspace's instruction files for import, outside any
+     * transaction and without an actor: the caller has already decided the
+     * Workspace is the one to import. Returns null when this server cannot
+     * read the storage; any other failure throws.
      */
-    public List<InstructionTexts.InstructionFile> instructionFiles(String tenant, String workspaceId) {
+    public InstructionTexts.InstructionSet instructionFiles(String tenant, String workspaceId) {
+        return instructionFiles(tenant, workspaceId, System::nanoTime);
+    }
+
+    InstructionTexts.InstructionSet instructionFiles(String tenant, String workspaceId, LongSupplier nanoClock) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         var rows = jdbc.queryForList("SELECT w.workspace_generation, w.storage_id, s.storage_kind FROM ma_workspace w"
                 + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
@@ -163,22 +174,75 @@ public class WorkspaceFileStore {
         var binding = new ContextBinding(tenant, workspaceId,
                 ((Number) rows.getFirst().get("workspace_generation")).longValue(),
                 (String) rows.getFirst().get("storage_id"), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
-        Map<String, Object> files = Map.of("protocolVersion", 1, "operation", "instructions");
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }
         try {
-            var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, files)
-                    : local(guard.fileRootForRead(binding), binding, null, files);
-            if (!(result.get("files") instanceof Map<?, ?> contents)
-                    || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
-                throw unavailable();
+            Map<String, String> localRoot = "LOCAL".equals(kind) ? guard.fileRootForRead(binding) : null;
+            List<InstructionTexts.InstructionFile> collected = new ArrayList<>();
+            int totalBytes = 0;
+            int calls = 0;
+            boolean truncated = false;
+            String after = null;
+            long deadline = nanoClock.getAsLong() + MAX_INSTRUCTION_IMPORT_NANOS;
+            while (true) {
+                Map<String, Object> request = new LinkedHashMap<>();
+                request.put("protocolVersion", 1);
+                request.put("operation", "instructions");
+                request.put("recursive", true);
+                if (after != null) {
+                    request.put("after", after);
+                }
+                var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, request)
+                        : local(localRoot, binding, null, request);
+                if (!(result.get("files") instanceof Map<?, ?> contents)
+                        || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+                    throw unavailable();
+                }
+                var page = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
+                if (page == null) {
+                    throw unavailable();
+                }
+                if (Boolean.TRUE.equals(contents.get("truncated"))) {
+                    truncated = true;
+                }
+                boolean stoppedByLimit = false;
+                for (InstructionTexts.InstructionFile file : page) {
+                    if (file == null) {
+                        throw unavailable();
+                    }
+                    int fileBytes = file.text() == null ? 0 : file.text().getBytes(StandardCharsets.UTF_8).length;
+                    if (collected.size() >= InstructionTexts.MAX_FILES
+                            || totalBytes + fileBytes > InstructionTexts.MAX_TOTAL_BYTES) {
+                        truncated = true;
+                        stoppedByLimit = true;
+                        break;
+                    }
+                    collected.add(file);
+                    totalBytes += fileBytes;
+                }
+                if (stoppedByLimit) {
+                    break;
+                }
+                Object rawNext = contents.get("next");
+                if (rawNext == null) {
+                    break;
+                }
+                if (!(rawNext instanceof String nextCursor) || nextCursor.isEmpty()
+                        || (after != null && nextCursor.compareTo(after) <= 0)) {
+                    throw unavailable();
+                }
+                calls++;
+                if (collected.size() >= InstructionTexts.MAX_FILES
+                        || totalBytes >= InstructionTexts.MAX_TOTAL_BYTES
+                        || calls >= MAX_INSTRUCTION_CALLS
+                        || nanoClock.getAsLong() >= deadline) {
+                    truncated = true;
+                    break;
+                }
+                after = nextCursor;
             }
-            var read = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
-            if (read == null) {
-                throw unavailable();
-            }
-            return List.of(read);
+            return new InstructionTexts.InstructionSet(collected, truncated);
         } catch (IllegalArgumentException | NullPointerException error) {
             throw unavailable();
         } finally {
@@ -223,7 +287,7 @@ public class WorkspaceFileStore {
         try {
             Map<String, Object> result;
             if ("SSH_LOCAL".equals(before.kind())) {
-                result = ssh.files(before.binding(), files);
+                result = ssh.files(before.binding(), before.sessionFileScope(), files);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
                 result = local(root, before.binding(), before.sessionFileScope(), files);
@@ -268,36 +332,42 @@ public class WorkspaceFileStore {
         if (!properties.getHarness().isWorkspaceFilesEnabled()) {
             throw new ManagedAgentException(409, "workspace_files_disabled", "Workspace file access is disabled.");
         }
+        var rows = jdbc.queryForList("SELECT storage_kind, registration_json, registration_revision, mount_revision, fence_operation_id FROM ma_storage"
+                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
+                tenant, binding.getStorageId());
+        if (rows.size() != 1 || rows.getFirst().get("fence_operation_id") != null) {
+            throw unavailable();
+        }
+        String storageKind = (String) rows.getFirst().get("storage_kind");
         Map<String, Object> sessionFileScope = null;
         long worktreeRevision = 0;
         if (locator.sessionId() != null) {
-            JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
             var worktree = JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenant, locator.sessionId());
+            JdbcSessionWorktreeStore.requireReady(worktree);
             if (worktree != null) {
                 String prefix = ".qwen-managed-worktrees/" + worktree.worktreeId();
                 if (!binding.getCwdRelative().equals(prefix) && !binding.getCwdRelative().startsWith(prefix + "/")) {
                     throw unavailable();
                 }
                 worktreeRevision = worktree.revision();
-                var root = lock ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
-                try {
-                    var identity = Files.readAttributes(Path.of((String) root.get("root"))
-                            .resolve(".qwen-managed-worktrees").resolve(worktree.worktreeId()), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
-                    JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
-                    sessionFileScope = Map.of("sessionId", locator.sessionId(), "contextDigest", binding.getContextDigest(),
-                            "worktreeId", worktree.worktreeId(), "worktreeRevision", worktreeRevision, "cwdRelative", binding.getCwdRelative(),
-                            "worktreeRootIdentity", Map.of("device", Long.toUnsignedString(((Number) identity.get("dev")).longValue()),
-                                    "inode", Long.toUnsignedString(((Number) identity.get("ino")).longValue())));
-                } catch (IOException error) {
-                    throw unavailable();
+                Map<String, Object> worktreeRootIdentity;
+                if ("SSH_LOCAL".equals(storageKind)) {
+                    worktreeRootIdentity = remoteWorktreeRootIdentity(tenant, locator.sessionId());
+                } else {
+                    var root = lock ? guard.fileRoot(binding) : guard.fileRootForRead(binding);
+                    try {
+                        var identity = Files.readAttributes(Path.of((String) root.get("root"))
+                                .resolve(".qwen-managed-worktrees").resolve(worktree.worktreeId()), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+                        worktreeRootIdentity = Map.of("device", Long.toUnsignedString(((Number) identity.get("dev")).longValue()),
+                                "inode", Long.toUnsignedString(((Number) identity.get("ino")).longValue()));
+                    } catch (IOException error) {
+                        throw unavailable();
+                    }
                 }
+                sessionFileScope = Map.of("sessionId", locator.sessionId(), "contextDigest", binding.getContextDigest(),
+                        "worktreeId", worktree.worktreeId(), "worktreeRevision", worktreeRevision, "cwdRelative", binding.getCwdRelative(),
+                        "worktreeRootIdentity", worktreeRootIdentity);
             }
-        }
-        var rows = jdbc.queryForList("SELECT storage_kind, registration_json, registration_revision, mount_revision, fence_operation_id FROM ma_storage"
-                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
-                tenant, binding.getStorageId());
-        if (rows.size() != 1 || rows.getFirst().get("fence_operation_id") != null) {
-            throw unavailable();
         }
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id FROM ma_storage_owner"
                 + " WHERE physical_id = (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)",
@@ -307,9 +377,28 @@ public class WorkspaceFileStore {
                     : List.of(actor, binding.getContextDigest(), rows, owner, locator.sessionId(), worktreeRevision);
             String revision = DigestUtils.sha256Hex(mapper.writeValueAsBytes(identity));
             Long mountRevision = owner.size() == 1 && owner.getFirst().get("mount_revision") instanceof Number value ? value.longValue() : null;
-            return new Scope(binding, (String) rows.getFirst().get("storage_kind"), revision, sessionFileScope, mountRevision);
+            return new Scope(binding, storageKind, revision, sessionFileScope, mountRevision);
         } catch (JsonProcessingException error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    private Map<String, Object> remoteWorktreeRootIdentity(String tenant, String sessionId) {
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, sessionId);
+        if (row == null || row.identityJson() == null) {
+            throw unavailable();
+        }
+        try {
+            var node = mapper.readTree(row.identityJson());
+            var target = node.path("target");
+            String device = target.path("device").asText("");
+            String inode = target.path("inode").asText("");
+            if (device.isBlank() || inode.isBlank()) {
+                throw unavailable();
+            }
+            return Map.of("device", device, "inode", inode);
+        } catch (IOException error) {
+            throw unavailable();
         }
     }
 
@@ -320,7 +409,9 @@ public class WorkspaceFileStore {
     }
 
     private ContextBinding sessionBinding(String tenant, String actor, String sessionId, boolean lock) {
-        var bindings = jdbc.query("SELECT * FROM ma_session WHERE tenant_id = ? AND session_id = ?"
+        var bindings = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.SESSION.columns()
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
                         + " AND status <> 'DELETED' AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
                         + (lock ? " FOR UPDATE" : ""),
                 (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);

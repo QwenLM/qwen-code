@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /** Operator metadata only; registration does not attest or mount storage. */
 public record ExternalStorageRegistration(ExternalStorageIdentity identity, StorageAlias alias) {
@@ -39,17 +40,43 @@ public record ExternalStorageRegistration(ExternalStorageIdentity identity, Stor
         }
     }
 
-    public record StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot) {
+    public record StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String isolationClass,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String privateOwnerActorId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean ownerSelfRecovery) {
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, null, null, null);
+        }
+
+        public StorageAlias(String tenantWorkspaceId, String aliasPath, String mountRoot,
+                String isolationClass) {
+            this(tenantWorkspaceId, aliasPath, mountRoot, isolationClass, null, null);
+        }
+
         public StorageAlias {
             identifier(tenantWorkspaceId);
             path(aliasPath);
             path(mountRoot);
+            if (isolationClass != null && !"session".equals(isolationClass) && !"workspace".equals(isolationClass)) {
+                throw invalid();
+            }
+            if (privateOwnerActorId != null && !actor(privateOwnerActorId)) {
+                throw invalid();
+            }
+            if (Boolean.TRUE.equals(ownerSelfRecovery) && privateOwnerActorId == null) {
+                throw invalid();
+            }
         }
 
         @Override
         public String toString() {
             return "StorageAlias[redacted]";
         }
+    }
+
+    private static boolean actor(String value) {
+        return !value.isBlank() && value.length() <= 256
+                && value.codePoints().noneMatch(Character::isISOControl);
     }
 
     private static void identifier(String value) {

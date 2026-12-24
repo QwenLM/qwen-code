@@ -585,7 +585,7 @@ function walkDtsFiles(dir) {
 
 function assertNoPrivateWorkspaceDeclarations(distDir) {
   const privateImportRe =
-    /(?:from\s+|import\s*\(\s*)(['"])@qwen-code\/(sdk-protocol|acp-bridge|qwen-code-core)(?:\/[^'"]*)?\1/;
+    /(?:from\s+|import\s*\(\s*)(['"])@qwen-code\/(sdk-protocol|acp-bridge|acp-protocol|qwen-code-core)(?:\/[^'"]*)?\1/;
   for (const filePath of walkDtsFiles(distDir)) {
     const contents = readFileSync(filePath, 'utf8');
     const match = contents.match(privateImportRe);
@@ -602,6 +602,7 @@ function assertTranscriptDeclaration(filePath) {
   const forbiddenReferences = [
     '@qwen-code/qwen-code-core',
     '@qwen-code/acp-bridge',
+    '@qwen-code/acp-protocol',
     '@qwen-code/sdk-protocol',
     'reference types="node"',
   ];

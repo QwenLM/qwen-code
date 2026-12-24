@@ -59,6 +59,10 @@ for (const width of [1280, 390]) {
             hasMore: false,
           },
         });
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       if (path.endsWith('/events/stream'))
         return route.fulfill({ contentType: 'text/event-stream', body: '' });
       const snapshots = {
@@ -336,6 +340,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       if (path.endsWith('/session-activity-stats/query')) {
         expect(body.sessionId).toBe('s1');
         return route.fulfill({ json: statistics });

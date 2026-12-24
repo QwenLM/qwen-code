@@ -25,17 +25,19 @@ import {
 import { rollbackStandaloneUpdate } from '../standalone-update.js';
 import { getInstallationInfo } from '../../utils/installationInfo.js';
 import { t } from '../../i18n/index.js';
-import {
-  collectMemoryDiagnostics,
-  analyzeToolResultRetention,
-  canonicalToolName,
-  COMBINED_PASS_TOLERANCE_FACTOR,
-  createDebugLogger,
-  resolveSlimmingConfig,
-  ToolDisplayNamesMigration,
-  type MemoryDiagnostics,
-  type ToolResultRetentionStats,
+import type {
+  MemoryDiagnostics,
+  ToolResultRetentionStats,
 } from '@qwen-code/qwen-code-core';
+import { resolveSlimmingConfig } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
+import {
+  canonicalToolName,
+  ToolDisplayNamesMigration,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { analyzeToolResultRetention } from '@qwen-code/qwen-code-core/tools/tool-result-retention.js';
+import { COMBINED_PASS_TOLERANCE_FACTOR } from '@qwen-code/qwen-code-core/tools/truncation.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { collectMemoryDiagnostics } from '@qwen-code/qwen-code-core/utils/memoryDiagnostics.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
 
 const debugLogger = createDebugLogger('DOCTOR_MEMORY');

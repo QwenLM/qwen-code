@@ -165,10 +165,10 @@ final class JournalResourceReads {
                         "The Managed Session resource does not exist.");
             }
             JournalStoreRows.requireResourceScope(row, tenantId, workspaceId, sessionId, id);
-            if (!"managed-message".equals(row.kind()) || !"MYSQL_INLINE".equals(row.storageKind())
+            if (!"MYSQL_INLINE".equals(row.storageKind())
                     || row.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
                 throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED,
-                        "The batch requires inline Managed message resources.");
+                        "The batch requires inline Managed Session resources of at most 64 KiB.");
             }
             storeRows.verifyStoredResource(row);
             result.add(new StoredResource(id, row.kind(), row.schemaVersion(), row.byteLength(), row.digest(), row.bytes()));
