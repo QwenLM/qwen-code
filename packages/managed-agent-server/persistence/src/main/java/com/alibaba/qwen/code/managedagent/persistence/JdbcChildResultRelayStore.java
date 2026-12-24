@@ -706,6 +706,13 @@ public class JdbcChildResultRelayStore
         return claimed == 1 ? find(tenantId, parentSessionId, childRunId) : null;
     }
 
+    public boolean renew(RelayRow row, String owner, long leaseMillis) {
+        return jdbc.update("UPDATE ma_operation SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?"
+                        + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?", leaseMillis,
+                ManagedSchemaKeys.identity(operationKey(row.operationKind(), row.tenantId(), row.parentSessionId(), row.childRunId())),
+                owner, row.claimGeneration()) == 1;
+    }
+
     public RelayRow find(String tenantId, String parentSessionId, String childRunId) {
         return jdbc.query("SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND operation_kind IN ('CHILD_SESSION_START', 'CHILD_SESSION_CLOSE') ORDER BY CASE WHEN operation_kind = 'CHILD_SESSION_CLOSE' THEN 0 ELSE 1 END LIMIT 1",
                 (row, index) -> {

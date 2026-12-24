@@ -44,6 +44,7 @@ import type {
   InboxAnalysisRequestGate,
   InboxAskManualHandoff,
 } from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
@@ -61,7 +62,7 @@ export function canInspectInboxSource(
   );
 }
 
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
+export function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
     action.executable &&
     (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
@@ -72,7 +73,7 @@ function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
   return status === 'succeeded' || status === 'undone';
 }
 
-function resolveDefaultModelId(
+export function resolveDefaultModelId(
   state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
 ): string {
   if (
@@ -117,7 +118,7 @@ function auditStatusBadgeVariant(
   return 'outline';
 }
 
-function riskBadgeVariant(
+export function riskBadgeVariant(
   risk: DaemonInboxProposedAction['risk'],
 ): 'secondary' | 'outline' {
   return risk === 'low' ? 'secondary' : 'outline';
@@ -408,6 +409,7 @@ export function InboxAgent({
       advanceAnalysisSequence?.();
     }
     planGenRef.current += 1;
+    resultSeqRef.current = -1;
     setResult(undefined);
     setSource(undefined);
     setFailed(false);
@@ -446,7 +448,7 @@ export function InboxAgent({
     ) {
       return;
     }
-    if (resultSeqRef.current === handoffSequence) {
+    if (result && resultSeqRef.current === handoffSequence) {
       setSchedulerOpen(false);
       return;
     }
@@ -496,7 +498,7 @@ export function InboxAgent({
     );
     setExpandedGroupKeys(new Set());
     setSchedulerOpen(false);
-  }, [initial.models, manualHandoff, analysisSequence]);
+  }, [analysisSequence, initial.models, manualHandoff, result]);
 
   useEffect(() => {
     if (analysisSequence === undefined) return;
@@ -590,9 +592,19 @@ export function InboxAgent({
     setFailed(false);
     const text = question.trim();
     try {
-      const reply = await client.analyzeInbox(
-        { modelServiceId: selectedModel, ...(text ? { question: text } : {}) },
+      const reply = await analyzeInboxWithBusyRetry(
+        client,
+        {
+          modelServiceId: selectedModel,
+          ...(text ? { question: text } : {}),
+        },
         controller.signal,
+        {
+          canRetry: () =>
+            pending.current === controller &&
+            (requestToken === undefined ||
+              analysisRequestGate?.isCurrent(requestToken) !== false),
+        },
       );
       if (controller.signal.aborted) return;
       if (

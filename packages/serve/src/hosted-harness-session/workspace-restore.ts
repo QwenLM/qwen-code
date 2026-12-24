@@ -466,8 +466,21 @@ async function checkWorkspaceRestore(
     header.rootSnapshotRef,
     ...(header.baseTranscriptProof ? [header.baseTranscriptProof] : []),
   ];
+  const settledTurns = new Set(
+    events
+      .filter((event) => event.kind === 'turn.settled')
+      .map((event) => event.payload['turnId']),
+  );
   for (const event of events) {
     for (const [field, value] of Object.entries(event.payload)) {
+      // Recovery reads the saved model requests of unsettled Turns only. Each
+      // holds the whole history of its round, so reading those of settled
+      // Turns too would cost the square of the number of rounds.
+      if (field === 'recoveryRef') {
+        const attemptId = String(event.payload['attemptId']);
+        const turnId = attemptId.slice(0, attemptId.lastIndexOf(':main:'));
+        if (settledTurns.has(turnId)) continue;
+      }
       if (field.endsWith('Ref') && value !== null && value !== undefined) {
         refs.push(value as unknown as ManagedSessionDurableRef);
       } else if (field === 'resources' && Array.isArray(value)) {

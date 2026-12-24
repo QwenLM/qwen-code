@@ -524,10 +524,22 @@ export function registerManagedContextRoutes(
   externalPublication?: ManagedExternalCapturePublisher,
   confinementQualified = false,
   preloaded?: ManagedContextPreloadedDependencies,
+  runtimeOptions?: {
+    readonly passthroughEnv?: readonly string[];
+    readonly disableShell?: boolean;
+  },
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
+  const passthroughEnv = runtimeOptions?.passthroughEnv;
+  const extensionEnvironmentOptions = passthroughEnv?.length
+    ? { passthroughEnv }
+    : undefined;
   if (isCsiFilesCapability(boot.capabilityDigest))
     throw new Error('Private CSI file profile requires its dedicated worker.');
+  const shellDisabled = runtimeOptions?.disableShell === true;
+  if (shellDisabled && boot.managedExtensions !== undefined) {
+    throw new Error('Managed extensions require shell execution.');
+  }
   const installations = new ManagedContextInstallations(boot);
   let extensionRuntime: ManagedExtensionRuntime | undefined;
   let extensionToolSet: ManagedExtensionToolSetBuilder | undefined;
@@ -576,8 +588,10 @@ export function registerManagedContextRoutes(
       'Managed extension runtime requires preloaded extension dependencies.',
     );
   }
-  const foregroundOnly = transport !== undefined && !extensionConfiguration;
-  const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
+  const foregroundOnly =
+    shellDisabled || (transport !== undefined && !extensionConfiguration);
+  const shellForegroundOnly =
+    shellDisabled || transport === 'ssh' || foregroundOnly;
   const extensionAssetKeysBySession = new Map<string, Set<string>>();
   let toolSetCache: ManagedToolSetCache | undefined;
   let toolSetCacheClosed = false;
@@ -772,6 +786,7 @@ export function registerManagedContextRoutes(
             manifestEnv.mcpManifestPath,
           ),
         extensionProcesses,
+        extensionEnvironmentOptions,
       );
       mcp = eagerMcp;
       registerLazyManagedMcpRoutes(app, boot, eagerMcp);
@@ -801,6 +816,7 @@ export function registerManagedContextRoutes(
             manifestEnv.hookManifestPath,
           ),
         extensionProcesses,
+        extensionEnvironmentOptions,
       );
       hooks = eagerHooks;
       registerLazyManagedHookRoutes(app, boot, eagerHooks);
@@ -872,6 +888,7 @@ export function registerManagedContextRoutes(
           directory,
           workspaceRoot: requiresActivation ? boot.mountRoot : directory,
           resident,
+          disableShell: shellDisabled,
         }),
         isActive,
       });
@@ -1073,7 +1090,7 @@ export function registerManagedContextRoutes(
             directory,
             workspaceRoot: boot.mountRoot,
             preapproved: true,
-            filesOnly: resident,
+            filesOnly: resident || shellDisabled,
             isActive,
           };
     },
@@ -1101,6 +1118,7 @@ export function registerManagedContextRoutes(
         activations,
         requiresActivation,
         transport,
+        ...(passthroughEnv ? { passthroughEnv } : {}),
         admissionOpen,
         runtimeSessionKey,
         getHostEnv: () => process.env,

@@ -381,6 +381,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.findBindingForHarnessSession(tenantId, harnessSessionId);
     }
 
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String harnessSessionId) {
+        return bindingProvisioning.recovery().retryForHarnessSession(sessionResolver, tenantId, harnessSessionId);
+    }
+
     public CompletionStage<RuntimeScope> capabilities(
             String harnessSessionId, RuntimeLifecycleAuthority authority) {
         return capabilitiesContext(harnessSessionId, authority).thenApply(HarnessSessionResolver.Capabilities::scope);
@@ -519,8 +523,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "scope", Map.of("tenantId", scope.getTenantId(), "workspaceId", scope.getWorkspaceId(),
                                 "workspaceGeneration", scope.getWorkspaceGeneration(), "isolationClass", scope.getIsolationClass(),
                                 "capabilityDigest", scope.getCapabilityDigest()),
-                        "runtime", Map.of("bindingId", original.getBindingId(), "generation", Long.toString(original.getGeneration())),
-                        "result", result);
+                        "runtime", Map.of("bindingId", original.getBindingId(), "generation", Long.toString(original.getGeneration()),
+                                "provisionerKind", original.getRequest().getProvisionerKind()), "result", result);
             });
         });
     }
@@ -600,7 +604,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 "External Workspace admission is unavailable."));
                     }
                     return bindingProvisioning.ensureBinding(
-                            provisionExternalWorkspaceRequest(scope));
+                            RuntimeBrokerSupport.provisionExternalWorkspaceRequest(provisioner, scope));
                 })
                 .thenApply(BindingContext::record);
     }
@@ -1034,7 +1038,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String executionCallId, String payloadJson,
             String publicationId, String publicationToken) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
                     context.lock();
@@ -1147,7 +1151,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<ToolExecutionRecord> startExecution(
             String harnessSessionId, String runtimeSessionId, String executionCallId) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(
                 harnessSessionId, runtimeSessionId)
                 .thenApply(context -> {
@@ -1193,8 +1197,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessSessionId, String runtimeSessionId,
             String executionCallId) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             ToolExecutionRecord saved = executionState.requireOwnedExecution(harnessSessionId,
                     runtimeSessionId, executionId);
@@ -1316,7 +1319,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessSessionId, String runtimeSessionId,
             String executionCallId, Map<String, Object> receipt) {
         requireOpen(closed);
-        String id = BrokerValues.requireId(executionCallId, "executionCallId");
+        String id = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> observationCoordinator.requireRequestSession(
                         harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
@@ -1795,22 +1798,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
     }
 
-    private RuntimeProvisionRequest provisionExternalWorkspaceRequest(RuntimeScope scope) {
-        RuntimeProvisionRequest request = provisionRequest(scope, null);
-        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
-                || !scope.equals(request.getScope())
-                || !"workspace".equals(request.getScope().getIsolationClass())
-                || request.getIsolationKey() != null
-                || !scope.getWorkspaceId().equals(request.getStorageId())) {
-            throw conflict("workspace_unavailable",
-                    "External Workspace placement is unavailable.");
-        }
-        return request;
-    }
-
     private String nextExecutionId() {
-        return BrokerValues.requireId(executionIdSupplier.get(),
-                "executionCallId");
+        return TerminalHolds.checkedExecutionCallId(
+                executionIdSupplier.get());
     }
 
     private boolean shouldDriveDispatch(ToolExecutionRecord record) {

@@ -135,8 +135,6 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceSkills: 'qwen/status/workspace/skills',
   workspaceTools: 'qwen/status/workspace/tools',
   workspaceProviders: 'qwen/status/workspace/providers',
-  workspaceMemory: 'qwen/status/workspace/memory',
-  workspaceAgents: 'qwen/status/workspace/agents',
   workspacePreflight: 'qwen/status/workspace/preflight',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
@@ -744,12 +742,56 @@ export interface ServeWorkspaceProviderStatus extends ServeStatusCell {
   models: ServeWorkspaceProviderModel[];
 }
 
+export type ServeWorkspaceNewSessionModelMode =
+  | 'default'
+  | 'pinned'
+  | 'last-used'
+  | 'inherit'
+  | 'unavailable';
+
+export type ServeWorkspaceNewSessionEffortMode =
+  | 'default'
+  | 'last-used'
+  | 'inherit'
+  | 'lowest'
+  | 'balanced'
+  | 'highest'
+  | 'none'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type ServeWorkspaceNewSessionPolicyScope = 'user' | 'workspace';
+
+export interface ServeWorkspaceNewSessionPolicyPreview {
+  modelMode: ServeWorkspaceNewSessionModelMode;
+  /** Resolved ACP modelId when modelMode === 'pinned' and channel is available. */
+  modelId?: string;
+  /** Scope supplying the non-default model policy (absent when 'default'). */
+  modelScope?: ServeWorkspaceNewSessionPolicyScope;
+  effortMode: ServeWorkspaceNewSessionEffortMode;
+  /** Resolved reasoning selection for the preview target model when determinable server-side. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
+  /** Scope supplying the non-default effort policy (absent when 'default'). */
+  effortScope?: ServeWorkspaceNewSessionPolicyScope;
+}
+
 export interface ServeWorkspaceProvidersStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   workspaceCwd: string;
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: ServeWorkspaceProviderCurrent;
+  newSessionPolicy?: ServeWorkspaceNewSessionPolicyPreview;
   approvalMode?: string;
   providers: ServeWorkspaceProviderStatus[];
   errors?: ServeStatusCell[];

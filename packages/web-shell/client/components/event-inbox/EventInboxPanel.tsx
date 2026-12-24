@@ -223,6 +223,7 @@ export function EventInboxPanel({
   const [manualHandoff, setManualHandoff] = useState<
     InboxAskManualHandoff & { seq: number }
   >();
+  const manualHandoffSeqRef = useRef(0);
   const analysisSequenceRef = useRef(0);
   const [analysisSequence, setAnalysisSequence] = useState(0);
   const advanceAnalysisSequence = useCallback(() => {
@@ -1461,10 +1462,11 @@ export function EventInboxPanel({
           onOpenManual={(handoff) => {
             setAskOpen(false);
             setAgentOpen('decisions');
-            setManualHandoff((prev) => ({
+            manualHandoffSeqRef.current += 1;
+            setManualHandoff({
               ...handoff,
-              seq: (prev?.seq ?? 0) + 1,
-            }));
+              seq: manualHandoffSeqRef.current,
+            });
             setManualTrigger((value) => value + 1);
           }}
         />
