@@ -281,8 +281,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `workspace_file_read`). The advertised upload byte cap is surfaced via
   // `limits.maxWorkspaceFileUploadBytes`.
   workspace_file_upload: { since: 'v1' },
-  turn_skill_file_snapshot: { since: 'v1' },
-  turn_skill_session_effects_check: { since: 'v1' },
+  turn_extension_lease_only: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
   // Lossless compaction of a historical transcript that outgrew the index cap:
