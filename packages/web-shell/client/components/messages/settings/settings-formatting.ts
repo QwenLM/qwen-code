@@ -226,10 +226,12 @@ export const LOCAL_SETTING_IDS = {
   appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  chatNoiseMode: 'builtin:chat-noise-mode',
   fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
   readAloud: 'builtin:read-aloud',
+  markdownSelectionActions: 'builtin:markdown-selection-actions',
 } as const;
 
 export type LocalSettingItem = {

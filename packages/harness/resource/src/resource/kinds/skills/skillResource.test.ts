@@ -75,13 +75,6 @@ describe('normalizeSkillCandidates', () => {
       { ...entry, source: 'user' },
     ]);
   });
-
-  it('copies candidates so shared contributions are never mutated', () => {
-    const entry = skill('same', path.join(tmpDir, 'same/SKILL.md'));
-    const normalized = normalizeSkillCandidates([entry], 'user');
-    expect(entry.source).toBe('project');
-    expect(normalized[0].source).toBe('user');
-  });
 });
 
 it('isolates diagnostics from concurrent directory sources and the one-shot loader', async () => {

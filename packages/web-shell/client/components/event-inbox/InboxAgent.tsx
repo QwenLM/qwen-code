@@ -29,6 +29,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
+import type { CaseWakeContext } from './inbox-case-wake';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
@@ -263,12 +264,16 @@ export function InboxAgent({
   decisions,
   start,
   attention,
+  wakeContext,
+  onRefreshSessions,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
   start?: Bucket;
   decisions?: InboxDecisionSnapshot;
   attention?: React.ReactNode;
+  wakeContext?: CaseWakeContext;
+  onRefreshSessions?: () => void;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -654,6 +659,8 @@ export function InboxAgent({
           decisions={decisions}
           start={start}
           attention={attention}
+          wakeContext={wakeContext}
+          onRefreshSessions={onRefreshSessions}
           open={schedulerOpen}
           onOpen={setSchedulerOpen}
           onEvents={onEvents}

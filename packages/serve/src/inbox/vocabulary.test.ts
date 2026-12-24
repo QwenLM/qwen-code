@@ -14,10 +14,14 @@ import {
   inboxAgentSettingsSchema,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { expect, it } from 'vitest';
-import { playbookIdSchema } from './plan.js';
+import { MANUAL_INBOX_PLAYBOOK_IDS, playbookIdSchema } from './plan.js';
 
 it('keeps serve and settings inbox-agent vocabularies aligned', () => {
   expect(playbookIdSchema.options).toEqual([...INBOX_AGENT_PLAYBOOK_IDS]);
+  expect(MANUAL_INBOX_PLAYBOOK_IDS).not.toContain('maintain_pr');
+  expect(new Set([...MANUAL_INBOX_PLAYBOOK_IDS, 'maintain_pr'])).toEqual(
+    new Set(INBOX_AGENT_PLAYBOOK_IDS),
+  );
   expect(
     new Set([...INBOX_AGENT_NON_DISPATCH_ACTION_IDS, 'dispatch_playbook']),
   ).toEqual(new Set(INBOX_AGENT_ACTION_IDS));

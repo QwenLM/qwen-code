@@ -705,6 +705,11 @@ export class HostedHookSession {
     };
   }
 
+  /** A restarted worker lost this owner's context: the next Hook acquires it again. */
+  workerRestarted(): void {
+    this.acquired = false;
+  }
+
   async acquire(): Promise<void> {
     if (this.acquired) {
       // A release absorbed on an earlier turn is retried here, so a fenced

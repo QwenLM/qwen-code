@@ -526,8 +526,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "scope", Map.of("tenantId", scope.getTenantId(), "workspaceId", scope.getWorkspaceId(),
                                 "workspaceGeneration", scope.getWorkspaceGeneration(), "isolationClass", scope.getIsolationClass(),
                                 "capabilityDigest", scope.getCapabilityDigest()),
-                        "runtime", Map.of("bindingId", original.getBindingId(), "generation", Long.toString(original.getGeneration())),
-                        "result", result);
+                        "runtime", Map.of("bindingId", original.getBindingId(), "generation", Long.toString(original.getGeneration()),
+                                "provisionerKind", original.getRequest().getProvisionerKind()), "result", result);
             });
         });
     }

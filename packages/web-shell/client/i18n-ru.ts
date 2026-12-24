@@ -36,6 +36,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_RU } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
@@ -116,6 +117,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
+  ...CHAT_NOISE_MODE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,

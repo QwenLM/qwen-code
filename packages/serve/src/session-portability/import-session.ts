@@ -17,6 +17,7 @@ import {
 } from 'node:fs/promises';
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
+import type { LockOptions } from 'proper-lockfile';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionWriterError,
@@ -161,6 +162,9 @@ async function withOperation<T>(
   file: string,
   run: () => Promise<T>,
   busy?: () => Promise<T>,
+  retries: LockOptions['retries'] = busy
+    ? { retries: 4, minTimeout: 20, maxTimeout: 120 }
+    : 0,
 ) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   let release;
@@ -168,7 +172,7 @@ async function withOperation<T>(
     release = await lockfile.lock(file, {
       realpath: false,
       stale: 60_000,
-      retries: busy ? { retries: 4, minTimeout: 20, maxTimeout: 120 } : 0,
+      retries,
     });
   } catch (error) {
     if (busy && (error as NodeJS.ErrnoException).code === 'ELOCKED')
@@ -612,5 +616,7 @@ export async function importSession(
       );
       return record;
     },
+    // Wait out the first writer's slow initial receipt fsync on loaded hosts.
+    { retries: 10, minTimeout: 50, maxTimeout: 500 },
   );
 }
