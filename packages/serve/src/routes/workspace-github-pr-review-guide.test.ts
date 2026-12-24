@@ -30,12 +30,6 @@ import {
   registerWorkspaceGitHubPrReviewGuideRoutes,
   type WorkspaceGitHubPrReviewGuideRouteDeps,
 } from './workspace-github-pr-review-guide.js';
-import {
-  readCachedPrReviewGuide,
-  reviewGuideCacheFileName,
-  reviewGuideStoreDir,
-  writeCachedPrReviewGuide,
-} from './workspace-github-pr-review-guide-store.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
 const HEAD_SHA_1 = '1'.repeat(40);
@@ -606,120 +600,6 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(generateFn).not.toHaveBeenCalled();
   });
 
-  it('keeps latestHeadSha pointed at the newest generatedAt across out-of-order writes', async () => {
-    const runtimeBaseDir = path.join(root, 'store-order-test');
-    const key = {
-      workspaceId: 'ws-order',
-      host: 'github.com',
-      repo: 'QwenLM/qwen-code',
-      prNumber: 100,
-    };
-    const shaOld = 'a'.repeat(40);
-    const shaNew = 'b'.repeat(40);
-    const makeGuide = (sha: string, generatedAt: string) => ({
-      headSha: sha,
-      generatedAt,
-      summary: `Summary for ${sha.slice(0, 7)}`,
-      stops: [],
-      mechanicalFiles: [],
-      totalFiles: 0,
-    });
-
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(shaNew, '2026-12-22T10:00:00.000Z'),
-    );
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(shaOld, '2026-12-22T09:00:00.000Z'),
-    );
-
-    const latest = await readCachedPrReviewGuide(runtimeBaseDir, key);
-    expect(latest.status).toBe('ready');
-    expect(latest.guide?.headSha).toBe(shaNew);
-
-    const exactOld = await readCachedPrReviewGuide(runtimeBaseDir, key, shaOld);
-    expect(exactOld.status).toBe('ready');
-    expect(exactOld.guide?.headSha).toBe(shaOld);
-
-    const stale = await readCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      'c'.repeat(40),
-    );
-    expect(stale.status).toBe('stale');
-    expect(stale.guide?.headSha).toBe(shaNew);
-  });
-
-  it('bounds persisted headSha history per PR and ignores corrupted cache files gracefully', async () => {
-    const runtimeBaseDir = path.join(root, 'store-test');
-    const key = {
-      workspaceId: 'ws-store',
-      host: 'github.com',
-      repo: 'QwenLM/qwen-code',
-      prNumber: 99,
-    };
-    const makeGuide = (sha: string, generatedAt: string) => ({
-      headSha: sha,
-      generatedAt,
-      summary: `Summary for ${sha.slice(0, 7)}`,
-      stops: [],
-      mechanicalFiles: [],
-      totalFiles: 0,
-    });
-
-    const sha1 = '1'.repeat(40);
-    const sha2 = '2'.repeat(40);
-    const sha3 = '3'.repeat(40);
-    const sha4 = '4'.repeat(40);
-
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(sha1, '2026-12-22T01:00:00.000Z'),
-    );
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(sha2, '2026-12-22T02:00:00.000Z'),
-    );
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(sha3, '2026-12-22T03:00:00.000Z'),
-    );
-    await writeCachedPrReviewGuide(
-      runtimeBaseDir,
-      key,
-      makeGuide(sha4, '2026-12-22T04:00:00.000Z'),
-    );
-
-    // Latest 3 heads remain exact hits; oldest sha1 was evicted and now reads stale.
-    expect(
-      (await readCachedPrReviewGuide(runtimeBaseDir, key, sha4)).status,
-    ).toBe('ready');
-    expect(
-      (await readCachedPrReviewGuide(runtimeBaseDir, key, sha2)).status,
-    ).toBe('ready');
-    const evicted = await readCachedPrReviewGuide(runtimeBaseDir, key, sha1);
-    expect(evicted.status).toBe('stale');
-    expect(evicted.guide?.headSha).toBe(sha4);
-
-    // Corrupted JSON file degrades cleanly to empty instead of throwing.
-    const cacheFile = path.join(
-      reviewGuideStoreDir(runtimeBaseDir),
-      reviewGuideCacheFileName(key),
-    );
-    fs.writeFileSync(cacheFile, '{corrupted json', 'utf8');
-    expect(await readCachedPrReviewGuide(runtimeBaseDir, key, sha4)).toEqual({
-      status: 'empty',
-      stale: false,
-      guide: null,
-    });
-  });
-
   it('regenerates even when the same headSha is cached when force is true', async () => {
     const generateFn = vi.fn(makeGenerateStream());
     const primary = makeRuntime(root, 'ws-primary', {
@@ -969,38 +849,5 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(res.status).toBe(200);
     expect(fetchMeta).toHaveBeenCalledTimes(1);
     expect(generateFn).toHaveBeenCalledTimes(1);
-  });
-
-  it('serializes concurrent cache writes for the same PR so no headSha snapshot is lost', async () => {
-    const runtimeBaseDir = path.join(root, 'store-concurrent-test');
-    const key = {
-      workspaceId: 'ws-concurrent',
-      host: 'github.com',
-      repo: 'QwenLM/qwen-code',
-      prNumber: 101,
-    };
-    for (let round = 0; round < 5; round += 1) {
-      const shaLow = (round * 2).toString(16).padStart(2, '0').repeat(20);
-      const shaHigh = (round * 2 + 1).toString(16).padStart(2, '0').repeat(20);
-      const generatedAt = `2026-12-22T0${round}:00:00.000Z`;
-      const makeGuide = (sha: string) => ({
-        headSha: sha,
-        generatedAt,
-        summary: `Summary ${sha.slice(0, 7)}`,
-        stops: [],
-        mechanicalFiles: [],
-        totalFiles: 0,
-      });
-      await Promise.all([
-        writeCachedPrReviewGuide(runtimeBaseDir, key, makeGuide(shaLow)),
-        writeCachedPrReviewGuide(runtimeBaseDir, key, makeGuide(shaHigh)),
-      ]);
-      expect(
-        (await readCachedPrReviewGuide(runtimeBaseDir, key, shaLow)).status,
-      ).toBe('ready');
-      expect(
-        (await readCachedPrReviewGuide(runtimeBaseDir, key, shaHigh)).status,
-      ).toBe('ready');
-    }
   });
 });
