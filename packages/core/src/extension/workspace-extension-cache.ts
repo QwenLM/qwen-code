@@ -428,7 +428,10 @@ function watchPortableHookExecutables(
         try {
           normalized = normalizeCommand(candidate, root);
         } catch {
-          continue;
+          // An invalid candidate may become loadable later (for example a
+          // symlink retargeted into the plugin root); do not publish a
+          // snapshot whose omission of this handler cannot be revalidated.
+          return false;
         }
         if (!path.isAbsolute(normalized)) continue;
         if (candidate.startsWith('./') && !candidate.includes('\\')) {
@@ -512,53 +515,54 @@ function portableMcpResolutionMatches(
   root: string,
   expectedServers: Record<string, MCPServerConfig> | undefined,
 ): boolean {
-  const expectedStdio = Object.entries(expectedServers ?? {}).filter(
-    ([, server]) => typeof server.command === 'string' && server.command,
+  const expectedStdio = new Map(
+    Object.entries(expectedServers ?? {}).filter(
+      ([, server]) =>
+        typeof server.command === 'string' && server.command.length > 0,
+    ),
   );
-  if (expectedStdio.length === 0) return true;
   const mcpPath = path.join(root, 'mcp.json');
   const { text, decline } = readRegularContainedText(mcpPath, root);
-  if (decline || text === undefined) return false;
+  if (decline) return false;
+  if (text === undefined) return expectedStdio.size === 0;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
-    return false;
+    return expectedStdio.size === 0;
   }
   const declarations =
     parsed && typeof parsed === 'object'
       ? (parsed as { mcpServers?: unknown }).mcpServers
       : undefined;
-  if (!declarations || typeof declarations !== 'object') return false;
+  if (!declarations || typeof declarations !== 'object') {
+    return expectedStdio.size === 0;
+  }
   let rootReal: string;
   try {
     rootReal = fs.realpathSync.native(root);
   } catch {
     return false;
   }
-  for (const [name, expected] of expectedStdio) {
-    const declaration = (declarations as Record<string, unknown>)[name];
-    if (
-      !declaration ||
-      typeof declaration !== 'object' ||
-      typeof (declaration as { command?: unknown }).command !== 'string'
-    ) {
-      return false;
-    }
-    const { command, cwd } = declaration as {
-      command: string;
+  const resolvedRoot = resolveExistingPathPrefix(rootReal);
+  const seen = new Set<string>();
+  for (const [name, rawDeclaration] of Object.entries(
+    declarations as Record<string, unknown>,
+  )) {
+    if (!rawDeclaration || typeof rawDeclaration !== 'object') continue;
+    const { command, cwd } = rawDeclaration as {
+      command?: unknown;
       cwd?: unknown;
     };
+    if (typeof command !== 'string' || command.length === 0) continue;
     let resolvedCommand: string;
     try {
       resolvedCommand = normalizeCommand(command, rootReal);
     } catch {
-      return false;
+      continue;
     }
-    if (resolvedCommand !== expected.command) return false;
     const declaredCwd = typeof cwd === 'string' ? cwd : '${PLUGIN_ROOT}';
     if (declaredCwd.includes('${PLUGIN_DATA}')) return false;
-    const expandedCwd = declaredCwd.replaceAll('${PLUGIN_ROOT}', rootReal);
     if (
       !(
         declaredCwd === './' ||
@@ -567,22 +571,26 @@ function portableMcpResolutionMatches(
         declaredCwd.startsWith('${PLUGIN_ROOT}/')
       )
     ) {
-      return false;
+      continue;
     }
+    const expandedCwd = declaredCwd.replaceAll('${PLUGIN_ROOT}', rootReal);
     let resolvedCwd: string;
     try {
-      const resolvedRoot = resolveExistingPathPrefix(rootReal);
       const expandedPath = path.isAbsolute(expandedCwd)
         ? expandedCwd
         : path.resolve(resolvedRoot, expandedCwd);
       resolvedCwd = resolveExistingPathPrefix(expandedPath);
-      if (!isPathWithin(resolvedRoot, resolvedCwd)) return false;
+      if (!isPathWithin(resolvedRoot, resolvedCwd)) continue;
     } catch {
-      return false;
+      continue;
     }
+    const expected = expectedStdio.get(name);
+    if (!expected) return false;
+    if (resolvedCommand !== expected.command) return false;
     if (resolvedCwd !== expected.cwd) return false;
+    seen.add(name);
   }
-  return true;
+  return seen.size === expectedStdio.size;
 }
 
 // Exact braced placeholders each loader substitutes itself before env expansion.

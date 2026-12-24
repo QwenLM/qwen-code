@@ -658,6 +658,74 @@ describe('workspace extension cache review regressions', () => {
     expect(cold.exportCacheSnapshot()).toBeNull();
   });
 
+  it('rejects a snapshot when a previously skipped hard-linked MCP server becomes loadable', async () => {
+    const pluginRoot = writePortablePlugin('mcp-skipped-server', 'v1');
+    const outside = path.join(root, 'outside-release');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v2'), { recursive: true });
+    fs.symlinkSync(outside, path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: './releases/current/run' },
+        },
+      }),
+    );
+    fs.linkSync(path.join(outside, 'run'), path.join(releases, 'v2', 'run'));
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.getLoadedExtensions()[0]?.mcpServers?.['demo']).toBeUndefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync('v2', path.join(releases, 'current'), 'dir');
+    const fresh = manager();
+    await fresh.refreshCache();
+    expect(fresh.getLoadedExtensions()[0]?.mcpServers?.['demo']).toBeDefined();
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('declines a snapshot when an initially escaping portable hook later becomes loadable', async () => {
+    const pluginRoot = writePortablePlugin('hook-outside', 'v1');
+    const outside = path.join(root, 'outside-bin');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    });
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v2'), { recursive: true });
+    fs.symlinkSync(outside, path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: {
+          SessionStart: [{ command: './releases/current/run', args: ['v1'] }],
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(firstHook(cold)).toBeUndefined();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+
+    fs.writeFileSync(path.join(releases, 'v2', 'run'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    });
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync('v2', path.join(releases, 'current'), 'dir');
+    const fresh = manager();
+    await fresh.refreshCache();
+    expect(firstHook(fresh)).toBeDefined();
+  });
+
   it('invalidates when a declared portable hook symlink is removed', async () => {
     const pluginRoot = writePortablePlugin('hook-link', 'v1');
     fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });
