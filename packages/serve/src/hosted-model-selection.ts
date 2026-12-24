@@ -151,13 +151,10 @@ export async function readHostedTurnModelSelection(
   session: ManagedSession,
   promptId: string,
 ): Promise<HostedModelSelection | undefined> {
-  const accepted = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
-    .findLast(
-      (event) =>
-        event.kind === 'input.accepted' &&
-        event.payload['inputId'] === promptId,
-    );
+  const accepted = session.authority.findLastEvent(
+    (event) =>
+      event.kind === 'input.accepted' && event.payload['inputId'] === promptId,
+  );
   if (accepted?.payload['source'] !== 'hosted-harness') return undefined;
   const rawRef = accepted?.payload['admissionRef'];
   if (rawRef === undefined) return undefined;

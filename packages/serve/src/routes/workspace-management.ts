@@ -9,6 +9,10 @@ import {
   type WorkspaceRemovalActivity,
 } from '../workspace-activity.js';
 import { prepareSshWorkspace } from '../support/serve/ssh-workspace-store.js';
+import {
+  evaluateDaemonWorkspaceTrust,
+  readDaemonTrustPolicySnapshot,
+} from '../support/config/daemon-trust-policy.js';
 import { readdir, stat } from 'node:fs/promises';
 import {
   translateAndCheckAbsoluteWorkspacePath,
@@ -233,6 +237,7 @@ async function remoteErrorEnvelope(upstream: globalThis.Response): Promise<{
 }
 
 export interface WorkspaceManagementRouteDeps {
+  historyRoot?: string;
   maxRegisteredWorkspaces?: number;
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -314,6 +319,7 @@ function toDesktopActiveError(err: unknown): DesktopCommitError {
 }
 
 export interface WorkspaceManagementHandle {
+  historyUnavailable(cwd: string): boolean;
   previewDesktopProject: NonNullable<BridgeOptions['previewDesktopProject']>;
   sealAndWait(): Promise<void>;
   hasPendingForgetClaims?(): boolean;
@@ -380,6 +386,20 @@ export function registerWorkspaceManagementRoutes(
     reservedWorkspaceRoots = [],
     workspaceGitCloner,
   } = deps;
+  const registrationEvidence = (
+    runtime: WorkspaceRuntime,
+    assertReady?: () => void,
+  ): [(() => void)?, string?] => {
+    if (
+      runtime.trusted &&
+      deps.historyRoot &&
+      runtime.sessionRuntimeBaseDir === deps.historyRoot &&
+      !runtime.env?.envFileReadFailed
+    ) {
+      return [assertReady, deps.historyRoot];
+    }
+    return assertReady ? [assertReady] : [];
+  };
   const pickWorkspaceDirectory =
     pickWorkspaceDirectoryOverride ?? pickNativeDirectory;
   const canonicalizeIfPresent = (
@@ -1804,6 +1824,29 @@ export function registerWorkspaceManagementRoutes(
           return;
         }
         if (alreadyPersisted) {
+          const [, root] = registrationEvidence(existingRuntime);
+          const id = workspaceRegistrationId(canonical);
+          if (
+            root &&
+            existingRuntime.workspaceId === id &&
+            persistedWorkspaces.length === 1 &&
+            persistedWorkspaces[0] === canonical &&
+            snapshot.historyBindings?.[id] === undefined &&
+            evaluateDaemonWorkspaceTrust(
+              await readDaemonTrustPolicySnapshot(),
+              canonical,
+            ).targetTrusted
+          ) {
+            await workspaceRegistrationStore!.backfillHistoryBinding(
+              canonical,
+              root,
+              () =>
+                !sealed &&
+                workspaceRegistry.getByWorkspaceCwd(canonical) ===
+                  existingRuntime &&
+                registrationEvidence(existingRuntime)[1] === root,
+            );
+          }
           attachRegistrationIds(
             existingRuntime,
             persistedWorkspaces.map(workspaceRegistrationId),
@@ -1829,6 +1872,7 @@ export function registerWorkspaceManagementRoutes(
               canonical,
               persistedDisplayName,
               maxRegisteredWorkspaces,
+              ...registrationEvidence(existingRuntime),
             );
           } catch (err) {
             if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -2005,7 +2049,7 @@ export function registerWorkspaceManagementRoutes(
                 canonical,
                 displayName,
                 maxRegisteredWorkspaces,
-                ...(assertDesktopReady ? ([assertDesktopReady] as const) : []),
+                ...registrationEvidence(runtime, assertDesktopReady),
               );
             } catch (err) {
               if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -2998,6 +3042,7 @@ export function registerWorkspaceManagementRoutes(
   );
 
   return {
+    historyUnavailable: (cwd) => sealed || inFlight.has(cwd),
     previewDesktopProject(input) {
       if (sealed || !workspaceRegistrationStore || !createWorkspaceRuntime) {
         throw new Error('Desktop project registration is not available.');

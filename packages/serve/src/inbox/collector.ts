@@ -25,7 +25,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
-import { InboxEvents } from './events.js';
+import { InboxEvents, type InboxEvent } from './events.js';
 
 const SAFE_SESSION_ID = /^(?!\.\.?$)[\w.-]{1,160}$/;
 const RECONCILE_INTERVAL_MS = 60_000;
@@ -103,6 +103,11 @@ export function startInbox(
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
   const { events, restored } = restore(file);
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
+  const owners = new WeakMap<WorkspaceRuntime, object>();
+  function owner(runtime: WorkspaceRuntime) {
+    if (!owners.has(runtime)) owners.set(runtime, {});
+    return owners.get(runtime)!;
+  }
   const listeners = new Set<() => void>();
   const visibility = () =>
     JSON.stringify(
@@ -187,6 +192,7 @@ export function startInbox(
               runtime.workspaceId,
               row.sessionId,
               row.prs.filter((pr) => !seen?.has(`${row.sessionId}:${pr.url}`)),
+              owner(runtime),
             );
           }
         }
@@ -303,8 +309,16 @@ export function startInbox(
             .map((r) => r.workspaceId),
         ),
       ),
+    prBinding(event: InboxEvent) {
+      const runtime =
+        event.workspaceId && registry.getByWorkspaceId(event.workspaceId);
+      if (!stopped && runtime && runtime.trusted)
+        return events.prBinding(event, owner(runtime));
+      return undefined;
+    },
     fingerprint: (id: string) => events.fingerprintOf(id),
     refs: () => events.refs(),
+    closedIds: () => events.closedIds(),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,
@@ -346,7 +360,7 @@ export function startInbox(
         if (seen.size > 1000) seen.delete(seen.values().next().value!);
       }
       observedSidecars.set(runtime, seen);
-      events.prs(runtime.workspaceId, sessionId, prs);
+      events.prs(runtime.workspaceId, sessionId, prs, owner(runtime));
       persistAndNotify();
     },
     async stop() {
