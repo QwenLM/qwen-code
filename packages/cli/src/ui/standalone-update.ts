@@ -23,6 +23,7 @@ import {
   standaloneRuntimePaths,
 } from '../utils/installationInfo.js';
 import {
+  AOT_PREVIEW_TARGETS,
   formatAotPreviewTag,
   parseAotPreviewTag,
 } from '@qwen-code/serve/support/utils/aot-preview-release.js';
@@ -114,9 +115,7 @@ function isAotArchive(
   if (
     flavor !== 'bun-aot-preview' ||
     runtime !== 'bun' ||
-    (target !== 'linux-x64' &&
-      target !== 'linux-arm64' &&
-      target !== 'darwin-arm64')
+    !AOT_PREVIEW_TARGETS.has(target)
   ) {
     throw new Error('Unsupported standalone archive flavor');
   }

@@ -606,6 +606,14 @@ export async function runCliEntry(
     }
     return;
   }
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
+  }
+
   async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
     const { default: nodeModule } = await import('node:module');
     const result = nodeModule.enableCompileCache?.();
@@ -618,7 +626,6 @@ export async function runCliEntry(
       nodeModule.constants?.compileCacheStatus?.ENABLED,
     );
   }
-
   const workerRole = resolveWorkerRole(rawArgv);
   if (workerRole?.skipsStartup) {
     if (rawArgv[0] === 'managed-runtime-bootstrap-worker') {

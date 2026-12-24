@@ -183,10 +183,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
                 try {
-                    return delegate.installContext(context.runtime(), context.session(),
-                            UUID.nameUUIDFromBytes(session.getRuntimeSessionId().getBytes(StandardCharsets.UTF_8)).toString(),
-                            context.binding())
-                            .thenCompose(installed -> delegate.activateWorkspace(context.runtime(), context.session(), context.binding(), true))
+                    return installAndActivate(context)
                             .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
                             .thenAccept(verified -> {
                                 context(lease, session, true);
@@ -217,11 +214,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         ownership.claim(context.binding(), context.session());
         // Failure retains ownership: a missing response cannot prove the worker did nothing.
         try {
-            return delegate.installContext(context.runtime(), context.session(),
-                    UUID.nameUUIDFromBytes(session.getRuntimeSessionId().getBytes(StandardCharsets.UTF_8))
-                            .toString(), context.binding())
-                    .thenCompose(ignored -> delegate.activateWorkspace(context.runtime(), context.session(),
-                            context.binding(), true))
+            return installAndActivate(context)
                     .thenAccept(ignored -> {
                         context(lease, session, true);
                         assertHeld(context);
@@ -232,6 +225,14 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         } catch (RuntimeException error) {
             throw acquireUncertain(error);
         }
+    }
+
+    private CompletionStage<Void> installAndActivate(Context context) {
+        return delegate.installContext(context.runtime(), context.session(),
+                UUID.nameUUIDFromBytes(context.session().getSession().getRuntimeSessionId()
+                        .getBytes(StandardCharsets.UTF_8)).toString(), context.binding())
+                .thenCompose(installed -> delegate.activateWorkspace(context.runtime(), context.session(),
+                        context.binding(), true));
     }
 
     private static RuntimeBrokerException acquireUncertain(Throwable cause) {
@@ -799,19 +800,24 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             //    requires binding READY && !isDrainRequested(), and enforces held()/member(..., acquiring=true).
             // Thus this path can never admit an owner or binding state the strict path would refuse.
             if (session.getScope().getLifecycleAuthority() != null) {
-                return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
+                return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                     Context refreshed = context(lease, session, false);
                     if (!isHeld(refreshed)) {
                         ownership.claim(refreshed.binding(), refreshed.session(), refreshed.runtime(), bindings);
                     }
+                    // A draining worker refuses to activate; its Sessions only have to be released.
+                    return refreshed.runtime().isDrainRequested()
+                            ? CompletableFuture.completedFuture(null) : installAndActivate(refreshed);
                 });
             }
             ownership.requireExternalExecution(context.binding());
-            return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
+            // The worker keeps contexts in memory only, and one restarted on its original boot attests like
+            // the original, so every reclaim installs the context again. Both requests are idempotent.
+            return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
-                assertHeld(context);
-            });
+                return installAndActivate(context);
+            }).thenRun(() -> assertHeld(context));
         }
         return reclaimLocalMount(context);
     }

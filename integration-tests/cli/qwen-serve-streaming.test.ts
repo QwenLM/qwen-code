@@ -21,9 +21,8 @@
  *   3. SSE consumer disconnects after seeing N events; reconnect with
  *      `Last-Event-ID: N` resumes the stream from id N+1 via the bus's
  *      replay ring.
- *   4. An admitted prompt keeps running with no SSE subscriber while the Todo
- *      Stop Guard performs its bounded continuations; a later subscriber
- *      replays each discrete status event.
+ *   4. An admitted prompt runs through a tool call to its end with no SSE
+ *      subscriber; a later subscriber replays the whole turn.
  *   5. A same-host ACP child reads text outside the workspace only after the
  *      daemon permission request is approved, and never returns the content
  *      after rejection.
@@ -158,6 +157,7 @@ function asAccepted(
 }
 
 let daemon: ChildProcess;
+let daemonStderr = '';
 let port = 0;
 let base = '';
 let client: DaemonClient;
@@ -187,17 +187,17 @@ beforeAll(async () => {
       };
     }
 
-    const guardMarker = messages.match(/todo-guard-e2e-\d+/g)?.at(-1);
-    if (guardMarker) {
-      const guardTodoId = `${guardMarker}-item`;
-      if (!messages.includes(guardTodoId)) {
+    const todoMarker = messages.match(/unattended-todo-e2e-\d+/g)?.at(-1);
+    if (todoMarker) {
+      const todoId = `${todoMarker}-item`;
+      if (!messages.includes(todoId)) {
         return {
           toolCalls: [
             fakeToolCall('todo_write', {
               todos: [
                 {
-                  id: guardTodoId,
-                  content: 'Keep this item unfinished for the guard test',
+                  id: todoId,
+                  content: 'Keep this item unfinished',
                   status: 'pending',
                 },
               ],
@@ -328,7 +328,6 @@ beforeAll(async () => {
   writeFileSync(
     path.join(qwenHome, 'settings.json'),
     JSON.stringify({
-      experimental: { todoStopGuard: true },
       tools: { todoWrite: { enabled: true } },
       ui: { enableFollowupSuggestions: false },
     }),
@@ -337,6 +336,11 @@ beforeAll(async () => {
   writeFileSync(
     path.join(workspaceDir, 'turn-final-answer-boundary.txt'),
     '42',
+  );
+  mkdirSync(path.join(workspaceDir, '.qwen'));
+  writeFileSync(
+    path.join(workspaceDir, '.qwen', 'settings.json'),
+    JSON.stringify({ $version: 4, experimental: { todoStopGuard: true } }),
   );
   daemon = spawn(
     process.execPath,
@@ -360,7 +364,7 @@ beforeAll(async () => {
       // the workspace's `.qwen/settings.json` into every session, and
       // a stray one on a shared runner (e.g. a `tools.sandbox` mode or a
       // disabled `tools.todoWrite` setting) silently breaks
-      // the Stop Guard flow below.
+      // the unattended todo flow below.
       '--workspace',
       workspaceDir,
       // Streaming contracts, not host-load admission, are under test
@@ -389,6 +393,9 @@ beforeAll(async () => {
       },
     },
   );
+  daemon.stderr!.on('data', (chunk: Buffer) => {
+    daemonStderr += chunk.toString();
+  });
   port = await new Promise<number>((resolve, reject) => {
     let buf = '';
     // Capture the timeout handle so we can clear it on success — an
@@ -471,6 +478,15 @@ async function turnStatus(
   if (!response.ok) return { status: response.status };
   return (await response.json()) as Record<string, unknown>;
 }
+
+describePOSIX('qwen serve — removed settings', () => {
+  it('warns about a removed setting that only the workspace still sets', async () => {
+    await client.createOrAttachSession({ workspaceCwd: workspaceDir });
+    await expect
+      .poll(() => daemonStderr, { timeout: 10_000 })
+      .toContain("Setting 'experimental.todoStopGuard' was removed");
+  }, 30_000);
+});
 
 describePOSIX('qwen serve — context usage estimates', () => {
   it('preserves message and overhead estimates above provider usage', async () => {
@@ -1358,34 +1374,30 @@ describePOSIX('qwen serve — historical Assistant response branch', () => {
   }, 90_000);
 });
 
-describePOSIX('qwen serve — daemon Todo Stop Guard replay', () => {
-  it('continues after prompt admission without an SSE client and replays the bounded attempts', async () => {
+describePOSIX('qwen serve — unattended prompt replay', () => {
+  it('finishes an admitted prompt without an SSE client and replays its turn', async () => {
     const session = await client.createOrAttachSession({
       workspaceCwd: workspaceDir,
     });
     const requestStart = fakeServer.requests.length;
-    const guardMarker = `todo-guard-e2e-${requestStart}`;
+    const todoMarker = `unattended-todo-e2e-${requestStart}`;
     const accepted = asAccepted(
       await client.promptNonBlocking(session.sessionId, {
-        prompt: [{ type: 'text', text: guardMarker }],
+        prompt: [{ type: 'text', text: todoMarker }],
       }),
     );
     expect(accepted).toBeDefined();
     if (!accepted) return;
 
+    // The turn ends before any SSE client connects.
     await expect
-      .poll(
-        () =>
-          fakeServer.requests
-            .slice(requestStart)
-            .filter((request) =>
-              JSON.stringify(request.body['messages'] ?? []).includes(
-                guardMarker,
-              ),
-            ).length,
-        { timeout: 30_000 },
-      )
-      .toBe(4);
+      .poll(() => turnStatus(session.sessionId, accepted.promptId), {
+        timeout: 30_000,
+      })
+      .toMatchObject({
+        state: 'completed',
+        resultText: 'The test Todo remains unfinished.',
+      });
 
     const events: DaemonEvent[] = [];
     const ac = new AbortController();
@@ -1398,24 +1410,9 @@ describePOSIX('qwen serve — daemon Todo Stop Guard replay', () => {
     }
     ac.abort();
 
-    const guardUpdates = events.filter((event) => {
-      if (event.type !== 'session_update') return false;
-      const update = (event.data as { update?: Record<string, unknown> })
-        .update;
-      const meta = update?.['_meta'] as Record<string, unknown> | undefined;
-      return meta?.['source'] === 'todo_stop_guard';
-    });
-    expect(guardUpdates).toHaveLength(3);
-    expect(
-      guardUpdates.map((event) => {
-        const update = (event.data as { update: Record<string, unknown> })
-          .update;
-        return (update['_meta'] as Record<string, unknown>)['attempt'];
-      }),
-    ).toEqual([1, 2, 2]);
-    expect(events.some((event) => event.type === 'turn_complete')).toBe(true);
-    expect(JSON.stringify(guardUpdates)).not.toContain(
-      'Keep this item unfinished for the guard test',
-    );
+    const replayed = JSON.stringify(events);
+    expect(replayed).toContain('Keep this item unfinished');
+    expect(replayed).toContain('The test Todo remains unfinished.');
+    expect(events.at(-1)?.type).toBe('turn_complete');
   }, 60_000);
 });

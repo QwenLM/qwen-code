@@ -3346,8 +3346,16 @@ export class HostedWorkspaceToolTurn {
           (part) => part.functionCall?.id === calls[0]?.callId,
         ),
     );
-    const intents = this.session.authority
-      .eventsInSequenceRange(1, this.session.authority.committedSequence)
+    const { authority } = this.session;
+    const committedBatch = authority
+      .eventOutline(authority.committedSequence)
+      .filter((entry) => entry.kind === 'message.committed')
+      .find((entry) => entry.payload['messageId'] === assistant?.uuid);
+    const intents = authority
+      .eventsInSequenceRange(
+        committedBatch?.sequence ?? Infinity,
+        authority.committedSequence,
+      )
       .filter(
         (entry) =>
           entry.kind === 'tool.intent' &&
