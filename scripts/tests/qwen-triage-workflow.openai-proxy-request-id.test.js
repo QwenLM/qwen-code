@@ -37,8 +37,18 @@ function extractInlineProxy(jobName) {
   const match = step.run.match(
     /cat > "\$proxy_script" <<'NODE'\n([\s\S]*?)\n\s*NODE/,
   );
-  expect(match).not.toBeNull();
-  return match[1];
+  if (match) return match[1];
+  const pinStep = job.steps.find(
+    (candidate) => candidate.name === 'Pin workflow model proxy',
+  );
+  expect(pinStep).toBeDefined();
+  expect(pinStep.env).toEqual({ WORKFLOW_SHA: '${{ github.workflow_sha }}' });
+  expect(pinStep.run).toContain(
+    'git cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$pin_path"',
+  );
+  expect(step.run).not.toContain('VERIFY_PINNED_PROXY_PATH');
+  expect(step.run).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+  return readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8');
 }
 
 describe('qwen-triage inline OpenAI proxy request_id logging', () => {

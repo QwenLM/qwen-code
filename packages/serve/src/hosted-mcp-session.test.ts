@@ -2642,6 +2642,27 @@ describe('idle suspension', () => {
     );
   });
 
+  it('replaces a saved connection that a restarted worker forgot', async () => {
+    await mcp.refresh();
+    const forgotten = rows()[0]!.configurationId;
+    const control = vi.mocked(HostedWorkspaceBroker.prototype.control);
+    const original = control.getMockImplementation()!;
+    control.mockImplementation(async (operation) => {
+      const { operationId, kind } = operation;
+      if (kind === 'mcp-status')
+        return { operationId, state: 'outcome_unknown' };
+      if (kind !== 'mcp-discover' && kind !== 'mcp-release')
+        return original(operation);
+      const error = { code: 'managed_mcp_binding_conflict' };
+      return { operationId, state: 'settled', error };
+    });
+
+    await reopen().refresh();
+    const states = rows().map((r) => [r.configurationId, r.releaseState]);
+    expect(states).toHaveLength(2);
+    expect(Object.fromEntries(states)[forgotten]).toBe('released');
+  });
+
   it('replaces a connection whose revalidation failed', async () => {
     advertiseParking();
     await mcp.refresh();

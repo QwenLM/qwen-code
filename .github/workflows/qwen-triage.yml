@@ -111,6 +111,8 @@ jobs:
       REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
       REVIEW_OPENAI_API_KEY_CANARY: '${{ secrets.REVIEW_OPENAI_API_KEY_CANARY }}'
       REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
+      QWEN_OPENAI_POOL_JSON: '${{ secrets.QWEN_OPENAI_POOL_JSON }}'
+      HZ15_OPENAI_PROXY_TOKEN: '${{ secrets.HZ15_OPENAI_PROXY_TOKEN }}'
 
   cancel-verify-on-close:
     if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
@@ -1595,30 +1597,46 @@ jobs:
           set -e
 
           # Same `summary` output the action used to emit: the last result
-          # frame's text. 'Check triage response' consumes it unchanged.
-          SUMMARY="$(node -e '
+          # frame's text, plus sanitized terminal_reason / error_message fields
+          # from stream-json error result frames so 'Check triage response'
+          # distinguishes mid-run API/execution errors from pre-launch install
+          # failures (#22078).
+          node -e '
+            const crypto = require("node:crypto");
             const fs = require("node:fs");
             let summary = "";
-            for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
-              if (!line.trim()) continue;
-              try {
-                const frame = JSON.parse(line);
-                if (frame.type === "result" && typeof frame.result === "string") {
-                  summary = frame.result;
-                }
-              } catch {}
-            }
-            process.stdout.write(summary);
-          ' "$RUNNER_TEMP/triage-results/output.jsonl" 2>/dev/null || true)"
-          # Random delimiter: the summary is agent-controlled text; a fixed
-          # delimiter would let a steered result frame inject extra outputs
-          # into this step's GITHUB_OUTPUT.
-          SUMMARY_DELIM="TRIAGE_SUMMARY_$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          {
-            echo "summary<<${SUMMARY_DELIM}"
-            printf '%s\n' "$SUMMARY"
-            echo "${SUMMARY_DELIM}"
-          } >> "$GITHUB_OUTPUT"
+            let terminalReason = "";
+            let errorMessage = "";
+            try {
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const frame = JSON.parse(line);
+                  if (frame.type !== "result") continue;
+                  summary = typeof frame.result === "string" ? frame.result : "";
+                  terminalReason =
+                    typeof frame.terminal_reason === "string" &&
+                    /^[a-z0-9_.-]{1,64}$/i.test(frame.terminal_reason)
+                      ? frame.terminal_reason
+                      : "";
+                  errorMessage =
+                    typeof frame.error?.message === "string"
+                      ? frame.error.message
+                          .replace(/[\x00-\x1f\x7f]+/g, " ")
+                          .replace(/%/g, "pct")
+                          .replace(/::/g, ": :")
+                          .trim()
+                          .slice(0, 200)
+                      : "";
+                } catch {}
+              }
+            } catch {}
+            const delim = "TRIAGE_SUMMARY_" + crypto.randomBytes(12).toString("hex");
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `summary<<${delim}\n${summary}\n${delim}\nterminal_reason=${terminalReason}\nerror_message=${errorMessage}\n`,
+            );
+          ' "$RUNNER_TEMP/triage-results/output.jsonl"
           echo "triage exit code: $EXIT_CODE (budget ${AGENT_BUDGET_M}m)" >> "$GITHUB_STEP_SUMMARY"
           exit "$EXIT_CODE"
 
@@ -1627,6 +1645,8 @@ jobs:
         shell: 'bash'
         env:
           RESPONSE: '${{ steps.triage.outputs.summary }}'
+          TERMINAL_REASON: '${{ steps.triage.outputs.terminal_reason }}'
+          ERROR_MESSAGE: '${{ steps.triage.outputs.error_message }}'
           # Tells the two no-response causes apart. They need OPPOSITE
           # responses, and the old message ("check the step stderr") pointed at
           # diagnostics that do not exist: the action installs the CLI with
@@ -1636,8 +1656,23 @@ jobs:
           TRIAGE_OUTCOME: '${{ steps.triage.outcome }}'
         run: |-
           set -uo pipefail
+          sanitize_diag() {
+            local s="${1:-}"
+            s="${s//$'\r'/ }"
+            s="${s//$'\n'/ }"
+            s="${s//$'\t'/ }"
+            s="${s//%/pct}"
+            s="${s//::/: :}"
+            printf '%s' "${s:0:200}"
+          }
+          SAFE_REASON="$(sanitize_diag "${TERMINAL_REASON:-}")"
+          SAFE_ERR="$(sanitize_diag "${ERROR_MESSAGE:-}")"
           if [[ -z "${RESPONSE}" || "${RESPONSE}" == "null" ]]; then
-            if [[ "${TRIAGE_OUTCOME}" != 'success' ]]; then
+            if [[ "${SAFE_REASON}" == 'api_error' || "${SAFE_ERR}" == *'[API Error:'* ]]; then
+              echo "::error title=Triage aborted by an API error::Qwen Code aborted mid-run with an upstream API error${SAFE_ERR:+ (${SAFE_ERR})}, so no triage was posted. This is an upstream model or gateway failure, not a CLI install failure or a problem in this PR — re-run the failed job."
+            elif [[ -n "${SAFE_REASON}" || -n "${SAFE_ERR}" ]]; then
+              echo "::error title=Triage aborted during execution::Qwen Code started and exited before producing a summary (${SAFE_REASON:-error}${SAFE_ERR:+: ${SAFE_ERR}}). Check the 'Run Qwen Triage' step output above."
+            elif [[ "${TRIAGE_OUTCOME}" != 'success' ]]; then
               # The action itself failed: no model call was ever made, so
               # nothing about this PR can explain it. Retry is the fix.
               echo "::error title=Triage did not start::The Qwen Code action failed before producing any response, so no triage ran. The usual cause is the global CLI install, which runs under \`npm --silent\` and prints nothing on failure. This is infrastructure, not this PR — re-run the failed job."
@@ -4011,6 +4046,58 @@ jobs:
           fi
           echo "agent inputs pinned from base $(git rev-parse --short 'HEAD^1'); head ${ACTUAL_HEAD} matches the authorized head"
 
+      # Pin the loopback OpenAI proxy from the exact commit executing this
+      # workflow (`github.workflow_sha`), never from the PR's merge-ref base
+      # (`HEAD^1`). Stacked PRs target an earlier feature branch and long-lived
+      # PRs carry a cached merge-ref base that predates workflow updates on
+      # main; reading `HEAD^1` pairs the live workflow with an older proxy that
+      # lacks its health-nonce or pool protocol. Stored in a root-only 0700
+      # directory on the container's ephemeral rootfs before PR lifecycle code
+      # runs as `node` (UID 1000).
+      - name: 'Pin workflow model proxy'
+        if: "steps.pr.outputs.decision == 'run'"
+        env:
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        run: |-
+          set -euo pipefail
+          if ! [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid github.workflow_sha (${WORKFLOW_SHA:-empty}); refusing to pin model proxy."
+            exit 1
+          fi
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            fetched=false
+            for _ in 1 2 3; do
+              if timeout -k 5 45 git fetch --no-tags --quiet --depth=1 origin "$WORKFLOW_SHA"; then
+                fetched=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$fetched" != 'true' ] || ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+              echo "::error::Could not fetch workflow commit ${WORKFLOW_SHA} to pin model proxy."
+              exit 1
+            fi
+          fi
+          pin_dir='/usr/local/share/qwen-verify'
+          pin_path="${pin_dir}/review-openai-proxy.cjs"
+          if [ -L "$pin_dir" ]; then
+            echo "::error::Refusing symlinked model proxy pin directory: ${pin_dir}"
+            exit 1
+          fi
+          mkdir -p -- "$pin_dir"
+          chmod 700 "$pin_dir"
+          if [ ! -d "$pin_dir" ] || [ ! -O "$pin_dir" ]; then
+            echo "::error::Model proxy pin directory is not owned by current user: ${pin_dir}"
+            exit 1
+          fi
+          rm -f -- "$pin_path"
+          (umask 077 && git cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$pin_path")
+          if [ -L "$pin_path" ] || [ ! -f "$pin_path" ] || [ ! -O "$pin_path" ] || [ ! -s "$pin_path" ]; then
+            echo "::error::Pinned model proxy at ${pin_path} failed ownership or integrity check."
+            exit 1
+          fi
+          echo "model proxy pinned from workflow commit ${WORKFLOW_SHA:0:8}"
+
       # Depth 2 holds the merge commit and its two parents only: 38 of 67
       # follow-up rounds re-ran everything because the previous head or a
       # merge base was out of reach, and multi-commit rounds could not diff
@@ -5359,6 +5446,9 @@ jobs:
           GH_TOKEN: ''
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
+          QWEN_OPENAI_POOL_JSON: '${{ secrets.QWEN_OPENAI_POOL_JSON }}'
+          QWEN_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_OPENAI_POOL_WEIGHTS }}'
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           # Same verify-only override as the risk screen above, so the screen
           # and the agent always run on the same model.
           OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
@@ -5562,7 +5652,7 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_dir proxy_script proxy_nonce port_file
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file pinned_dir pinned_proxy
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
@@ -5578,6 +5668,15 @@ jobs:
             trap '[ -n "${OPENAI_PROXY_PID:-}" ] && kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
             proxy_script="${proxy_dir}/qwen-openai-proxy.js"
             port_file="${proxy_dir}/qwen-openai-proxy.port"
+            key_file="${proxy_dir}/qwen-openai-proxy.key"
+            info_file="${proxy_dir}/qwen-openai-proxy.info"
+            (umask 077 && printf '%s' "$REVIEW_OPENAI_API_KEY" > "$key_file")
+            pool_file=""
+            if [ -n "${QWEN_OPENAI_POOL_JSON:-}" ]; then
+              pool_file="${proxy_dir}/qwen-openai-pool.json"
+              (umask 077 && printf '%s' "$QWEN_OPENAI_POOL_JSON" > "$pool_file")
+              unset QWEN_OPENAI_POOL_JSON
+            fi
             proxy_nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             # Bearer the agent must present. Without it the loopback relay is
             # an unauthenticated signer for the REAL model credential: any
@@ -5587,189 +5686,34 @@ jobs:
             # blind-scan path. Exported for the agent env below.
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             export PROXY_TOKEN
-            rm -f "$port_file"
-            cat > "$proxy_script" <<'NODE'
-          const http = require('node:http');
-          const { writeFileSync } = require('node:fs');
-          const { Readable } = require('node:stream');
+            rm -f "$port_file" "$info_file"
+            # Copy the shared proxy pinned from `github.workflow_sha` into the
+            # fixed root-only container directory before PR lifecycle scripts
+            # ran (never env-overridable, never from the PR-writable working
+            # tree or a stale/stacked merge-ref `$BASE_OID`).
+            pinned_dir='/usr/local/share/qwen-verify'
+            pinned_proxy="${pinned_dir}/review-openai-proxy.cjs"
+            if [ -L "$pinned_dir" ] || [ ! -d "$pinned_dir" ] || [ ! -O "$pinned_dir" ] ||
+               [ -L "$pinned_proxy" ] || [ ! -f "$pinned_proxy" ] || [ ! -O "$pinned_proxy" ] || [ ! -s "$pinned_proxy" ]; then
+              echo "::error::Pinned workflow model proxy missing or untrusted at ${pinned_proxy}"
+              exit 1
+            fi
+            cp -- "$pinned_proxy" "$proxy_script"
 
-          const portFile = process.argv[2];
-          const baseUrl = process.env.REVIEW_OPENAI_BASE_URL;
-          const apiKey = process.env.REVIEW_OPENAI_API_KEY;
-          const nonce = process.env.QWEN_PROXY_NONCE;
-          const token = process.env.PROXY_TOKEN;
-          if (!baseUrl || !apiKey || !portFile || !nonce || !token) {
-            console.error('missing proxy configuration');
-            process.exit(1);
-          }
-
-          const base = new URL(baseUrl);
-          const basePath = base.pathname.replace(/\/+$/, '');
-          const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-          const sanitizeRequestId = (value) => {
-            if (typeof value !== 'string') return '';
-            const trimmed = value.trim();
-            return SAFE_ID_RE.test(trimmed) ? trimmed : '';
-          };
-          let requestSeq = 0;
-
-          const server = http.createServer(async (req, res) => {
-            if (req.url === '/__health') {
-              // Identity, not just liveness: a squatter cannot know the nonce.
-              res.writeHead(200, { 'content-type': 'text/plain' });
-              res.end(nonce);
-              return;
-            }
-
-            let timer;
-            let reqSeq = 0;
-            try {
-              const incoming = new URL(req.url || '/', 'http://127.0.0.1');
-              const target = new URL(base.origin);
-              let path = incoming.pathname;
-              if (
-                basePath &&
-                basePath !== '/' &&
-                path !== basePath &&
-                !path.startsWith(`${basePath}/`)
-              ) {
-                path = `${basePath}${path.startsWith('/') ? '' : '/'}${path}`;
-              }
-              target.pathname = path;
-              target.search = incoming.search;
-
-              if (req.method !== 'POST' || !target.pathname.endsWith('/chat/completions')) {
-                res.writeHead(403, { 'content-type': 'text/plain' });
-                res.end('proxy: only POST /chat/completions is allowed\n');
-                return;
-              }
-
-              // Only the agent knows this run's token; anything else on the
-              // runner that finds the port cannot get the key used.
-              if (req.headers.authorization !== `Bearer ${token}`) {
-                res.writeHead(401, { 'content-type': 'text/plain' });
-                res.end('proxy: unauthorized\n');
-                return;
-              }
-
-              reqSeq = ++requestSeq;
-              const headers = new Headers(req.headers);
-              headers.delete('host');
-              headers.delete('content-length');
-              headers.set('authorization', `Bearer ${apiKey}`);
-
-              const init = {
-                method: req.method,
-                headers,
-              };
-              if (req.method !== 'GET' && req.method !== 'HEAD') {
-                init.body = req;
-                init.duplex = 'half';
-              }
-
-              const controller = new AbortController();
-              timer = setTimeout(() => controller.abort(), 120_000);
-              let upstream;
-              try {
-                upstream = await fetch(target, { ...init, signal: controller.signal });
-              } catch (error) {
-                if (error instanceof Error && error.name === 'AbortError') {
-                  console.error(`[openai-proxy] req=${reqSeq} status=504 request_id=-`);
-                  res.writeHead(504, { 'content-type': 'text/plain' });
-                  res.end('proxy error: upstream request timed out\n');
-                  return;
-                }
-                throw error;
-              }
-              const requestId =
-                sanitizeRequestId(upstream.headers.get('x-dashscope-request-id')) ||
-                sanitizeRequestId(upstream.headers.get('x-request-id')) ||
-                sanitizeRequestId(upstream.headers.get('request-id'));
-              console.error(
-                `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}`,
-              );
-              // NOTE: the timer is deliberately NOT cleared here. fetch()
-              // resolves on HEADERS, and the armed timer doubles as the
-              // first idle window for the body; the per-chunk handler below
-              // refreshes it. Clearing it here would leave no guard on an
-              // upstream that sends headers and then stalls.
-              const responseHeaders = {};
-              upstream.headers.forEach((value, key) => {
-                const lower = key.toLowerCase();
-                if (lower !== 'content-encoding' && lower !== 'content-length') {
-                  responseHeaders[key] = value;
-                }
-              });
-              res.writeHead(upstream.status, responseHeaders);
-              if (upstream.body) {
-                let loggedResponseId = Boolean(requestId);
-                let responseProbe = '';
-                const body = Readable.fromWeb(upstream.body);
-                const done = () => clearTimeout(timer);
-                body.on('end', done);
-                // When the idle watchdog fires mid-body it aborts the
-                // upstream, which surfaces here as an error: tear down the
-                // downstream response too, or the client sits on a silent
-                // socket until its own idle timer.
-                body.on('error', () => {
-                  done();
-                  res.destroy();
-                });
-                // A downstream disconnect must abort the upstream request
-                // too, or the stalled fetch keeps the socket alive.
-                res.on('close', () => {
-                  done();
-                  controller.abort();
-                });
-                body.pipe(res);
-                // Idle, not total: qwen tolerates minutes of silence inside
-                // one stream (DEFAULT_STREAM_IDLE_TIMEOUT_MS), so a total
-                // cap would cut healthy long completions. Refresh per chunk;
-                // attached after pipe() because a 'data' listener flips the
-                // stream to flowing mode.
-                body.on('data', (chunk) => {
-                  clearTimeout(timer);
-                  timer = setTimeout(() => controller.abort(), 120_000);
-                  if (!loggedResponseId && responseProbe.length < 2048) {
-                    responseProbe += Buffer.from(chunk)
-                      .subarray(0, 2048 - responseProbe.length)
-                      .toString('utf8');
-                    const match = responseProbe.match(
-                      /"id"\s*:\s*"([A-Za-z0-9._-]{1,128})"/,
-                    );
-                    if (match) {
-                      loggedResponseId = true;
-                      console.error(`[openai-proxy] req=${reqSeq} response_id=${match[1]}`);
-                    }
-                  }
-                });
-              } else {
-                clearTimeout(timer);
-                res.end();
-              }
-            } catch (error) {
-              clearTimeout(timer);
-              if (reqSeq > 0) {
-                console.error(`[openai-proxy] req=${reqSeq} status=502 error=upstream_failed`);
-              }
-              // The message can carry resolved hosts, IPs and TLS detail.
-              // The agent needs to know the call failed, not the topology.
-              console.error('proxy upstream failure:', error);
-              res.writeHead(502, { 'content-type': 'text/plain' });
-              res.end('proxy error: upstream request failed\n');
-            }
-          });
-
-          // Port 0: let the OS choose, then publish it where only root can write.
-          server.listen(0, '127.0.0.1', () => {
-            writeFileSync(portFile, String(server.address().port));
-          });
-          NODE
-
-            REVIEW_OPENAI_API_KEY="$REVIEW_OPENAI_API_KEY" \
-              REVIEW_OPENAI_BASE_URL="$REVIEW_OPENAI_BASE_URL" \
+            UPSTREAM_API_KEY_FILE="$key_file" \
+              UPSTREAM_BASE_URL="$REVIEW_OPENAI_BASE_URL" \
+              UPSTREAM_POOL_FILE="$pool_file" \
+              UPSTREAM_POOL_WEIGHTS="${QWEN_OPENAI_POOL_WEIGHTS:-}" \
+              UPSTREAM_POOL_SEED="${PR_NUMBER:-}" \
+              UPSTREAM_POOL_OFFSET="half" \
+              UPSTREAM_POOL_RUNNER_ENV="${RUNNER_ENVIRONMENT:-}" \
+              OPENAI_PROXY_PORT=0 \
+              OPENAI_PROXY_PORT_FILE="$port_file" \
+              OPENAI_PROXY_INFO_FILE="$info_file" \
+              OPENAI_PROXY_TIMEOUT_MS=120000 \
+              OPENAI_PROXY_CHAT_ONLY=1 \
               QWEN_PROXY_NONCE="$proxy_nonce" \
-              node "$proxy_script" "$port_file" &
+              node "$proxy_script" &
             OPENAI_PROXY_PID=$!
             trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
 
@@ -5798,6 +5742,10 @@ jobs:
               echo "::error::OpenAI proxy did not become ready (or another process answered on its port)"
               exit 1
             fi
+            rm -f -- "$key_file" ${pool_file:+"$pool_file"}
+            if [ -s "$info_file" ]; then
+              echo "openai_upstream=$(cat "$info_file")"
+            fi
 
             LOCAL_OPENAI_BASE_URL="$(
               REVIEW_OPENAI_BASE_URL="$REVIEW_OPENAI_BASE_URL" node -e '
@@ -5807,7 +5755,7 @@ jobs:
               ' "$proxy_port"
             )"
             export LOCAL_OPENAI_BASE_URL
-            unset REVIEW_OPENAI_API_KEY
+            unset REVIEW_OPENAI_API_KEY QWEN_OPENAI_POOL_JSON QWEN_OPENAI_POOL_WEIGHTS
             echo "openai_proxy=enabled (${LOCAL_OPENAI_BASE_URL})"
           }
           start_openai_proxy

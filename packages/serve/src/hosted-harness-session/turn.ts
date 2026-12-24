@@ -65,6 +65,7 @@ import { HostedMcpConnectionQuotaError } from '../hosted-mcp-session.js';
 import { hasPlanModeBlock, inputBodyText } from '../hosted-member-chain.js';
 import {
   createHostedModelRequest,
+  HostedMessageIndex,
   type HostedModelRequest,
   publishHostedModelRequest,
 } from '../hosted-model-recovery.js';
@@ -893,6 +894,7 @@ export async function executeHostedTurn(
                     ),
                 },
           );
+        const savedMessages = new HostedMessageIndex(projected);
         const unanswered = excludedHostedPrompts(turnEvents, projected);
         const modelRecords = normalizeHostedTurnRecords(
           rawModelRecords,
@@ -979,6 +981,7 @@ export async function executeHostedTurn(
               ? { batchWithNext: true }
               : undefined,
           );
+          savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');
           parentUuid = inputRecord.uuid;
         }
@@ -1028,6 +1031,7 @@ export async function executeHostedTurn(
             diagnostics,
             batchWithNext ? { batchWithNext } : undefined,
           );
+          savedMessages.add(message);
           parentUuid = message.uuid;
           return message.uuid;
         };
@@ -1061,6 +1065,10 @@ export async function executeHostedTurn(
                   hooks: session.hooks,
                   skills: session.skills,
                   skillGrants: await refreshHostedSkillGrants(session),
+                  restorePackages: async () =>
+                    session.extensions?.restoreRuntime(() =>
+                      session.hooks?.workerRestarted(),
+                    ),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1243,6 +1251,7 @@ export async function executeHostedTurn(
                               undefined,
                               { batchWithNext: true },
                             );
+                            savedMessages.add(message);
                             parentUuid = message.uuid;
                           },
                           commitAssistant: async (
@@ -1325,6 +1334,7 @@ export async function executeHostedTurn(
                           const ref = await publishHostedModelRequest(
                             session.managed,
                             snapshot,
+                            savedMessages,
                           );
                           deltas.bindMessageId(snapshot.messageId);
                           return ref;
@@ -2037,6 +2047,9 @@ export function registerHostedPromptRoute({
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
       try {
+        await session.extensions?.restoreRuntime(() =>
+          session.hooks?.workerRestarted(),
+        );
         // MCP connection and discovery are lazy: the first readiness of a
         // load is where the reinstall cost lands, so measure it once.
         const mcpReadyStart =

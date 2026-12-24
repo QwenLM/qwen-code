@@ -9,7 +9,11 @@ import semver from 'semver';
 export const AOT_PREVIEW_TAG_PREFIX = 'bun-aot-preview-v';
 export const AOT_PREVIEW_RELEASES_API_URL =
   'https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100';
-export const AOT_PREVIEW_TARGETS = new Set(['linux-x64', 'darwin-arm64']);
+export const AOT_PREVIEW_TARGETS = new Set([
+  'linux-x64',
+  'linux-arm64',
+  'darwin-arm64',
+]);
 
 const CONCRETE_VERSION_RE = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
 const RESERVED_REVISION_SUFFIX_RE = /-r\d*$/;

@@ -26,7 +26,7 @@ status: 'implemented'
 ## 非目标
 
 - 不新增后台轮询循环。
-- 不在 `critical` 级别之外请求显式 GC。只有在 Node 以 `--expose-gc` 启动时 `global.gc()` 才存在；没有它时该步骤只记录日志、不做任何事，`QWEN_MEMORY_ENABLE_GC=0` 可将它关闭。
+- 不在 `critical` 级别之外请求显式 GC。只有在 Node 以 `--expose-gc` 启动时 `global.gc()` 才存在，Bun 运行时则回退调用 `Bun.gc(true)`；两个钩子都不可用时该步骤只记录日志、不做任何事，`QWEN_MEMORY_ENABLE_GC=0` 可将它关闭。
 - 不改变先前读取（prior-read）的强制语义。缓存淘汰可以移除旧元数据，但不得削弱对保留条目的陈旧文件检查。
 
 ## 设计
@@ -50,7 +50,7 @@ status: 'implemented'
 - `cleanupCooldownMs = 5000`
 - `enableExplicitGC = true`
 
-`enableExplicitGC` 只有在 Node 暴露 `global.gc` 时才有效。生产入口 scripts/cli-entry.js 出于这一原因会以 `--expose-gc` 重新启动交互式 CLI（其启动快速路径不带该参数），scripts/start.js 和 scripts/dev.js 也会传入该参数，`qwen review` 则会把该参数继续传给它派生的子进程。
+`enableExplicitGC` 只有在存在垃圾回收钩子时才有效：Node 的 `global.gc`，或 Bun 运行时的 `Bun.gc`（Bun 下不存在 `--expose-gc`）。生产入口 scripts/cli-entry.js 出于这一原因会以 `--expose-gc` 重新启动交互式 CLI（其启动快速路径不带该参数），scripts/start.js 和 scripts/dev.js 也会传入该参数，`qwen review` 则会把该参数继续传给它派生的子进程。
 
 环境变量覆盖：
 
@@ -67,7 +67,7 @@ status: 'implemented'
 
 - `soft`（`light`）：淘汰 60 分钟内未被访问的 `FileReadCache` 条目。
 - `hard`（`moderate`）：淘汰 30 分钟内未被访问的缓存条目，对旧的工具结果和媒体执行 microcompaction，然后清空文件读取缓存。
-- `critical`（`aggressive`）：执行 `hard` 的步骤，并在 `enableExplicitGC` 开启时调用 `global.gc()`。
+- `critical`（`aggressive`）：执行 `hard` 的步骤，并在 `enableExplicitGC` 开启时调用 `global.gc()`（Bun 下为 `Bun.gc(true)`）。
 
 监控器不触发由模型参与的摘要式压缩。那种压缩会调用模型后端并重写活跃的聊天状态，因此只应由能够与对话循环安全协调的调用点触发。监控器实际执行的 `compact_history` 步骤是无模型调用的确定性 microcompaction，只作用于工具结果和媒体，详见[托管内存 microcompaction 计划](../plans/2026-07-11-managed-memory-microcompaction.md)。
 
