@@ -27,6 +27,7 @@ export const DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS = 150;
 export const DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS = 5_000;
 export const MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_TAIL_CHARS = 4_000;
+const MAX_MANAGED_WORKER_GATEWAY_PAYLOAD_BYTES = 2 ** 31 - 1 - 65_536;
 
 export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
   enabled: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY',
@@ -210,6 +211,7 @@ function optionalPositiveInteger(
   explicit: number | undefined,
   env: NodeJS.ProcessEnv,
   key: string,
+  maxValue: number = Number.MAX_SAFE_INTEGER,
 ): number | undefined {
   const raw = explicit ?? readTrimmed(env[key]);
   if (raw === undefined) return undefined;
@@ -217,7 +219,8 @@ function optionalPositiveInteger(
   if (
     !/^\d+$/.test(String(raw)) ||
     !Number.isSafeInteger(value) ||
-    value <= 0
+    value <= 0 ||
+    value > maxValue
   ) {
     throw new Error(`Invalid positive integer for ${key}.`);
   }
@@ -953,6 +956,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
       input.maxPayloadBytes,
       env,
       keys.maxPayloadBytes,
+      MAX_MANAGED_WORKER_GATEWAY_PAYLOAD_BYTES,
     ),
     command,
     args,

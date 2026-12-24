@@ -207,6 +207,11 @@ describe('daemon-managed worker-gateway wiring', () => {
         },
         {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '2147418112',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
             '/definitely/missing/worker-gateway-cli.js',
         },
@@ -383,6 +388,7 @@ describe('daemon-managed worker-gateway wiring', () => {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18880',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18881',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18882',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '2147418111',
         },
       );
       expect('error' in spawnPlan).toBe(false);
@@ -393,6 +399,11 @@ describe('daemon-managed worker-gateway wiring', () => {
         expect(spawnPlan.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY']).toBe(
           process.execPath,
         );
+        expect(
+          spawnPlan.env?.[
+            'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES'
+          ],
+        ).toBe('2147418111');
       }
 
       const wildcardWithManagementToken = buildManagedLocalRestartPlan(

@@ -8,12 +8,12 @@ After #22269, `serve --managed` ignores standalone `WORKER_GATEWAY_*` variables 
 
 For a spawned gateway (`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` with an `ENTRY`), use the prefix `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` with these suffixes:
 
-| Suffix                    | Value                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ALLOW_ANONYMOUS_PAIRING` | Boolean. Set `false` to disable anonymous pairing starts; otherwise the gateway defaults to allowing them.                |
-| `MIN_PROTOCOL_VERSION`    | Positive safe integer                                                                                                     |
-| `MIN_CLIENT_VERSION`      | Two or three numeric components, e.g. `1.2.3`; optional `v` prefix and prerelease/build suffixes do not affect comparison |
-| `MAX_PAYLOAD_BYTES`       | Positive safe integer in bytes; the gateway applies a 64 KiB floor                                                        |
+| Suffix                    | Value                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ALLOW_ANONYMOUS_PAIRING` | Boolean. Set `false` to disable anonymous pairing starts; otherwise the gateway defaults to allowing them.                                               |
+| `MIN_PROTOCOL_VERSION`    | Positive safe integer                                                                                                                                    |
+| `MIN_CLIENT_VERSION`      | Two or three numeric components, e.g. `1.2.3`; optional `v` prefix and prerelease/build suffixes do not affect comparison                                |
+| `MAX_PAYLOAD_BYTES`       | Positive safe integer in bytes; effective range is 65,536–2,147,418,111 (64 KiB floor; larger values exceed the ws signed 32-bit limit and are rejected) |
 
 Supply the settings again on restart. Empty or absent values leave gateway defaults in effect. These options do not enable the gateway or configure an external process.
 

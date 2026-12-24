@@ -78,6 +78,23 @@ describe('managed gateway spawn options', () => {
     });
   });
 
+  it('accepts the largest payload limit representable by the worker websocket', () => {
+    expect(
+      spawnEnv({
+        ...options,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '2147418111',
+      }),
+    ).toMatchObject({
+      WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '2147418111',
+    });
+    expect(() =>
+      buildManagedLocalWorkerGatewayChildEnv({
+        ...options,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '2147418112',
+      }),
+    ).toThrow('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES');
+  });
+
   it.each([
     ['ALLOW_ANONYMOUS_PAIRING', 'maybe'],
     ['MIN_PROTOCOL_VERSION', '0'],
@@ -87,6 +104,7 @@ describe('managed gateway spawn options', () => {
     ['MIN_CLIENT_VERSION', 'latest'],
     ['MIN_CLIENT_VERSION', '9007199254740992.1'],
     ['MAX_PAYLOAD_BYTES', '9007199254740992'],
+    ['MAX_PAYLOAD_BYTES', '2147418112'],
     ['MAX_PAYLOAD_BYTES', '-1'],
   ])('rejects invalid %s=%s only for spawn', (suffix, value) => {
     const key = `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_${suffix}`;
