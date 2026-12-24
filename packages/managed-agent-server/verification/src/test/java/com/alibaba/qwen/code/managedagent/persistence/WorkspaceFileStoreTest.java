@@ -127,7 +127,10 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     void unreadySessionCannotReachTheFileProcess() {
         var locator = session("session");
         try (var worktrees = mockStatic(JdbcSessionWorktreeStore.class); var process = mockStatic(WorkspaceFileProcess.class)) {
-            worktrees.when(() -> JdbcSessionWorktreeStore.requireReady(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+            worktrees.when(() -> JdbcSessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+                    .thenReturn(new com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor(
+                            "worktree-1", "session", "workspace", "blocked", "main", "base", "src", null, 1L, "worktree_not_ready"));
+            worktrees.when(() -> JdbcSessionWorktreeStore.requireReady(any(com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor.class)))
                     .thenThrow(new ManagedAgentException(409, "worktree_not_ready", "Not ready"));
             assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", null))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("worktree_not_ready"));

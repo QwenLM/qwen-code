@@ -118,6 +118,44 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecordsAsync', () => {
     ]);
   });
 
+  it('strict reads reject truncated or malformed records while tolerant reads drop them', async () => {
+    const record: PromptLedgerRecord = {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    };
+    const truncated = ledgerPath('strict-truncated');
+    appendPromptLedgerRecord(truncated, record);
+    const validText = readFileSync(truncated, 'utf8');
+    writeFileSync(truncated, validText.trimEnd());
+    expect(await readPromptLedgerRecordsAsync(truncated)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(truncated, { strict: true }),
+    ).rejects.toThrow('Truncated prompt ledger record');
+
+    const torn = ledgerPath('strict-torn');
+    appendPromptLedgerRecord(torn, record);
+    appendFileSync(torn, '{"v":1,"promptId":"p2","state":"in_flight"');
+    expect(await readPromptLedgerRecordsAsync(torn)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(torn, { strict: true }),
+    ).rejects.toThrow();
+
+    const malformed = ledgerPath('strict-malformed');
+    writeFileSync(malformed, `${validText}{"v":1,"at":2}\n`);
+    expect(await readPromptLedgerRecordsAsync(malformed)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(malformed, { strict: true }),
+    ).rejects.toThrow('Malformed prompt ledger record');
+
+    const valid = ledgerPath('strict-valid');
+    appendPromptLedgerRecord(valid, record);
+    expect(await readPromptLedgerRecordsAsync(valid, { strict: true })).toEqual(
+      [record],
+    );
+  });
+
   it('creates the parent directory on first append', async () => {
     const filePath = path.join(
       tmpRoot,
