@@ -63,6 +63,7 @@ import {
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
   message: Message;
+  overflowKey?: object;
   /** Owning transcript key that qualifies read-aloud playback identity. */
   sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
@@ -128,6 +129,7 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({
   message,
+  overflowKey,
   sessionKey,
   pendingApproval,
   onShowContextDetail,
@@ -248,6 +250,8 @@ export const MessageItem = memo(function MessageItem({
         return (
           <UserMessage
             content={message.content}
+            overflowKey={overflowKey ?? message}
+            measureBeforePaint={!!overflowKey}
             source={message.source}
             images={message.images}
             files={message.files}
@@ -457,7 +461,7 @@ export const MessageItem = memo(function MessageItem({
     <div data-user-selectable="true" style={{ display: 'contents' }}>
       {safeBody}
       {hookTurn && message.role !== 'assistant' && (
-        <div className="flex items-center pb-6">
+        <div className="flex items-center pb-6 empty:hidden">
           <HookStatistics turn={hookTurn} />
         </div>
       )}
@@ -559,6 +563,7 @@ function areMessageItemPropsEqual(
   prev: MessageItemProps,
   next: MessageItemProps,
 ): boolean {
+  if (prev.overflowKey !== next.overflowKey) return false;
   if (prev.pendingApproval?.id !== next.pendingApproval?.id) return false;
   if (prev.onShowContextDetail !== next.onShowContextDetail) return false;
   if (prev.onOpenMemoryFile !== next.onOpenMemoryFile) return false;
