@@ -14,6 +14,36 @@ import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
 import type { TableSelection } from './selection';
 
+function contentRevision(
+  table: EnhancedTableData,
+  rows: EnhancedTableRow[],
+): string {
+  let first = 2166136261;
+  let second = 374761393;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second ^ code, 2246822519);
+    }
+    first = Math.imul(first ^ 0, 16777619);
+    second = Math.imul(second ^ 0, 2246822519);
+  };
+  const mixText = (text: string) => {
+    mix(String(text.length));
+    mix(':');
+    mix(text);
+  };
+  const rowOrder = new Map(table.rows.map((row, index) => [row, index]));
+  for (const header of table.headers) mixText(header.text);
+  for (const row of rows) {
+    mixText(String(rowOrder.get(row) ?? -1));
+    for (const cell of row.cells) mixText(cell.text);
+    mix('\0');
+  }
+  return `${table.columnCount}:${rows.length}:${table.rows.length}:${first >>> 0}:${second >>> 0}`;
+}
+
 export function markdownSelection(
   table: EnhancedTableData,
   rows: EnhancedTableRow[],
@@ -47,6 +77,7 @@ export function markdownSelection(
       : undefined,
     rowCount: bounds ? bounds.maxRow - start + 1 : rows.length,
     columns,
+    dataRevision: `${contentRevision(table, rows)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`,
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
     value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',

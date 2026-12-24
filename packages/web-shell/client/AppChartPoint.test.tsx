@@ -169,6 +169,46 @@ describe('App chart point draft handoff', () => {
     view.unmount();
   });
 
+  it('does not replay an earlier reveal callback on a later drawer close', async () => {
+    const { view } = await openCsvInFloatingDrawer();
+    const focus = vi.fn();
+    const composer = testState.latestArtifactPanelProps!.tableComposer!;
+    await act(async () => {
+      composer.reveal!(focus);
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull();
+    });
+    expect(focus).toHaveBeenCalledOnce();
+    await act(async () => {
+      testState.latestMessageListProps?.onAttachmentPreview?.({
+        name: 'orders.csv',
+        workspacePath: 'orders.csv',
+      } as never);
+      await Promise.resolve();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        document.querySelector('[data-slot="drawer-content"]'),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[data-slot="drawer-content"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull();
+    });
+    expect(focus).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
   it('does not focus a replacement editor when ownership changes before drawer close', async () => {
     editorAddTags.mockClear();
     editorFocus.mockClear();
