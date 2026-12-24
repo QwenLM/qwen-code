@@ -171,6 +171,7 @@ import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
+import { createRestrictedModelSettingsReader } from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
@@ -1959,6 +1960,10 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
+  const readRestrictedModelSettings = createRestrictedModelSettingsReader(
+    primaryBoundWorkspace,
+    deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+  );
   const loadedSettingsAtBoot = (() => {
     try {
       return loadSettings(primaryBoundWorkspace, {
@@ -3328,6 +3333,8 @@ export function createServeApp(
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
         isClosing: () => runtimeStopsClosing,
+        requestedSessionIdAdmission,
+        userSettings: readRestrictedModelSettings,
         bootLayers: loadedSettingsAtBoot,
         env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
       });

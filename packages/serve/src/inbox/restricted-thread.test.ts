@@ -11,8 +11,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -23,7 +24,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { createAcpSessionBridge } from '../acp-session-bridge.js';
+import {
+  createAcpSessionBridge,
+  TotalSessionLimitExceededError,
+} from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
   clearLiveFingerprintCache,
@@ -38,6 +42,7 @@ import {
 } from '../workspace-registry.js';
 import { createInboxCaseStore } from './case-store.js';
 import { gh, mkRt } from './inbox-fixtures.test-helper.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import { openRestrictedThread } from './restricted-thread.js';
 
 const bundle = resolve(import.meta.dirname, '../../../../dist/cli.js');
@@ -45,8 +50,10 @@ const skipWorkerTests =
   process.platform !== 'linux' ||
   (!existsSync(bundle) && process.env['CI'] !== 'true');
 
-async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'v2c-unit-'));
+async function fixture(
+  bridgeOverrides: Partial<Parameters<typeof createAcpSessionBridge>[0]> = {},
+) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'v2c-unit-')));
   const cwd = join(root, 'project');
   const stateDir = join(root, 'state');
   mkdirSync(cwd, { recursive: true });
@@ -112,6 +119,7 @@ async function fixture() {
   const workspaceId = 'ws-a';
   const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
   const bridge = createAcpSessionBridge({
+    ...bridgeOverrides,
     boundWorkspace: cwd,
     sessionScope: 'thread',
     sessionLifecycle: (e) => sessionOwnerIndex.handleBridgeSessionLifecycle(e),
@@ -214,6 +222,75 @@ async function fixture() {
 }
 
 describe('openRestrictedThread fail-closed boundaries', () => {
+  it.skipIf(!existsSync(bundle))(
+    'treats bridge capacity rejection before spawn as not delivered and removes its claim',
+    async () => {
+      const f = await fixture({
+        freshSessionAdmission: () => {
+          throw new TotalSessionLimitExceededError(1);
+        },
+      });
+      try {
+        const create = { create: 'a'.repeat(40) };
+        await expect(
+          openRestrictedThread(f.options, f.request, f.store, create),
+        ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        expect(f.store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(f.store.journal(f.request.caseId).intents).toEqual([]);
+        expect(f.store.journal(f.request.caseId).feedback.at(-1)).toMatchObject(
+          {
+            outcome: 'not_delivered',
+          },
+        );
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.skipIf(!existsSync(bundle))(
+    'releases an undelivered creation intent after workspace visibility is revoked',
+    async () => {
+      let visible = true;
+      let hide = () => {};
+      const f = await fixture({
+        freshSessionAdmission: () => {
+          hide();
+          throw new TotalSessionLimitExceededError(1);
+        },
+      });
+      try {
+        const store = createInboxCaseStore({
+          file: join(f.stateDir, 'cases.json'),
+          visible: () => visible,
+          settingsRevision: () => 1,
+          canRedirect: () => false,
+        });
+        hide = () => {
+          visible = false;
+        };
+        await expect(
+          openRestrictedThread(f.options, f.request, store, {
+            create: 'a'.repeat(40),
+          }),
+        ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        expect(() => store.get(f.request.caseId)).toThrow();
+        visible = true;
+        expect(store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(store.journal(f.request.caseId).intents).toEqual([]);
+        expect(store.journal(f.request.caseId).feedback.at(-1)).toMatchObject({
+          outcome: 'not_delivered',
+        });
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
   it('refuses unsupported isolation, model overrides, ssh, untrusted, internal and project-local state paths before spawning', async () => {
     const f = await fixture();
     try {
