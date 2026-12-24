@@ -8,22 +8,22 @@
 import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider } from '../../i18n';
 import {
   createReplyQuote,
   expandPromptWithReplyQuotes,
   MAX_QUOTED_PROMPT_LENGTH,
   MAX_REPLY_QUOTES_PER_MESSAGE,
   type ReplyQuote,
-} from '../utils/reply-quote';
-import type { WebShellComposerTag } from '../customization';
-import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
+} from '../../utils/reply-quote';
+import type { WebShellComposerTag } from '../../customization';
+import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import {
   useComposerCore,
   type EditorHandle,
   type UseComposerCoreReturn,
-} from './useComposerCore';
-import { ChatEditor } from '../components/ChatEditor';
+} from '../../hooks/useComposerCore';
+import { ChatEditor } from '../ChatEditor';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -356,6 +356,25 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(submittedText).toBe(
       expandPromptWithReplyQuotes([quote], 'Explain this'),
     );
+  });
+
+  it('restores queued quotes while exiting shell mode through the restore path', () => {
+    const h = mountCore({ touch: false, sessionId: 'sess-restore-shell' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-restore-shell',
+      text: 'Restored shell quote',
+    })!;
+
+    act(() => {
+      h.getLatest().setShellMode(true);
+    });
+    expect(h.getLatest().shellMode).toBe(true);
+
+    act(() => {
+      h.getLatest().handle.restoreReplyQuotes?.([quote]);
+    });
+    expect(h.getLatest().shellMode).toBe(false);
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
 
   it('submits a quote-only prompt when the composer text is empty and ignores a truly empty submit', () => {

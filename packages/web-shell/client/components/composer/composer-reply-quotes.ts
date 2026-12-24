@@ -12,11 +12,11 @@ import {
   type MutableRefObject,
 } from 'react';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
-import type { WebShellComposerTag } from '../customization';
+import type { WebShellComposerTag } from '../../customization';
 import {
   createInputAnnotationsFromComposerTags,
   type InlineTagPlacement,
-} from '../utils/composerTag';
+} from '../../utils/composerTag';
 import {
   exceedsExpandedPromptLength,
   expandPromptWithReplyQuotes,
@@ -25,7 +25,7 @@ import {
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuotesFromMessage,
   type ReplyQuote,
-} from '../utils/reply-quote';
+} from '../../utils/reply-quote';
 
 const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
 const EMPTY_QUOTES: ReplyQuote[] = [];

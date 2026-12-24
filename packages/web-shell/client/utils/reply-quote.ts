@@ -206,7 +206,9 @@ export function isSameReplyQuote(a: ReplyQuote, b: ReplyQuote): boolean {
     a.messageId === b.messageId &&
     a.text === b.text &&
     (a.matchText ?? '') === (b.matchText ?? '') &&
-    a.matchLength === b.matchLength &&
+    (a.matchLength === b.matchLength ||
+      a.matchLength === undefined ||
+      b.matchLength === undefined) &&
     (a.prefix ?? '') === (b.prefix ?? '') &&
     (a.suffix ?? '') === (b.suffix ?? '') &&
     (a.recordId ?? '') === (b.recordId ?? '')

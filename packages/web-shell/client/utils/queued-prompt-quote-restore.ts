@@ -5,7 +5,7 @@ import {
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuotesFromMessage,
   type ReplyQuote,
-} from '../utils/reply-quote';
+} from './reply-quote';
 
 export interface QueuedPromptQuoteSource {
   text: string;

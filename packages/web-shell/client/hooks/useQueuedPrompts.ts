@@ -55,8 +55,8 @@ import {
   applyRestoredPromptQuotes,
   canAdoptQueuedPromptQuotes,
   planQueuedPromptQuoteRestore,
-} from './queued-prompt-quote-restore';
-import { takeMissingPromptAttachments } from './queued-prompt-attachment-restore';
+} from '../utils/queued-prompt-quote-restore';
+import { takeMissingPromptAttachments } from '../utils/queued-prompt-attachment-restore';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {

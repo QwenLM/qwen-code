@@ -510,6 +510,33 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     }
   });
 
+  it('restores missing queued images through editLastQueuedPrompt when body matches', async () => {
+    const harness = createHarness();
+    const image = { data: 'cG5n', media_type: 'image/png' };
+    harness.editor.getText.mockReturnValue('Why?');
+    harness.editor.getImages.mockReturnValue([]);
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness.result().enqueuePrompt('Why?', [image]);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        expect(harness.result().editLastQueuedPrompt()).toBe(true);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.result().queuedPrompts).toHaveLength(0);
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+      expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   it('keeps a quoted queued prompt when the draft already holds the quote capacity', async () => {
     const harness = createHarness();
     const draftQuotes = Array.from(

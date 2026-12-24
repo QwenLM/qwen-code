@@ -293,6 +293,21 @@ describe('reply-quote codec and expansion', () => {
     expect(isSameReplyQuote(q1, q1Dup)).toBe(true);
     expect(isSameReplyQuote(q1, q2)).toBe(false);
 
+    const rich = createReplyQuote({
+      messageId: 'm-rich',
+      text: '**bold**',
+      matchText: 'bold',
+    })!;
+    const legacyRich = { ...rich, matchLength: undefined };
+    expect(isSameReplyQuote(rich, legacyRich)).toBe(true);
+    expect(isSameReplyQuote(legacyRich, rich)).toBe(true);
+    expect(
+      isSameReplyQuote(rich, {
+        ...rich,
+        matchLength: (rich.matchLength ?? 0) + 1,
+      }),
+    ).toBe(false);
+
     const expanded = expandPromptWithReplyQuotes([q1], 'Please clarify.');
     expect(formatMessageWithReplyQuotesForPlainCopy(expanded)).toBe(
       '> Line 1\n>\n> Line 2\n\nPlease clarify.',

@@ -277,6 +277,27 @@ describe('split assistant segments sharing one persisted record', () => {
     expect(displayItemMatchesLocateTarget(items[1]!, target)).toBe(false);
     expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
+
+  it('matches an unsuffixed renumbered assistant row that owns the record', () => {
+    const items: DisplayItem[] = [
+      {
+        type: 'message',
+        key: 'msg-plain',
+        message: makeAssistantMessage('history-page-2:assistant-4', [
+          'rec-plain',
+        ]),
+      },
+    ];
+    expect(
+      findDisplayItemIndex(items, 'assistant-2', undefined, ['rec-plain']),
+    ).toBe(0);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'assistant-2',
+        records: ['rec-plain'],
+      }),
+    ).toBe(true);
+  });
 });
 
 describe('nested call identity inside parallel agents', () => {

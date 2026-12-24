@@ -135,7 +135,7 @@ import {
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import type { ReplyQuote } from '../utils/reply-quote';
-import * as composerReplyQuotes from './useComposerReplyQuotes';
+import * as composerReplyQuotes from '../components/composer/composer-reply-quotes';
 import {
   type InlineTagPlacement,
   type ComposerReferenceDraft,
