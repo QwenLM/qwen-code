@@ -411,7 +411,7 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
         tab.initialScope ??
         (activeTabId === 'change_overview'
           ? 'uncommitted'
-          : activeTabId === 'review' && hasTurn
+          : hasTurn
             ? 'turn'
             : undefined);
       result.push(defaultScope ? { ...tab, initialScope: defaultScope } : tab);

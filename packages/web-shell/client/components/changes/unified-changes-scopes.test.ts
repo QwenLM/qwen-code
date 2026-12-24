@@ -311,6 +311,28 @@ describe('persisted Changes tab migration and deduplication', () => {
     });
   });
 
+  it('defaults a legacy Turn review tab to Turn even when another tab is active', () => {
+    const legacyReview = {
+      id: 'review',
+      kind: 'review',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc1'],
+    };
+    const files = { id: 'files', kind: 'files' };
+    for (const tabs of [
+      [legacyReview, files],
+      [files, legacyReview],
+    ]) {
+      for (const activeTabId of ['files', null]) {
+        const result = dedupeRestoredChangesTabs(tabs, activeTabId);
+        expect(result.tabs.find((tab) => tab.id === 'review')).toMatchObject({
+          sourceTurnId: 'turn-1',
+          initialScope: 'turn',
+        });
+      }
+    }
+  });
+
   it('preserves legacy unspecified scope and selectedPath while loading history', () => {
     const prepared = prepareRestoredReviewTab({
       tab: {

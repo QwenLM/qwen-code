@@ -157,10 +157,11 @@ Fallback and chrome rules:
     the saved file. Hosts that only enable `changeOverview` restore
     `Uncommitted` without depending on Turn restoration.
   - A legacy `review` tab without `initialScope` keeps that unspecified state
-    through preparation; deduplication resolves the default by active tab. An
-    active legacy `review` defaults to `Turn`, while active `change_overview`
-    stays on `Uncommitted` even after Turn history finishes loading (the
-    recovered Turn remains manually selectable).
+    through preparation; deduplication resolves the default without overriding
+    saved explicit scopes. A legacy tab with turn identity defaults to `Turn`
+    even when another tab is active, while active `change_overview` stays on
+    `Uncommitted` even after Turn history finishes loading (the recovered Turn
+    remains manually selectable).
 - When a unified `review` tab is opened on the empty new-task page (without a
   session id) and the first prompt creates a session, the reconciliation effect
   stamps `sourceSessionId` onto the tab so worktree and bound PR scopes load
