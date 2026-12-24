@@ -1295,6 +1295,18 @@ describe('session-tracing', () => {
       });
     });
 
+    it('endLLMRequestSpan marks interrupted spans without failure attributes', () => {
+      const llm = runLLM({ success: false, interrupted: true });
+      expectAttrs(llm.attributes, {
+        'stream.interrupted': true,
+        failure_reason: undefined,
+        error_type: undefined,
+        'error.type': undefined,
+        error_status_code: undefined,
+      });
+      expect(llm.statuses[0]?.code).toBe(SpanStatusCode.ERROR);
+    });
+
     it('endLLMRequestSpan emits all new attributes together', () => {
       const llm = runLLM({
         success: true,

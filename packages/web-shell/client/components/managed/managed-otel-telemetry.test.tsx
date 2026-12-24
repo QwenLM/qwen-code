@@ -281,6 +281,13 @@ describe('managed local OTel per-request telemetry integration', () => {
       { ...base, usageHistory: {} },
       { ...base, usageHistory: { ...base.usageHistory, minutes: {} } },
       { ...base, usageHistory: { ...base.usageHistory, minutes: [null] } },
+      {
+        ...base,
+        usageHistory: {
+          ...base.usageHistory,
+          minutes: [{ startMs: 1, requests: 1, errors: 0 }],
+        },
+      },
       { ...base, usageHistory: { ...base.usageHistory, turns: {} } },
       { ...base, usageHistory: { ...base.usageHistory, turns: [null] } },
       { ...base, timingSamplesByModel: { [MODEL_KEY]: {} } },
@@ -1126,6 +1133,102 @@ describe('managed local OTel per-request telemetry integration', () => {
     );
     expect(crossBucket.models[MODEL_KEY]?.failures?.byKind).toEqual({
       http: 60,
+    });
+  });
+
+  it('accepts interrupted attempts in route telemetry payloads', async () => {
+    const base = makeTelemetry('sess-1', 1);
+    const payload = {
+      ...base,
+      attempts: [{ ...base.attempts[0]!, outcome: 'interrupted' }],
+    };
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://127.0.0.1:41999',
+      enableLocalTelemetry: true,
+      fetch: vi.fn(async () => ({
+        ok: true,
+        json: async () => payload,
+      })) as unknown as typeof fetch,
+    });
+    const parsed = await provider.diagnostics!.getModelTelemetry!('sess-1', {
+      clientId: 'c1',
+    });
+    expect(parsed?.attempts[0]?.outcome).toBe('interrupted');
+  });
+
+  it('ignores malformed usageHistory arrays in panel enrichment without throwing', () => {
+    const base = makeStats('sess-defensive');
+    const telemetry = {
+      ...makeTelemetry('sess-defensive', 1),
+      usageHistory: {
+        ...makeTelemetry('sess-defensive', 1).usageHistory,
+        turns: {},
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(base, undefined, {
+      modelTelemetry: telemetry as never,
+    });
+    expect(snapshot.usageHistory).toBeUndefined();
+  });
+
+  it('omits unnormalized reasoningTokens from trajectory usage frames', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-reason');
+    stats.statistics!.recent = [];
+    const telemetry = {
+      ...makeTelemetry('sess-reason', 1),
+      attempts: [
+        {
+          v: 1 as const,
+          executionId: 'exec-reason',
+          sessionId: 'sess-reason',
+          source: 'main' as const,
+          model: MODEL,
+          startedAt: base + 100,
+          at: base + 200,
+          durationMs: 100,
+          ttftMs: 10,
+          outcome: 'success' as const,
+          attempt: 1,
+          inputTokens: 100,
+          outputTokens: 50,
+          thoughtsTokens: 30,
+          cachedTokens: 20,
+        },
+      ],
+    };
+    const insertions = planManagedRequestTimingInsertions(
+      'sess-reason',
+      stats,
+      [
+        {
+          sequence: 1,
+          eventId: 'e1',
+          type: 'accepted',
+          turnId: 'turn_1',
+          at: base + 50,
+          text: 'hi',
+        },
+      ],
+      new Map([[0, 0]]),
+      { isLatestPage: true, hasMore: false, modelTelemetry: telemetry },
+    );
+    expect(insertions).toHaveLength(1);
+    const usageFrame = insertions[0]!.frames.find(
+      (frame) =>
+        (frame.data as { update?: { _meta?: { usage?: unknown } } }).update
+          ?._meta?.usage !== undefined,
+    );
+    expect(
+      (
+        usageFrame?.data as {
+          update?: { _meta?: { usage?: unknown } };
+        }
+      ).update?._meta?.usage,
+    ).toEqual({
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedReadTokens: 20,
     });
   });
 
