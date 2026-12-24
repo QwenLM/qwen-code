@@ -115,6 +115,19 @@ export function createModelContent(value: PartListUnion): Content {
 export interface ProviderCompletion {
   explicitFinishReason: boolean;
   toolCallOutput: boolean;
+  /**
+   * Raw tool-call output present in the provider response that is not
+   * represented by the converted first-choice functionCall parts (legacy
+   * function_call, extra raw choices, malformed entries, or a tool-call finish
+   * reason with no parsed calls).
+   */
+  hiddenToolCallOutput?: boolean;
+  /**
+   * A converted first-choice tool call carried non-empty arguments that failed
+   * JSON parsing and repair, so the ordinary session path fell back to `{}`.
+   * Restricted read-only turns reject this before executing the tool.
+   */
+  unparsedToolCallArguments?: boolean;
 }
 
 // Adapted from @google/genai 2.6.0's `GenerateContentResponse`
