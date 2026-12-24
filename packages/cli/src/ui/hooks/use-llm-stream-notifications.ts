@@ -40,15 +40,12 @@ export interface QueuedNotification {
 
 export function pruneCancelledCronNotifications(
   queue: QueuedNotification[],
-): boolean {
-  let removed = false;
+): void {
   for (let i = queue.length - 1; i >= 0; i--) {
     if (queue[i]!.cancelSignal?.aborted) {
       queue.splice(i, 1);
-      removed = true;
     }
   }
-  return removed;
 }
 
 export function isProtectedNotification(item: QueuedNotification): boolean {
