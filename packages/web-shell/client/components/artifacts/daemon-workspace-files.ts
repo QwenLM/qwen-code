@@ -133,6 +133,116 @@ export function reconcileDaemonFilesTabs<
   return { tabs: next, staleIds, moved };
 }
 
+export function resolveDaemonPanelFileScope(
+  capabilities: DaemonCapabilities | undefined,
+  workspaceCwd: string | undefined,
+  activeWorkspaceCwd: string | undefined,
+  effectiveSessionContext: { kind: string; cwd?: string } | undefined,
+  sessionId: string | undefined,
+  sessionWorktree: { path?: string; worktreeRemoved?: unknown } | undefined,
+  summary:
+    | {
+        sessionId?: string;
+        worktree?: { path?: string; worktreeRemoved?: unknown };
+      }
+    | undefined,
+  workspaceContextActive: boolean,
+  worktreeIntent: boolean,
+  pendingSessionContext: unknown,
+): DaemonFileScope {
+  const filesWorktree = resolveDaemonWorktreePath(
+    sessionWorktree,
+    summary?.worktree,
+  );
+  const worktreeCapable = Boolean(
+    capabilities?.features?.some(
+      (feature) =>
+        feature.startsWith('session_worktree_') ||
+        feature === 'session_branch_worktree' ||
+        feature === 'workspace_git_worktrees',
+    ),
+  );
+  const sessionSummaryReady =
+    !sessionId ||
+    !worktreeCapable ||
+    (summary !== undefined &&
+      (!summary.sessionId || summary.sessionId === sessionId));
+  return resolveDaemonFileScope(
+    capabilities,
+    workspaceCwd,
+    sessionId,
+    filesWorktree.path,
+    workspaceContextActive &&
+      activeWorkspaceCwd === workspaceCwd &&
+      effectiveSessionContext?.kind === 'workspace' &&
+      effectiveSessionContext.cwd === workspaceCwd &&
+      filesWorktree.consistent &&
+      sessionSummaryReady &&
+      (!sessionId
+        ? !worktreeIntent && !filesWorktree.path && !summary
+        : !pendingSessionContext && !filesWorktree.removed),
+  );
+}
+
+export function resolveDaemonFilesTabScope(
+  fileScope: DaemonFileScope | undefined,
+  tab: { id: string; workspaceCwd?: string; workspaceId?: string },
+): DaemonFileScope | undefined {
+  if (fileScope === undefined) return undefined;
+  return fileScope &&
+    (fileScope.id === tab.id ||
+      (tab.workspaceCwd === fileScope.workspaceCwd &&
+        tab.workspaceId === fileScope.workspaceId))
+    ? fileScope
+    : null;
+}
+
+export function resolveDaemonFilesPreviewScope(
+  activeTab: { kind: string; id: string; workspacePath?: string } | undefined,
+  fileScope: DaemonFileScope | undefined,
+): {
+  matching?: DaemonFileScopeValue;
+  targetScope: DaemonFileScope | undefined;
+} {
+  if (
+    activeTab?.kind !== 'file' ||
+    !activeTab.id.startsWith('files-preview:')
+  ) {
+    return { targetScope: undefined };
+  }
+  const matching =
+    fileScope !== null &&
+    fileScope !== undefined &&
+    activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath ?? '')
+      ? fileScope
+      : undefined;
+  return {
+    matching,
+    targetScope: fileScope === undefined ? undefined : (matching ?? null),
+  };
+}
+
+export function daemonFilesPreviewInsertProps(
+  activeTab: unknown,
+  matching: DaemonFileScopeValue | undefined,
+  fallbackWorkspaceCwd: string | undefined,
+): { tab: { workspaceCwd?: string } | undefined; workspaceCwd?: string } {
+  const tab =
+    activeTab && typeof activeTab === 'object'
+      ? (activeTab as { workspaceCwd?: string })
+      : undefined;
+  if (matching && tab) {
+    return {
+      tab: { ...tab, workspaceCwd: matching.cwd },
+      workspaceCwd: matching.cwd,
+    };
+  }
+  return {
+    tab: tab && 'workspaceCwd' in tab ? tab : undefined,
+    workspaceCwd: fallbackWorkspaceCwd,
+  };
+}
+
 export function resolveDaemonFileScope(
   capabilities: DaemonCapabilities | undefined,
   workspaceCwd: string | undefined,

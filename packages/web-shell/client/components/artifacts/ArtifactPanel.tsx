@@ -197,7 +197,12 @@ import {
   resolveArtifactWorkspaceOwner,
   type ArtifactWorkspaceActions,
 } from './useArtifactWorkspaceTarget';
-import { filePreviewId, type DaemonFileScope } from './daemon-workspace-files';
+import {
+  daemonFilesPreviewInsertProps,
+  resolveDaemonFilesPreviewScope,
+  resolveDaemonFilesTabScope,
+  type DaemonFileScope,
+} from './daemon-workspace-files';
 import {
   MonitorTaskDetail,
   ShellTaskDetail,
@@ -1017,22 +1022,10 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
-  const isFilesPreviewTab =
-    activeTab?.kind === 'file' && activeTab.id.startsWith('files-preview:');
-  const activeFilesPreviewScope =
-    isFilesPreviewTab &&
-    fileScope &&
-    activeTab?.kind === 'file' &&
-    activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath)
-      ? fileScope
-      : undefined;
+  const activePreview = resolveDaemonFilesPreviewScope(activeTab, fileScope);
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
-    isFilesPreviewTab
-      ? fileScope === undefined
-        ? undefined
-        : (activeFilesPreviewScope ?? null)
-      : undefined,
+    activePreview.targetScope,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1517,14 +1510,11 @@ export function ArtifactPanel({
       onClose={onClose}
     >
       <PreviewInsertScope
-        tab={
-          activeFilesPreviewScope
-            ? { ...activeTab!, workspaceCwd: activeFilesPreviewScope.cwd }
-            : activeTab && 'workspaceCwd' in activeTab
-              ? activeTab
-              : undefined
-        }
-        workspaceCwd={activeFilesPreviewScope?.cwd ?? workspaceCwd}
+        {...daemonFilesPreviewInsertProps(
+          activeTab,
+          activePreview.matching,
+          workspaceCwd,
+        )}
         onInsertContext={onInsertPreviewContext}
       >
         {tabs
@@ -1545,15 +1535,7 @@ export function ArtifactPanel({
         {tabs
           .filter((tab) => tab.kind === 'files')
           .map((tab) => {
-            const boundScope =
-              fileScope === undefined
-                ? undefined
-                : fileScope &&
-                    (fileScope.id === tab.id ||
-                      (tab.workspaceCwd === fileScope.workspaceCwd &&
-                        tab.workspaceId === fileScope.workspaceId))
-                  ? fileScope
-                  : null;
+            const boundScope = resolveDaemonFilesTabScope(fileScope, tab);
             return (
               <div
                 key={tab.id}

@@ -581,8 +581,7 @@ import {
 import {
   filePreviewId,
   reconcileDaemonFilesTabs,
-  resolveDaemonFileScope,
-  resolveDaemonWorktreePath,
+  resolveDaemonPanelFileScope,
 } from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
@@ -6151,39 +6150,17 @@ export function App({
     sideTaskRestoreAvailable &&
     connection.capabilities?.features.includes('session_archive_idle_guard') ===
       true;
-  const filesWorktree = resolveDaemonWorktreePath(
-    sessionWorktree,
-    currentSessionSummary?.worktree,
-  );
-  const worktreeCapable = Boolean(
-    workspace.capabilities?.features?.some(
-      (feature) =>
-        feature.startsWith('session_worktree_') ||
-        feature === 'session_branch_worktree' ||
-        feature === 'workspace_git_worktrees',
-    ),
-  );
-  const sessionSummaryReady =
-    !connection.sessionId ||
-    !worktreeCapable ||
-    (currentSessionSummary !== undefined &&
-      (!currentSessionSummary.sessionId ||
-        currentSessionSummary.sessionId === connection.sessionId));
-  const fileScope = resolveDaemonFileScope(
+  const fileScope = resolveDaemonPanelFileScope(
     workspace.capabilities,
     panelWorkspaceCwd,
+    activeWorkspaceCwd,
+    effectiveSessionContext,
     connection.sessionId,
-    filesWorktree.path,
-    workspaceContextActive &&
-      activeWorkspaceCwd === panelWorkspaceCwd &&
-      effectiveSessionContext.cwd === panelWorkspaceCwd &&
-      filesWorktree.consistent &&
-      sessionSummaryReady &&
-      (!connection.sessionId
-        ? gitModeIntent.mode !== 'worktree' &&
-          !filesWorktree.path &&
-          !currentSessionSummary
-        : !pendingSessionContext && !filesWorktree.removed),
+    sessionWorktree,
+    currentSessionSummary,
+    workspaceContextActive,
+    gitModeIntent.mode === 'worktree',
+    pendingSessionContext,
   );
   const filesAvailable =
     rightPanelItems.includes('files') && Boolean(fileScope);
