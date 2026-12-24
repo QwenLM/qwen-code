@@ -921,13 +921,8 @@ class ManagedPrWatchServiceTest {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 

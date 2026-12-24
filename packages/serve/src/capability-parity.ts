@@ -332,6 +332,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_DELETE',
   },
+  session_delete_include_children: NO_MANAGED_EQUIVALENT(
+    'Managed lifecycle deletion coordinates hosted child runs automatically rather than via a client includeChildren switch',
+  ),
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),
@@ -488,6 +491,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',
   ),
+  workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR viewed-files sync route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
@@ -640,6 +646,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed Workspace stop route',
   ),
   workspace_local_open: LEGACY_ONLY('a daemon-host open; Managed has none'),
+  workspace_local_file_open: LEGACY_ONLY(
+    'a daemon-host open; Managed has none',
+  ),
   workspace_local_terminal: LEGACY_ONLY(
     'a daemon-host terminal; Managed has none',
   ),
@@ -682,7 +691,13 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_bundle_export_files_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
   workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
+  workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_archived_session_export: {
@@ -942,6 +957,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
   'SESSION_PR_BIND',
+  'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
   'SESSION_RUNTIME_RETRY',

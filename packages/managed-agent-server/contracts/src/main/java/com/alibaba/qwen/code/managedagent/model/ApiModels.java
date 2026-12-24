@@ -231,8 +231,34 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SessionRecoveryActions(boolean recheck, boolean cancel,
-            boolean continueInNewSession) {
+            boolean continueInNewSession, Boolean confirmReattach) {
+        public SessionRecoveryActions(boolean recheck, boolean cancel,
+                boolean continueInNewSession) {
+            this(recheck, cancel, continueInNewSession, null);
+        }
+    }
+
+    public record ConfirmExternalReattachRequest(
+            @Size(max = 256) String reason) {
+    }
+
+    public record WebShellConfirmExternalReattachRequest(
+            @NotBlank @Size(max = 64) String sessionId,
+            @NotBlank @Size(max = 128) String idempotencyKey,
+            @Size(max = 256) String reason,
+            @Size(max = 128) String requestId) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ExternalReattachResult(
+            String operationId,
+            String sessionId,
+            String workspaceId,
+            List<String> clearedBindingIds,
+            String state,
+            boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

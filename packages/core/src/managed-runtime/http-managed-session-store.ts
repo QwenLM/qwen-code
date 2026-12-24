@@ -1135,7 +1135,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       );
     }
     const bytes = await this.reads.read(validated);
-    this.cached.set(validated, bytes);
+    this.cached.setReadBack(validated, bytes);
     return bytes;
   }
 
@@ -1199,7 +1199,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         for (let i = 0; i < entries.length; i++) {
           const entry = entries[i]!;
           const body = bodies[i]!;
-          this.cached.set(entry.ref, body);
+          this.cached.setReadBack(entry.ref, body);
           results[entry.indices[0]!] = body;
           for (let j = 1; j < entry.indices.length; j++) {
             results[entry.indices[j]!] = Buffer.from(body);

@@ -18,7 +18,11 @@ import {
   type HumanPromptInput,
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import {
+  isTopLevelSession,
+  runOutsideAgentContext,
+} from '../agents/runtime/agent-context.js';
+import { runOutsideTeammateIdentity } from '../agents/team/identity.js';
 import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
 import {
   LoopDetectedEvent,
@@ -45,7 +49,7 @@ import {
   hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
 } from '../tools/tool-search.js';
-import { createUserContent } from './genai-compat.js';
+import { createUserContent, type ProviderCompletion } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
 
@@ -69,7 +73,6 @@ import {
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
-import { getExtractNoopSkipTurns } from '../memory/extract-cadence.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import {
@@ -728,6 +731,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'isGoalStagesEnabled'
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
@@ -764,6 +768,9 @@ export function getMainSessionBaseSystemPrompt(
           executionSandboxBackend:
             config.getShellExecutionSandbox?.()?.effectiveBackend,
           executionSandboxNetwork: config.getShellExecutionSandbox?.()?.network,
+          ...(config.isGoalStagesEnabled?.()
+            ? { goalStagesEnabled: true }
+            : {}),
           ...(source && { source }),
         },
       );
@@ -1729,6 +1736,16 @@ export class LlmClient {
       return;
     }
 
+    // Derived configs share this client. Even lazy tool constructors must see
+    // the session's model and identity, regardless of who triggered a refresh.
+    return runOutsideAgentContext(() =>
+      runOutsideTeammateIdentity(() =>
+        this.refreshSessionTools(options.skipHistoryReveal),
+      ),
+    );
+  }
+
+  private async refreshSessionTools(skipHistoryReveal = false): Promise<void> {
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
@@ -1737,7 +1754,7 @@ export class LlmClient {
     // already been constructed. Re-scan the live history here so historical
     // MCP calls reveal their newly registered schemas before declarations are
     // refreshed. setTools() is shared by interactive and headless refreshes.
-    if (!codeModeOnly && !options.skipHistoryReveal) {
+    if (!codeModeOnly && !skipHistoryReveal) {
       this.revealDeferredToolsReferencedInHistory(deferredSummary, () =>
         this.getHistoryShallow(),
       );
@@ -3731,14 +3748,11 @@ export class LlmClient {
         sessionId,
         history,
         config: this.config,
-        ...(getExtractNoopSkipTurns() > 0 && {
-          // The next prompt's known base; see isBelowCompactionWarn.
-          belowCompactionWarn: isBelowCompactionWarn(
-            this.config,
-            this.getChat().getLastPromptTokenCount() +
-              this.getChat().getLastOutputTokenCount(),
-          ),
-        }),
+        // 合并普通回合前，将上次答复的输出也计入下一次请求的上下文预算。
+        belowCompactionWarn: isBelowCompactionWarn(
+          this.config,
+          this.getChat().peekNextPromptTokenCount(),
+        ),
       })
       .then((result) => result.touchedTopics.length)
       .catch((error: unknown) => {
@@ -6822,7 +6836,9 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
-  ): Promise<GenerateContentResponse> {
+  ): Promise<
+    GenerateContentResponse & { providerCompletion?: ProviderCompletion }
+  > {
     const promptId =
       promptIdOverride ?? promptIdContext.getStore() ?? this.lastPromptId!;
 

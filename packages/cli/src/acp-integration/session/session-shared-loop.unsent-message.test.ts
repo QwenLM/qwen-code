@@ -52,7 +52,7 @@ describe('unsent round', () => {
     });
     vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
       method === 'craft/drainMidTurnQueue'
-        ? { messages: queued.splice(0), hasQueuedPrompt: false }
+        ? { messages: queued.splice(0) }
         : {},
     );
 

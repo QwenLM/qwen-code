@@ -11,8 +11,8 @@ const JAVA_PATHS = [
 const DAEMON_PATHS = [
   /^packages\/sdk-java\/qwencode\/src\/(main|test)\/java\/com\/alibaba\/qwen\/code\/daemon\//,
   /^packages\/acp-bridge\/src\//,
+  /^packages\/acp-protocol\/src\//,
   /^packages\/serve\/src\//,
-  /^packages\/cli\/src\/commands\/serve(\.ts|\/)/,
   /^packages\/core\/src\/managed-runtime\//,
   /^scripts\/run-java-daemon-sdk-e2e\.ts$/,
   /^integration-tests\/fake-openai-server\.ts$/,

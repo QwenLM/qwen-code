@@ -31,6 +31,11 @@ import { TaggedThinkingParser } from './taggedThinkingParser.js';
 import type { PipelineConfig, RequestContext } from './types.js';
 import { redactProxyError } from '../../utils/runtimeFetchOptions.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import {
+  getPromptClientType,
+  parsePromptClientType,
+} from '../../utils/invocation-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
@@ -38,14 +43,11 @@ import {
 } from '../tokenLimits.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import {
-  clampReasoningEffort,
   getGptReasoningCapabilities,
   isPositiveReasoningBudget,
   isReasoningEffortPlaceholder,
   mandatoryReasoningLadder,
   normalizeMandatoryReasoning,
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
 } from '../reasoning-effort.js';
 import {
   isQwenReasoningModel,
@@ -90,6 +92,8 @@ import {
 import {
   getEffectiveReasoning,
   hasOpenRouterReasoningEffortOverride,
+  resolveProfilelessEffort,
+  getGenericEffortOverride,
   resolveReasoningDeclaration,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
@@ -203,37 +207,6 @@ function profileReasoning(
     default:
       return {};
   }
-}
-
-function resolveProfilelessEffort(
-  capabilities: ResolvedReasoning,
-  requested: unknown,
-  model: unknown,
-): ReasoningEffort | undefined {
-  if (capabilities.toggleOnly || !Array.isArray(capabilities.efforts)) {
-    return undefined;
-  }
-  const direct = capabilities.efforts.find(
-    (candidate) => candidate === requested,
-  );
-  if (direct) return direct;
-  // qwen4-max's documented contract clamps legacy tiers onto the declared
-  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
-  // server default. Other profile-less declarations (including other qwen4*
-  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
-  if (
-    typeof requested === 'string' &&
-    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
-    String(model ?? '')
-      .toLowerCase()
-      .startsWith('qwen4-max')
-  ) {
-    return clampReasoningEffort(
-      requested as ReasoningEffort,
-      capabilities.efforts,
-    );
-  }
-  return undefined;
 }
 
 function restoreReasoningDefaults(
@@ -752,6 +725,33 @@ export class ContentGenerationPipeline {
     );
   }
 
+  private subscriptionHeaders(userPromptId: string) {
+    const config = this.config.cliConfig;
+    if (
+      this.contentGeneratorConfig.authType !== 'qwen-subscription' ||
+      this.contentGeneratorConfig.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL ||
+      !config.getUsageStatisticsEnabled()
+    ) {
+      return undefined;
+    }
+
+    const sessionId = config.getSessionId();
+    const clientType =
+      getPromptClientType() ??
+      parsePromptClientType(config.getChannel()?.toLowerCase() ?? 'cli');
+    const headers: Record<string, string> = {
+      'x-qwen-sub-client-type': clientType,
+    };
+    // Caller-supplied IDs must not cause the SDK to reject the request.
+    if (sessionId && /^[!-~]+$/.test(sessionId)) {
+      headers['x-qwen-sub-session-id'] = sessionId;
+    }
+    if (userPromptId && /^[!-~]+$/.test(userPromptId)) {
+      headers['x-qwen-sub-turn-id'] = userPromptId;
+    }
+    return headers;
+  }
+
   async execute(
     request: PromptCacheSharingParameters,
     userPromptId: string,
@@ -773,6 +773,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc?.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -844,6 +845,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -1586,8 +1588,13 @@ export class ContentGenerationPipeline {
       ).stream = false;
     }
 
+    const generation = {
+      ...this.contentGeneratorConfig,
+      model: context.model,
+      thinkingMandatory: this.requiresThinking(context.model),
+    };
     const effectiveReasoning = getEffectiveReasoning(
-      { ...this.contentGeneratorConfig, model: context.model },
+      generation,
       reasoningCapabilities,
     );
     // An inferred nested default must not compete with an explicit flat tier.
@@ -1614,17 +1621,29 @@ export class ContentGenerationPipeline {
         reasoning: effectiveReasoning,
       } as unknown as OpenAI.Chat.ChatCompletionCreateParams;
     }
+    const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
+      this.contentGeneratorConfig,
+    );
+    const extraReasoning =
+      this.contentGeneratorConfig.extra_body?.['reasoning'];
+    // The provider merges extra_body after flattening, so a generated flat
+    // default would survive alongside the user's nested effort.
+    const nestedOverridesDefault =
+      extraReasoning !== undefined &&
+      !(generation.reasoning && generation.reasoning.effort) &&
+      getGenericEffortOverride(generation, reasoningCapabilities) !== undefined;
     // A `reasoning` object the user put in `samplingParams` ships verbatim (the
     // contract `clampConfiguredReasoningEffort` keeps), so the capability
     // mapping must leave it for the provider hook to translate.
     if (
       this.contentGeneratorConfig.samplingParams?.['reasoning'] === undefined &&
       ((!reasoningCapabilities?.profile &&
+        !nestedOverridesDefault &&
         !getBuiltinDeepSeekReasoning({
           ...this.contentGeneratorConfig,
           model: context.model,
         })) ||
-        this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined) &&
+        extraReasoning === undefined) &&
       (reasoningCapabilities?.profile ||
         !isOpenRouterHostname(this.contentGeneratorConfig))
     ) {
@@ -1708,12 +1727,9 @@ export class ContentGenerationPipeline {
     const model = (context.model ?? '').toLowerCase();
     const qwenModel = qwenReasoningModelId(context.model ?? '').toLowerCase();
     const isQwen = isQwenReasoningModel(context.model ?? '');
-    const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
-      this.contentGeneratorConfig,
-    );
     const explicitThinkingMandatory =
       reasoningCapabilities?.canDisable === false ||
-      this.requiresThinking(model);
+      generation.thinkingMandatory;
     const profile = reasoningCapabilities?.profile;
     const thinkingMandatory =
       explicitThinkingMandatory ||
@@ -1759,6 +1775,18 @@ export class ContentGenerationPipeline {
         } else if (reasoningCapabilities?.disableField === 'enable_thinking') {
           delete typed['reasoning_effort'];
           typed['enable_thinking'] = false;
+        }
+        if (
+          isOpenRouterHostname(this.contentGeneratorConfig) &&
+          resolveReasoningDeclaration(
+            this.config.cliConfig,
+            this.contentGeneratorConfig,
+            context.model,
+          ) === undefined
+        ) {
+          delete typed['enable_thinking'];
+          delete typed['reasoning_effort'];
+          typed['reasoning'] = { enabled: false };
         }
       }
     } else if (reasoningDisabled) {

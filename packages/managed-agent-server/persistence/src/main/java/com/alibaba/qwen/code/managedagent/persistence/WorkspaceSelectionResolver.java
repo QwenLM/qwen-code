@@ -77,7 +77,8 @@ final class WorkspaceSelectionResolver {
                 (result, row) -> new AccessRow(WorkspaceAccess.valueOf(
                         result.getString("role"))), tenantId,
                 workspaceId, actorId);
-        if (access.isEmpty() || !access.getFirst().value().canRead()) {
+        if (access.isEmpty() || !access.getFirst().value().canRead()
+                || !ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, tenantId, actorId, record.getStorageId())) {
             if (selection == null) {
                 throw workspaceRequired();
             }

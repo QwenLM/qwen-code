@@ -21,6 +21,7 @@ import {
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { PromptLinkStore } from '../prompt-link-store.js';
 import { registerWorkspaceInputHistoryRoutes } from './workspace-input-history.js';
 
 const historyGate = vi.hoisted(() => ({
@@ -66,19 +67,35 @@ function createDeferred() {
   return { promise, resolve };
 }
 
-function makeHarness() {
+function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
   const workspaceDir = path.join(tmpRoot, randomUUID());
   const runtimeBaseDir = path.join(tmpRoot, randomUUID());
   mkdirSync(workspaceDir, { recursive: true });
   mkdirSync(runtimeBaseDir, { recursive: true });
   const sessionId = randomUUID();
   const warn = vi.fn();
+  const midTurnMessages: Array<{
+    messageId: string;
+    text: string;
+    originatorClientId?: string;
+  }> = [];
   const daemonLog = {
     debug: vi.fn(),
     info: vi.fn(),
     warn,
     error: vi.fn(),
   } as unknown as DaemonLogger;
+  const sendPromptMock = vi.fn(
+    (
+      _id: string,
+      _body: unknown,
+      _signal?: AbortSignal,
+      opts?: { onPromptAdmitted?: () => void },
+    ) => {
+      opts?.onPromptAdmitted?.();
+      return Promise.resolve({ stopReason: 'end_turn' });
+    },
+  );
 
   const bridge = {
     getSessionSummary: vi.fn((requestedId: string) => {
@@ -95,30 +112,37 @@ function makeHarness() {
       throw new SessionNotFoundError(requestedId);
     }),
     getMidTurnMessages: vi.fn(() => ({
-      messages: [],
+      messages: midTurnMessages
+        .filter((item) => item.originatorClientId !== undefined)
+        .map(({ messageId, text }) => ({ messageId, text })),
       settledMessageIds: [],
       promotedMessageIds: [],
     })),
     enqueueMidTurnMessage: vi.fn(
-      (_id: string, _text: string, _ctx?: unknown, messageId?: string) => ({
-        accepted: true,
-        messageId: messageId ?? 'mid-turn-1',
-      }),
+      (
+        _id: string,
+        text: string,
+        context?: { clientId?: string },
+        messageId?: string,
+      ) => {
+        const resolvedId = messageId ?? 'mid-turn-1';
+        if (midTurnMessages.some((item) => item.messageId === resolvedId)) {
+          return { accepted: true, messageId: resolvedId, duplicate: true };
+        }
+        midTurnMessages.push({
+          messageId: resolvedId,
+          text,
+          ...(context?.clientId
+            ? { originatorClientId: context.clientId }
+            : {}),
+        });
+        return { accepted: true, messageId: resolvedId };
+      },
     ),
     getSessionLastEventId: vi.fn(() => 2),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
     getSessionMetadata: vi.fn(() => ({})),
-    sendPrompt: vi.fn(
-      (
-        _id: string,
-        _body: unknown,
-        _signal?: AbortSignal,
-        opts?: { onPromptAdmitted?: () => void },
-      ) => {
-        opts?.onPromptAdmitted?.();
-        return Promise.resolve({ stopReason: 'end_turn' });
-      },
-    ),
+    sendPrompt: sendPromptMock,
     getPromptReceipt: vi.fn(() => undefined),
   } as unknown as AcpSessionBridge;
 
@@ -138,6 +162,11 @@ function makeHarness() {
   const app = express();
   app.use(express.json());
   const workspaceRegistry = createWorkspaceRegistry([runtime]);
+  const promptLinkStore =
+    sharedPromptLinkStore ??
+    new PromptLinkStore({
+      storagePath: path.join(tmpRoot, randomUUID(), 'prompt-links.json'),
+    });
   registerSessionRoutes(app, {
     boundWorkspace: workspaceDir,
     bridge,
@@ -153,6 +182,7 @@ function makeHarness() {
           err instanceof Error ? `${err.name}: ${err.message}` : String(err),
       });
     },
+    promptLinkStore,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
     daemonLog,
@@ -167,7 +197,7 @@ function makeHarness() {
         : {},
   });
 
-  return { app, sessionId, warn };
+  return { app, sessionId, warn, promptLinkStore, sendPromptMock };
 }
 
 describe('session input-history write ordering', () => {
@@ -229,6 +259,107 @@ describe('session input-history write ordering', () => {
         error: 'simulated disk failure',
       }),
     );
+  });
+
+  it('records a prompt-link sent event when a mid-turn message is accepted', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Mid-turn linked prompt' },
+      { kind: 'local' },
+    );
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .send({
+        message: 'mid-turn linked prompt',
+        messageId: 'msg-link-1',
+        promptLinkId: link.id,
+        promptLinkEdited: true,
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accepted: true, messageId: 'msg-link-1' });
+
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
+      expect(record?.events.at(-1)).toMatchObject({
+        kind: 'sent',
+        sessionId,
+        promptId: 'msg-link-1',
+        edited: true,
+      });
+    });
+  });
+
+  it('does not let a retried mid-turn message consume a second prompt link', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const firstLink = await promptLinkStore.create(
+      { text: 'First retry link', maxUses: 1 },
+      { kind: 'local' },
+    );
+    const secondLink = await promptLinkStore.create(
+      { text: 'Second retry link', maxUses: 1 },
+      { kind: 'local' },
+    );
+    const send = (promptLinkId: string) =>
+      request(app).post(`/session/${sessionId}/mid-turn-message`).send({
+        message: 'same mid-turn prompt',
+        messageId: 'msg-retry-link-1',
+        promptLinkId,
+        promptLinkEdited: false,
+      });
+
+    expect((await send(firstLink.id)).status).toBe(200);
+    await vi.waitFor(async () => {
+      const links = await promptLinkStore.list({ kind: 'local' });
+      expect(links.find((item) => item.id === firstLink.id)?.sentCount).toBe(1);
+    });
+    expect((await send(secondLink.id)).status).toBe(200);
+    const links = await promptLinkStore.list({ kind: 'local' });
+    expect(links.find((item) => item.id === secondLink.id)?.sentCount).toBe(0);
+    expect((await promptLinkStore.getForRecipient(secondLink.id)).ok).toBe(
+      true,
+    );
+  });
+
+  it('deduplicates mid-turn prompt links per session and message id', async () => {
+    const sharedStore = new PromptLinkStore({
+      storagePath: path.join(tmpRoot, randomUUID(), 'prompt-links-shared.json'),
+    });
+    const link = await sharedStore.create(
+      { text: 'Cross-session mid-turn link', maxUses: 2 },
+      { kind: 'local' },
+    );
+    const sessionA = makeHarness(sharedStore);
+    const sessionB = makeHarness(sharedStore);
+    const send = (harness: ReturnType<typeof makeHarness>) =>
+      request(harness.app)
+        .post(`/session/${harness.sessionId}/mid-turn-message`)
+        .set('X-Qwen-Client-Id', 'client-shared-1')
+        .send({
+          message: 'shared message id prompt',
+          messageId: 'msg-shared-1',
+          promptLinkId: link.id,
+          promptLinkEdited: false,
+        });
+
+    expect((await send(sessionA)).status).toBe(200);
+    await vi.waitFor(async () => {
+      const stored = (await sharedStore.list({ kind: 'local' })).find(
+        (item) => item.id === link.id,
+      );
+      expect(stored?.sentCount).toBe(1);
+    });
+    expect((await send(sessionA)).status).toBe(200);
+    expect((await send(sessionB)).status).toBe(200);
+    await vi.waitFor(async () => {
+      const stored = (await sharedStore.list({ kind: 'local' })).find(
+        (item) => item.id === link.id,
+      );
+      expect(stored?.sentCount).toBe(2);
+      expect(stored?.status).toBe('exhausted');
+    });
+    expect((await sharedStore.getForRecipient(link.id)).ok).toBe(false);
   });
 
   it('returns 202 from POST /session/:id/prompt without waiting for prompt history persistence', async () => {
@@ -293,6 +424,102 @@ describe('session input-history write ordering', () => {
           error: 'simulated prompt disk failure',
         }),
       );
+    });
+  });
+
+  it('records a prompt-link sent event with the admitted promptId on POST /session/:id/prompt', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Primary route linked prompt' },
+      { kind: 'local' },
+    );
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'primary linked prompt' }],
+        promptLinkId: link.id,
+        promptLinkEdited: true,
+      });
+    expect(res.status).toBe(202);
+    expect(res.body.promptId).toEqual(expect.any(String));
+
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
+      expect(record?.events.at(-1)).toMatchObject({
+        kind: 'sent',
+        sessionId,
+        promptId: res.body.promptId,
+        edited: true,
+      });
+    });
+  });
+
+  it('rejects an invalid promptLinkId with 400 before admission on POST /session/:id/prompt', async () => {
+    const { app, sessionId, sendPromptMock } = makeHarness();
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'invalid link prompt' }],
+        promptLinkId: 'bad',
+      });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'invalid_prompt_link_id' });
+    expect(sendPromptMock).not.toHaveBeenCalled();
+  });
+
+  it('does not record a prompt-link sent event when admission is rejected', async () => {
+    const { app, sessionId, promptLinkStore, sendPromptMock } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Rejected admission link' },
+      { kind: 'local' },
+    );
+    sendPromptMock.mockImplementationOnce(() => {
+      throw new Error('bridge rejected');
+    });
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'rejected admission prompt' }],
+        promptLinkId: link.id,
+        promptLinkEdited: false,
+      });
+    expect(res.status).not.toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const [record] = await promptLinkStore.list({ kind: 'local' });
+    expect(record?.sentCount).toBe(0);
+    expect(
+      record?.events.filter((event) => event.kind === 'sent'),
+    ).toHaveLength(0);
+  });
+
+  it('does not double-count a prompt link on an idempotency-key retry', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Idempotent primary prompt', maxUses: 5 },
+      { kind: 'local' },
+    );
+    const send = () =>
+      request(app)
+        .post(`/session/${sessionId}/prompt`)
+        .send({
+          prompt: [{ type: 'text', text: 'idempotent linked prompt' }],
+          promptLinkId: link.id,
+          promptLinkEdited: false,
+          idempotencyKey: 'retry-link-key-1',
+        });
+
+    const first = await send();
+    expect(first.status).toBe(202);
+    const second = await send();
+    expect(second.status).toBe(202);
+    expect(second.body.promptId).toBe(first.body.promptId);
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
     });
   });
 });

@@ -11,4 +11,17 @@ export const serveCommandMetadata = {
     command: 'channel',
     describe: 'Manage messaging channels (Telegram, Discord, etc.)',
   },
+  serve: {
+    command: 'serve',
+    describe:
+      'Run Qwen Code as a local HTTP daemon (Stage 1 experimental: --http-bridge)',
+  },
+  daemon: {
+    command: 'daemon',
+    describe: 'Inspect and control local qwen serve daemons',
+  },
+  attach: {
+    command: 'attach',
+    describe: 'Attach a terminal to a running daemon session',
+  },
 } as const;

@@ -2159,6 +2159,10 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RECOVERY_RECHECK -> publicSurface
                     ? "{\"turnId\":\"turn_0000000000000000\"}"
                     : "{\"sessionId\":\"" + session + "\",\"turnId\":\"turn_0000000000000000\"}";
+            case SESSION_RECOVERY_CONFIRM_REATTACH -> publicSurface
+                    ? "{\"reason\":\"host restarted\"}"
+                    : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\"" + nextKey()
+                            + "\",\"reason\":\"host restarted\"}";
             case SESSION_RUNTIME_RETRY -> "";
             case TRANSCRIPT_QUERY, ITEM_LIST, SESSION_RESOURCES, SESSION_AGENT_TRACE,
                     SESSION_TURN_TIMINGS -> "{\"sessionId\":\"" + session + "\"}";
