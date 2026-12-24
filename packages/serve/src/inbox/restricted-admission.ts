@@ -280,14 +280,14 @@ export function createInboxRestrictedAdmission({
       );
       return row.id;
     },
-    supports(workspaceId, action, sessionId, playbookIdOrOptions, options) {
+    supports(workspaceId, action, sessionId, playbookIdOrOptions) {
       const rt = current(workspaceId);
       if (!rt) return false;
       if (action === 'create_session') {
         const reserved =
           typeof playbookIdOrOptions === 'object'
             ? playbookIdOrOptions
-            : options;
+            : undefined;
         return (
           sessionId === undefined &&
           !!createThread &&

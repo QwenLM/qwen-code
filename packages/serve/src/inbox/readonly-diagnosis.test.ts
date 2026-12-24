@@ -438,6 +438,10 @@ describe('transcript summary reader & case-store backward compatibility', () => 
     expect(sanitizeReadOnlyDiagnosisSummary(' \x00\x07line1\n\tline2\r ')).toBe(
       'line1 line2',
     );
+    expect(sanitizeReadOnlyDiagnosisSummary('a\u202eb\u200b')).toBe('a b');
+    expect(sanitizeReadOnlyDiagnosisSummary('\u2066\u2069')).toBe(
+      READONLY_DIAGNOSIS_FALLBACK_SUMMARY,
+    );
     expect(sanitizeReadOnlyDiagnosisSummary('   \n\t  ')).toBe(
       READONLY_DIAGNOSIS_FALLBACK_SUMMARY,
     );
@@ -471,6 +475,22 @@ describe('transcript summary reader & case-store backward compatibility', () => 
       }),
     ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
 
+    const fallbackSid = randomUUID();
+    const fallbackPromptId = randomUUID();
+    const fallbackTurnId = `turn-${randomUUID().slice(0, 8)}`;
+    await writeTurnTranscript(f.rt, fallbackSid, {
+      promptId: fallbackPromptId,
+      turnId: fallbackTurnId,
+      resultText: 'Fallback\tresult\u202e\u200b text',
+    });
+    expect(
+      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+        sessionId: fallbackSid,
+        promptId: fallbackPromptId,
+        turnId: fallbackTurnId,
+      }),
+    ).toBe('Fallback result text');
+
     const linkSid = randomUUID();
     const linkPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
       createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
@@ -480,6 +500,11 @@ describe('transcript summary reader & case-store backward compatibility', () => 
     const targetPath = join(f.base, 'outside.jsonl');
     await writeFile(targetPath, '{"type":"system"}\n');
     await symlink(targetPath, linkPath);
+    await writeTurnTranscript(f.rt, linkSid, {
+      promptId,
+      turnId,
+      assistantText: 'must not follow symlink',
+    });
     expect(
       readVerifiedReadOnlyDiagnosisSummary(f.rt, {
         sessionId: linkSid,

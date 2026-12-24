@@ -416,13 +416,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         facts: snapshot.facts,
         prSignals: result.evidence.signals,
         eligible,
-        archiveReview:
-          !!journal.verified &&
-          (c.state === 'pending' ||
-            c.state === 'analyzing' ||
-            ((c.state === 'ready' || c.state === 'dispatching') &&
-              (c.decision?.action === 'archive_session' ||
-                c.decision?.action === 'complete_case'))),
+        archiveReview: !!journal.verified,
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         target:

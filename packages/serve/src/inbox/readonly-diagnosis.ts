@@ -18,7 +18,7 @@ export const READONLY_DIAGNOSIS_FALLBACK_SUMMARY =
   'Read-only PR diagnosis completed; inspect the session transcript for details.';
 
 const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
-const CONTROL_CHAR_RE = /[\p{Cc}]/gu;
+const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/gu;
 const WHITESPACE_RE = /\s+/g;
 
 export function sanitizeReadOnlyDiagnosisSummary(
