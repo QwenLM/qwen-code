@@ -590,6 +590,29 @@ describe('table chart', () => {
     expect(host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
   });
 
+  it('invalidates a direct chart point when a same-size sample changes', async () => {
+    await render(<TableChart selection={selection} />);
+    act(() => {
+      host
+        .querySelector('svg [data-selection-index="1"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      host.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          sourceRow: (i) => [70, 60, 20, 40][i]!,
+        }}
+      />,
+    );
+    expect(
+      host.querySelector('[data-web-shell-chart-point-details]'),
+    ).toBeNull();
+  });
+
   it('uses a zero baseline for all-positive values', async () => {
     await render(
       <TableChart
@@ -1108,7 +1131,85 @@ describe('table chart', () => {
       dialog()!.querySelector('[data-web-shell-chart-point-details]'),
     ).not.toBeNull();
     await render(
+      preview('City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
       preview('City\tSales\tFlag\nEast\t9\tok\nNorth\t1\tprivate\nWest\t4\tok'),
+    );
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-add]'),
+    ).toBeNull();
+  });
+
+  it('closes an open Markdown chart when rows change shape-preservingly', async () => {
+    const markdown = (values: [string, string][]) => (
+      <MarkdownSourceContext.Provider
+        value={{ path: 'sales.md', version: 'v2' }}
+      >
+        <EnhancedMarkdownTable>
+          <thead>
+            <tr>
+              <th>Team</th>
+              <th>Sales</th>
+            </tr>
+          </thead>
+          <tbody>
+            {values.map(([team, sales], i) => (
+              <tr key={i}>
+                <td>{team}</td>
+                <td>{sales}</td>
+              </tr>
+            ))}
+          </tbody>
+        </EnhancedMarkdownTable>
+      </MarkdownSourceContext.Provider>
+    );
+    await render(
+      markdown([
+        ['East', '8'],
+        ['West', '3'],
+      ]),
+    );
+    const grid = host.querySelector('[aria-description]')!;
+    for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
+      act(() => {
+        grid.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            shiftKey: key !== 'Enter',
+            bubbles: true,
+          }),
+        );
+      });
+    await open();
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+        .click(),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      markdown([
+        ['East', '8'],
+        ['West', '3'],
+      ]),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      markdown([
+        ['East', '9'],
+        ['West', '4'],
+      ]),
     );
     expect(dialog()).toBeNull();
     expect(trigger()).not.toBeNull();

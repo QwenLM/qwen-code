@@ -12,7 +12,30 @@ import type {
 } from '../messages/EnhancedMarkdownTable';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
-import { selectionRevision, type TableSelection } from './selection';
+import type { TableSelection } from './selection';
+
+function contentRevision(
+  table: EnhancedTableData,
+  rows: EnhancedTableRow[],
+): string {
+  let first = 2166136261;
+  let second = 374761393;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second ^ code, 2246822519);
+    }
+    first = Math.imul(first ^ 0, 16777619);
+    second = Math.imul(second ^ 0, 2246822519);
+  };
+  for (const header of table.headers) mix(header.text);
+  for (const row of rows) {
+    for (const cell of row.cells) mix(cell.text);
+    mix('\0');
+  }
+  return `${table.columnCount}:${rows.length}:${first >>> 0}:${second >>> 0}`;
+}
 
 export function markdownSelection(
   table: EnhancedTableData,
@@ -47,7 +70,7 @@ export function markdownSelection(
       : undefined,
     rowCount: bounds ? bounds.maxRow - start + 1 : rows.length,
     columns,
-    dataRevision: selectionRevision([table, rows, bounds]),
+    dataRevision: `${contentRevision(table, rows)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`,
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
     value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',

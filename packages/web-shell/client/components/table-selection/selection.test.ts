@@ -167,9 +167,27 @@ describe('table selection snapshot', () => {
     const first = markdownSelection(table, rows, [0, 1], bounds, '', {}, null)!;
     const same = markdownSelection(table, rows, [0, 1], bounds, '', {}, null)!;
     expect(first.dataRevision).toBe(same.dataRevision);
-    const replacedRows = rows.map((item) => ({
+    const clonedRows = rows.map((item) => ({
       ...item,
       cells: item.cells.map((cell) => ({ ...cell })),
+    }));
+    expect(
+      markdownSelection(
+        { ...table, rows: clonedRows },
+        clonedRows,
+        [0, 1],
+        bounds,
+        '',
+        {},
+        null,
+      )!.dataRevision,
+    ).toBe(first.dataRevision);
+    const replacedRows = clonedRows.map((item, rowIndex) => ({
+      ...item,
+      cells: item.cells.map((cell, cellIndex) => ({
+        ...cell,
+        text: rowIndex === 0 && cellIndex === 1 ? '9' : cell.text,
+      })),
     }));
     const replaced = markdownSelection(
       { ...table, rows: replacedRows },
