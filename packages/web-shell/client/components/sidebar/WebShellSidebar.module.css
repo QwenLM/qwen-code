@@ -1221,6 +1221,10 @@ button.livePendingSession:hover {
   cursor: default;
 }
 
+.workingFoldHeader .sessionGroupCount {
+  color: var(--muted-foreground);
+}
+
 .workingFoldDot {
   background: color-mix(
     in srgb,

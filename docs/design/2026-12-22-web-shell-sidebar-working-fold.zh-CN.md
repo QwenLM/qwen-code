@@ -69,7 +69,7 @@
 
 - **零空态占屏**：当 `workingRootCount === 0` 时，`WorkingSessionsFold` 直接返回 `null`（不生成任何 DOM）。
 - **杜绝误报空列表**：当列表内全部会话都折叠进 Working 时，不显示 `"No sessions"` / `"暂无会话"` 空态提示。
-- **搜索自动展开**：搜索过滤激活（`searchActive === true`）时，`WorkingSessionsFold` 强制展开（`forceExpanded`）以直接呈现匹配项，且不改写用户的持久化收起偏好；清空搜索后自动恢复原状。
+- **搜索自动展开（带搜索查询的组件表面）**：当列表表面通过既有搜索属性接收到激活的查询时（`WorkspaceSection.searchQuery` 或活跃 `StandaloneRecents.searchQuery`），`WorkingSessionsFold` 强制展开（`forceExpanded`）以直接呈现匹配项，且不改写用户的持久化收起偏好；清空查询后自动恢复原状。在当前交付的 Web Shell 中，全局搜索是独立的 `SessionSearchDialog`（自带结果列表），侧栏列表不会收到内联搜索查询；Recent 与按活动日期视图同样没有内联搜索输入。
 - **活跃预览配额隔离**：主列表的 `SIDEBAR_SESSION_PREVIEW_LIMIT` 仅统计活跃会话，避免运行中会话挤占预览名额。
 
 ## UI 极简纪律与持久化
@@ -88,7 +88,7 @@
    - 无 Working 会话时零渲染；
    - Working 折叠区默认收起、展开/收起跨刷新持久化；
    - 全部会话均为 Working 时不误显空态提示；
-   - 搜索过滤激活时强制展开且不污染持久化状态；
+   - 列表表面收到激活的搜索查询时强制展开且不污染持久化状态；
    - Stack 元数据跨折叠区完整保留；
    - 移动端与粗指针 CSS 契约（`min-height: var(--sidebar-touch-target)` 与单行截断）；
    - 6 语言 i18n 完备性与空 transcript stub 校验；

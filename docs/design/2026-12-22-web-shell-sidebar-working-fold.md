@@ -69,7 +69,7 @@ Additional invariants:
 
 - **Zero empty-state footprint**: When `workingRootCount === 0`, `WorkingSessionsFold` returns `null` (zero DOM nodes).
 - **No false "No sessions" notice**: When every session in a list is currently folded into **Working**, the list must not show the empty `"No sessions"` message.
-- **Search auto-expansion**: Whenever a search query filters a list (`searchActive === true`), `WorkingSessionsFold` forces expansion (`forceExpanded`) without overwriting the user's persisted fold state; clearing search restores the user's stored state.
+- **Search auto-expansion (component surfaces with a search query)**: Whenever a session list surface receives an active search query through its existing search prop (`WorkspaceSection.searchQuery` or active `StandaloneRecents.searchQuery`), `WorkingSessionsFold` forces expansion (`forceExpanded`) without overwriting the user's persisted fold state; clearing the query restores the stored state. In the shipped Web Shell, global search is a dedicated `SessionSearchDialog` with its own result list and the sidebar lists are not given an inline search query; Recent and Activity Date likewise have no inline search input.
 - **Active preview quota**: The main list's `SIDEBAR_SESSION_PREVIEW_LIMIT` applies only to active sessions so folded working sessions never crowd actionable sessions behind `"Show more"`.
 
 ## UI, Persistence & Space Discipline
@@ -88,7 +88,7 @@ Additional invariants:
    - Zero rendering when no working sessions exist.
    - Collapsed-by-default Working fold, expand/collapse persistence across remount/refresh.
    - No false empty-state notice when all sessions are working.
-   - Auto-expand during search without mutating stored fold state.
+   - Auto-expand when a list surface receives an active search query, without mutating stored fold state.
    - Stack metadata preservation across folded and active sessions.
    - Mobile / coarse-pointer CSS contract (`min-height: var(--sidebar-touch-target)`, single-line truncation).
    - 6-locale i18n parity and empty transcript stub.

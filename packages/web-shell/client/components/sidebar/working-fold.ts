@@ -20,7 +20,10 @@ export interface WorkingFoldExemptionOptions {
 
 export interface WorkingFoldPartitionOptions
   extends WorkingFoldExemptionOptions {
-  /** When false, all entries remain in `active` in their original order. */
+  /**
+   * When explicitly `false`, all entries remain in `active` in their original
+   * order. Omitted (or `true`) enables partitioning.
+   */
   enabled?: boolean;
 }
 

@@ -142,6 +142,7 @@ export function useSidebarWorkingFold({
           if (partition.workingRootCount > 0) {
             const workingTree = buildTree(partition.working);
             if (primaryFold.expanded && visible) {
+              // Expanded working rows join primaryVisibleSessions through this shared array.
               for (const row of workingTree.rows) visible.push(row.session);
             }
             foldNode = (

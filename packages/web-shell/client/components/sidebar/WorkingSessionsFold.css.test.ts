@@ -73,4 +73,10 @@ describe('WorkingSessionsFold CSS contract', () => {
       'var(--sidebar-touch-target)',
     );
   });
+
+  it('uses full-strength muted-foreground for the working fold count (WCAG AA)', () => {
+    const countRules = rulesFor('.workingFoldHeader .sessionGroupCount');
+    expect(countRules).toHaveLength(1);
+    expect(declsOf(countRules[0]!)['color']).toBe('var(--muted-foreground)');
+  });
 });
