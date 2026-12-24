@@ -32,8 +32,11 @@ import { openRestrictedThread } from './restricted-thread.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
 
-const bundle = resolve('../../dist/cli.js');
-it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+const bundle = resolve(import.meta.dirname, '../../../../dist/cli.js');
+const skipWorkerTests =
+  process.platform !== 'linux' ||
+  (!existsSync(bundle) && process.env['CI'] !== 'true');
+it.skipIf(skipWorkerTests)(
   'opens and cold restores a real private ACP thread without generating or starting project code',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'v2c-'));

@@ -57,7 +57,7 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     const expectedArchive = standaloneArchiveName('linux-x64', 'bun', true);
     expect(pkgStep.run).toContain(expectedArchive);
     expect(pkgStep.run).toContain(
-      'scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64',
+      'scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-x64',
     );
     expect(pkgStep.run).toContain('sha256sum --check --strict SHA256SUMS');
     expect(pkgStep.run).toContain(
@@ -78,7 +78,7 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(pkgStep.run).toContain('@oven/bun-linux-aarch64@1.5.0');
     expect(pkgStep.run).toContain(expectedArchive);
     expect(pkgStep.run).toContain(
-      'scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64',
+      'scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-arm64',
     );
     expect(pkgStep.run).toContain('sha256sum --check --strict SHA256SUMS');
     expect(pkgStep.run).toContain(
