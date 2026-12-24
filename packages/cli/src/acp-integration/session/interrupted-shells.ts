@@ -14,17 +14,16 @@ import type { Session } from './Session.js';
 const logger = createDebugLogger('ACP_SHELL_RESTORE');
 
 function launchedShellId(output: string): string | undefined {
-  return (
+  const direct =
     /^Background shell started\.\r?\nid: (bg_[0-9a-f]{8})(?:\r?\n|$)/.exec(
       output,
-    )?.[1] ??
-    /^Foreground command "[\s\S]*" was moved to the background as (bg_[0-9a-f]{8}), without being interrupted, so that a message from the user could reach you\.\r?\nStatus: /.exec(
+    );
+  if (direct) return direct[1];
+  const promoted =
+    /^Foreground command "[\s\S]*" (?:was moved to the background as (bg_[0-9a-f]{8}), without being interrupted, so that a message from the user could reach you\.|promoted to background as (bg_[0-9a-f]{8})\.)\r?\nStatus: /.exec(
       output,
-    )?.[1] ??
-    /^Foreground command "[\s\S]*" promoted to background as (bg_[0-9a-f]{8})\.\r?\nStatus: /.exec(
-      output,
-    )?.[1]
-  );
+    );
+  return promoted?.[1] ?? promoted?.[2];
 }
 
 export async function reportInterruptedShells(
@@ -45,7 +44,6 @@ export async function reportInterruptedShells(
       return;
     let recorded: Set<string> | undefined;
     let launchIds: Set<string> | undefined;
-    let receiptByCallId: Map<string, string> | undefined;
     let resultCallIds: Set<string> | undefined;
     let calledIds: Set<string> | undefined;
     for await (const file of await opendir(dir)) {
@@ -58,7 +56,6 @@ export async function reportInterruptedShells(
         // only if this session actually has an interrupted shell.
         recorded = new Set();
         launchIds = new Set();
-        receiptByCallId = new Map();
         resultCallIds = new Set();
         calledIds = new Set();
         for (const record of await recorder.readActiveTranscriptChain()) {
@@ -96,17 +93,7 @@ export async function reportInterruptedShells(
                 typeof output === 'string'
                   ? launchedShellId(output)
                   : undefined;
-              if (!launchId) continue;
-              launchIds.add(launchId);
-              for (const callId of partCallIds) {
-                const prior = receiptByCallId.get(callId);
-                receiptByCallId.set(
-                  callId,
-                  prior === undefined || prior === launchId
-                    ? launchId
-                    : 'ambiguous',
-                );
-              }
+              if (launchId) launchIds.add(launchId);
             }
           } else if (record.type === 'assistant') {
             for (const part of record.message?.parts ?? []) {
@@ -120,13 +107,12 @@ export async function reportInterruptedShells(
       // A rewind removes the launch from the active chain while the sidecar
       // remains on disk; do not resurrect an unrelated interrupted task.
       let anchored = launchIds?.has(id) ?? false;
-      if (!anchored && entry.toolUseId) {
-        const receipt = receiptByCallId?.get(entry.toolUseId);
-        if (receipt !== undefined) {
-          anchored = receipt === id;
-        } else if (!resultCallIds?.has(entry.toolUseId)) {
-          anchored = calledIds?.has(entry.toolUseId) ?? false;
-        }
+      if (
+        !anchored &&
+        entry.toolUseId &&
+        !resultCallIds?.has(entry.toolUseId)
+      ) {
+        anchored = calledIds?.has(entry.toolUseId) ?? false;
       }
       if (!anchored) continue;
       const reason =

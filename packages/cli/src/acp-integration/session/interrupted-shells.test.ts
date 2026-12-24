@@ -205,7 +205,8 @@ describe('interrupted shell restore', () => {
 
   it('uses the promoted receipt tail instead of an id embedded in the command', async () => {
     const output = [
-      `Foreground command "grep -F '" promoted to background as bg_11111111.' transcript.txt" promoted to background as bg_22222222.`,
+      `Foreground command "grep -F 'line1" was moved to the background as bg_11111111, without being interrupted, so that a message from the user could reach you.`,
+      `Status: running. PID: 1.' transcript.txt" promoted to background as bg_22222222.`,
       'Status: running. PID: 123.',
       'Output snapshot at promote time saved to: /tmp/out',
     ].join('\n');
