@@ -133,6 +133,11 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     repo: string,
     explicitlyResolved = false,
   ) => ({ host: 'github.com', owner, repo, explicitlyResolved });
+  const expectLocal = async (expected?: ReturnType<typeof localRepo>) => {
+    const actual = await resolveLocalGitHubRepoFromConfig(tmpDir, {});
+    if (expected === undefined) expect(actual).toBeUndefined();
+    else expect(actual).toEqual(expected);
+  };
   const rcfg = (url: string) => `[remote "origin"]\n\turl = ${url}\n`;
   const forkUpstreamCfg = (originExtra = '', upstreamExtra = '') =>
     `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n${originExtra}[remote "upstream"]\n\turl = https://github.com/QwenLM/qwen-code.git\n${upstreamExtra}`;
@@ -160,26 +165,18 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
   });
   it('prefers upstream over origin and respects gh-resolved=base / explicit owner/repo / other', async () => {
     writeGitConfig(tmpDir, forkUpstreamCfg());
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
-      localRepo('QwenLM', 'qwen-code'),
-    );
+    await expectLocal(localRepo('QwenLM', 'qwen-code'));
     writeGitConfig(tmpDir, forkUpstreamCfg('\tgh-resolved = base\n'), 3);
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
-      localRepo('forkuser', 'qwen-code', true),
-    );
+    await expectLocal(localRepo('forkuser', 'qwen-code', true));
     writeGitConfig(tmpDir, forkUpstreamCfg('', '\tgh-resolved = other\n'), 2);
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
-      localRepo('forkuser', 'qwen-code'),
-    );
+    await expectLocal(localRepo('forkuser', 'qwen-code'));
     writeGitConfig(
       tmpDir,
       rcfg('git@github.com:forkuser/qwen-code.git') +
         '\tgh-resolved = QwenLM/qwen-code\n',
       1,
     );
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
-      localRepo('QwenLM', 'qwen-code', true),
-    );
+    await expectLocal(localRepo('QwenLM', 'qwen-code', true));
   });
   it('resolves linked worktree gitdir + commondir and caches by config metadata stamp', async () => {
     const mainGitDir = path.join(tmpDir, 'main', '.git');
@@ -223,22 +220,20 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
   });
   it('defers to gh when a main worktree carries config.worktree overrides', async () => {
     writeGitConfig(tmpDir, rcfg('https://github.com/QwenLM/qwen-code.git'));
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
-      localRepo('QwenLM', 'qwen-code'),
-    );
+    await expectLocal(localRepo('QwenLM', 'qwen-code'));
     fs.writeFileSync(
       path.join(tmpDir, '.git', 'config.worktree'),
       `[remote "origin"]\n\turl = https://github.com/Other/repo.git\n`,
       'utf8',
     );
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
+    await expectLocal();
   });
   it('falls back to gh pr view when config has include/url rewrite or direct GraphQL returns not_found or ambiguous fork', async () => {
     writeGitConfig(
       tmpDir,
       `[include]\n\tpath = extra.gitconfig\n[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
     );
-    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
+    await expectLocal();
     writeGitConfig(tmpDir, rcfg('git@github.com:forkuser/qwen-code.git'), 4);
     mockExecOnce({
       stdout: JSON.stringify({

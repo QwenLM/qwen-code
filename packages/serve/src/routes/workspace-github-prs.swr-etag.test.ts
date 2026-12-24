@@ -59,13 +59,16 @@ const PR_V1 = {
 const PR_V2 = { ...PR_V1, title: 'PR v2', updatedAt: 1_800_000_100 };
 const makeFilesResult = (
   headSha: string,
+  filePath = `${headSha}.ts`,
+  additions = 1,
+  deletions = 0,
 ): Extract<FetchGitHubPullRequestFilesResult, { kind: 'ok' }> => ({
   kind: 'ok',
   files: {
-    files: [{ path: `${headSha}.ts`, additions: 1, deletions: 0 }],
+    files: [{ path: filePath, additions, deletions }],
     hiddenCount: 0,
-    additions: 1,
-    deletions: 0,
+    additions,
+    deletions,
     headSha: headSha.repeat(40),
   },
 });
@@ -270,26 +273,8 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
   it('caches /files with SWR + weak ETag 304, honors ?refresh=1, and invalidates per PR', async () => {
     let clock = 5_000;
     let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
-    const filesV1: FetchGitHubPullRequestFilesResult = {
-      kind: 'ok',
-      files: {
-        files: [{ path: 'a.ts', additions: 2, deletions: 1 }],
-        hiddenCount: 0,
-        additions: 2,
-        deletions: 1,
-        headSha: '1'.repeat(40),
-      },
-    };
-    const filesV2: FetchGitHubPullRequestFilesResult = {
-      kind: 'ok',
-      files: {
-        files: [{ path: 'b.ts', additions: 5, deletions: 0 }],
-        hiddenCount: 0,
-        additions: 5,
-        deletions: 0,
-        headSha: '2'.repeat(40),
-      },
-    };
+    const filesV1 = makeFilesResult('1', 'a.ts', 2, 1);
+    const filesV2 = makeFilesResult('2', 'b.ts', 5, 0);
     fetchFilesMock
       .mockResolvedValueOnce(filesV1)
       .mockImplementationOnce(

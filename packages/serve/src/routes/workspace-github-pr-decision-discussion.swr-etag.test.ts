@@ -163,6 +163,10 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       mutate: passthroughMutate,
       ...overrides,
     });
+  const okDecision = (overrides: Partial<GitHubPullRequestDecision> = {}) => ({
+    kind: 'ok' as const,
+    decision: sampleDecision(overrides),
+  });
   const getDecision = (
     app: express.Express,
     workspace = 'primary',
@@ -184,18 +188,15 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       now: () => now,
       ttlMs: 30_000,
     });
-    const v1: FetchGitHubPullRequestDecisionResult = {
-      kind: 'ok',
-      decision: sampleDecision({ title: 'v1' }),
-    };
-    const v2: FetchGitHubPullRequestDecisionResult = {
-      kind: 'ok',
-      decision: sampleDecision({ title: 'v2' }),
-    };
-    const v3: FetchGitHubPullRequestDecisionResult = {
-      kind: 'ok',
-      decision: sampleDecision({ title: 'v3' }),
-    };
+    const v1: FetchGitHubPullRequestDecisionResult = okDecision({
+      title: 'v1',
+    });
+    const v2: FetchGitHubPullRequestDecisionResult = okDecision({
+      title: 'v2',
+    });
+    const v3: FetchGitHubPullRequestDecisionResult = okDecision({
+      title: 'v3',
+    });
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
     const loader = vi
       .fn<() => Promise<FetchGitHubPullRequestDecisionResult>>()
@@ -233,10 +234,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(hardExpired.fetchedAt).toBe(now);
     expect(loader).toHaveBeenCalledTimes(3);
     let allowCommit = true;
-    const blockedLoader = vi.fn(async () => ({
-      kind: 'ok' as const,
-      decision: sampleDecision({ title: 'should-not-commit' }),
-    }));
+    const blockedLoader = vi.fn(async () =>
+      okDecision({ title: 'should-not-commit' }),
+    );
     now += 40_000;
     allowCommit = false;
     const staleBlocked = await cache.getOrLoad('/w', 'o/r', 42, blockedLoader, {
@@ -250,10 +250,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
     const fetchWorkspaceDecision = vi
       .fn()
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        decision: sampleDecision({ title: 'v1' }),
-      })
+      .mockResolvedValueOnce(okDecision({ title: 'v1' }))
       .mockImplementationOnce(
         () =>
           new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
@@ -296,10 +293,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
     now = 36_000;
-    resolveBg({
-      kind: 'ok',
-      decision: sampleDecision({ title: 'v2' }),
-    });
+    resolveBg(okDecision({ title: 'v2' }));
     await new Promise((r) => setTimeout(r, 15));
     const refreshed = await getDecision(app).set(
       'If-None-Match',
@@ -598,24 +592,15 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     let resolveOld!: (v: FetchGitHubPullRequestDecisionResult) => void;
     const fetchWorkspaceDecision = vi
       .fn()
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        decision: sampleDecision({ title: 'gen1' }),
-      })
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        decision: sampleDecision({ title: 'gen2' }),
-      })
+      .mockResolvedValueOnce(okDecision({ title: 'gen1' }))
+      .mockResolvedValueOnce(okDecision({ title: 'gen2' }))
       .mockImplementationOnce(
         () =>
           new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
             resolveOld = resolve;
           }),
       )
-      .mockResolvedValueOnce({
-        kind: 'ok' as const,
-        decision: sampleDecision({ number: 43, title: 'gen3' }),
-      });
+      .mockResolvedValueOnce(okDecision({ number: 43, title: 'gen3' }));
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
     mountDecision(app, {
@@ -645,10 +630,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .get('/workspaces/primary/github/prs/43/decision')
       .then((res) => res);
     const releaseOld = () =>
-      resolveOld({
-        kind: 'ok',
-        decision: sampleDecision({ number: 43, title: 'gen2-slow' }),
-      });
+      resolveOld(okDecision({ number: 43, title: 'gen2-slow' }));
     try {
       await vi.waitFor(
         () => expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4),
@@ -803,7 +785,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     );
     setRemote('a');
     const midDecision = await getDecision(app, 'primary', 43);
-    expect(midDecision.status).toBe(502);
+    expect(midDecision.status).toBe(409);
+    expect(midDecision.body.code).toBe('github_repository_changed');
     const decisionB = await getDecision(app, 'primary', 43);
     expect(decisionB.status).toBe(200);
     expect(JSON.parse(decisionB.text).decision.url).toBe(
@@ -820,11 +803,11 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     );
     expect(fetchDiscussion).toHaveBeenCalledTimes(4);
   });
-  const writeOrigin = (name: string) => {
+  const writeOrigin = (name: string, extra = '') => {
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
     fs.writeFileSync(
       path.join(tmpDir, '.git', 'config'),
-      `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`,
+      `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n${extra}`,
     );
   };
   const holdReports = () => {
@@ -843,18 +826,16 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const loaderHold = holdReports();
     const fetchDecision = vi
       .fn()
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        decision: sampleDecision({
+      .mockResolvedValueOnce(
+        okDecision({
           url: 'https://github.com/org/a/pull/42',
         }),
-      })
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        decision: sampleDecision({
+      )
+      .mockResolvedValueOnce(
+        okDecision({
           url: 'https://github.com/org/b/pull/42',
         }),
-      });
+      );
     const app = express();
     app.use(express.json());
     mountDecision(app, {
@@ -869,7 +850,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     writeOrigin('b');
     loaderHold.release({ reports: [{ tag: 'reports-a' }] });
     const first = await pending;
-    expect(first.status).toBe(502);
+    expect(first.status).toBe(409);
+    expect(first.body.code).toBe('github_repository_changed');
     expect(first.body.decision).toBeUndefined();
     const second = await getDecision(app);
     expect(second.status).toBe(200);
@@ -878,10 +860,11 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     );
     writeOrigin('a');
     const cache = createWorkspacePrDecisionCache({ now: () => 10_000 });
-    const fetchCachedDecision = vi.fn().mockResolvedValue({
-      kind: 'ok',
-      decision: sampleDecision({ url: 'https://github.com/org/a/pull/42' }),
-    });
+    const fetchCachedDecision = vi
+      .fn()
+      .mockResolvedValue(
+        okDecision({ url: 'https://github.com/org/a/pull/42' }),
+      );
     const app1 = express();
     app1.use(express.json());
     mountDecision(app1, {
@@ -906,8 +889,74 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     writeOrigin('b');
     cachedHold.release({ reports: [] });
     const response = await pendingCached;
-    expect(response.status).toBe(502);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('github_repository_changed');
     expect(response.body.decision).toBeUndefined();
     expect(fetchCachedDecision).toHaveBeenCalledTimes(1);
+  });
+  it('re-validates a hidden-config decision target through gh across report waits', async () => {
+    const configPath = path.join(tmpDir, '.git', 'config');
+    const hidden = '[include]\n\tpath = extra.inc\n';
+    writeOrigin('a', hidden);
+    const releases: Array<(value: unknown) => void> = [];
+    let reportStarted = 0;
+    const fetchAutomationReports = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          reportStarted += 1;
+          releases.push(resolve);
+        }),
+    );
+    const fetchDecision = vi.fn(async (_cwd: string, prNumber: number) => ({
+      kind: 'ok' as const,
+      decision: sampleDecision({
+        number: prNumber,
+        url: `https://github.com/org/a/pull/${prNumber}`,
+      }),
+    }));
+    const resolvePullRequestUrl = vi.fn(
+      async (_cwd: string, prNumber: number) => {
+        const [, host, repo] = /https:\/\/([^/]+)\/org\/([a-z]+)/.exec(
+          fs.readFileSync(configPath, 'utf8'),
+        )!;
+        return {
+          kind: 'ok' as const,
+          url: `https://${host}/org/${repo}/pull/${prNumber}`,
+          host,
+          number: prNumber,
+          state: 'open' as const,
+        };
+      },
+    );
+    const app = express();
+    app.use(express.json());
+    mountDecision(app, {
+      fetchWorkspaceDecision: fetchDecision as never,
+      fetchAutomationReports: fetchAutomationReports as never,
+      resolvePullRequestUrl: resolvePullRequestUrl as never,
+      now: () => 10_000,
+    });
+    const requestAndSwitch = async (onHeld: () => void) => {
+      const before = reportStarted;
+      const pending = getDecision(app).then((res) => res);
+      await vi.waitFor(() => expect(reportStarted).toBe(before + 1));
+      onHeld();
+      releases.shift()!({ reports: [] });
+      return pending;
+    };
+    const unchanged = await requestAndSwitch(() => {});
+    expect(unchanged.status).toBe(200);
+    expect(JSON.parse(unchanged.text).decision.url).toBe(
+      'https://github.com/org/a/pull/42',
+    );
+    const hiddenSwitch = await requestAndSwitch(() => writeOrigin('b', hidden));
+    expect(hiddenSwitch.status).toBe(409);
+    expect(hiddenSwitch.body.code).toBe('github_repository_changed');
+    expect(hiddenSwitch.body.decision).toBeUndefined();
+    writeOrigin('a', hidden);
+    const resolvableSwitch = await requestAndSwitch(() => writeOrigin('b'));
+    expect(resolvableSwitch.status).toBe(409);
+    expect(resolvableSwitch.body.code).toBe('github_repository_changed');
+    expect(resolvableSwitch.body.decision).toBeUndefined();
   });
 });

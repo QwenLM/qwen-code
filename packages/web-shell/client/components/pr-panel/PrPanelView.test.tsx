@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -23,7 +22,6 @@ import {
   makeSampleFilesPayload,
   setControlValue,
 } from '../../test/pr-panel-fixtures';
-
 const workspaceGitHubPullRequestFiles = vi.fn();
 const workspaceJsonRequest = vi.fn();
 const workspaceMockState = {
@@ -33,19 +31,15 @@ const mockClient = {
   workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
   workspaceJsonRequest,
 };
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client: mockClient,
     capabilities: { features: workspaceMockState.features },
   }),
 }));
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let container: HTMLDivElement;
 let root: Root;
-
 function mount(
   props: Partial<PrPanelViewProps> = {},
   language: WebShellLanguage = 'en',
@@ -68,22 +62,18 @@ function mount(
     );
   });
 }
-
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
-
 const flush = () =>
   act(async () => {
     await Promise.resolve();
     await Promise.resolve();
     await new Promise((r) => setTimeout(r, 0));
   });
-
 const clickId = async (id: string) => {
   await act(async () => byId(id)!.click());
   await flush();
 };
-
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
@@ -95,7 +85,6 @@ afterEach(() => {
   ];
   vi.restoreAllMocks();
 });
-
 describe('PrPanelView', () => {
   it('loads decision without fetching files on Summary, lazy-loads on Changes, filters, adds to chat, and refreshes', async () => {
     const onMetadataLoaded = vi.fn();
@@ -104,10 +93,8 @@ describe('PrPanelView', () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue(
       makeSampleFilesPayload({ hiddenCount: 5 }),
     );
-
     mount({ onMetadataLoaded, onAddToChatText });
     await flush();
-
     expect(workspaceGitHubPullRequestFiles).not.toHaveBeenCalled();
     expect(onMetadataLoaded).toHaveBeenCalledWith({
       title: 'feat(web-shell): right-panel PR view',
@@ -121,10 +108,8 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-merge-gate')?.textContent).toContain(
       'Ready to merge',
     );
-
     await clickId('pr-panel-refresh');
     expect(workspaceGitHubPullRequestFiles).not.toHaveBeenCalled();
-
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
@@ -139,7 +124,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-files-truncated')?.textContent).toContain(
       '+5 more files',
     );
-
     act(() =>
       setControlValue(
         byId<HTMLInputElement>('pr-panel-file-filter')!,
@@ -149,12 +133,10 @@ describe('PrPanelView', () => {
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     ).toHaveLength(1);
-
     act(() => byId('pr-panel-file-add-to-chat')!.click());
     expect(onAddToChatText).toHaveBeenCalledWith(
       'PR #108 changed file: `packages/web-shell/modified.ts` (+42 / -6)',
     );
-
     await clickId('pr-panel-refresh');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(workspaceGitHubPullRequestFiles).toHaveBeenNthCalledWith(
@@ -166,7 +148,6 @@ describe('PrPanelView', () => {
       true,
     );
   });
-
   it('expands checks (filtering unsafe URLs), renders automation report add-to-chat, and copies PR link', async () => {
     const onAddToChatText = vi.fn();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -177,7 +158,6 @@ describe('PrPanelView', () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     mount({ onAddToChatText });
     await flush();
-
     expect(byId('pr-panel-checks-list')).toBeNull();
     act(() => byId('pr-panel-checks-toggle')!.click());
     const rows = container.querySelectorAll(
@@ -190,21 +170,17 @@ describe('PrPanelView', () => {
     );
     expect(rows[1]?.textContent).toContain('lint');
     expect(rows[1]?.querySelector('a')).toBeNull();
-
     act(() => byId('pr-panel-report-toggle-rule:verifier')!.click());
     expect(
       container.querySelector(
         '[data-testid="pr-panel-report-body-rule:verifier"] strong',
       )?.textContent,
     ).toBe('report');
-
     act(() => byId('pr-panel-report-add-to-chat-rule:verifier')!.click());
     expect(onAddToChatText.mock.calls[0]?.[0]).toContain('Sandbox Verifier');
-
     await clickId('pr-panel-copy-link');
     expect(writeText).toHaveBeenCalledWith(SAMPLE_PR_URL);
   });
-
   it('wires S2 discussion fetch, load-older deduplication, and inline comment append', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -248,13 +224,10 @@ describe('PrPanelView', () => {
         url: `${SAMPLE_PR_URL}#issuecomment-999`,
       },
     } satisfies PrCreateCommentResult);
-
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
-
     expect(byId('pr-discussion-body')?.textContent).toContain('Full S2');
     expect(byId('pr-discussion-comment-IC_NEW')).not.toBeNull();
-
     await clickId('pr-discussion-load-older');
     expect(fetchDiscussion).toHaveBeenCalledWith(
       expect.objectContaining({ before: 'cursor-1' }),
@@ -263,7 +236,6 @@ describe('PrPanelView', () => {
       container.querySelectorAll('[data-testid^="pr-discussion-comment-"]'),
     ).toHaveLength(2);
     expect(byId('pr-discussion-comment-IC_OLD')).not.toBeNull();
-
     act(() =>
       setControlValue(
         byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
@@ -276,7 +248,6 @@ describe('PrPanelView', () => {
       'Ship it!',
     );
   });
-
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     let resolveOlderPage!: (
@@ -328,16 +299,13 @@ describe('PrPanelView', () => {
     mount({ discussionSupported: true, fetchDiscussion });
     await flush();
     expect(fetchDiscussion).toHaveBeenCalledTimes(1);
-
     await act(async () => byId('pr-discussion-load-older')!.click());
     expect(fetchDiscussion).toHaveBeenCalledTimes(2);
-
     await clickId('pr-panel-refresh');
     expect(fetchDiscussion).toHaveBeenCalledTimes(3);
     expect(byId('pr-discussion-comment-IC_FRESH')?.textContent).toContain(
       'Fresh first page comment.',
     );
-
     await act(async () => {
       resolveOlderPage(
         makeSampleDiscussionResponse({
@@ -348,19 +316,16 @@ describe('PrPanelView', () => {
       await Promise.resolve();
     });
     await flush();
-
     const loadOlder = byId<HTMLButtonElement>('pr-discussion-load-older');
     expect(loadOlder).not.toBeNull();
     expect(loadOlder!.disabled).toBe(false);
     expect(loadOlder!.textContent).not.toContain('Loading older comments');
-
     await clickId('pr-discussion-load-older');
     expect(fetchDiscussion).toHaveBeenCalledTimes(4);
     expect(byId('pr-discussion-comment-IC_OLDER_2')?.textContent).toContain(
       'Older page after refresh.',
     );
   });
-
   it('tracks loaded discussion outside the state updater when posting a comment', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     let resolveComment!: (value: PrCreateCommentResult) => void;
@@ -374,7 +339,6 @@ describe('PrPanelView', () => {
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(fetchDiscussion).toHaveBeenCalledTimes(1);
-
     act(() =>
       setControlValue(
         byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
@@ -382,7 +346,6 @@ describe('PrPanelView', () => {
       ),
     );
     await act(async () => byId('pr-discussion-composer-submit')!.click());
-
     // A pending refresh before the comment resolves used to defer the old
     // state updater; the ref-backed append must still see the loaded
     // discussion and skip a second refresh.
@@ -408,7 +371,6 @@ describe('PrPanelView', () => {
       'Ship it!',
     );
   });
-
   it('keeps an unsent comment draft while switching between Summary and Changes', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
@@ -418,7 +380,6 @@ describe('PrPanelView', () => {
     const createComment = vi.fn();
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
-
     act(() =>
       setControlValue(
         byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
@@ -434,7 +395,6 @@ describe('PrPanelView', () => {
     ).toBe('Half-written review note');
     expect(createComment).not.toHaveBeenCalled();
   });
-
   it('invalidates a mismatched files snapshot when Update branch changes the head', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     workspaceJsonRequest
@@ -467,13 +427,11 @@ describe('PrPanelView', () => {
           ],
         }),
       );
-
     mount();
     await flush();
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
     await clickId('pr-panel-tab-summary');
-
     const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
     await act(async () => {
       trigger.focus();
@@ -501,7 +459,6 @@ describe('PrPanelView', () => {
     );
     expect(byId('pr-panel-meta')?.textContent).toContain(headB.slice(0, 7));
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
-
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
@@ -511,7 +468,6 @@ describe('PrPanelView', () => {
       container.querySelector('[data-testid="pr-panel-files-list"]')
         ?.textContent,
     ).toContain('new-B.ts');
-
     await act(async () => {
       resolveStaleFiles(makeSampleFilesPayload());
       await Promise.resolve();
@@ -526,7 +482,6 @@ describe('PrPanelView', () => {
     expect(filesText).toContain('new-B.ts');
     expect(filesText).not.toContain('new-file.ts');
   });
-
   it('re-fetches files when overlapping reads both return the stale head after Update branch', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     workspaceJsonRequest
@@ -563,13 +518,11 @@ describe('PrPanelView', () => {
       .mockReturnValueOnce(sharedReadA)
       .mockReturnValueOnce(sharedReadA)
       .mockResolvedValueOnce(payloadB);
-
     mount();
     await flush();
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
     await clickId('pr-panel-tab-summary');
-
     const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
     await act(async () => {
       trigger.focus();
@@ -587,19 +540,16 @@ describe('PrPanelView', () => {
     );
     await flush();
     expect(byId('pr-panel-meta')?.textContent).toContain(headB.slice(0, 7));
-
     // Reopen Changes while the first read is still pending; the second read
     // joins it, then both settle with A.
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(byId('pr-panel-files-list')).toBeNull();
-
     await act(async () => {
       resolveSharedA(payloadA);
       await Promise.resolve();
     });
     await flush();
-
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(3);
     // The SHA-mismatch retry must force a server-side refresh instead of
     // revalidating the stale cached snapshot.
@@ -620,7 +570,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-review-btn')).not.toBeNull();
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
   });
-
   it('blocks Review and Merge and discards files while the files snapshot head keeps mismatching', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     workspaceJsonRequest
@@ -644,14 +593,12 @@ describe('PrPanelView', () => {
     await flush();
     expect(byId('pr-panel-review-btn')).not.toBeNull();
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
-
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(byId('pr-panel-files-list')).toBeNull();
     expect(byId('pr-panel-files-error')).not.toBeNull();
     expect(byId('pr-panel-review-btn')).toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
-
     // Retry refreshes decision + files so once both agree on B, files and
     // actions become available again.
     await clickId('pr-panel-files-retry');
@@ -659,7 +606,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-review-btn')).not.toBeNull();
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
   });
-
   it('keeps a posted comment when an earlier refresh snapshot settles late', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     let resolveRefresh!: (value: PrDiscussionResponse) => void;
@@ -685,10 +631,8 @@ describe('PrPanelView', () => {
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(fetchDiscussion).toHaveBeenCalledTimes(1);
-
     await clickId('pr-panel-refresh');
     expect(fetchDiscussion).toHaveBeenCalledTimes(2);
-
     act(() =>
       setControlValue(
         byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
@@ -701,7 +645,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-discussion-comment-IC_POSTED_LATE')?.textContent).toContain(
       'Late comment.',
     );
-
     await act(async () => {
       resolveRefresh(makeSampleDiscussionResponse());
       await Promise.resolve();
@@ -716,7 +659,6 @@ describe('PrPanelView', () => {
       'Late comment.',
     );
   });
-
   it('removes a deleted comment on refreshes started after submission completed', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -750,7 +692,6 @@ describe('PrPanelView', () => {
     });
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
-
     act(() =>
       setControlValue(
         byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
@@ -762,18 +703,15 @@ describe('PrPanelView', () => {
     expect(
       byId('pr-discussion-comment-IC_DELETED_ON_GH')?.textContent,
     ).toContain('Temporary comment deleted on GitHub.');
-
     // Refresh 1 started after POST completed; the comment was deleted on GitHub.
     await clickId('pr-panel-refresh');
     expect(container.textContent).toContain('Updated PR description v2.');
     expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
-
     // Refresh 2 also must not resurrect the deleted comment.
     await clickId('pr-panel-refresh');
     expect(container.textContent).toContain('Updated PR description v3.');
     expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
   });
-
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {
     const openOverflow = async () => {
       const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
@@ -790,7 +728,6 @@ describe('PrPanelView', () => {
       container.remove();
       mount(props);
     };
-
     // Draft -> Mark ready; read-only -> Review only.
     workspaceJsonRequest.mockResolvedValue(
       makeSampleDecisionResponse({}, { state: 'draft', isDraft: true }),
@@ -799,7 +736,6 @@ describe('PrPanelView', () => {
     await flush();
     expect(byId('pr-panel-merge-btn')).toBeNull();
     expect(byId('pr-panel-mark-ready-btn')).not.toBeNull();
-
     workspaceJsonRequest.mockResolvedValue(
       makeSampleDecisionResponse({}, { viewerPermission: 'read' }),
     );
@@ -808,7 +744,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-review-btn')).not.toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
     expect(byId('pr-panel-overflow-trigger')).toBeNull();
-
     // Maintainer -> overflow Close PR 2-step confirm.
     workspaceJsonRequest
       .mockResolvedValueOnce(makeSampleDecisionResponse())
@@ -845,7 +780,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-feedback')?.textContent).toContain(
       'PR state updated.',
     );
-
     // Triage -> Edit labels without Merge/Close.
     workspaceJsonRequest
       .mockResolvedValueOnce(
@@ -891,7 +825,6 @@ describe('PrPanelView', () => {
       'POST /workspaces/:workspace/github/prs/:number/labels',
       expect.objectContaining({ method: 'POST', body: { add: ['bug'] } }),
     );
-
     // Cross-repo selector & legacy daemon fallback.
     workspaceJsonRequest.mockResolvedValueOnce(makeSampleDecisionResponse());
     workspaceGitHubPullRequestFiles.mockResolvedValueOnce(
@@ -914,7 +847,6 @@ describe('PrPanelView', () => {
       undefined,
       'OtherOrg/other-repo',
     );
-
     workspaceMockState.features = [];
     workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
     remount({ initialTitle: 'Legacy Daemon PR' });
@@ -925,7 +857,6 @@ describe('PrPanelView', () => {
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     ).toHaveLength(3);
   });
-
   it('opens Review dialog, reruns failed CI, falls back to decision excerpts, and retries Changes errors', async () => {
     workspaceJsonRequest
       .mockResolvedValueOnce(makeSampleDecisionResponse())
@@ -940,14 +871,12 @@ describe('PrPanelView', () => {
       .mockResolvedValueOnce(makeSampleDecisionResponse());
     mount();
     await flush();
-
     expect(byId('pr-discussion-body')?.textContent).toContain(
       'Summary excerpt from decision.',
     );
     expect(byId('pr-discussion-comment-IC_FALLBACK')?.textContent).toContain(
       'Fallback recent comment.',
     );
-
     await clickId('pr-panel-review-btn');
     expect(document.body.textContent).toContain('Review PR #108');
     await act(async () => {
@@ -956,7 +885,6 @@ describe('PrPanelView', () => {
       );
     });
     await flush();
-
     act(() => byId('pr-panel-checks-toggle')!.click());
     await clickId('pr-panel-checks-rerun-ci');
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
@@ -968,7 +896,6 @@ describe('PrPanelView', () => {
         body: { expectedHeadSha: SAMPLE_HEAD_SHA, runIds: ['901'] },
       }),
     );
-
     workspaceGitHubPullRequestFiles
       .mockRejectedValueOnce({ body: { error: 'rate limit exceeded' } })
       .mockResolvedValueOnce(makeSampleFilesPayload());
@@ -980,5 +907,41 @@ describe('PrPanelView', () => {
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     ).toHaveLength(3);
+  });
+  it('clears stale decision writes when a refresh reports a repository change', async () => {
+    const repoChanged = {
+      status: 409,
+      body: {
+        error: 'The repository changed during the request.',
+        code: 'github_repository_changed',
+        retryable: true,
+      },
+    };
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockRejectedValueOnce(repoChanged)
+      .mockResolvedValueOnce(makeSampleDecisionResponse());
+    mount();
+    await flush();
+    expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+    await clickId('pr-panel-refresh');
+    expect(byId('pr-panel-labels')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+    expect(byId('pr-panel-overflow-trigger')).toBeNull();
+    expect(byId('pr-panel-decision-error')?.textContent).toContain(
+      'repository changed',
+    );
+    expect(workspaceJsonRequest).toHaveBeenCalledTimes(2);
+    await clickId('pr-panel-decision-retry');
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+    workspaceJsonRequest.mockRejectedValueOnce({
+      status: 502,
+      body: { error: 'temporary decision failure' },
+    });
+    await clickId('pr-panel-refresh');
+    expect(byId('pr-panel-labels')).not.toBeNull();
+    expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
   });
 });

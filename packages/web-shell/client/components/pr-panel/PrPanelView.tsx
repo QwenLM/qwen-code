@@ -147,11 +147,13 @@ interface PendingViewedMutation {
   previousState: DaemonGitHubPullRequestFileViewedState | undefined;
   prKey: string;
   headSha: string;
+  expectedPrNodeId?: string;
 }
 
 interface DeferredViewedOutcome {
   prKey: string;
   headSha: string;
+  expectedPrNodeId?: string;
   state: DaemonGitHubPullRequestFileViewedState | undefined;
   prNodeId?: string;
 }
@@ -611,6 +613,11 @@ export function PrPanelView({
         });
       } catch (err) {
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          decisionHeadShaRef.current = null;
+          setDecisionResponse(null);
+          setLabelsEditorOpen(false);
+        }
         setDecisionError(extractPrActionErrorMessage(err));
       } finally {
         if (decisionGenRef.current === gen && aliveRef.current) {
@@ -817,12 +824,15 @@ export function PrPanelView({
               outcome: DeferredViewedOutcome;
             }> = [];
             let nextPrNodeId = nextData.prNodeId;
+            const responsePrNodeId = nextData.prNodeId;
             const files = nextData.files.map((file) => {
               const outcome = deferred.get(file.path);
               if (
                 !outcome ||
                 outcome.prKey !== prKey ||
-                outcome.headSha !== responseHead
+                outcome.headSha !== responseHead ||
+                (outcome.expectedPrNodeId !== undefined &&
+                  responsePrNodeId !== outcome.expectedPrNodeId)
               ) {
                 return file;
               }
@@ -995,6 +1005,7 @@ export function PrPanelView({
         previousState,
         prKey,
         headSha,
+        expectedPrNodeId,
       });
       setPendingViewedPaths(new Set(pendingViewedMutationsRef.current.keys()));
       applyFileStateOnly(optimisticState);
@@ -1012,18 +1023,22 @@ export function PrPanelView({
           },
         );
         if (!isActiveMutation()) return;
-        rememberConfirmedViewedState(
-          headSha,
-          file.path,
-          result.viewedState,
-          result.prNodeId,
-        );
         const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
         if (
           latest.kind === 'ready' &&
           activeFilesFetchGenRef.current === null &&
-          (headSha === '' || latest.data.headSha === headSha)
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
         ) {
+          rememberConfirmedViewedState(
+            headSha,
+            file.path,
+            result.viewedState,
+            result.prNodeId,
+          );
           applyFileStateOnly(result.viewedState, result.prNodeId);
         } else if (
           activeFilesFetchGenRef.current !== null ||
@@ -1032,6 +1047,7 @@ export function PrPanelView({
           deferredViewedOutcomesRef.current.set(file.path, {
             prKey,
             headSha,
+            expectedPrNodeId,
             state: result.viewedState,
             prNodeId: result.prNodeId,
           });
@@ -1039,10 +1055,14 @@ export function PrPanelView({
       } catch (err) {
         if (!isActiveMutation()) return;
         const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
         if (
           latest.kind === 'ready' &&
           activeFilesFetchGenRef.current === null &&
-          (headSha === '' || latest.data.headSha === headSha)
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
         ) {
           applyFileStateOnly(previousState);
         } else if (
@@ -1052,6 +1072,7 @@ export function PrPanelView({
           deferredViewedOutcomesRef.current.set(file.path, {
             prKey,
             headSha,
+            expectedPrNodeId,
             state: previousState,
           });
         }
@@ -1500,7 +1521,7 @@ export function PrPanelView({
     knownFilesHeadMismatch || headMismatchLatchedRef.current;
 
   const perms = computeActionFlags(
-    decision,
+    decisionError === null ? decision : undefined,
     actionsSupported,
     rerunnableFailedRunIds.length,
     effectiveHeadMismatch,

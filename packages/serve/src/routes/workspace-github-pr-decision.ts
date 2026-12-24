@@ -11,6 +11,8 @@ import {
   type FetchGitHubPullRequestDecisionResult,
   type GitHubPullRequestDecision,
 } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
+import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import { resolveWorkspacePullRequestUrl } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import {
   canonicalGhRepoArg,
   canonicalGhRepoHost,
@@ -48,6 +50,27 @@ import {
 } from './workspace-github-prs.js';
 
 const debugLogger = createDebugLogger('GITHUB_PR_DECISION');
+const REPOSITORY_CHANGED_CODE = 'github_repository_changed';
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
+function sameGitHubPrTarget(
+  expectedUrl: string,
+  actualUrl: string,
+  prNumber: number,
+): boolean {
+  const expected = parseGitHubPullRequestTarget(expectedUrl);
+  const actual = parseGitHubPullRequestTarget(actualUrl);
+  return Boolean(
+    expected &&
+      actual &&
+      expected.number === prNumber &&
+      actual.number === prNumber &&
+      canonicalGhRepoHost(expected.host) === canonicalGhRepoHost(actual.host) &&
+      expected.owner.toLowerCase() === actual.owner.toLowerCase() &&
+      expected.repo.toLowerCase() === actual.repo.toLowerCase(),
+  );
+}
 
 export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
@@ -416,6 +439,7 @@ export interface WorkspaceGitHubPrDecisionRouteDeps {
   sendBridgeError: SendBridgeError;
   isAllowedHost?: typeof isAllowedPrSelectorHost;
   fetchWorkspaceDecision?: typeof fetchWorkspaceGitHubPullRequestDecision;
+  resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
   fetchAutomationReports?: (
     decision: GitHubPullRequestDecision,
     runtime: WorkspaceRuntime,
@@ -453,6 +477,8 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
     });
   const fetchWorkspaceDecision =
     deps.fetchWorkspaceDecision ?? fetchWorkspaceGitHubPullRequestDecision;
+  const resolvePullRequestUrl =
+    deps.resolvePullRequestUrl ?? resolveWorkspacePullRequestUrl;
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
 
   // Automation reports must travel with the exact decision snapshot they were
@@ -603,23 +629,39 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
-        const repositoryScopeChanged = async (): Promise<boolean> =>
-          repo === undefined &&
-          !(await repositoryScopeStillCurrent(
+        const repositoryScopeChanged = async (
+          decisionUrl: string,
+          signal?: AbortSignal,
+        ): Promise<boolean> => {
+          if (repo !== undefined) return false;
+          if (repoScope?.startsWith('unresolved:') === true) {
+            const resolved = await resolvePullRequestUrl(cwd, prNumber, {
+              env,
+              ...(signal ? { signal } : {}),
+            });
+            return (
+              resolved.kind !== 'ok' ||
+              !sameGitHubPrTarget(decisionUrl, resolved.url, prNumber)
+            );
+          }
+          return !(await repositoryScopeStillCurrent(
             cwd,
             repoScope,
             runtime.env.effectiveEnv,
           ));
+        };
         const sendRepositoryScopeChanged = (): void => {
-          sendActionError(
-            res,
-            mapActionFailureToHttp(
-              'failed',
-              'The repository changed during the request.',
-              runtime.workspaceCwd,
-              { isMutation: false },
-            ),
-          );
+          sendActionError(res, {
+            status: 409,
+            code: REPOSITORY_CHANGED_CODE,
+            message: REPOSITORY_CHANGED_MESSAGE,
+            retryable: true,
+          });
+        };
+        const repositoryChangedResult: FetchGitHubPullRequestDecisionResult = {
+          kind: 'error',
+          reason: 'failed',
+          message: REPOSITORY_CHANGED_MESSAGE,
         };
         const automationMemoKey = (
           target: GitHubPullRequestDecision,
@@ -687,8 +729,8 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
             });
             if (fetched.kind !== 'ok') return fetched;
-            if (await repositoryScopeChanged()) {
-              throw new Error('The repository changed during the request.');
+            if (await repositoryScopeChanged(fetched.decision.url, signal)) {
+              return repositoryChangedResult;
             }
             if (!deps.fetchAutomationReports) {
               return fetched;
@@ -703,8 +745,8 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
               refresh,
             );
-            if (await repositoryScopeChanged()) {
-              throw new Error('The repository changed during the request.');
+            if (await repositoryScopeChanged(result.decision.url, signal)) {
+              return repositoryChangedResult;
             }
             return result;
           },
@@ -721,6 +763,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
             reason: outcome.result.reason,
             message: outcome.result.message,
           });
+          if (outcome.result.message === REPOSITORY_CHANGED_MESSAGE) {
+            sendRepositoryScopeChanged();
+            return;
+          }
           sendActionError(
             res,
             mapActionFailureToHttp(
@@ -785,7 +831,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
-        const scopeChanged = await repositoryScopeChanged();
+        const scopeChanged = await repositoryScopeChanged(
+          decision.url,
+          abortScope.signal,
+        );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }

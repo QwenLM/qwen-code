@@ -79,24 +79,35 @@ describe('workspace GitHub PR bundle report cache runtime isolation', () => {
     vi.restoreAllMocks();
     mocks.fetchDecision.mockReset();
     mocks.fetchReports.mockReset();
+    mocks.fetchDecision.mockResolvedValue({
+      kind: 'ok',
+      decision: DECISION,
+    });
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-bundle-report-'));
   });
   afterEach(() => {
     vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-  it('does not join or serve previous-generation report fetches after runtime replacement', async () => {
+  const createBundleApp = () => {
     const repo = path.join(tmpDir, 'repo');
     fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const registry = createWorkspaceRegistry([makeRuntime(repo, true)]);
+    const app = express();
+    registerWorkspaceGitHubPrRoutesBundle(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+    return { app, registry, repo };
+  };
+  it('does not join or serve previous-generation report fetches after runtime replacement', async () => {
+    const { app, registry, repo } = createBundleApp();
     let now = 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let resolveOldReport!: (value: unknown) => void;
     const oldReportPromise = new Promise((resolve) => {
       resolveOldReport = resolve;
-    });
-    mocks.fetchDecision.mockResolvedValue({
-      kind: 'ok',
-      decision: DECISION,
     });
     mocks.fetchReports
       .mockImplementationOnce(() => oldReportPromise)
@@ -105,13 +116,6 @@ describe('workspace GitHub PR bundle report cache runtime isolation', () => {
         reports: [{ tag: 'reports-gen3' }],
         warnings: [],
       });
-    const registry = createWorkspaceRegistry([makeRuntime(repo, true)]);
-    const app = express();
-    registerWorkspaceGitHubPrRoutesBundle(app, {
-      workspaceRegistry: registry,
-      sendBridgeError,
-      mutate: passthroughMutate,
-    });
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((res) => res);
@@ -155,14 +159,9 @@ describe('workspace GitHub PR bundle report cache runtime isolation', () => {
     await new Promise((r) => setTimeout(r, 15));
   });
   it('discards reports fetched for a different head and does not cache them', async () => {
-    const repo = path.join(tmpDir, 'repo');
-    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const { app } = createBundleApp();
     let now = 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
-    mocks.fetchDecision.mockResolvedValue({
-      kind: 'ok',
-      decision: DECISION,
-    });
     mocks.fetchReports
       .mockResolvedValueOnce({
         kind: 'ok',
@@ -174,13 +173,6 @@ describe('workspace GitHub PR bundle report cache runtime isolation', () => {
         reports: [{ tag: 'reports-a', currentHeadSha: 'a'.repeat(40) }],
         warnings: [],
       });
-    const registry = createWorkspaceRegistry([makeRuntime(repo, true)]);
-    const app = express();
-    registerWorkspaceGitHubPrRoutesBundle(app, {
-      workspaceRegistry: registry,
-      sendBridgeError,
-      mutate: passthroughMutate,
-    });
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );

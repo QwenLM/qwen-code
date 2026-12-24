@@ -90,6 +90,10 @@ function makeRuntime(
     bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }
+const okDecision = (overrides: Partial<GitHubPullRequestDecision> = {}) => ({
+  kind: 'ok' as const,
+  decision: sampleDecision(overrides),
+});
 const getDecision = (app: express.Express, workspace = 'primary') =>
   request(app)
     .get(`/workspaces/${workspace}/github/prs/42/decision`)
@@ -135,10 +139,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     );
     const blocked = await getDecision(app);
     expect(blocked.status).toBe(403);
-    resolveDecision({
-      kind: 'ok',
-      decision: sampleDecision({ headSha: 'a'.repeat(40) }),
-    });
+    resolveDecision(okDecision({ headSha: 'a'.repeat(40) }));
     await firstPromise;
     await new Promise((r) => setTimeout(r, 15));
     expect(fetchAutomationReports).not.toHaveBeenCalled();
@@ -185,10 +186,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       makeRuntime(tmpDir, { trusted: false }),
       'rev-2',
     );
-    resolveBg({
-      kind: 'ok',
-      decision: sampleDecision({ headSha: 'b'.repeat(40) }),
-    });
+    resolveBg(okDecision({ headSha: 'b'.repeat(40) }));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
   });
@@ -305,10 +303,9 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     fs.mkdirSync(subB, { recursive: true });
     let now = 5_000;
     let rule = 'v1';
-    const fetchWorkspaceDecision = vi.fn(async () => ({
-      kind: 'ok' as const,
-      decision: sampleDecision({ headSha: 'a'.repeat(40) }),
-    }));
+    const fetchWorkspaceDecision = vi.fn(async () =>
+      okDecision({ headSha: 'a'.repeat(40) }),
+    );
     const fetchAutomationReports = vi.fn(
       async (_decision: unknown, runtime: WorkspaceRuntime) => ({
         reports: [{ tag: `${rule}-${runtime.workspaceId}` }],
@@ -351,10 +348,9 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     fs.mkdirSync(subB, { recursive: true });
     const now = 5_000;
     let rule = 'v1';
-    const fetchWorkspaceDecision = vi.fn(async () => ({
-      kind: 'ok' as const,
-      decision: sampleDecision({ headSha: 'a'.repeat(40) }),
-    }));
+    const fetchWorkspaceDecision = vi.fn(async () =>
+      okDecision({ headSha: 'a'.repeat(40) }),
+    );
     const fetchAutomationReports = vi.fn(
       async (_decision: unknown, runtime: WorkspaceRuntime) => ({
         reports: [{ tag: `${rule}-${runtime.workspaceId}` }],
