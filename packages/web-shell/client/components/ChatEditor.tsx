@@ -2235,6 +2235,8 @@ export const ChatEditor = memo(
     const core = useComposerCore({
       preparedInsertRef,
       planMode,
+      workflowRequested: workflowMode?.requested ?? false,
+      collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive

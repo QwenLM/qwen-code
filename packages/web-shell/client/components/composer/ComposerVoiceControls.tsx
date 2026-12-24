@@ -134,6 +134,7 @@ export function useComposerVoiceBridge({
   prepareVoiceSubmitRef.current = async () => {
     const startSessionId = sessionIdRef.current;
     const startWorkspaceCwd = atWorkspaceCwdRef.current;
+    const wasCollapsed = Boolean(voicePortalContainerRef.current);
     const trimmed = (await voiceButtonRef.current?.flush())?.trim();
     if (
       !trimmed ||
@@ -144,7 +145,7 @@ export function useComposerVoiceBridge({
       // Resolving would let the composer submit the existing draft alone.
       throw new Error('No current dictation transcript for submission.');
     }
-    insertVoiceText(trimmed, !voicePortalContainerRef.current);
+    insertVoiceText(trimmed, !wasCollapsed && !voicePortalContainerRef.current);
   };
 
   useLayoutEffect(() => {

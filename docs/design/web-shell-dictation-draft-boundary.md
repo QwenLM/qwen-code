@@ -16,7 +16,8 @@ Check ownership and revision **before** inserting the transcript. A post-insert
 comparison against the original draft would reject the transcript itself. Use
 the CodeMirror document or textarea revision rather than comparing strings:
 typing and then undoing is still an edit. Include the selection, tags, restored
-annotations, attachments and input mode. Keep the existing single-flight gate.
+annotations, attachments, input mode, workflow selection and whether the
+composer is collapsed. Both Send controls share the same single-flight gate.
 
 - On unmount or a different session or workspace, discard the late result.
 - For a changed draft, append once at the end without replacing the selection,

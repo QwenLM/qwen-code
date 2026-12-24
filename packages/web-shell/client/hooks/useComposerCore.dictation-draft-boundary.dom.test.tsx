@@ -35,7 +35,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function startSend(touch = false, enter = false, initial = 'draft') {
+async function startSend(
+  touch = false,
+  enter = false,
+  initial = 'draft',
+  collapsed = false,
+) {
   mockComposerPointerDevice(touch);
   const { root, container } = createComposerMount();
   const ref = createRef<EditorHandle>();
@@ -49,11 +54,14 @@ async function startSend(touch = false, enter = false, initial = 'draft') {
   });
   const flush = vi.fn(() => result);
   let active!: (recording: boolean) => void;
+  let directSend: (() => void) | undefined;
+  const slot = document.createElement('div');
   const VoiceButton = forwardRef<
     VoiceButtonHandle,
     ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
-  >(function VoiceButton({ onActiveChange }, voiceRef) {
+  >(function VoiceButton({ onActiveChange, onSend }, voiceRef) {
     active = onActiveChange!;
+    directSend = onSend;
     useImperativeHandle(voiceRef, () => ({
       flush,
       startHold: () => undefined,
@@ -72,6 +80,9 @@ async function startSend(touch = false, enter = false, initial = 'draft') {
             onSubmit={onSubmit}
             onInputTextChange={onInputTextChange}
             visibleToolbarActions={['voice']}
+            collapsedVoice={
+              collapsed ? { voicePortalContainer: slot } : undefined
+            }
             composerIntegrations={{ VoiceButton }}
             sessionId="one"
             atWorkspaceCwd="/first"
@@ -93,7 +104,9 @@ async function startSend(touch = false, enter = false, initial = 'draft') {
     active(true);
   });
   act(() => {
-    if (enter) {
+    if (collapsed) {
+      directSend!();
+    } else if (enter) {
       editor.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Enter',
@@ -234,16 +247,17 @@ it('does not execute a transcript when the user switches to shell input', async 
   expect(ref.current!.getText()).toBe('transcript ');
 });
 
-it.each([{ currentMode: 'yolo' }, { planMode: true }])(
-  'does not send after changing mode to %j',
-  async (props) => {
-    const { render, onSubmit, ref, finish } = await startSend();
-    await render(props);
-    await finish();
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(ref.current!.getText()).toBe('draft transcript ');
-  },
-);
+it.each([
+  { currentMode: 'yolo' },
+  { planMode: true },
+  { workflowMode: { requested: true, available: true, effective: true } },
+])('does not send after changing mode to %j', async (props) => {
+  const { render, onSubmit, ref, finish } = await startSend();
+  await render(props);
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('draft transcript ');
+});
 
 const switches = [
   { sessionId: 'two' },
@@ -272,6 +286,20 @@ it.each(switches)(
     expect(ref.current!.getText()).toBe('returned');
   },
 );
+
+it('does not deliver collapsed direct send to another scope in the same session', async () => {
+  const { render, ref, onSubmit, finish } = await startSend(
+    true,
+    false,
+    '',
+    true,
+  );
+  await render({ composerScopeKey: 'other' });
+  act(() => ref.current!.setText('other draft'));
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('other draft');
+});
 
 it('ignores a mobile final arriving after unmount', async () => {
   const { onInputTextChange, onSubmit, finish } = await startSend(true);

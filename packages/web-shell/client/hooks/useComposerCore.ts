@@ -212,6 +212,7 @@ import {
 import { ensureTooltipStyles } from './composer-tooltip-styles';
 import { useComposerShellModeInput } from './useComposerShellModeInput';
 import * as shellModeInput from '../components/composer/shell-mode-input';
+import type { CollapsedComposerVoiceBridge } from '../components/composer/CollapsedComposerBar';
 
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
@@ -1095,6 +1096,8 @@ export interface UseComposerCoreOptions {
   onClearQueuedMessages?: () => boolean;
   currentMode?: string;
   planMode?: boolean;
+  workflowRequested?: boolean;
+  collapsedVoice?: CollapsedComposerVoiceBridge;
   onFocusFooter?: () => boolean;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
@@ -3084,11 +3087,14 @@ export function useComposerCore(
   const prepareSubmitRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const submitPreparingRef = useRef(false);
   const [submitPreparing, setSubmitPreparing] = useState(false);
-  const { preparedInsertRef, planMode } = options;
+  const { preparedInsertRef, planMode, workflowRequested, collapsedVoice } =
+    options;
+  const collapsed =
+    isTouchComposer && Boolean(collapsedVoice?.voicePortalContainer);
   const modeVersionRef = useRef(0);
   useLayoutEffect(() => {
     modeVersionRef.current++;
-  }, [currentMode, planMode, shellMode]);
+  }, [currentMode, planMode, shellMode, workflowRequested, collapsed]);
   // Invalidate even on a round trip to the original session or workspace.
   const submitOwnerRef = useRef(0);
   useLayoutEffect(
@@ -3129,7 +3135,19 @@ export function useComposerCore(
         needsReview = revision().some(
           (value, index) => value !== before[index],
         );
-        insertText(text, needsReview ? { position: 'end' } : undefined);
+        if (collapsed) {
+          const draft = getText();
+          needsReview ||=
+            !!draft ||
+            hasInput() ||
+            submitGuardsBlock() ||
+            /^\s*[!/]/.test(text);
+          // Keep the keyboard closed and preserve any selection in the hidden draft.
+          setText(draft + text);
+          if (needsReview) collapsedVoice?.onTranscriptInserted?.();
+        } else {
+          insertText(text, needsReview ? { position: 'end' } : undefined);
+        }
       };
     }
     submitPreparingRef.current = true;
