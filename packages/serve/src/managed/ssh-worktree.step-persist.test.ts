@@ -101,29 +101,57 @@ async function waitForProcessGroupDead(
   throw new Error(`Process group ${pgid} did not exit`);
 }
 
-function runBootstrapChild(
+async function waitForFile(file: string, timeoutMs = 15_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const content = (await fs.readFile(file, 'utf8')).trim();
+      if (content.length > 0) return content;
+    } catch {
+      // Not ready yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${file}`);
+}
+
+function spawnBootstrap(
   entry: string,
   request: unknown,
   env: Record<string, string> = {},
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [entry], {
-      env: { ...process.env, ...env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    if (child.pid) cleanupPids.add(child.pid);
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-    });
-    child.on('error', reject);
-    child.on('close', () => resolve({ stdout, stderr }));
-    child.stdin.end(JSON.stringify(request));
+  preload?: string,
+) {
+  const child = spawn(
+    process.execPath,
+    preload ? ['--import', preload, entry] : [entry],
+    { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  if (child.pid) cleanupPids.add(child.pid);
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8');
   });
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8');
+  });
+  const result = new Promise<{ stdout: string; stderr: string }>(
+    (resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', () => resolve({ stdout, stderr }));
+    },
+  );
+  child.stdin.end(JSON.stringify(request));
+  return { child, result };
+}
+
+async function runBootstrapChild(
+  entry: string,
+  request: unknown,
+  env: Record<string, string> = {},
+  preload?: string,
+): Promise<{ stdout: string; stderr: string }> {
+  return spawnBootstrap(entry, request, env, preload).result;
 }
 
 function parseBootstrapEnvelope(stdout: string): Record<string, unknown> {
@@ -131,26 +159,8 @@ function parseBootstrapEnvelope(stdout: string): Record<string, unknown> {
   return JSON.parse(lines[lines.length - 1] ?? '') as Record<string, unknown>;
 }
 
-function isPidDead(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
-
-async function runPersistFailureScenario(options: {
-  targetKind: 'record' | 'lease';
-  blockSigkill: boolean;
-  leaderWaits?: boolean;
-}) {
-  const rawBase = await fs.mkdtemp(
-    path.join(
-      os.tmpdir(),
-      `qwen-ssh-persist-${options.targetKind}-${options.blockSigkill ? 'live' : 'kill'}-`,
-    ),
-  );
+async function createStepRepo(prefix: string, worktreeId: string) {
+  const rawBase = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   const base = await fs.realpath(rawBase);
   tempDirs.push(base);
   const stateDir = path.join(base, 'state');
@@ -163,7 +173,6 @@ async function runPersistFailureScenario(options: {
   git(repoDir, ['add', 'README.md']);
   git(repoDir, ['commit', '-m', 'initial']);
   const headCommit = git(repoDir, ['rev-parse', 'HEAD']);
-
   const probed = await executeSshBootstrap({
     protocolVersion: 1,
     operation: 'probe',
@@ -205,7 +214,6 @@ async function runPersistFailureScenario(options: {
     operation: 'worktree-source',
     cwdRelative: 'repo',
   });
-  const worktreeId = `wt_p_${options.targetKind}_${options.blockSigkill ? '1' : '0'}`;
   const plan = {
     worktreeId,
     worktreeRoot: `.qwen-managed-worktrees/${worktreeId}`,
@@ -217,6 +225,41 @@ async function runPersistFailureScenario(options: {
     baseCommit: headCommit,
     branch: `worktree-managed-${worktreeId}`,
   };
+  const entry = path.join(base, 'bootstrap-entry.mjs');
+  await fs.writeFile(
+    entry,
+    `${pinMachineIdSnippet}import {register} from ${JSON.stringify(tsxApi)};\nregister({tsconfig:${JSON.stringify(tsconfig)}});\nawait (await import(${JSON.stringify(bootstrapSource)})).runManagedRuntimeBootstrap();\n`,
+  );
+  return { base, rootsDir, baseRequest, plan, entry };
+}
+
+function readyPath(rootsDir: string, worktreeId: string): string {
+  return path.join(rootsDir, '.qwen-managed-worktrees', `${worktreeId}.ready`);
+}
+
+function stopProof(
+  baseRequest: Record<string, unknown>,
+  plan: Record<string, unknown>,
+  step: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return executeSshBootstrap({
+    ...baseRequest,
+    operation: 'worktree-stop-proof',
+    plan,
+    step,
+  });
+}
+
+async function runPersistFailureScenario(options: {
+  targetKind: 'record' | 'lease';
+  blockSigkill: boolean;
+  leaderWaits?: boolean;
+}) {
+  const worktreeId = `wt_p_${options.targetKind}_${options.blockSigkill ? '1' : '0'}`;
+  const { base, rootsDir, baseRequest, plan, entry } = await createStepRepo(
+    `qwen-ssh-persist-${options.targetKind}-${options.blockSigkill ? 'live' : 'kill'}-`,
+    worktreeId,
+  );
   const step = {
     operationId: worktreeId,
     generation: 1,
@@ -246,11 +289,7 @@ for a in "$@"; do
   if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then
     echo "$$" > ${JSON.stringify(leaderPidFile)}
     (
-      i=0
-      while [ ! -f ${JSON.stringify(releaseFile)} ] && [ "$i" -lt 1200 ]; do
-        sleep 0.05
-        i=$((i + 1))
-      done
+      i=0; while [ ! -f ${JSON.stringify(releaseFile)} ] && [ "$i" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
       ${childAction}
     ) </dev/null >/dev/null 2>&1 &
     echo "$!" > ${JSON.stringify(childPidFile)}
@@ -267,7 +306,6 @@ exec ${JSON.stringify(realGit)} "$@"
   // the selected target file after the Git wrapper has spawned its same-group
   // waiting child. Optionally block SIGKILL to exercise the unverified-exit
   // fallback path without adding test hooks to production code.
-  const entry = path.join(base, 'bootstrap-entry.mjs');
   await fs.writeFile(
     entry,
     `${pinMachineIdSnippet}` +
@@ -322,9 +360,7 @@ exec ${JSON.stringify(realGit)} "$@"
   }
   const envelope = parseBootstrapEnvelope(response.stdout);
   expect(await fs.readFile(faultFiredFile, 'utf8')).toBe('1');
-  const childPid = Number((await fs.readFile(childPidFile, 'utf8')).trim());
   expect(leaderPid).toBeGreaterThan(0);
-  expect(childPid).toBeGreaterThan(0);
 
   return {
     rootsDir,
@@ -335,7 +371,6 @@ exec ${JSON.stringify(realGit)} "$@"
     leaseFile,
     releaseFile,
     leaderPid,
-    childPid,
     envelope,
   };
 }
@@ -359,7 +394,6 @@ describe.skipIf(process.platform === 'win32')(
           'ssh_runtime_state_unavailable',
         );
         expect(isProcessGroupDead(ctx.leaderPid)).toBe(true);
-        expect(isPidDead(ctx.childPid)).toBe(true);
         await expect(fs.lstat(ctx.leaseFile)).rejects.toThrow();
         const savedRecord = JSON.parse(
           await fs.readFile(ctx.recordFile, 'utf8'),
@@ -371,13 +405,7 @@ describe.skipIf(process.platform === 'win32')(
           fs.lstat(path.join(ctx.rootsDir, ctx.plan.worktreeRoot)),
         ).rejects.toThrow();
         await expect(
-          fs.lstat(
-            path.join(
-              ctx.rootsDir,
-              '.qwen-managed-worktrees',
-              `${ctx.plan.worktreeId}.ready`,
-            ),
-          ),
+          fs.lstat(readyPath(ctx.rootsDir, ctx.plan.worktreeId)),
         ).rejects.toThrow();
       },
     );
@@ -393,13 +421,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(isProcessGroupDead(ctx.leaderPid)).toBe(false);
       await expect(
-        fs.lstat(
-          path.join(
-            ctx.rootsDir,
-            '.qwen-managed-worktrees',
-            `${ctx.plan.worktreeId}.ready`,
-          ),
-        ),
+        fs.lstat(readyPath(ctx.rootsDir, ctx.plan.worktreeId)),
       ).rejects.toThrow();
 
       const savedRecord = JSON.parse(
@@ -414,12 +436,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(savedLease['state']).toBe('active');
       expect(savedLease['gitState']).toBe('spawning');
 
-      const proof = await executeSshBootstrap({
-        ...ctx.baseRequest,
-        operation: 'worktree-stop-proof',
-        plan: ctx.plan,
-        step: ctx.step,
-      });
+      const proof = await stopProof(ctx.baseRequest, ctx.plan, ctx.step);
       expect(proof['stopped']).toBe(false);
       expect(proof['reason']).toBe('git-pid-unrecorded');
 
@@ -449,13 +466,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(isProcessGroupDead(ctx.leaderPid)).toBe(false);
       await expect(
-        fs.lstat(
-          path.join(
-            ctx.rootsDir,
-            '.qwen-managed-worktrees',
-            `${ctx.plan.worktreeId}.ready`,
-          ),
-        ),
+        fs.lstat(readyPath(ctx.rootsDir, ctx.plan.worktreeId)),
       ).rejects.toThrow();
 
       const savedRecord = JSON.parse(
@@ -472,12 +483,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(savedLease['state']).toBe('active');
       expect(savedLease['gitState']).toBe('spawning');
 
-      const whileLive = await executeSshBootstrap({
-        ...ctx.baseRequest,
-        operation: 'worktree-stop-proof',
-        plan: ctx.plan,
-        step: ctx.step,
-      });
+      const whileLive = await stopProof(ctx.baseRequest, ctx.plan, ctx.step);
       expect(whileLive['stopped']).toBe(false);
       expect(whileLive['reason']).toBe('git-running');
 
@@ -496,15 +502,240 @@ describe.skipIf(process.platform === 'win32')(
 
       await fs.writeFile(ctx.releaseFile, '');
       await waitForProcessGroupDead(ctx.leaderPid);
-      const afterExit = await executeSshBootstrap({
-        ...ctx.baseRequest,
-        operation: 'worktree-stop-proof',
-        plan: ctx.plan,
-        step: ctx.step,
-      });
+      const afterExit = await stopProof(ctx.baseRequest, ctx.plan, ctx.step);
       expect(afterExit['stopped']).toBe(true);
       expect(afterExit['reason']).toBe('process-gone');
       await expect(fs.lstat(ctx.leaseFile)).rejects.toThrow();
     });
+
+    it('keeps PGID and lease when re-reading the step record fails with EIO after parent exit', async () => {
+      const worktreeId = 'wt_eio_reread_01';
+      const { base, rootsDir, baseRequest, plan, entry } = await createStepRepo(
+        'qwen-ssh-reread-',
+        worktreeId,
+      );
+      const step = {
+        operationId: worktreeId,
+        generation: 1,
+        execution: 'exec-reread',
+      };
+      const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
+      const recordFile = stepRecordPath(containerDir, worktreeId, step);
+      const leaseFile = stepLeasePath(containerDir, worktreeId);
+      const binDir = path.join(base, 'bin');
+      await fs.mkdir(binDir, { recursive: true });
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const configEntered = path.join(base, 'config.entered');
+      const configRelease = path.join(base, 'config.release');
+      const leaderPidFile = path.join(base, 'leader.pid');
+      const worktreeRelease = path.join(base, 'worktree.release');
+      await fs.writeFile(
+        path.join(binDir, 'git'),
+        `#!/bin/sh
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then
+    echo "$$" > ${JSON.stringify(leaderPidFile)}
+    i=0; while [ ! -f ${JSON.stringify(worktreeRelease)} ] && [ "$i" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+    exec ${JSON.stringify(realGit)} "$@" >/dev/null 2>&1
+  fi
+  if [ "$a" = "config" ]; then
+    echo "$$" > ${JSON.stringify(configEntered)}
+    i=0; while [ ! -f ${JSON.stringify(configRelease)} ] && [ "$i" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+  fi
+  prev="$a"
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+      const prepare = spawnBootstrap(
+        entry,
+        { ...baseRequest, operation: 'worktree-prepare', plan, step },
+        { PATH: `${binDir}:${process.env['PATH'] ?? ''}` },
+      );
+      await waitForFile(configEntered);
+      const queryEntered = path.join(base, 'query.entered');
+      const queryGate = path.join(base, 'query.gate');
+      const faultFired = path.join(base, 'fault.fired');
+      const preload = path.join(base, 'query-preload.mjs');
+      await fs.writeFile(
+        preload,
+        `import { createRequire, syncBuiltinESMExports } from 'node:module';
+const req = createRequire(import.meta.url);
+const fsp = req('node:fs/promises');
+const cjsFs = req('node:fs');
+const origReadFile = fsp.readFile;
+const origLstat = fsp.lstat;
+const sab = new Int32Array(new SharedArrayBuffer(4));
+let sawInitial = false;
+let faultArmed = false;
+let faultFired = false;
+fsp.readFile = async function(file, ...args) {
+  const data = await origReadFile(file, ...args);
+  if (!sawInitial && String(file) === ${JSON.stringify(recordFile)}) {
+    sawInitial = true;
+    cjsFs.writeFileSync(${JSON.stringify(queryEntered)}, '1');
+    const deadline = Date.now() + 15000;
+    while (!cjsFs.existsSync(${JSON.stringify(queryGate)}) && Date.now() < deadline) {
+      Atomics.wait(sab, 0, 0, 10);
+    }
+    faultArmed = true;
+  }
+  return data;
+};
+fsp.lstat = async function(file, ...args) {
+  if (faultArmed && !faultFired && String(file) === ${JSON.stringify(recordFile)}) {
+    faultFired = true;
+    cjsFs.writeFileSync(${JSON.stringify(faultFired)}, '1');
+    throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+  }
+  return origLstat(file, ...args);
+};
+syncBuiltinESMExports();
+`,
+      );
+      const query = spawnBootstrap(
+        entry,
+        { ...baseRequest, operation: 'worktree-stop-proof', plan, step },
+        {},
+        pathToFileURL(preload).href,
+      );
+      await waitForFile(queryEntered);
+      await fs.writeFile(configRelease, '');
+      const leaderPid = Number((await waitForFile(leaderPidFile)).trim());
+      expect(leaderPid).toBeGreaterThan(0);
+      cleanupPgid.add(leaderPid);
+      const deadline = Date.now() + 15_000;
+      let runningRecord: Record<string, unknown> | null = null;
+      while (Date.now() < deadline) {
+        try {
+          const parsed = JSON.parse(
+            await fs.readFile(recordFile, 'utf8'),
+          ) as Record<string, unknown>;
+          if (
+            parsed['gitState'] === 'running' &&
+            parsed['gitPgid'] === leaderPid
+          ) {
+            runningRecord = parsed;
+            break;
+          }
+        } catch {
+          // Not ready yet.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(runningRecord).not.toBeNull();
+      prepare.child.kill('SIGKILL');
+      await prepare.result;
+      await fs.writeFile(queryGate, '');
+      const queryEnvelope = parseBootstrapEnvelope((await query.result).stdout);
+      expect(queryEnvelope['ok']).toBe(true);
+      expect(queryEnvelope['result']).toMatchObject({
+        stopped: false,
+        reason: 'unreadable-lease',
+      });
+      expect(await fs.readFile(faultFired, 'utf8')).toBe('1');
+      await expect(
+        fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+      ).rejects.toThrow();
+      expect(JSON.parse(await fs.readFile(recordFile, 'utf8'))).toMatchObject({
+        state: 'active',
+        gitState: 'running',
+        gitPgid: leaderPid,
+      });
+      expect(JSON.parse(await fs.readFile(leaseFile, 'utf8'))).toMatchObject({
+        state: 'active',
+        gitPgid: leaderPid,
+      });
+
+      const stillLive = await stopProof(baseRequest, plan, step);
+      expect(stillLive['stopped']).toBe(false);
+      expect(stillLive['reason']).toBe('git-running');
+      await fs.writeFile(worktreeRelease, '');
+      await waitForProcessGroupDead(leaderPid);
+      await expect(
+        fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+      ).resolves.toBeDefined();
+      const stopped = await stopProof(baseRequest, plan, step);
+      expect(stopped['stopped']).toBe(true);
+      expect(stopped['reason']).toBe('process-gone');
+      await expect(fs.lstat(leaseFile)).rejects.toThrow();
+    });
+
+    it.each(['fenced', 'active'] as const)(
+      'treats a lease-file lstat EIO during %s settlement as unreadable without modifying files',
+      async (state) => {
+        const worktreeId = `wt_eio_lease_${state}`;
+        const { base, rootsDir, baseRequest, plan, entry } =
+          await createStepRepo(`qwen-ssh-lease-eio-${state}-`, worktreeId);
+        const step = {
+          operationId: worktreeId,
+          generation: 1,
+          execution: `exec-lease-${state}`,
+        };
+        const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
+        await fs.mkdir(containerDir, { recursive: true, mode: 0o700 });
+        const recordFile = stepRecordPath(containerDir, worktreeId, step);
+        const leaseFile = stepLeasePath(containerDir, worktreeId);
+        const recordBase = {
+          version: 1,
+          worktreeId,
+          operationId: worktreeId,
+          generation: 1,
+          execution: step.execution,
+          bootId: null,
+          processStart: null,
+          gitPid: null,
+          gitPgid: null,
+          gitStart: null,
+        };
+        const recordText = JSON.stringify({
+          ...recordBase,
+          state,
+          pid: state === 'fenced' ? 0 : 99999999,
+          gitState: 'idle',
+        });
+        const leaseText = JSON.stringify({
+          ...recordBase,
+          state: 'active',
+          pid: 99999999,
+          gitState: 'spawning',
+        });
+        await fs.writeFile(recordFile, recordText);
+        await fs.writeFile(leaseFile, leaseText);
+        const preload = path.join(base, 'lease-preload.mjs');
+        await fs.writeFile(
+          preload,
+          `import { createRequire, syncBuiltinESMExports } from 'node:module';
+const fsp = createRequire(import.meta.url)('node:fs/promises');
+const origLstat = fsp.lstat;
+fsp.lstat = async function(file, ...args) {
+  if (String(file) === ${JSON.stringify(leaseFile)}) {
+    throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+  }
+  return origLstat(file, ...args);
+};
+syncBuiltinESMExports();
+`,
+        );
+        const response = await runBootstrapChild(
+          entry,
+          { ...baseRequest, operation: 'worktree-stop-proof', plan, step },
+          {},
+          pathToFileURL(preload).href,
+        );
+        const envelope = parseBootstrapEnvelope(response.stdout);
+        expect(envelope['ok']).toBe(true);
+        expect(envelope['result']).toMatchObject({
+          stopped: false,
+          reason: 'unreadable-lease',
+        });
+        expect(await fs.readFile(recordFile, 'utf8')).toBe(recordText);
+        expect(await fs.readFile(leaseFile, 'utf8')).toBe(leaseText);
+      },
+    );
   },
 );

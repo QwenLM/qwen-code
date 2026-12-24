@@ -121,15 +121,6 @@ export function stepRecordPath(
   return path.join(containerDir, `${worktreeId}.step.${digest}`);
 }
 
-async function existsNoFollow(filePath: string): Promise<boolean> {
-  try {
-    await fs.lstat(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function removeIfPresent(file: string): Promise<void> {
   try {
     await fs.unlink(file);
@@ -438,6 +429,20 @@ async function waitForProcessGroupExit(
   return true;
 }
 
+async function readStepRecordIfPresent(
+  file: string,
+): Promise<{ present: boolean; record: StepRecord | null }> {
+  try {
+    await fs.lstat(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { present: false, record: null };
+    }
+    return { present: true, record: null };
+  }
+  return { present: true, record: await readStepRecord(file) };
+}
+
 async function readStepRecord(file: string): Promise<StepRecord | null> {
   try {
     const stat = await fs.lstat(file);
@@ -554,10 +559,9 @@ async function checkStepLiveness(
   // Parent bootstrap process is now proven dead and can no longer write to
   // `file`. Re-read `file` from disk so a transition into `spawning` or
   // `running(gitPgid)` that happened between the first read and parent exit
-  // is guaranteed to be observed.
-  const latest = (await existsNoFollow(file))
-    ? await readStepRecord(file)
-    : initial;
+  // is guaranteed to be observed. Any read failure must fail closed rather
+  // than falling back to the potentially stale initial record.
+  const latest = await readStepRecord(file);
   if (latest === null) {
     return { alive: true, reason: 'unreadable-lease', record: null };
   }
@@ -1055,10 +1059,11 @@ export async function evaluateWorktreeStopProof(options: {
     string,
     unknown
   > | null> => {
-    if (!(await existsNoFollow(leaseFile))) {
+    const lease = await readStepRecordIfPresent(leaseFile);
+    if (!lease.present) {
       return null;
     }
-    const active = await readStepRecord(leaseFile);
+    const active = lease.record;
     if (active === null) {
       return buildProof(false, 'unreadable-lease', null);
     }
@@ -1099,6 +1104,10 @@ export async function evaluateWorktreeStopProof(options: {
     }
   }
   if (liveness.record.state === 'active') {
+    const lease = await readStepRecordIfPresent(leaseFile);
+    if (lease.present && lease.record === null) {
+      return buildProof(false, 'unreadable-lease', null);
+    }
     const settled: StepRecord = {
       ...liveness.record,
       state: 'fenced',
@@ -1108,14 +1117,8 @@ export async function evaluateWorktreeStopProof(options: {
       gitStart: null,
     };
     writeFileAtomicReplaceSync(recordFile, JSON.stringify(settled));
-    if (await existsNoFollow(leaseFile)) {
-      const currentLease = await readStepRecord(leaseFile);
-      if (
-        currentLease !== null &&
-        matchesStep(currentLease, worktreeId, step)
-      ) {
-        await removeIfPresent(leaseFile);
-      }
+    if (lease.record !== null && matchesStep(lease.record, worktreeId, step)) {
+      await removeIfPresent(leaseFile);
     }
   }
   return buildProof(true, liveness.reason, liveness.record);
