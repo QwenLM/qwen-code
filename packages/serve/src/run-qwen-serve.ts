@@ -494,9 +494,30 @@ export function createBoundChannelDeliveryHandler(
   diagnosticRedaction: WorkerDiagnosticRedactionOptions = {
     workerEnv: {},
   },
+  runtimeBaseDir?: string,
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
-    const authorized = authorizations.consume(boundWorkspace, info);
+    // cron_delete bypasses the HTTP routes. Check every still-registered
+    // task, including one edited to fire just once. A consumed one-shot
+    // has already lost its registration and is normally absent from disk.
+    const { sessionId, taskId } = info;
+    let taskExists = true;
+    if (
+      info.stage === 'final' &&
+      taskId &&
+      authorizations.hasScheduledTask(boundWorkspace, sessionId, taskId)
+    ) {
+      const core = await loadCoreRuntime();
+      const tasks = await core.Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir ?? core.Storage.getRuntimeBaseDir(),
+        () => core.readCronTasks(boundWorkspace),
+      );
+      taskExists = tasks.some(
+        (task) => task.id === taskId && task.sessionId === sessionId,
+      );
+    }
+    const authorized =
+      taskExists && authorizations.consume(boundWorkspace, info);
     const failed = (
       deliveryId: string,
       code: ChannelDeliveryErrorCode,
@@ -6539,6 +6560,7 @@ async function runQwenServeImpl(
           channelDeliveryAuthorizations,
           daemonLog,
           channelDeliveryDiagnosticRedaction,
+          primarySessionRuntimeBaseDir,
         ),
         maxSessions: opts.maxSessions,
         ...(opts.restoreAskUserQuestion === true
@@ -7198,6 +7220,7 @@ async function runQwenServeImpl(
           channelDeliveryAuthorizations,
           daemonLog,
           channelDeliveryDiagnosticRedaction,
+          secondaryEnv.sessionRuntimeBaseDir,
         ),
         maxSessions: opts.maxSessions,
         ...(opts.restoreAskUserQuestion === true
@@ -7982,6 +8005,7 @@ async function runQwenServeImpl(
             channelDeliveryAuthorizations,
             daemonLog,
             channelDeliveryDiagnosticRedaction,
+            wsEnv.sessionRuntimeBaseDir,
           ),
           maxSessions: opts.maxSessions,
           ...(opts.restoreAskUserQuestion === true

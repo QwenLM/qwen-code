@@ -132,11 +132,24 @@ export class ChannelDeliveryAuthorizationStore {
       'targets' in authorization
         ? authorization.targets
         : [authorization.target];
+    const keys = targets.map(targetKey);
+    if (current && !isExactTargetSet(keys, current.targetKeys)) {
+      this.#owedFinals.delete(key);
+    }
     this.#scheduledTasks.set(key, {
-      targetKeys: new Set(targets.map(targetKey)),
+      targetKeys: new Set(keys),
       recurring: authorization.recurring,
       lastConsumedAt: current?.lastConsumedAt ?? authorization.lastFiredAt ?? 0,
     });
+  }
+
+  hasScheduledTask(
+    workspaceCwd: string,
+    sessionId: string,
+    taskId: string,
+  ): boolean {
+    const key = authorizationKey(workspaceCwd, sessionId, taskId);
+    return this.#scheduledTasks.has(key);
   }
 
   revokeScheduledTask(
