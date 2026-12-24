@@ -29,7 +29,7 @@
 1. **Fail-closed 前置检查**：`learning.enabled === false` 返回 `403`；请求的 `workspaceIds` 中任一工作区不在实时可见集合与 `settings.workspaceIds` 交集内返回 `403`，且不触发存储写入。
 2. **确定性分组**：按工作区分页拉取 S8 可见样本，按 `(workspaceId, eventKind, sorted prSignals, sessionOwnership)`（码元序）分组，组内按 `(recordedAt asc, id asc)` 排序。
 3. **纠正驱动优先**：当同一分组出现 `>= 2` 次 `humanAction` 属于 `{'reject', 'redirect', 'undo'}` 的样本时：
-   - 对组内被 `>= 2` 次纠正命中的每条现有启用策略，单工作区策略按优先级生成 `tighten_policy`：（a）收窄多信号 `prSignals`，（b）在保留其他受支持动作前提下移除被拒动作/剧本，或（c）降级 `mode`（`undo`/`redirect` 将 `automatic -> assist`，`reject` 将 `automatic -> observe`，`assist -> observe`）。已处于 `observe`/`off` 且无更窄收紧空间、跨多工作区共享策略，或无命中策略的纠正分组则生成限定该工作区的 `experience_candidate` 草案。
+   - 对组内被 `>= 2` 次纠正命中的每条现有启用策略，单工作区策略按优先级依次尝试 `tighten_policy` 方案：（a）收窄多信号 `prSignals`，（b）在保留其他受支持动作前提下移除被拒动作/剧本，或（c）降级 `mode`（`undo`/`redirect` 将 `automatic -> assist`，`reject` 将 `automatic -> observe`，`assist -> observe`）。每个候选先用 `assertDraftPolicyNoEscalation` 校验；不安全的方案按顺序跳过，全部不安全时生成限定该工作区的 `experience_candidate`。落盘前还会重复执行同一校验。已处于 `observe`/`off` 且无更窄收紧空间、跨多工作区共享策略，或无命中策略的纠正分组则生成限定该工作区的 `experience_candidate` 草案。
    - 同一分组已产出纠正提案时抑制正向策略挖掘。
 4. **正向模式挖掘**：未产出纠正提案的分组统计受支持 `(action, playbook)` 的正向投票（`accept`、`manual_archive`、`defer` 以及 `redirect` 且 `selectedTargetKind === 'new_session'`）。当 `supportCount >= learning.minPatternSupport`、`agreementRate >= learning.minAgreementRate` 且当前无等价启用策略覆盖该模式时：
    - 仅当存在同工作区、精确匹配 `(eventKind, prSignals)` 的单工作区策略，或 `pr_attention` 下 `mode`/动作/剧本已完全一致仅需扩展 `prSignals`（杜绝跨信号扩权）时产出 `update_policy`；
@@ -51,7 +51,7 @@
 
 - **`decide(id, { settingsRevision, choice, editedPolicy?, snoozeDays? })`**：
   - 对账后校验提案可见性（缺失或不可见返回 `404`）与 `pending` 状态（已处理、已 `superseded` 或未到期 `snoozed` 返回 `409`）。
-  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。携带 `editedPolicy` 采纳时会对实际候选重新执行 S11 工作区样本回放并将报告写入 `replaySummary`；Web Shell 在编辑确认前运行候选回放，出现误判警示时须再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
+  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。采纳时总会针对当前设置与工作区样本，对实际候选重新执行 S11 回放。直接采纳时若重算回放影响与已保存 `replaySummary` 不同，则待审提案更新为最新 `replaySummary` 与当前 `settingsRevision` 并返回 `409`，要求评审者核对新结果后再次确认；基准策略变化以及回填或清空样本都会触发该检查。携带 `editedPolicy` 采纳时会把新计算报告写入 `replaySummary`。Web Shell 在编辑确认前运行候选回放，出现误判警示时须再次确认，并在回填或清空后使已缓存回放失效。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
   - 以 `choice: 'accept'` 采纳 `experience_candidate` 时拒绝携带 `editedPolicy`（`400`），校验工作区授权（`403`）与 `settingsRevision`（`409`）后写入 `experienceStore.upsert(...)`，更新为 `status: 'accepted'` 并返回 `{ proposal }`。若提案落盘失败，使用完整 S9 存储时通过 `delete` 尽力移除刚创建的经验。两份文件不共享事务。
   - `choice: 'dismiss'` 校验 `settingsRevision`（`409`）并落盘 `status: 'dismissed'`。
   - `choice: 'snooze'` 校验 `settingsRevision`（`409`）与 `snoozeDays`（`1..30`，默认 `7`），落盘 `status: 'snoozed'` 与 `snoozeUntil`。

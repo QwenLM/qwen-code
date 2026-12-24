@@ -1477,6 +1477,7 @@ export function InboxLearningPanel({
                   );
                   if (signal.aborted) return;
                   setBackfillResult(res);
+                  setReplays({});
                   await loadAll(
                     signal,
                     workspaceFilter,
@@ -1525,6 +1526,7 @@ export function InboxLearningPanel({
                       );
                       if (signal.aborted) return;
                       setConfirmingClear(null);
+                      setReplays({});
                       await loadAll(
                         signal,
                         workspaceFilter,

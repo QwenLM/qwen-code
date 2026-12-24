@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import type {
   DaemonClient,
   DaemonInboxAgentSettingsView,
@@ -26,9 +25,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
-
 afterEach(cleanup);
-
 const basePolicy = {
   id: 'p1',
   name: 'CI triage',
@@ -41,7 +38,6 @@ const basePolicy = {
   allowedActions: ['dispatch_playbook' as const],
   allowedPlaybooks: ['diagnose_pr_readonly'],
 };
-
 const baseView: DaemonInboxAgentSettingsView = {
   revision: 3,
   workspaceIds: ['alpha', 'beta'],
@@ -77,7 +73,6 @@ const baseView: DaemonInboxAgentSettingsView = {
     },
   },
 };
-
 const sampleEpisode: DaemonInboxEpisode = {
   id: 'ep-1',
   source: 'live',
@@ -98,7 +93,6 @@ const sampleEpisode: DaemonInboxEpisode = {
   summary: 'Operator rejected mirror flake diagnosis',
   recordedAt: 1730000000000,
 };
-
 const sampleReplay: DaemonInboxReplayReport = {
   id: 'rep-1',
   corpusDigest: 'a'.repeat(64),
@@ -134,7 +128,6 @@ const sampleReplay: DaemonInboxReplayReport = {
   ],
   computedAt: 1730000005000,
 };
-
 const pendingProposal: DaemonInboxPolicyProposal = {
   id: 'prop-1',
   kind: 'tighten_policy',
@@ -166,14 +159,12 @@ const pendingProposal: DaemonInboxPolicyProposal = {
   createdAt: 1730000001000,
   updatedAt: 1730000002000,
 };
-
 const acceptedProposal: DaemonInboxPolicyProposal = {
   ...pendingProposal,
   id: 'prop-2',
   status: 'accepted',
   replaySummary: { ...pendingProposal.replaySummary, falsePositiveCount: 0 },
 };
-
 const sampleExperience: DaemonInboxExperienceEntry = {
   id: 'exp-1',
   workspaceId: 'alpha',
@@ -186,7 +177,6 @@ const sampleExperience: DaemonInboxExperienceEntry = {
   createdAt: 1730000001000,
   updatedAt: 1730000002000,
 };
-
 function createMockClient(
   learningOverrides: Partial<DaemonInboxLearningClient> = {},
 ) {
@@ -237,7 +227,6 @@ function createMockClient(
     }),
     ...learningOverrides,
   };
-
   const client = {
     getInboxAgentSettings: vi.fn().mockResolvedValue(baseView),
     updateInboxAgentSettings: vi.fn().mockResolvedValue(baseView),
@@ -254,10 +243,8 @@ function createMockClient(
     previewInboxAgent: vi.fn(),
     inboxLearning,
   } as unknown as DaemonClient;
-
   return { client, inboxLearning };
 }
-
 describe('Phase 2 Inbox Learning & Management UI', () => {
   it('hides Learning tab and Manage bar cleanly when Phase 1 daemon returns 404', async () => {
     const { client } = createMockClient({
@@ -278,7 +265,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     await waitFor(() => {
       expect(
         screen.getByRole('button', { name: 'Needs my decision' }),
@@ -288,7 +274,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(screen.queryByTestId('inbox-manage-bar')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
-
   it('renders proposals with false-positive badge, runs S11 replay, edits & accepts, rolls back, and surfaces 409 without replaying', async () => {
     const { client, inboxLearning } = createMockClient();
     render(
@@ -301,19 +286,16 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     const learningTab = await screen.findByTestId(
       'inbox-scheduler-tab-learning',
     );
     fireEvent.click(learningTab);
-
     const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     expect(
       within(card).getByTestId('inbox-learning-fp-badge').textContent,
     ).toContain('2');
     expect(card.textContent).toContain('Support: 6');
     expect(card.textContent).toContain('Agreement: 83%');
-
     // Run S11 live replay
     fireEvent.click(
       within(card).getByRole('button', { name: 'Run S11 replay' }),
@@ -327,7 +309,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(
       within(card).getByTestId('inbox-learning-replay-summary').textContent,
     ).toContain('Off 1');
-
     // Edit & accept with 409 conflict: must refresh and NOT replay
     vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
       Object.assign(new Error('Conflict'), { status: 409 }),
@@ -346,7 +327,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     });
     expect(inboxLearning.decideInboxProposal).toHaveBeenCalledTimes(1);
     expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
-
     // Switch filter to accepted and test rollback
     fireEvent.change(screen.getByLabelText('Proposal status'), {
       target: { value: 'accepted' },
@@ -365,7 +345,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
-
   it('supports Experience CRUD, Backfill history bounds, and two-step Clear samples', async () => {
     const { client, inboxLearning } = createMockClient();
     render(
@@ -378,11 +357,9 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         />
       </I18nProvider>,
     );
-
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
     const expCard = await screen.findByTestId('inbox-experience-card-exp-1');
     expect(expCard.textContent).toContain('ep-1');
-
     // Mark stale
     fireEvent.click(within(expCard).getByRole('button', { name: 'Stale' }));
     await waitFor(() => {
@@ -391,7 +368,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
-
     // Edit existing experience preserves evidenceEpisodeIds
     fireEvent.click(within(expCard).getByRole('button', { name: 'Edit' }));
     const editForm = screen.getByTestId('inbox-experience-form');
@@ -411,7 +387,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
-
     // Add new experience: Cancel never saves
     fireEvent.click(screen.getByRole('button', { name: 'Add experience' }));
     const form = screen.getByTestId('inbox-experience-form');
@@ -428,7 +403,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       vi.mocked(inboxLearning.upsertInboxExperience).mock.calls.length,
     ).toBe(upsertsBeforeCancel);
     expect(screen.queryByTestId('inbox-experience-form')).toBeNull();
-
     fireEvent.click(screen.getByRole('button', { name: 'Add experience' }));
     const reopenedForm = screen.getByTestId('inbox-experience-form');
     fireEvent.change(within(reopenedForm).getByLabelText('Title'), {
@@ -450,7 +424,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
-
     // Delete experience requires a second confirmation
     fireEvent.click(within(expCard).getByRole('button', { name: 'Delete' }));
     expect(inboxLearning.deleteInboxExperience).not.toHaveBeenCalled();
@@ -463,7 +436,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
-
     // Backfill bounds validation: days > 90 and sessions > 200 disable button
     const backfill = screen.getByTestId('inbox-backfill-panel');
     const daysInput = within(backfill).getByLabelText('Since days (1–90)');
@@ -491,7 +463,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(screen.getByTestId('inbox-backfill-result').textContent).toContain(
       '12',
     );
-
     // Clear samples requires confirmation
     fireEvent.click(
       within(backfill).getByRole('button', { name: 'Clear samples' }),
@@ -504,7 +475,6 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       expect(inboxLearning.clearInboxEpisodes).toHaveBeenCalledTimes(1);
     });
   });
-
   it('handles /manage cited read-only answers, two-step proposals with replay impact, and 409 conflict without replay', async () => {
     const { client, inboxLearning } = createMockClient();
     render(
@@ -727,6 +697,24 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(
       within(card).queryByTestId('inbox-learning-replay-samples'),
     ).toBeNull();
+    fireEvent.click(
+      within(screen.getByTestId('inbox-backfill-panel')).getByRole('button', {
+        name: 'Backfill history',
+      }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.backfillInboxEpisodes).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(
+      within(editor).getByRole('button', { name: 'Confirm edited policy' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(2);
+    });
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
+      'False-positive risk',
+    );
 
     fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByTestId('inbox-proposal-editor-prop-1')).toBeNull();

@@ -51,47 +51,44 @@ import {
   inboxExperienceStatusSchema,
   type InboxExperienceStore,
 } from './experience-store.js';
-import { hasEffectiveAccessEscalation } from './policy-proposal-scope.js';
+import {
+  hasEffectiveAccessEscalation,
+  replaySummaryImpactsDiffer,
+} from './policy-proposal-scope.js';
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
   MAX_INBOX_REPLAY_SAMPLES,
   replayInboxPolicies,
   type InboxReplayReport,
 } from './policy-replay.js';
-
 export const DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS = 7;
 export const MIN_INBOX_PROPOSAL_SNOOZE_DAYS = 1;
 export const MAX_INBOX_PROPOSAL_SNOOZE_DAYS = 30;
 export const MIN_CORRECTION_SUPPORT = 2;
 export const MAX_PROPOSAL_RATIONALE_CODE_POINTS = 512;
 export const MAX_PROPOSAL_ENTRIES = 2000;
-
 export const SUPPORTED_PROPOSAL_BASE_ACTIONS: readonly InboxAgentAction[] = [
   'defer',
   'escalate_human',
   'dismiss_event',
   'archive_session',
 ];
-
 export const SUPPORTED_PROPOSAL_PLAYBOOKS: readonly InboxAgentPlaybook[] =
   INBOX_AGENT_PLAYBOOK_IDS.filter(
     (id: string) => id === INBOX_REPLAY_READONLY_PLAYBOOK_ID,
   );
-
 const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_EPISODE_PAGES = 200;
 const HAS_CC_RE = /\p{Cc}/u;
 const STRIP_CC_RE = /[\p{Cc}\p{Cf}]/gu;
 const WS_RE = /\s+/g;
-
 const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
   /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
 ];
-
 const BASE_ACTIONS = new Set(SUPPORTED_PROPOSAL_BASE_ACTIONS);
 const ALLOWED_PLAYBOOKS = new Set(SUPPORTED_PROPOSAL_PLAYBOOKS);
 const CORRECTION_ACTIONS = new Set<InboxEpisodeHumanAction>([
@@ -111,7 +108,6 @@ const TERMINAL_STATUSES = new Set<InboxProposalStatus>([
   'superseded',
   'rolled_back',
 ]);
-
 const opaqueId = z
   .string()
   .min(1)
@@ -136,7 +132,6 @@ const boundedText = (maxBytes: number) =>
         !HAS_CC_RE.test(v) &&
         Buffer.byteLength(v, 'utf8') <= maxBytes,
     );
-
 export const inboxProposalKindSchema = z.enum([
   'create_policy',
   'tighten_policy',
@@ -165,7 +160,6 @@ export const inboxAgentPolicySchema = z
     allowedPlaybooks: z.array(inboxAgentPlaybookSchema),
   })
   .refine((p) => !p.prSignals || p.eventKinds.includes('pr_attention'));
-
 export const inboxExperienceDraftSchema = z
   .strictObject({
     workspaceId: opaqueId.optional(),
@@ -181,7 +175,6 @@ export const inboxExperienceDraftSchema = z
     status: inboxExperienceStatusSchema.optional(),
   })
   .refine((e) => !e.prSignals || e.eventKinds.includes('pr_attention'));
-
 const replaySummarySchema = z.strictObject({
   id: opaqueId.optional(),
   corpusDigest: opaqueId,
@@ -226,7 +219,6 @@ const replaySummarySchema = z.strictObject({
     .optional(),
   computedAt: countSchema,
 });
-
 export const inboxPolicyProposalSchema = z
   .strictObject({
     id: opaqueId,
@@ -269,7 +261,6 @@ export const inboxPolicyProposalSchema = z
   .refine(
     (p) => p.status !== 'rolled_back' || p.kind !== 'experience_candidate',
   );
-
 const proposalSnapshotSchema = z.strictObject({
   version: z.literal(1),
   proposals: z.array(inboxPolicyProposalSchema).max(MAX_PROPOSAL_ENTRIES),
@@ -309,7 +300,6 @@ export const inboxProposalDecideRequestSchema = z.union([
 export const inboxProposalRollbackRequestSchema = z.strictObject({
   settingsRevision: countSchema,
 });
-
 export type InboxProposalKind = z.infer<typeof inboxProposalKindSchema>;
 export type InboxProposalStatus = z.infer<typeof inboxProposalStatusSchema>;
 export type InboxExperienceDraft = z.infer<typeof inboxExperienceDraftSchema>;
@@ -324,7 +314,6 @@ export type InboxProposalDecideRequest = z.input<
 export type InboxProposalRollbackRequest = z.input<
   typeof inboxProposalRollbackRequestSchema
 >;
-
 export interface InboxProposalListResult {
   items: InboxPolicyProposal[];
 }
@@ -355,7 +344,6 @@ export interface InboxProposalRationaleInput {
 export type InboxProposalRationalePolisher = (
   input: InboxProposalRationaleInput,
 ) => Promise<string | undefined> | string | undefined;
-
 export interface InboxPolicyProposalServiceDeps {
   file: string;
   isWorkspaceVisible: (workspaceId: string) => boolean;
@@ -366,7 +354,6 @@ export interface InboxPolicyProposalServiceDeps {
   polishRationale?: InboxProposalRationalePolisher;
   now?: () => number;
 }
-
 export class InboxProposalError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409 | 503,
@@ -376,13 +363,11 @@ export class InboxProposalError extends Error {
     this.name = 'InboxProposalError';
   }
 }
-
 export function resolveInboxProposalsFilePath(auditFilePath: string): string {
   return auditFilePath.endsWith('.audit.json')
     ? `${auditFilePath.slice(0, -'.audit.json'.length)}.proposals.json`
     : `${auditFilePath}.proposals.json`;
 }
-
 export function sanitizeProposalText(
   raw: string | undefined,
   maxCodePoints = MAX_PROPOSAL_RATIONALE_CODE_POINTS,
@@ -396,7 +381,6 @@ export function sanitizeProposalText(
     ? text
     : `${cps.slice(0, Math.max(1, maxCodePoints - 1)).join('')}…`;
 }
-
 function truncateUtf8Bytes(raw: string, maxBytes: number): string {
   const cleaned = sanitizeProposalText(raw, maxBytes);
   if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
@@ -411,7 +395,6 @@ function truncateUtf8Bytes(raw: string, maxBytes: number): string {
   }
   return `${out.trimEnd()}…`;
 }
-
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const modeRank = (m: InboxAgentMode) => INBOX_AGENT_MODES.indexOf(m);
 const minMode = (a: InboxAgentMode, b: InboxAgentMode) =>
@@ -432,7 +415,6 @@ const isActionSupported = (
   (a === 'dispatch_playbook' &&
     playbooks.some((pb) => ALLOWED_PLAYBOOKS.has(pb))) ||
   (a === 'create_session' && s.session.allowCreate && !s.session.useWorktree);
-
 function hasAutoGrant(
   settings: InboxAgentSettings,
   ws: string,
@@ -473,7 +455,6 @@ function hasAutoGrant(
     );
   });
 }
-
 export interface AssertDraftPolicyNoEscalationInput {
   kind: Exclude<InboxProposalKind, 'experience_candidate'>;
   workspaceId: string;
@@ -482,11 +463,9 @@ export interface AssertDraftPolicyNoEscalationInput {
   isWorkspaceVisible: (workspaceId: string) => boolean;
   targetPolicy?: InboxAgentPolicy;
 }
-
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
 }
-
 export function assertDraftPolicyNoEscalation(
   input: AssertDraftPolicyNoEscalationInput,
 ): void {
@@ -570,7 +549,6 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy violates Inbox Agent settings constraints',
   );
 }
-
 function assertPrivateStat(stat: {
   isFile(): boolean;
   nlink: number;
@@ -585,7 +563,6 @@ function assertPrivateStat(stat: {
     throw new InboxProposalError(503, 'Unsafe inbox proposal store');
   }
 }
-
 function assertSafeTargetPath(file: string): void {
   try {
     assertPrivateStat(lstatSync(file));
@@ -798,6 +775,7 @@ function buildTightenCandidate(
   corrections: readonly InboxEpisode[],
   contradictionCount: number,
   settings: InboxAgentSettings,
+  isWorkspaceVisible: (workspaceId: string) => boolean,
 ): CandidateDraft {
   const supportCount = corrections.length;
   const evidenceEpisodeIds = corrections
@@ -855,6 +833,24 @@ function buildTightenCandidate(
     allowedActions: actions,
     allowedPlaybooks: playbooks,
   });
+  const tryTighten = (
+    draftPolicy: InboxAgentPolicy,
+    rationale: string,
+  ): CandidateDraft | undefined => {
+    try {
+      assertDraftPolicyNoEscalation({
+        kind: 'tighten_policy',
+        workspaceId: g.workspaceId,
+        draftPolicy,
+        currentSettings: settings,
+        isWorkspaceVisible,
+        targetPolicy: policy,
+      });
+      return tighten(draftPolicy, rationale);
+    } catch {
+      return undefined;
+    }
+  };
   // Lever 1: narrow explicit multi-signal prSignals.
   if (
     g.eventKind === 'pr_attention' &&
@@ -865,10 +861,11 @@ function buildTightenCandidate(
       policy.prSignals!.filter((s) => !g.prSignals.includes(s)),
     );
     if (remaining.length > 0 && remaining.length < policy.prSignals!.length) {
-      return tighten(
+      const candidate = tryTighten(
         { ...baseDraft(), prSignals: remaining },
         `Tighten policy ${policy.name}: remove PR signal(s) ${g.prSignals.join(', ')} after ${supportCount} operator corrections.`,
       );
+      if (candidate) return candidate;
     }
   }
   // Lever 2: remove misfiring actions/playbooks when another supported action remains.
@@ -898,7 +895,7 @@ function buildTightenCandidate(
     keptActs.length > 0 &&
     (keptActs.length < actions.length || keptPbs.length < playbooks.length)
   ) {
-    return tighten(
+    const candidate = tryTighten(
       {
         ...baseDraft(),
         allowedActions: keptActs,
@@ -906,6 +903,7 @@ function buildTightenCandidate(
       },
       `Tighten policy ${policy.name}: remove rejected action(s) after ${supportCount} operator corrections on ${g.eventKind}.`,
     );
+    if (candidate) return candidate;
   }
   // Lever 3: downgrade mode (or align down to clampedMode when global mode is lower).
   const hasReject = corrections.some((ep) => ep.humanAction === 'reject');
@@ -920,10 +918,11 @@ function buildTightenCandidate(
           ? 'observe'
           : undefined;
   if (nextMode !== undefined) {
-    return tighten(
+    const candidate = tryTighten(
       { ...baseDraft(), mode: nextMode },
       `Tighten policy ${policy.name}: lower mode from ${policy.mode} to ${nextMode} after ${supportCount} operator corrections on ${g.eventKind}.`,
     );
+    if (candidate) return candidate;
   }
   return buildExperienceCandidate(
     g,
@@ -1216,6 +1215,7 @@ function collectWorkspaceCandidates(
   episodes: readonly InboxEpisode[],
   existingPolicyIds: Set<string>,
   nowMs: number,
+  isWorkspaceVisible: (workspaceId: string) => boolean,
 ) {
   const out: Array<{
     draft: CandidateDraft;
@@ -1255,7 +1255,16 @@ function collectWorkspaceCandidates(
             (ep.humanAction === 'accept' ||
               ep.humanAction === 'manual_archive'),
         ).length;
-        push(buildTightenCandidate(g, pol, polCorr, pos, settings));
+        push(
+          buildTightenCandidate(
+            g,
+            pol,
+            polCorr,
+            pos,
+            settings,
+            isWorkspaceVisible,
+          ),
+        );
         emitted = true;
       }
       if (!emitted) {
@@ -1538,10 +1547,8 @@ export function createInboxPolicyProposalService(
       return draft.deterministicRationale;
     }
   }
-
   return {
     reconcile: () => reconcileWithView(readSettings(true)),
-
     list(filter: unknown = {}): InboxProposalListResult {
       const { workspaceId, status } = parseOrThrow(
         inboxProposalsFilterSchema,
@@ -1562,11 +1569,9 @@ export function createInboxPolicyProposalService(
       }
       return { items: items.sort(compareProposals) };
     },
-
     get(rawId: string): InboxPolicyProposal {
       return structuredClone(requireVisible(rawId).proposal);
     },
-
     async mine(rawRequest: unknown = {}): Promise<InboxMineProposalsResult> {
       const req = parseOrThrow(
         inboxMineProposalsRequestSchema,
@@ -1577,7 +1582,6 @@ export function createInboxPolicyProposalService(
       const learning = resolveInboxAgentLearningSettings(view.settings);
       if (!learning.enabled)
         throw new InboxProposalError(403, 'Inbox learning is disabled');
-
       const authorizedSet = new Set(
         view.settings.workspaceIds.filter(
           (ws) => view.workspaceIds.includes(ws) && deps.isWorkspaceVisible(ws),
@@ -1590,7 +1594,6 @@ export function createInboxPolicyProposalService(
         req.workspaceIds ?? [...authorizedSet],
       );
       reconcileWithView(view);
-
       const existingIds = new Set(view.settings.policies.map((p) => p.id));
       const nowMs = getNow();
       const candidates = scopedWorkspaces.flatMap((ws) =>
@@ -1601,12 +1604,12 @@ export function createInboxPolicyProposalService(
           loadEpisodes(ws),
           existingIds,
           nowMs,
+          deps.isWorkspaceVisible,
         ),
       );
       const rationales = await Promise.all(
         candidates.map((c) => resolveRationale(c.draft, c.replayReport)),
       );
-
       // Re-verify live settings after optional async polishing so concurrent changes cannot escalate.
       const commitView = readSettings(false)!;
       const cfg = commitView.settings;
@@ -1617,7 +1620,6 @@ export function createInboxPolicyProposalService(
       if (!isDeepStrictEqual(learning, liveLearning))
         return { created: [], skippedExisting: 0 };
       reconcileWithView(commitView);
-
       const existingActiveFps = new Set(
         [...rows.values()]
           .filter((p) => p.status === 'pending' || p.status === 'snoozed')
@@ -1629,7 +1631,6 @@ export function createInboxPolicyProposalService(
       const next = new Map(rows);
       const created: InboxPolicyProposal[] = [];
       let skippedExisting = 0;
-
       for (const [i, candidate] of candidates.entries()) {
         const { draft, workspaceEpisodes } = candidate;
         let { replayReport } = candidate;
@@ -1680,7 +1681,6 @@ export function createInboxPolicyProposalService(
         ) {
           continue;
         }
-
         const fp = proposalFingerprint(draft);
         if (batchFps.has(fp)) {
           continue;
@@ -1698,7 +1698,6 @@ export function createInboxPolicyProposalService(
             commitNow,
           );
         }
-
         const proposal = inboxPolicyProposalSchema.parse({
           id: `prop-${randomUUID()}`,
           kind: draft.kind,
@@ -1729,14 +1728,12 @@ export function createInboxPolicyProposalService(
         next.set(proposal.id, proposal);
         created.push(structuredClone(proposal));
       }
-
       if (created.length > 0) {
         persist(next);
         rows = next;
       }
       return { created, skippedExisting };
     },
-
     decide(rawId: string, rawRequest: unknown): InboxProposalDecideResult {
       const req = parseOrThrow(
         inboxProposalDecideRequestSchema,
@@ -1754,7 +1751,6 @@ export function createInboxPolicyProposalService(
       const cfg = activeView.settings;
       const nowMs = getNow();
       const { snoozeUntil: _s, ...rest } = existing;
-
       if (req.choice === 'dismiss' || req.choice === 'snooze') {
         if (req.settingsRevision !== activeView.revision) {
           throw new InboxProposalError(409, 'Inbox Agent settings changed');
@@ -1781,7 +1777,6 @@ export function createInboxPolicyProposalService(
           ),
         };
       }
-
       if (existing.kind === 'experience_candidate') {
         if (req.editedPolicy !== undefined) {
           throw new InboxProposalError(
@@ -1830,7 +1825,6 @@ export function createInboxPolicyProposalService(
           mapDependencyError(error);
         }
       }
-
       const candidate = req.editedPolicy ?? existing.draftPolicy;
       if (!candidate)
         throw new InboxProposalError(503, 'Corrupt policy proposal');
@@ -1855,7 +1849,6 @@ export function createInboxPolicyProposalService(
           throw new InboxProposalError(409, 'Target policy no longer exists');
         previousPolicy = structuredClone(target);
       }
-
       assertDraftPolicyNoEscalation({
         kind: existing.kind,
         workspaceId: existing.workspaceId,
@@ -1864,7 +1857,6 @@ export function createInboxPolicyProposalService(
         isWorkspaceVisible: deps.isWorkspaceVisible,
         targetPolicy: previousPolicy ?? undefined,
       });
-
       const nextSettings: InboxAgentSettings = {
         ...cfg,
         policies:
@@ -1876,18 +1868,38 @@ export function createInboxPolicyProposalService(
                   : p,
               ),
       };
+      if (req.settingsRevision !== activeView.revision) {
+        throw new InboxProposalError(409, 'Inbox Agent settings changed');
+      }
+      const freshReplaySummary = replayInboxPolicies({
+        baselineSettings: cfg,
+        candidateSettings: nextSettings,
+        episodes: loadEpisodes(existing.workspaceId),
+        authorizedWorkspaceIds: [existing.workspaceId],
+        workspaceIds: [existing.workspaceId],
+        now: nowMs,
+      });
+      if (
+        req.editedPolicy === undefined &&
+        replaySummaryImpactsDiffer(existing.replaySummary, freshReplaySummary)
+      ) {
+        saveProposal(
+          inboxPolicyProposalSchema.parse({
+            ...rest,
+            replaySummary: freshReplaySummary,
+            settingsRevision: activeView.revision,
+            updatedAt: Math.max(existing.updatedAt, nowMs),
+          }),
+        );
+        throw new InboxProposalError(
+          409,
+          'Proposal replay changed; review and confirm again',
+        );
+      }
       const replaySummary =
         req.editedPolicy !== undefined
-          ? replayInboxPolicies({
-              baselineSettings: cfg,
-              candidateSettings: nextSettings,
-              episodes: loadEpisodes(existing.workspaceId),
-              authorizedWorkspaceIds: [existing.workspaceId],
-              workspaceIds: [existing.workspaceId],
-              now: nowMs,
-            })
+          ? freshReplaySummary
           : existing.replaySummary;
-
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
@@ -1907,7 +1919,6 @@ export function createInboxPolicyProposalService(
           }),
       );
     },
-
     rollback(rawId: string, rawRequest: unknown): InboxProposalRollbackResult {
       const req = parseOrThrow(
         inboxProposalRollbackRequestSchema,
@@ -1931,7 +1942,6 @@ export function createInboxPolicyProposalService(
       if (!restoreId || existing.previousPolicy === undefined) {
         throw new InboxProposalError(503, 'Corrupt accepted policy proposal');
       }
-
       const activeView = view ?? readSettings(false)!;
       const cfg = activeView.settings;
       const prev = existing.previousPolicy;
@@ -1951,14 +1961,12 @@ export function createInboxPolicyProposalService(
           'Workspace no longer authorized for rollback',
         );
       }
-
       const restoredPolicies =
         prev === null
           ? cfg.policies.filter((p) => p.id !== restoreId)
           : cfg.policies.map((p) =>
               p.id === restoreId ? structuredClone(prev) : p,
             );
-
       const restoredSettings: InboxAgentSettings = {
         ...cfg,
         policies: restoredPolicies,
@@ -1969,7 +1977,6 @@ export function createInboxPolicyProposalService(
           'Restored settings failed Inbox Agent schema validation',
         );
       }
-
       const nowMs = getNow();
       return commitSettingsAndProposal(
         activeView,

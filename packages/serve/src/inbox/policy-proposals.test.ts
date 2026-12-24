@@ -367,8 +367,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       proposedAction: 'escalate_human',
       policyIds: ['p-multi-sig'],
       humanAction: 'reject',
-      outcome: 'escalated',
-      summary: 'Rejected CI escalation',
     });
     h.addEpisodes(
       6,
@@ -379,9 +377,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         sessionOwnership: 'agent_private',
         proposedAction: 'defer',
         policyIds: ['p-multi-sig'],
-        humanAction: 'accept',
-        outcome: 'completed',
-        summary: 'Accepted CI deferral',
       },
       10_000,
     );
@@ -395,8 +390,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         proposedAction: 'create_session',
         policyIds: ['p-multi-act'],
         humanAction: 'reject',
-        outcome: 'escalated',
-        summary: 'Rejected new review session',
       },
       20_000,
     );
@@ -407,7 +400,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         policyIds: ['p-auto'],
         humanAction: 'undo',
         outcome: 'reverted',
-        summary: 'Undid auto dismiss',
       },
       30_000,
     );
@@ -468,43 +460,30 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       }),
     });
     h.addEpisodes(2, {
-      workspaceId: 'ws-a',
+      ...dismissTurn,
       eventKind: 'pr_attention',
       prSignals: ['failingCi'],
-      sessionOwnership: 'developer',
-      hadActiveWatch: false,
       policyIds: ['p-obs'],
       humanAction: 'redirect',
-      outcome: 'escalated',
-      summary: 'Redirected observe',
     });
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'turn_errored',
-        prSignals: [],
-        sessionOwnership: 'developer',
-        hadActiveWatch: false,
         policyIds: ['p-shared'],
         humanAction: 'reject',
-        outcome: 'escalated',
-        summary: 'Rejected shared policy',
       },
       5_000,
     );
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'sub_session_failed',
-        prSignals: [],
         sessionOwnership: 'agent_private',
-        hadActiveWatch: false,
         policyIds: ['pol-ci'],
         humanAction: 'redirect',
-        outcome: 'escalated',
-        summary: 'Unmatched redirect',
       },
       10_000,
     );
@@ -554,44 +533,30 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     h.addEpisodes(
       3,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'pr_attention',
         prSignals: ['failingCi'],
         sessionOwnership: 'agent_private',
-        hadActiveWatch: false,
         proposedAction: 'escalate_human',
-        humanAction: 'accept',
-        outcome: 'escalated',
-        summary: 'Escalate failing CI',
       },
       10_000,
     );
     h.addEpisodes(
       4,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'sub_session_completed',
-        prSignals: [],
         sessionOwnership: 'agent_private',
-        hadActiveWatch: false,
-        proposedAction: 'dismiss_event',
-        humanAction: 'accept',
-        outcome: 'completed',
-        summary: 'Already covered',
       },
       20_000,
     );
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'pr_merged_cleanup',
-        prSignals: [],
         sessionOwnership: 'agent_private',
-        hadActiveWatch: false,
         humanAction: 'manual_archive',
-        outcome: 'completed',
-        summary: 'Below support',
       },
       30_000,
     );
@@ -622,19 +587,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         },
       ],
     ] as const) {
-      h.addEpisodes(
-        4,
-        {
-          workspaceId: 'ws-a',
-          sessionOwnership: 'developer',
-          hadActiveWatch: false,
-          humanAction: 'accept',
-          outcome: 'completed',
-          summary: 'Unsupported capability',
-          ...extra,
-        },
-        offset,
-      );
+      h.addEpisodes(4, { ...dismissTurn, ...extra }, offset);
     }
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(mined.created).toHaveLength(2);
