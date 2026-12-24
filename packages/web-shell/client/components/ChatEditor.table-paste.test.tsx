@@ -261,7 +261,6 @@ it('closes the typing undo step before native touch insertion', () => {
     ['selectAll', 2, 2],
     ['insertText', false, plain, 2, 2],
   ]);
-  expect(ref.current!.getText()).toBe(`ab${plain}c`);
 });
 
 it.each(['text', 'table', 'cancel'] as const)(

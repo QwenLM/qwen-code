@@ -12,6 +12,8 @@ type View = 'rows' | 'fields' | 'sql' | 'original';
 function selectedRange(region: HTMLElement): Range | undefined {
   // Shadow hosts retarget document selection endpoints; use the root's
   // selection or composed ranges before resolving the selected table cells.
+  // Without either API the range stays retargeted and copy preserves the
+  // browser's native behavior, without the formula-prefix guard.
   const root = region.getRootNode();
   const shadowRoot = root instanceof ShadowRoot ? root : undefined;
   const shadowSelection = shadowRoot
@@ -220,7 +222,10 @@ export function DataResultCard({
               view === 'sql' ? m.copySql : fields ? m.copyFields : m.copyRows
             }
             text={() =>
-              view === 'sql' && sql ? sql : resultTsv(result, fields)
+              // SQL copy stays verbatim; producer redaction owns its content.
+              view === 'sql' && sql
+                ? sql
+                : resultTsv(result, fields, [m.name, m.type])
             }
           />
         )}

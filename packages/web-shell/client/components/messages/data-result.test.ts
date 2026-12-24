@@ -148,6 +148,6 @@ describe('data-result/v1', () => {
     expect(resultTsv(data, false)).toBe(
       `'=id\n'  +2\n' -1\n'\u200b@cmd\n'＝1\n"'""=a"""\nx y z\\r a\n-42\n`,
     );
-    expect(resultTsv(data, true)).toBe("'=id\t'@text");
+    expect(resultTsv(data, true)).toBe("Field\tType\n'=id\t'@text");
   });
 });

@@ -137,7 +137,7 @@ it('renders real ACP result and SDK transcript events in expanded generic detail
   await click('Fields');
   await click('Copy fields');
   expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
-    'label\ttext\nitems\tint',
+    'Field\tType\nlabel\ttext\nitems\tint',
   );
   await click('SQL');
   expect(host.querySelector('[role="region"] pre')?.textContent).toBe(
@@ -160,6 +160,32 @@ it('keeps the full column name available in fields even when the sticky heading 
   expect(host.querySelector('th')?.textContent).toBe(name);
   await click('Fields');
   expect(host.querySelector('td')?.textContent).toBe(name);
+});
+
+it('copies the fields grid with the same heading through the button and selection', async () => {
+  render(replay(wire));
+  await click('Fields');
+  await click('Copy fields');
+  const expected = 'Field\tType\nlabel\ttext\nitems\tint';
+  expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(expected);
+  const rows = host.querySelectorAll('tr');
+  const start = rows[0]!.querySelector('th bdi')!.firstChild!;
+  const end = rows[2]!
+    .querySelectorAll('td')[1]!
+    .querySelector('bdi')!.firstChild!;
+  const range = document.createRange();
+  range.setStart(start, 0);
+  range.setEnd(end, (end.textContent ?? '').length);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  rows[0]!.querySelector('th')!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith('text/plain', expected);
+  selection.removeAllRanges();
 });
 
 it('neutralizes native clipboard selections and drops rich HTML', () => {

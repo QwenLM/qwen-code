@@ -293,6 +293,8 @@ for (const expanded of [false, true]) {
       if (process.platform === 'darwin' && !chromium) {
         // macOS Playwright WebKit groups separate typing edits into one undo
         // step; seed the draft without typing so undo isolates the paste.
+        // Typing-step isolation is asserted on Chromium and Linux WebKit here,
+        // and by the execCommand sequence assertion below.
         await editor.evaluate((element) => {
           const textarea = element as HTMLTextAreaElement;
           const descriptor = Object.getOwnPropertyDescriptor(

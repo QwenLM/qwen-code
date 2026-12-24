@@ -134,9 +134,16 @@ export function spreadsheetCell(value: Cell): string {
   return /^[\s\p{Cf}]*[=+\-@"＝＋－＠]/u.test(text) ? `'${text}` : text;
 }
 
-export function resultTsv(result: DataResult, fields: boolean): string {
-  const rows = fields
-    ? result.columns.map(({ name, type }) => [name, type])
+export function resultTsv(
+  result: DataResult,
+  fields: boolean,
+  fieldHeaders: readonly [string, string] = ['Field', 'Type'],
+): string {
+  const rows: Cell[][] = fields
+    ? [
+        [...fieldHeaders],
+        ...result.columns.map(({ name, type }) => [name, type]),
+      ]
     : [result.columns.map(({ name }) => name), ...result.rows];
   return serializeRowsAsTsv(
     rows.map((row) => row.map(spreadsheetCell)),
