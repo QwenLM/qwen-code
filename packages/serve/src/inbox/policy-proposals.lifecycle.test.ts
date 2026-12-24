@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -223,8 +223,16 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     ).toThrowError(expect.objectContaining({ status: 409 }));
     expect((await h.service.mine()).skippedExisting).toBe(1);
 
-    // Advance clock past snoozeUntil -> auto-wakes to pending
+    // Preview must see the wake-up without changing either the file or in-memory rows.
+    const before = readFileSync(h.file, 'utf8');
     h.state.nowMs += 3 * DAY_MS;
+    const projected = h.service.list({ status: 'pending' }, 'preview').items;
+    expect(projected).toHaveLength(1);
+    expect(h.service.get(proposal!.id, 'preview')).toEqual(projected[0]);
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+    h.state.nowMs--;
+    expect(h.service.get(proposal!.id).status).toBe('snoozed');
+    h.state.nowMs++;
     const woken = h.service.list({ status: 'pending' }).items;
     expect(woken).toHaveLength(1);
     expect(woken[0]!.snoozeUntil).toBeUndefined();

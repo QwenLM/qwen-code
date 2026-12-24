@@ -1418,7 +1418,7 @@ export function createInboxPolicyProposalService(
     }
   }
 
-  function reconcileWithView(view: SettingsView | undefined) {
+  function reconcileWithView(view: SettingsView | undefined, mode?: 'preview') {
     const nowMs = getNow();
     let wokenCount = 0;
     let supersededCount = 0;
@@ -1452,18 +1452,17 @@ export function createInboxPolicyProposalService(
       }
       if (cur !== proposal) next.set(id, cur);
     }
-    if (wokenCount > 0 || supersededCount > 0) {
+    if (mode !== 'preview' && (wokenCount > 0 || supersededCount > 0)) {
       persist(next);
       rows = next;
     }
-    return { wokenCount, supersededCount };
+    return { next, counts: { wokenCount, supersededCount } };
   }
 
-  function requireVisible(rawId: string) {
+  function requireVisible(rawId: string, mode?: 'preview') {
     const id = parseOrThrow(opaqueId, rawId, 'Invalid proposal id');
     const view = readSettings(true);
-    reconcileWithView(view);
-    const proposal = rows.get(id);
+    const proposal = reconcileWithView(view, mode).next.get(id);
     if (!proposal || !deps.isWorkspaceVisible(proposal.workspaceId)) {
       throw new InboxProposalError(404, 'Inbox proposal not found');
     }
@@ -1556,9 +1555,9 @@ export function createInboxPolicyProposalService(
   }
 
   return {
-    reconcile: () => reconcileWithView(readSettings(true)),
+    reconcile: () => reconcileWithView(readSettings(true)).counts,
 
-    list(filter: unknown = {}): InboxProposalListResult {
+    list(filter: unknown = {}, mode?: 'preview'): InboxProposalListResult {
       const { workspaceId, status } = parseOrThrow(
         inboxProposalsFilterSchema,
         filter,
@@ -1567,9 +1566,9 @@ export function createInboxPolicyProposalService(
       if (workspaceId !== undefined && !deps.isWorkspaceVisible(workspaceId)) {
         throw new InboxProposalError(403, 'Workspace not authorized');
       }
-      reconcileWithView(readSettings(true));
+      const { next } = reconcileWithView(readSettings(true), mode);
       const items: InboxPolicyProposal[] = [];
-      for (const p of rows.values()) {
+      for (const p of next.values()) {
         if (!deps.isWorkspaceVisible(p.workspaceId)) continue;
         if (workspaceId !== undefined && p.workspaceId !== workspaceId)
           continue;
@@ -1579,8 +1578,8 @@ export function createInboxPolicyProposalService(
       return { items: items.sort(compareProposals) };
     },
 
-    get(rawId: string): InboxPolicyProposal {
-      return structuredClone(requireVisible(rawId).proposal);
+    get(rawId: string, mode?: 'preview'): InboxPolicyProposal {
+      return structuredClone(requireVisible(rawId, mode).proposal);
     },
 
     async mine(rawRequest: unknown = {}): Promise<InboxMineProposalsResult> {
