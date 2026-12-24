@@ -86,8 +86,10 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { DaemonScheduledTaskWebhookSummary } from '@qwen-code/sdk/daemon';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import {
+  ScheduledTaskWebhookStoreError,
   buildWebhookTriggerPath,
   deleteScheduledTaskWebhookRecord,
+  findScheduledTaskWebhooksByTaskId,
   loadScheduledTaskLatestDeliveries,
   loadScheduledTaskWebhooks,
   toWebhookSummary,
@@ -1893,6 +1895,7 @@ function registerScheduledTaskCrudRoutes(
       let blockedByArchive = false;
       let blockedLegacy = false;
       let blockedGateOneShot = false;
+      let blockedWebhookConversion = false;
       let blockedSessionModeDelivery = false;
       let blockedLegacyDeliveryWrite = false;
       let blockedSessionModeUnavailable = false;
@@ -1900,6 +1903,30 @@ function registerScheduledTaskCrudRoutes(
       let blockedGroupNotFound = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
+      let taskWebhookSessions: Set<string | null> | undefined;
+      if (patch.recurring === false) {
+        try {
+          const records = await runWithScheduledTaskTarget(target, () =>
+            findScheduledTaskWebhooksByTaskId(workspaceCwd, id),
+          );
+          taskWebhookSessions = new Set(
+            records.map((entry) => entry.sessionId),
+          );
+        } catch (error) {
+          if (error instanceof ScheduledTaskWebhookStoreError) {
+            res.status(500).json({ error: error.message, code: error.code });
+            return;
+          }
+          writeStderrLine(
+            `qwen serve: PATCH ${base}/${id} failed to inspect scheduled task webhooks: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          res.status(500).json({
+            error: 'Failed to update scheduled task',
+            code: 'scheduled_tasks_write_failed',
+          });
+          return;
+        }
+      }
       try {
         await runWithScheduledTaskTarget(target, () =>
           updateCronTasks(
@@ -2020,6 +2047,14 @@ function registerScheduledTaskCrudRoutes(
                   (patch.recurring === false && current.recurring !== false))
               ) {
                 blockedGateOneShot = true;
+                return tasks;
+              }
+              if (
+                patch.recurring === false &&
+                current.recurring !== false &&
+                taskWebhookSessions?.has(current.sessionId ?? null)
+              ) {
+                blockedWebhookConversion = true;
                 return tasks;
               }
               // Re-seat the task's schedule anchor to "now" whenever an edit would
@@ -2185,6 +2220,14 @@ function registerScheduledTaskCrudRoutes(
         res.status(400).json({
           error: GATE_REQUIRES_RECURRING_MESSAGE,
           code: 'gate_requires_recurring',
+        });
+        return;
+      }
+      if (blockedWebhookConversion) {
+        res.status(409).json({
+          error:
+            'This task has a configured webhook. Remove the webhook before converting it to a one-shot task.',
+          code: 'task_has_webhook',
         });
         return;
       }
@@ -2619,12 +2662,25 @@ function registerScheduledTaskCrudRoutes(
           );
         });
       }
-      if (!updated.recurring && updated.sessionId) {
-        channelDeliveryAuthorizations?.revokeScheduledTask(
-          workspaceCwd,
-          updated.sessionId,
-          updated.id,
-        );
+      if (!updated.recurring) {
+        await runWithScheduledTaskTarget(target, () =>
+          deleteScheduledTaskWebhookRecord(
+            workspaceCwd,
+            updated!.id,
+            updated!.sessionId ?? null,
+          ),
+        ).catch((error) => {
+          writeStderrLine(
+            `qwen serve: POST ${base}/${id}/run failed to clean up scheduled task webhook: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        if (updated.sessionId) {
+          channelDeliveryAuthorizations?.revokeScheduledTask(
+            workspaceCwd,
+            updated.sessionId,
+            updated.id,
+          );
+        }
       }
       const view = toView(updated);
       // A consumed one-shot was removed from the store — its manual run WAS its

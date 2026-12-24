@@ -31,7 +31,13 @@ import {
 } from './scheduled-task-webhooks.js';
 import {
   ScheduledTaskWebhookGuard,
+  appendScheduledTaskWebhookDelivery,
+  createWebhookDeliveryRecord,
+  getScheduledTaskWebhookDeliveriesFilePath,
+  getScheduledTaskWebhookRecord,
   getScheduledTaskWebhooksFilePath,
+  listScheduledTaskWebhookDeliveryRecords,
+  upsertScheduledTaskWebhookRecord,
 } from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
 
@@ -749,18 +755,24 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
         prompt: 'Run converted.',
         recurring: true,
       });
-    const convertedWh = await request(app)
-      .put(`/scheduled-tasks/${convertedTask.body.id}/webhook`)
-      .set(AUTH)
-      .send({ enabled: true, authMode: 'bearer' });
     const convertedPatch = await request(app)
       .patch(`/scheduled-tasks/${convertedTask.body.id}`)
       .set(AUTH)
       .send({ recurring: false });
     expect(convertedPatch.status).toBe(200);
+    const seededWebhook = await Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () =>
+        upsertScheduledTaskWebhookRecord(primaryWorkspace, {
+          taskId: convertedTask.body.id,
+          sessionId: convertedTask.body.sessionId ?? null,
+          enabled: true,
+          authMode: 'bearer',
+        }),
+    );
     const convertedTrigger = await request(app)
       .post(`/scheduled-tasks/${convertedTask.body.id}/webhook/trigger`)
-      .set('Authorization', `Bearer ${convertedWh.body.webhook.secret}`)
+      .set('Authorization', `Bearer ${seededWebhook.record.secret}`)
       .send({ event: 'release' });
     expect(convertedTrigger.status).toBe(409);
     expect(convertedTrigger.body.code).toBe('webhook_requires_recurring');
@@ -1015,6 +1027,171 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(deliveries.status).toBe(200);
     expect(deliveries.body.total).toBe(0);
     expect(deliveries.body.deliveries).toEqual([]);
+  });
+
+  it('keeps webhook management working when delivery history is corrupt', async () => {
+    const { app } = buildApp();
+    const taskA = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Corrupt deliveries A',
+      cron: '0 9 * * *',
+      prompt: 'Check A.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    const taskB = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Corrupt deliveries B',
+      cron: '0 9 * * *',
+      prompt: 'Check B.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    expect(taskA.status).toBe(201);
+    expect(taskB.status).toBe(201);
+    const putA = await request(app)
+      .put(`/scheduled-tasks/${taskA.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(putA.status).toBe(200);
+    const originalSecret = putA.body.webhook.secret as string;
+    const triggered = await request(app)
+      .post(`/scheduled-tasks/${taskA.body.id}/webhook/trigger`)
+      .set('Authorization', `Bearer ${originalSecret}`)
+      .send({ event: 'push' });
+    expect(triggered.status).toBe(202);
+
+    const deliveriesPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
+    );
+    const validDeliveries = await fsp.readFile(deliveriesPath, 'utf8');
+    const corruptDeliveries = validDeliveries.trimEnd().slice(0, -1);
+    await fsp.writeFile(deliveriesPath, corruptDeliveries, 'utf8');
+
+    const getA = await request(app)
+      .get(`/scheduled-tasks/${taskA.body.id}/webhook`)
+      .set(AUTH);
+    expect(getA.status).toBe(200);
+    expect(getA.body.webhook.enabled).toBe(true);
+    expect(getA.body.webhook.secret).toBeUndefined();
+    expect(getA.body.webhook.lastDeliveryAt).toBeNull();
+
+    const putB = await request(app)
+      .put(`/scheduled-tasks/${taskB.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(putB.status).toBe(200);
+    expect(typeof putB.body.webhook.secret).toBe('string');
+    expect(putB.body.webhook.secret.startsWith('qwh_')).toBe(true);
+
+    const rotated = await request(app)
+      .post(`/scheduled-tasks/${taskA.body.id}/webhook/rotate-secret`)
+      .set(AUTH);
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.webhook.secret).not.toBe(originalSecret);
+
+    const deliveries = await request(app)
+      .get(`/scheduled-tasks/${taskA.body.id}/webhook/deliveries`)
+      .set(AUTH);
+    expect(deliveries.status).toBe(500);
+    expect(deliveries.body.code).toBe('webhook_store_corrupt');
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(corruptDeliveries);
+  });
+
+  it('blocks converting a webhook-configured task to one-shot and preserves another session during PATCH -> run', async () => {
+    const { app } = buildApp();
+    const task = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Webhook conversion task',
+      cron: '0 9 * * *',
+      prompt: 'Run webhook task.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    expect(task.status).toBe(201);
+    const taskId = task.body.id as string;
+    const put = await request(app)
+      .put(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put.status).toBe(200);
+    const secret = put.body.webhook.secret as string;
+    const triggered = await request(app)
+      .post(`/scheduled-tasks/${taskId}/webhook/trigger`)
+      .set('Authorization', `Bearer ${secret}`)
+      .send({ event: 'push' });
+    expect(triggered.status).toBe(202);
+
+    await Storage.runWithResolvedRuntimeBaseDir(primaryRuntimeDir, async () => {
+      await upsertScheduledTaskWebhookRecord(primaryWorkspace, {
+        taskId,
+        sessionId: 'other-session',
+        enabled: true,
+        authMode: 'bearer',
+      });
+      await appendScheduledTaskWebhookDelivery(
+        primaryWorkspace,
+        taskId,
+        'other-session',
+        createWebhookDeliveryRecord({
+          eventType: 'push',
+          matched: true,
+          status: 'triggered',
+          payloadPreview: '{}',
+        }),
+      );
+    });
+
+    const blocked = await request(app)
+      .patch(`/scheduled-tasks/${taskId}`)
+      .set(AUTH)
+      .send({ recurring: false });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe('task_has_webhook');
+    expect(blocked.body.error).toContain('Remove the webhook');
+
+    const listAfterBlocked = await request(app)
+      .get('/scheduled-tasks')
+      .set(AUTH);
+    const blockedTask = listAfterBlocked.body.tasks.find(
+      (entry: { id: string }) => entry.id === taskId,
+    );
+    expect(blockedTask?.recurring).toBe(true);
+    expect(blockedTask?.webhook?.enabled).toBe(true);
+
+    const removed = await request(app)
+      .delete(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH);
+    expect(removed.status).toBe(200);
+    const converted = await request(app)
+      .patch(`/scheduled-tasks/${taskId}`)
+      .set(AUTH)
+      .send({ recurring: false });
+    expect(converted.status).toBe(200);
+    expect(converted.body.recurring).toBe(false);
+
+    const run = await request(app)
+      .post(`/scheduled-tasks/${taskId}/run`)
+      .set(AUTH)
+      .send({});
+    expect(run.status).toBe(200);
+
+    await Storage.runWithResolvedRuntimeBaseDir(primaryRuntimeDir, async () => {
+      expect(
+        await getScheduledTaskWebhookRecord(
+          primaryWorkspace,
+          taskId,
+          'other-session',
+        ),
+      ).toBeDefined();
+      expect(
+        (
+          await listScheduledTaskWebhookDeliveryRecords(
+            primaryWorkspace,
+            taskId,
+            'other-session',
+          )
+        ).total,
+      ).toBe(1);
+    });
   });
 
   it('wires pre-auth raw HMAC trigger and bearer-gated management routes end-to-end in createServeApp and suppresses both under executionSandbox', async () => {

@@ -22,7 +22,10 @@ import {
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { buildGatedManualRunPrompt } from '../support/runtime/scheduled-task-run.js';
-import type { DaemonScheduledTaskWebhookAuthMode } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonScheduledTaskWebhookAuthMode,
+  DaemonScheduledTaskWebhookDelivery,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
 import type {
@@ -146,6 +149,15 @@ export function registerScheduledTaskWebhookManagementRoutes(
       }
     });
 
+  const loadLatestDeliveriesSafely = (
+    target: ScheduledTaskTarget,
+  ): Promise<Map<string, DaemonScheduledTaskWebhookDelivery>> =>
+    runWithScheduledTaskTarget(target, () =>
+      loadScheduledTaskLatestDeliveries(target.workspaceCwd).catch(
+        () => new Map(),
+      ),
+    );
+
   app.get(
     `${base}/:id/webhook`,
     withManagementTarget(async (req, res, target) => {
@@ -163,9 +175,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
         });
         return;
       }
-      const latestMap = await runWithScheduledTaskTarget(target, () =>
-        loadScheduledTaskLatestDeliveries(target.workspaceCwd),
-      );
+      const latestMap = await loadLatestDeliveriesSafely(target);
       const workspaceParam =
         typeof req.params['workspace'] === 'string'
           ? req.params['workspace']
@@ -280,9 +290,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
           }),
       );
       if (!requireOpenGeneration(target, res)) return;
-      const latestMap = await runWithScheduledTaskTarget(target, () =>
-        loadScheduledTaskLatestDeliveries(target.workspaceCwd),
-      );
+      const latestMap = await loadLatestDeliveriesSafely(target);
       const workspaceParam =
         typeof req.params['workspace'] === 'string'
           ? req.params['workspace']
@@ -325,9 +333,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
         return;
       }
       if (!requireOpenGeneration(target, res)) return;
-      const latestMap = await runWithScheduledTaskTarget(target, () =>
-        loadScheduledTaskLatestDeliveries(target.workspaceCwd),
-      );
+      const latestMap = await loadLatestDeliveriesSafely(target);
       const workspaceParam =
         typeof req.params['workspace'] === 'string'
           ? req.params['workspace']
