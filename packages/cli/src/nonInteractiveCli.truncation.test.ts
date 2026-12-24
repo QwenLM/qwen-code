@@ -297,14 +297,15 @@ describe('headless output truncation', () => {
   );
 
   it.each([
-    [OutputFormat.TEXT, undefined],
-    [OutputFormat.STREAM_JSON, undefined],
-    [OutputFormat.TEXT, ''],
-    [OutputFormat.STREAM_JSON, ''],
-    [OutputFormat.STREAM_JSON, 'Complete reply.'],
+    [OutputFormat.TEXT, undefined, false],
+    [OutputFormat.STREAM_JSON, undefined, false],
+    [OutputFormat.TEXT, '', false],
+    [OutputFormat.STREAM_JSON, '', false],
+    [OutputFormat.STREAM_JSON, 'Complete reply.', false],
+    [OutputFormat.STREAM_JSON, 'Partial reply.', true],
   ] as const)(
     'handles a truncated monitor reply in %s with follow-up %j',
-    async (format, followUp) => {
+    async (format, followUp, truncateLast) => {
       (mockConfig.getOutputFormat as Mock).mockReturnValue(format);
       (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
       setupMetricsMock();
@@ -384,7 +385,9 @@ describe('headless output truncation', () => {
         {} as LlmChat,
         'prompt-monitor/automatic/2',
       );
-      notificationTurn.finishReason = FinishReason.MAX_TOKENS;
+      notificationTurn.finishReason = truncateLast
+        ? FinishReason.STOP
+        : FinishReason.MAX_TOKENS;
       mockLlmClient.sendMessageStream
         .mockReturnValueOnce(
           createStreamFromEvents([
@@ -405,7 +408,7 @@ describe('headless output truncation', () => {
               {
                 type: LlmEventType.Finished,
                 value: {
-                  reason: FinishReason.MAX_TOKENS,
+                  reason: notificationTurn.finishReason,
                   usageMetadata: { totalTokenCount: 1 },
                 },
               },
@@ -415,13 +418,15 @@ describe('headless output truncation', () => {
         );
       if (followUp !== undefined) {
         const turn = new Turn({} as LlmChat, 'prompt-monitor/automatic/3');
-        turn.finishReason = FinishReason.STOP;
+        turn.finishReason = truncateLast
+          ? FinishReason.MAX_TOKENS
+          : FinishReason.STOP;
         const events: ServerLlmStreamEvent[] = [];
         if (followUp)
           events.push({ type: LlmEventType.Content, value: followUp });
         events.push({
           type: LlmEventType.Finished,
-          value: { reason: FinishReason.STOP, usageMetadata: undefined },
+          value: { reason: turn.finishReason, usageMetadata: undefined },
         });
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents(events, turn),
@@ -485,7 +490,7 @@ describe('headless output truncation', () => {
         type: 'result',
         is_error: false,
         terminal_reason: 'completed',
-        result: followUp || 'Monitor launched.',
+        result: truncateLast ? 'Observed.' : followUp || 'Monitor launched.',
       });
     },
   );

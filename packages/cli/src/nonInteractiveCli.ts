@@ -2037,6 +2037,7 @@ export async function runNonInteractive(
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
       let foregroundRoundText = '';
+      let drainRoundText = '';
       const truncationMessage = 'Response truncated due to token limits.';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
@@ -2505,10 +2506,11 @@ export async function runNonInteractive(
             onRoundEnd: () => {
               captureActiveInteractionOwner();
               const message = adapter.finalizeAssistantMessage();
+              const text = extractTextFromBlocks(message.message.content);
               if (scope.tracksPreview) {
-                foregroundRoundText = extractTextFromBlocks(
-                  message.message.content,
-                );
+                foregroundRoundText = text;
+              } else if (text) {
+                drainRoundText = text;
               }
               totalApiDurationMs += Date.now() - roundStartedAt;
             },
@@ -3024,6 +3026,7 @@ export async function runNonInteractive(
           }
 
           let lastDrainReplyTruncated = false;
+          let lastCompleteReply = foregroundRoundText;
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
@@ -3109,6 +3112,7 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
+            drainRoundText = '';
             const itemFinish = createFinishReasonTracker();
             const hadStructuredSubmission = structuredSubmission !== undefined;
             const result = await runOnSharedLoop(
@@ -3156,6 +3160,9 @@ export async function runNonInteractive(
             // Silent batches leave the adapter's previous answer in place.
             if (itemFinish.authoredText || notificationTruncated) {
               lastDrainReplyTruncated = notificationTruncated;
+              if (!notificationTruncated && drainRoundText) {
+                lastCompleteReply = drainRoundText;
+              }
             }
             if (
               !hadStructuredSubmission &&
@@ -3449,9 +3456,7 @@ export async function runNonInteractive(
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
             errorMessage,
-            ...(lastDrainReplyTruncated
-              ? { summary: foregroundRoundText }
-              : {}),
+            ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
             ...(!config.getJsonSchema() &&
             truncationError &&
             foregroundRoundText
