@@ -29,7 +29,10 @@ const event = {
 const inputs = { rate: { value: '7', checked: false } };
 const controllers: ViewController[] = [];
 
-function harness(stateHost?: ViewStateHost, onEffect?: (e: UiEffect) => void) {
+function harness(
+  stateHost?: ViewStateHost,
+  onEffect?: ConstructorParameters<typeof ViewController>[5],
+) {
   const worker = {
     postMessage: vi.fn(),
     terminate: vi.fn(),
@@ -691,8 +694,44 @@ describe('current parameter snapshots', () => {
       h.complete();
       h.controller.event(click);
       h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
-      expect(onEffect).toHaveBeenCalledExactlyOnceWith(copy);
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(copy);
       expect(h.state().effectDropped).toBeUndefined();
+    });
+
+    it('hands over the values of the click’s round while another click waits', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+      h.controller.event(click);
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: copy });
+      expect(h.state().phase).toBe('running');
+      h.complete(3);
+      expect(h.state().phase).toBe('ready');
+      expect(onEffect).toHaveBeenCalledExactlyOnceWith(
+        copy,
+        h.controller.captureSnapshot(),
+      );
+    });
+
+    it('forwards a send only for a trusted button activation', async () => {
+      const onEffect = vi.fn();
+      const h = harness(undefined, onEffect);
+      const send: UiEffect = { kind: 'send', text: 'My current rate is 3.' };
+      await h.controller.receive(createShowResult(document));
+      h.complete();
+
+      h.controller.event(click);
+      h.reply({ sequence: 2, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).not.toHaveBeenCalled();
+      expect(h.state().phase).toBe('ready');
+
+      h.controller.event({ ...click, id: 'send', sendAllowed: true });
+      h.reply({ sequence: 3, patches: [], execution: 'handled', effect: send });
+      expect(onEffect).toHaveBeenCalledOnce();
+      expect(onEffect.mock.lastCall![0]).toEqual(send);
     });
 
     it.each(['applied', 'superseded'] as const)(
@@ -721,7 +760,8 @@ describe('current parameter snapshots', () => {
           execution: 'handled',
           effect: copy,
         });
-        expect(onEffect).toHaveBeenCalledExactlyOnceWith(copy);
+        expect(onEffect).toHaveBeenCalledOnce();
+        expect(onEffect.mock.lastCall![0]).toEqual(copy);
         expect(h.state().effectDropped).toBeUndefined();
       },
     );
@@ -745,6 +785,9 @@ describe('current parameter snapshots', () => {
     it.each([
       { kind: 'copy', text: '' },
       { kind: 'copy', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: ' \n' },
+      { kind: 'send', text: 'x'.repeat(16 * 1024 + 1) },
+      { kind: 'send', text: 'a', to: 'b' },
       { kind: 'download', filename: 'a', mimeType: 'text/html', text: 'a' },
       { kind: 'download', filename: '', mimeType: 'text/csv', text: 'a' },
       { kind: 'open', text: 'a' },

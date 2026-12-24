@@ -14,6 +14,7 @@ import { SettingsService } from '@qwen-code/resource';
 import { ENV_CONFIG_DIR } from '../../config/brand.js';
 import { Storage } from '../../config/storage.js';
 import { _resetConfigHomeDirCache } from '../../utils/paths.js';
+import { SessionTitleService } from '../../services/sessionTitleService.js';
 import { CustomProviderManager } from '../custom/customProviderManager.js';
 import type { ModelSelectContext } from '../model/modelSelectContext.js';
 import { ChatCompletionsTransport } from '../transport/impl/chatCompletionsTransport.js';
@@ -21,6 +22,7 @@ import { MessagesTransport } from '../transport/impl/messagesTransport.js';
 import { ResponsesTransport } from '../transport/impl/responsesTransport.js';
 import { ModelTransportManager } from '../transport/modelTransportManager.js';
 import { createCustomModelProvidersFromSettingsTexts } from './customModelProviderFactory.js';
+import { setModelOutputTokenFallback } from '../model/modelConfig.js';
 import { ModelProviderManager } from './modelProviderManager.js';
 
 const protocols = [
@@ -78,6 +80,9 @@ const protocols = [
 it.each(protocols)(
   '$protocol applies business overrides, persisted preferences, then provider defaults',
   async ({ protocol, path, field, frames }) => {
+    setModelOutputTokenFallback((model) =>
+      model.key === 'gateway/m' ? 48000 : 24000,
+    );
     const dir = await mkdtemp(join(tmpdir(), 'custom-output-tokens-'));
     vi.stubEnv(ENV_CONFIG_DIR, join(dir, 'config'));
     _resetConfigHomeDirCache();
@@ -89,10 +94,33 @@ it.each(protocols)(
     const server = createServer(async (req, res) => {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      requests.push({ path: req.url, body: JSON.parse(raw) });
+      const body = JSON.parse(raw);
+      requests.push({ path: req.url, body });
+      const titleTruncated = body[field] === 64;
+      const responseFrames = frames.map((frame) => {
+        if (!titleTruncated) return frame;
+        if ('choices' in frame && frame.choices[0]?.finish_reason === 'stop') {
+          return {
+            ...frame,
+            choices: [{ ...frame.choices[0], finish_reason: 'length' }],
+          };
+        }
+        if ('type' in frame && frame.type === 'message_delta') {
+          return { ...frame, delta: { stop_reason: 'max_tokens' } };
+        }
+        if ('type' in frame && frame.type === 'response.completed') {
+          return {
+            type: 'response.incomplete',
+            response: { incomplete_details: { reason: 'max_output_tokens' } },
+          };
+        }
+        return frame;
+      });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end(
-        frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''),
+        responseFrames
+          .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+          .join(''),
       );
     });
     let manager: ModelProviderManager | undefined;
@@ -228,20 +256,26 @@ it.each(protocols)(
       });
       for (const purpose of ['main', 'hook_prompt', 'task', 'compact'] as const) {
         await assertRequestLimit({ purpose, parentSelection }, 24576);
-        await assertRequestLimit({
-          purpose,
-          parentSelection,
-          overrideSelection: {
-            model: parentSelection.model,
-            config: { context: { maxOutputTokens: 40960 } },
+        await assertRequestLimit(
+          {
+            purpose,
+            parentSelection,
+            overrideSelection: {
+              model: parentSelection.model,
+              config: { context: { maxOutputTokens: 40960 } },
+            },
           },
-        }, 40960);
+          40960,
+        );
       }
-      await assertRequestLimit({
-        purpose: 'suggestion',
-        parentSelection,
-        overrideSelection: { model: parentSelection.model, config: {} },
-      }, 24576);
+      await assertRequestLimit(
+        {
+          purpose: 'suggestion',
+          parentSelection,
+          overrideSelection: { model: parentSelection.model, config: {} },
+        },
+        24576,
+      );
       for (const purpose of ['fork', 'side_question'] as const) {
         await assertRequestLimit({ purpose, parentSelection }, 24576);
       }
@@ -279,10 +313,44 @@ it.each(protocols)(
         providerId: 'gateway',
         models: [{ model: 'm' }, { model: 'helper', maxOutputTokens: 6144 }],
       });
-      await manager.replaceCustomProviders(JSON.parse(source.read()!).providers, {});
+      await manager.replaceCustomProviders(
+        JSON.parse(source.read()!).providers,
+        {},
+      );
+      await assertRequestLimit({ purpose: 'main' }, 48000);
+      await configs.update({
+        providerId: 'gateway',
+        models: [{ model: 'm', maxOutputTokens: 32000 }],
+      });
+      await manager.replaceCustomProviders(
+        JSON.parse(source.read()!).providers,
+        {},
+      );
       await assertRequestLimit({ purpose: 'main' }, 32000);
-      expect(requests).toHaveLength(40);
+      await configs.update({ providerId: 'gateway', models: [{ model: 'm' }] });
+      await manager.replaceCustomProviders(
+        JSON.parse(source.read()!).providers,
+        {},
+      );
+      setModelOutputTokenFallback(undefined);
+      await assertRequestLimit({ purpose: 'main' }, 32000);
+      const titleService = new SessionTitleService({
+        getModelProviderManager: () => manager!,
+        getModel: () => 'gateway/m',
+      });
+      expect(
+        await titleService.generateTitle({
+          sessionId: 'title',
+          description: 'Generate a short title',
+          maxAttempts: 2,
+        }),
+      ).toBeNull();
+      expect(requests.slice(-2).map((request) => request.body[field])).toEqual([
+        64, 64,
+      ]);
+      expect(requests).toHaveLength(44);
     } finally {
+      setModelOutputTokenFallback(undefined);
       await manager?.stop();
       await settingsService.dispose();
       server.closeAllConnections();

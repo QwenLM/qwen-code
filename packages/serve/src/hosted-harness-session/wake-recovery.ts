@@ -14,11 +14,12 @@ import {
   type ManagedSessionEvent,
   ManagedSessionRecordError,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedSessionEventOutline } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-event-log.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { randomUUID } from 'node:crypto';
 import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
-import { readHostedInput } from '../hosted-input.js';
+import { readAcceptedHostedInput } from '../hosted-input.js';
 import { LOOP_INPUT_SOURCE } from '../hosted-loop-session.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
 import {
@@ -41,6 +42,7 @@ import {
 import {
   type PendingSessionInput,
   pendingSessionInputs,
+  unconsumedInputs,
 } from '../hosted-wake-intake.js';
 import {
   type HostedWorkspaceBroker,
@@ -64,15 +66,23 @@ export const HOSTED_WAKE_PASS_WAIT_MS = 10_000;
 export async function readHostedClassifierUserText(
   session: HostedSession,
 ): Promise<ReadonlyMap<string, string>> {
-  const accepted = session.managed.authority
-    .eventsInSequenceRange(1, session.managed.authority.committedSequence)
+  const { authority } = session.managed;
+  const userInputs = authority
+    .eventOutline(authority.committedSequence)
+    .filter((event) => event.kind === 'input.accepted')
     .filter(
-      (event) =>
-        event.kind === 'input.accepted' &&
-        (event.payload['source'] === 'hosted-harness' ||
-          event.payload['source'] === LOOP_INPUT_SOURCE),
+      ({ payload }) =>
+        payload.source === 'hosted-harness' ||
+        payload.source === LOOP_INPUT_SOURCE,
     )
     .slice(-40);
+  const sequences = new Set(userInputs.map((event) => event.sequence));
+  const accepted = authority
+    .eventsInSequenceRange(
+      userInputs[0]?.sequence ?? Infinity,
+      authority.committedSequence,
+    )
+    .filter((event) => sequences.has(event.sequence));
   return new Map(
     await Promise.all(
       accepted.map(async (event) => {
@@ -98,7 +108,7 @@ export async function readHostedClassifierUserText(
         }
         return [
           promptId,
-          (await readHostedInput(session.managed, promptId, '')).text,
+          (await readAcceptedHostedInput(session.managed, event, '')).text,
         ] as const;
       }),
     ),
@@ -120,10 +130,7 @@ export function acceptedInputSequence(
 ): number | undefined {
   const authority = session.managed.authority;
   let sequence: number | undefined;
-  for (const event of authority.eventsInSequenceRange(
-    1,
-    authority.committedSequence,
-  )) {
+  for (const event of authority.eventOutline(authority.committedSequence)) {
     if (
       event.kind === 'input.accepted' &&
       event.payload['inputId'] === promptId
@@ -139,7 +146,7 @@ export function unansweredPrompts(
 ): Set<string> {
   const authority = session.managed.authority;
   return excludedHostedPrompts(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.eventOutline(authority.committedSequence),
     records,
   );
 }
@@ -167,7 +174,7 @@ export function isWakeInputSource(source: string): boolean {
 export function firstPendingWakeInput(session: HostedSession) {
   const authority = session.managed.authority;
   return pendingSessionInputs(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.eventOutline(authority.committedSequence),
   ).find((input) => isWakeInputSource(input.source));
 }
 
@@ -181,7 +188,7 @@ export function firstPendingWakeInput(session: HostedSession) {
 export async function attemptedPendingWakeInput(session: HostedSession) {
   const authority = session.managed.authority;
   const pending = pendingSessionInputs(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.eventOutline(authority.committedSequence),
   ).filter((input) => isWakeInputSource(input.source));
   if (pending.length === 0) return undefined;
   const projected = await session.managed.sink.project();
@@ -215,7 +222,7 @@ export function pickWakeInputs(
   let first: PendingSessionInput | undefined;
   let earliestDeferred: number | undefined;
   for (const input of pendingSessionInputs(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.eventOutline(authority.committedSequence),
   )) {
     if (
       !isWakeInputSource(input.source) ||
@@ -267,11 +274,9 @@ export async function hasPendingWakePark(
 ): Promise<boolean> {
   const authority = session.managed.authority;
   const pending = new Set(
-    pendingSessionInputs(
-      authority.eventsInSequenceRange(1, authority.committedSequence),
-    )
-      .filter((input) => isWakeInputSource(input.source))
-      .map((input) => input.turnId),
+    unconsumedInputs(authority.eventOutline(authority.committedSequence))
+      .filter((input) => isWakeInputSource(input.payload.source as string))
+      .map((input) => input.payload.turnId),
   );
   if (pending.size === 0) return false;
   const authorization = await authority.harnessRunAuthorization();
@@ -645,7 +650,9 @@ export function isResumableWakeSource(source: unknown): boolean {
   );
 }
 
-export function isWakeOwnedInput(event: ManagedSessionEvent): boolean {
+export function isWakeOwnedInput(
+  event: ManagedSessionEvent | ManagedSessionEventOutline,
+): boolean {
   if (event.kind !== 'input.accepted') return false;
   if (isWakeInputSource(event.payload['source'] as string)) return true;
   const turnId = event.payload['turnId'];
@@ -667,7 +674,7 @@ export function isPumpOwnedToolTurn(
 ): boolean {
   const authority = session.managed.authority;
   return authority
-    .eventsInSequenceRange(1, authority.committedSequence)
+    .eventOutline(authority.committedSequence)
     .some(
       (event) =>
         event.kind === 'input.accepted' &&
@@ -683,7 +690,7 @@ export function unsettledInputsThrough(
 ): Set<string> {
   const accepted = new Set<string>();
   const authority = session.managed.authority;
-  for (const event of authority.eventsInSequenceRange(1, throughSequence)) {
+  for (const event of authority.eventOutline(throughSequence)) {
     if (event.kind === 'input.accepted' && !isWakeOwnedInput(event))
       accepted.add(event.payload['turnId'] as string);
     if (event.kind === 'turn.settled')

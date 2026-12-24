@@ -37,6 +37,12 @@ import {
   parseManagedLocalJavaUrl,
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
+import type { ManagedLocalWorkerGatewayStatus } from './managed-local-worker-gateway.js';
+
+export type ManagedLocalOpsStatusWithWorkerGateway =
+  ManagedLocalOpsStatusResponse & {
+    workerGateway?: ManagedLocalWorkerGatewayStatus;
+  };
 
 export type {
   ManagedLocalLogSource,
@@ -1606,7 +1612,7 @@ async function readLogsAvailability(
 export async function collectManagedLocalOpsStatus(
   options: ManagedLocalWebOptions,
   deps: ManagedLocalDiagnosticsDeps = {},
-): Promise<ManagedLocalOpsStatusResponse> {
+): Promise<ManagedLocalOpsStatusWithWorkerGateway> {
   const now = deps.now ?? Date.now;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const processAlive = deps.processAlive ?? isProcessAlive;
@@ -1626,44 +1632,54 @@ export async function collectManagedLocalOpsStatus(
   const nowMs = now();
   const dataDirectory = options.dataDirectory;
 
-  const [java, controlPlane, harness, storage, workerResult, logs] =
-    await Promise.all([
-      probeJavaControlPlane(
-        javaBaseUrl,
-        options.localOps?.javaPid,
-        exactSecrets,
-        now,
-        fetchImpl,
-        processAlive,
-      ),
-      probeControlPlaneOpsStatus(
-        internalBaseUrl,
-        options.localOps?.harnessToken,
-        fetchImpl,
-      ),
-      readHarnessHealthSummary(
-        dataDirectory,
-        options.localOps?.harnessPid,
-        exactSecrets,
-        nowMs,
-        processAlive,
-      ),
-      readStorageSummary(
-        dataDirectory,
-        exactSecrets,
-        options.localOps?.databaseEngine,
-        options.localOps?.databaseTarget,
-      ),
-      readRuntimeWorkersSummary(
-        dataDirectory,
-        exactSecrets,
-        processAlive,
-        readProcStat,
-        readBootId,
-        readBootTimeSeconds,
-      ),
-      readLogsAvailability(dataDirectory),
-    ]);
+  const [
+    java,
+    controlPlane,
+    harness,
+    storage,
+    workerResult,
+    logs,
+    workerGateway,
+  ] = await Promise.all([
+    probeJavaControlPlane(
+      javaBaseUrl,
+      options.localOps?.javaPid,
+      exactSecrets,
+      now,
+      fetchImpl,
+      processAlive,
+    ),
+    probeControlPlaneOpsStatus(
+      internalBaseUrl,
+      options.localOps?.harnessToken,
+      fetchImpl,
+    ),
+    readHarnessHealthSummary(
+      dataDirectory,
+      options.localOps?.harnessPid,
+      exactSecrets,
+      nowMs,
+      processAlive,
+    ),
+    readStorageSummary(
+      dataDirectory,
+      exactSecrets,
+      options.localOps?.databaseEngine,
+      options.localOps?.databaseTarget,
+    ),
+    readRuntimeWorkersSummary(
+      dataDirectory,
+      exactSecrets,
+      processAlive,
+      readProcStat,
+      readBootId,
+      readBootTimeSeconds,
+    ),
+    readLogsAvailability(dataDirectory),
+    options.localOps?.probeWorkerGatewayStatus
+      ? options.localOps.probeWorkerGatewayStatus().catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]);
 
   const workers = workerResult.summary;
   const pidsToSample: number[] = [];
@@ -1799,6 +1815,7 @@ export async function collectManagedLocalOpsStatus(
       adoptableWorkers,
     },
     logs,
+    ...(workerGateway?.enabled ? { workerGateway } : {}),
   };
 }
 
