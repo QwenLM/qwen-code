@@ -50,13 +50,6 @@ const COPIES = {
 // contract; see "The 29 names outside the contract" in
 // docs/design/2026-12-24-acp-protocol-package.md.
 const OUTSIDE_THE_CONTRACT = {
-  'packages/acp-bridge/src/bridgeTypes.ts': [
-    'craft/claimTodoStopGuardContinuation',
-    'craft/todoStopGuardQueueReleased',
-  ],
-  'packages/channels/base/src/AcpBridge.ts': [
-    'craft/claimTodoStopGuardContinuation',
-  ],
   'packages/cli/src/acp-integration/acpAgent.ts': [
     'qwen/permissions/getSettings',
     'qwen/providers/connect',
