@@ -532,6 +532,10 @@ export function registerHostedTakeoverRoutes({
                 clientFiles: session.clientFiles,
                 skills: session.skills,
                 skillGrants: await refreshHostedSkillGrants(session),
+                restorePackages: async () =>
+                  session.extensions?.restoreRuntime(() =>
+                    session.hooks?.workerRestarted(),
+                  ),
                 extensionConfig: session.extensionBundle
                   ? {
                       revision: session.extensionBundle.configRevision,
