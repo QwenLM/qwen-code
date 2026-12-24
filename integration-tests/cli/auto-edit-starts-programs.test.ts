@@ -52,6 +52,7 @@ describe('Auto-Edit with a host that answers approval requests', () => {
   const run = async (
     script: () => Script,
     files: Record<string, string> = {},
+    observeFrame?: (frame: unknown) => void,
   ): Promise<string[]> => {
     await rig.setup('auto-edit-starts-programs');
     for (const [path, content] of Object.entries(files)) {
@@ -84,6 +85,8 @@ describe('Auto-Edit with a host that answers approval requests', () => {
         'stream-json',
         '--approval-mode',
         'auto-edit',
+        '--max-wall-time',
+        '30s',
         '--auth-type',
         'openai',
         '--model',
@@ -105,6 +108,7 @@ describe('Auto-Edit with a host that answers approval requests', () => {
       output = lines.pop()!;
       for (const line of lines.filter((text) => text.startsWith('{'))) {
         const frame = JSON.parse(line);
+        observeFrame?.(frame);
         if (frame.type === 'result') child.stdin.end();
         if (frame.request?.subtype !== 'can_use_tool') continue;
         asked.push(frame.request.tool_name);
@@ -224,6 +228,57 @@ describe('Auto-Edit with a host that answers approval requests', () => {
       started: false,
     });
   });
+
+  it.each<[string, ToolCall]>([
+    ['skill', fakeToolCall('skill', { skill: 'helper' })],
+    [
+      'agent',
+      fakeToolCall('agent', {
+        description: 'delegate',
+        prompt: 'NESTED-TASK',
+        subagent_type: 'plain',
+        isolation: 'worktree',
+      }),
+    ],
+  ])(
+    'declines a foreground subagent %s call and finishes the turn',
+    async (name, call) => {
+      const frames: unknown[] = [];
+      const asked = await run(
+        () => ({
+          'HELPER-TASK': [[call]],
+          'MAIN-TASK': [[delegate('plain')]],
+        }),
+        {
+          '.qwen/agents/plain.md': definition('plain', ''),
+          '.qwen/skills/helper/SKILL.md': definition(
+            'helper',
+            'allowedTools:\n  - Glob\n',
+          ),
+        },
+        (frame) => frames.push(frame),
+      );
+      expect(asked).toEqual([]);
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: false });
+      expect(frames).toContainEqual(
+        expect.objectContaining({
+          type: 'user',
+          parent_tool_use_id: expect.any(String),
+          message: expect.objectContaining({
+            content: [
+              expect.objectContaining({
+                type: 'tool_result',
+                is_error: true,
+                content: expect.stringContaining(
+                  `Tool "${name}" was not run because the stream-JSON host cannot answer approval requests from subagents.`,
+                ),
+              }),
+            ],
+          }),
+        }),
+      );
+    },
+  );
 
   it('asks for none of a plain agent, a text-only skill, a web fetch and a file edit', async () => {
     const asked = await run(

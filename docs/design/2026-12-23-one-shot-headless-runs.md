@@ -96,6 +96,8 @@ These rules apply to one-shot runs only.
 - **Skills.** Loading a skill needs no approval if it has neither hooks nor `allowedTools`. It is then only text and at most a choice of model. A name that resolves to a custom command or an MCP prompt instead of a skill still needs approval.
 - **Auto-Edit** approves file edits only. Today it also approves every other call whose prompt is purely informational: `read_file` outside the workspace, web fetches and searches, skills with `allowedTools`, scheduled tasks. Those calls now need a rule, as in Ask Permissions. Interactive sessions and stream-JSON input keep today's Auto-Edit, with two exceptions. It asks before a subagent launch that needs approval in a one-shot run. It also asks before loading a skill whose hooks or `allowedTools` take effect, except for the skills that ship with Qwen Code.
 
+With stream-JSON input, the host can answer these Auto-Edit requests in the main conversation. A subagent call that still needs approval after rules and hooks is declined, and the turn can continue.
+
 In Auto the classifier still reviews the launches that need approval. For other subagents and text-only skills it reviews subsequent calls that need approval and skips the launch.
 
 ### Auto, when it was chosen

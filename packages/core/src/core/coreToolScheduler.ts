@@ -317,6 +317,7 @@ import {
 } from './tool-span-helpers.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
+  getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
@@ -4871,15 +4872,25 @@ export class CoreToolScheduler {
               continue;
             }
 
-            const isNonInteractiveDeny =
+            const isNonInteractive =
               !this.config.isInteractive() &&
-              !this.config.getExperimentalZedIntegration() &&
-              // STREAM_JSON is exempt because a host can answer
-              // `can_use_tool` — but that host is programmatic, so it cannot
-              // give the human-only confirmation the destructive guard
-              // escalated to. Deny here rather than hand it a dialog it is
-              // allowed to approve.
-              (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
+              !this.config.getExperimentalZedIntegration();
+            const isStreamJson =
+              isNonInteractive &&
+              this.config.getInputFormat() === InputFormat.STREAM_JSON;
+            // The stream-JSON host only gets requests from the main scheduler.
+            const cannotAskStreamJsonHost =
+              isStreamJson &&
+              approvalMode === ApprovalMode.AUTO_EDIT &&
+              confirmationDetails.type === 'info' &&
+              confirmationDetails.autoEditAsks === true &&
+              getCurrentAgentId() !== null &&
+              !this.config.getShouldAvoidPermissionPrompts?.();
+            const isNonInteractiveDeny =
+              isNonInteractive &&
+              // A programmatic host cannot provide a human-only confirmation.
+              (!isStreamJson ||
+                cannotAskStreamJsonHost ||
                 autoModeFallbackRequiresHuman);
 
             const portableAllow =
@@ -5209,9 +5220,11 @@ export class CoreToolScheduler {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
-                  : modAsk
-                    ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
-                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+                  : cannotAskStreamJsonHost
+                    ? `Tool "${reqInfo.name}" was not run because the stream-JSON host cannot answer approval requests from subagents.`
+                    : modAsk
+                      ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
+                      : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
               if (planShellDecision.classification === 'unknown') {
                 rejectPlanShell(errorMessage);
                 continue;
