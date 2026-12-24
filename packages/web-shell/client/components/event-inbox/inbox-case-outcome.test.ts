@@ -544,6 +544,52 @@ describe('classifyInboxCaseOutcome', () => {
     });
   });
 
+  it('stops previous delivery lookups when a new event clears the old plan', () => {
+    const notDelivered = [
+      entry('dispatching', 'intent', 20_000),
+      entry('awaiting_user', 'not_delivered', 30_000),
+    ];
+    const afterEvidence = classifyInboxCaseOutcome(
+      makeCase({ state: 'pending', decision: undefined, attempts: 1 }),
+      [...notDelivered, entry('pending', 'evidence', 40_000)],
+    );
+    expect(afterEvidence).toMatchObject({
+      kind: 'in_progress',
+      severity: 'info',
+      isAnomaly: false,
+      latestReason: 'evidence',
+    });
+
+    const afterReady = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', decision: undefined, attempts: 1 }),
+      [...notDelivered, entry('awaiting_user', 'pr_ready_to_merge', 40_000)],
+    );
+    expect(afterReady.kind).toBe('none');
+    expect(afterReady.isAnomaly).toBe(false);
+
+    const afterMerged = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'dispatch_failed', 30_000),
+        entry('awaiting_user', 'pr_merged_cleanup', 40_000),
+      ],
+    );
+    expect(afterMerged.kind).toBe('none');
+    expect(afterMerged.isAnomaly).toBe(false);
+
+    const unresolvedAfterEvent = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'receipt_unknown', 30_000),
+        entry('awaiting_user', 'pr_ready_to_merge', 40_000),
+      ],
+    );
+    expect(unresolvedAfterEvent.kind).toBe('delivery_uncertain');
+    expect(unresolvedAfterEvent.isAnomaly).toBe(true);
+  });
+
   it('classifies readonly_diagnosis_ready as readonly_diagnosed with strict receipt proof for handler', () => {
     const diagnosed = classifyInboxCaseOutcome(
       makeCase({

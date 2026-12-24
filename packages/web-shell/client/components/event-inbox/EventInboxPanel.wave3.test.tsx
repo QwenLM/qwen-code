@@ -1282,4 +1282,87 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
     expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['evidence', 'pending'],
+    ['pr_ready_to_merge', 'awaiting_user'],
+  ] as const)(
+    'stops showing the old not-delivered card after recheck sees %s (%s)',
+    async (reason, nextState) => {
+      const initial = makeCase(`new-event-${reason}`, {
+        state: 'awaiting_user',
+        sessionId: 'source-session',
+        title: `Old Not Delivered ${reason}`,
+        attempts: 1,
+      });
+      const decisionId = initial.decision?.id;
+      const initialDetail: DaemonInboxCaseDetail = {
+        case: initial,
+        history: [
+          { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+          {
+            at: 20_000,
+            state: 'awaiting_user',
+            reason: 'not_delivered',
+            decisionId,
+          },
+        ],
+      };
+      const updatedDetail: DaemonInboxCaseDetail = {
+        case: {
+          ...initial,
+          state: nextState,
+          decision: undefined,
+          revision: initial.revision + 1,
+          updatedAt: 130_000,
+          title: `New Version ${reason}`,
+        },
+        history: [
+          ...initialDetail.history,
+          { at: 130_000, state: nextState, reason },
+        ],
+      };
+      mockClient.listInboxCases.mockImplementation(
+        async ({ state }: { state?: string }) =>
+          state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+      );
+      mockClient.getInboxCase.mockReset();
+      mockClient.decideInboxCase.mockReset();
+      mockClient.getInboxCase
+        .mockResolvedValueOnce(initialDetail)
+        .mockResolvedValueOnce(updatedDetail);
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Needs my decision' }),
+      );
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: new RegExp(initial.title),
+        }),
+      );
+      const card = await screen.findByTestId('inbox-case-outcome-card');
+      expect(card.getAttribute('data-outcome-kind')).toBe('not_delivered');
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Re-check status' }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
+      );
+      const historySummary = screen.getByText('History');
+      const progress = historySummary.closest('details')?.parentElement;
+      expect(progress?.querySelector('strong')?.textContent).toBe(
+        nextState === 'pending' ? 'Pending' : 'Needs decision',
+      );
+      if (nextState === 'awaiting_user') {
+        expect(screen.getByText(`New Version ${reason}`)).toBeTruthy();
+      }
+      expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+    },
+  );
 });

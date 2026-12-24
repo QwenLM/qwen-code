@@ -69,6 +69,13 @@ const IN_PROGRESS_STATES = new Set<DaemonInboxCase['state']>([
   'verifying',
 ]);
 
+const NEW_EVENT_BOUNDARY_REASONS = new Set([
+  'evidence',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'human_review',
+]);
+
 const NO_DECISION_KEY = '__no_decision__';
 
 function normalizeAttempts(attempts: number): number {
@@ -135,7 +142,11 @@ function resolveRelevantDelivery(
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const entry = history[i];
     if (!entry) continue;
-    if (entry.reason === 'retry') return undefined;
+    if (
+      entry.reason === 'retry' ||
+      NEW_EVENT_BOUNDARY_REASONS.has(entry.reason)
+    )
+      return undefined;
     if (DELIVERY_REASONS.has(entry.reason)) {
       return entry;
     }
