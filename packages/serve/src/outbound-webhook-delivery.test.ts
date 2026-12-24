@@ -16,6 +16,8 @@ import {
   type ChannelDaemonWorkerHandle,
 } from './support/commands/channel/daemon-worker.js';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
@@ -43,11 +45,13 @@ it.each([
     type: 'feishu-webhook',
     url: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-token',
     response: '{"code":0}',
+    progress: '"'.repeat(9_800),
   },
   {
     type: 'wecom-webhook',
     url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-token',
     response: '{"errcode":0}',
+    progress: '中'.repeat(1_266),
   },
 ])('delivers authorized results through the $type worker', async (platform) => {
   const root = fs.realpathSync(
@@ -159,6 +163,9 @@ it.each([
       workspace,
       () => manager as ChannelWorkerManager,
       authorizations,
+      undefined,
+      undefined,
+      qwenHome,
     );
     const target = {
       channelName: 'reports',
@@ -247,6 +254,54 @@ it.each([
                 },
       })),
     );
+
+    if (platform.progress !== undefined) {
+      const { sessionId, taskId } = scheduled;
+      await Storage.runWithResolvedRuntimeBaseDir(qwenHome, () =>
+        updateCronTasks(workspace, () => [
+          {
+            id: taskId,
+            sessionId,
+            cron: '* * * * *',
+            prompt: 'Generate a report',
+            recurring: true,
+            createdAt: 1,
+            lastFiredAt: null,
+            delivery: { kind: 'channel', target },
+          },
+        ]),
+      );
+      const fire = {
+        ...scheduled,
+        firedAt: 200,
+        deliveryId: 'daily-report:200',
+      };
+      await expect(
+        handler({ ...fire, stage: 'interim', text: 'Waiting' }),
+      ).resolves.toEqual({ status: 'delivered' });
+      const report = 'Verified 13 rows. ' + 'r'.repeat(580);
+      const prefix = platform.progress + '\n\n';
+      await expect(
+        handler({
+          ...fire,
+          deliveryId: 'daily-report:200:final',
+          stage: 'final',
+          text: prefix + report,
+          lastReplyStart: prefix.length,
+        }),
+      ).resolves.toEqual({ status: 'delivered' });
+      expect(transport).toHaveBeenCalledTimes(5);
+      expect(JSON.stringify(requests[3]?.body)).toContain('Waiting');
+      expect(requests[4]?.body).toMatchObject(
+        platform.type === 'wecom-webhook'
+          ? { markdown_v2: { content: report } }
+          : {
+              card: {
+                body: { elements: [{ tag: 'markdown', content: report }] },
+              },
+            },
+      );
+    }
   } finally {
     try {
       await worker?.close();

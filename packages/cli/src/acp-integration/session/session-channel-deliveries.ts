@@ -28,6 +28,7 @@ interface OpenRun {
   delivery: ScheduledRunDelivery;
   interim: Promise<void>;
   laterReplies?: string;
+  lastReplyStart?: number;
 }
 
 /**
@@ -102,6 +103,8 @@ export class SessionChannelDeliveries {
           -MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
         )
       : reply;
+    const start = run.laterReplies.length - reply.length;
+    run.lastReplyStart = start > 0 ? start : undefined;
   }
 
   /** Sends the later replies of every open run whose work has settled. */
@@ -115,10 +118,15 @@ export class SessionChannelDeliveries {
       for (const [workChainId, run] of this.#openRuns) {
         if (this.host.hasPendingWork(workChainId)) continue;
         this.#openRuns.delete(workChainId);
-        const { delivery, interim, laterReplies } = run;
+        const { delivery, interim, laterReplies, lastReplyStart } = run;
         if (laterReplies) {
           void interim.then(() =>
-            this.#submitScheduled(delivery, laterReplies, 'final'),
+            this.#submitScheduled(
+              delivery,
+              laterReplies,
+              'final',
+              lastReplyStart,
+            ),
           );
         }
       }
@@ -129,6 +137,7 @@ export class SessionChannelDeliveries {
     { taskId, firedAt, targets }: ScheduledRunDelivery,
     text: string,
     stage?: ScheduledDeliveryStage,
+    lastReplyStart?: number,
   ): Promise<void> {
     return this.submit({
       deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
@@ -138,6 +147,7 @@ export class SessionChannelDeliveries {
       taskId,
       firedAt,
       ...(stage ? { stage } : {}),
+      ...(lastReplyStart !== undefined ? { lastReplyStart } : {}),
     });
   }
 }

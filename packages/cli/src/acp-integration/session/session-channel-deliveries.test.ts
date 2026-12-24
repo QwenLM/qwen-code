@@ -76,6 +76,7 @@ describe('SessionChannelDeliveries', () => {
       deliveryId: 'task-1:2000:final',
       text: 'one of two finished\n\n72 rows verified',
       stage: 'final',
+      lastReplyStart: 'one of two finished\n\n'.length,
     });
   });
 
@@ -91,9 +92,10 @@ describe('SessionChannelDeliveries', () => {
     pending.clear();
     await settle();
 
-    const { text } = submit.mock.calls[1]![0];
+    const { text, lastReplyStart } = submit.mock.calls[1]![0];
     expect(text).toHaveLength(MAX_CHANNEL_DELIVERY_TEXT_LENGTH);
     expect(text.endsWith('x\n\n72 rows verified\n\ntimer stopped')).toBe(true);
+    expect(text.slice(lastReplyStart)).toBe('timer stopped');
   });
 
   it('waits for the interim batch before submitting its final batch', async () => {

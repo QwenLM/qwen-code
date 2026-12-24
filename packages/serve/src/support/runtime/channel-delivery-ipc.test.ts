@@ -38,6 +38,22 @@ describe('channel delivery IPC', () => {
     expect(isChannelDeliveryMessage(message)).toBe(true);
   });
 
+  it('accepts the last reply offset only when it points inside the text', () => {
+    const lastReplyStart = 'progress\n\n'.length;
+    const combined = { ...request, text: 'progress\n\nreport', lastReplyStart };
+    expect(
+      isChannelDeliveryMessage(createChannelDeliveryMessage(combined)),
+    ).toBe(true);
+    expect(
+      isChannelDeliveryMessage(
+        createChannelDeliveryMessage({
+          ...combined,
+          lastReplyStart: combined.text.length,
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it.each([
     null,
     {},

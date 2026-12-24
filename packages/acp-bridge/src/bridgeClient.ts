@@ -2437,6 +2437,7 @@ export class BridgeClient implements Client {
     const taskId = params['taskId'];
     const firedAt = params['firedAt'];
     const stage = params['stage'];
+    const lastReplyStart = params['lastReplyStart'];
     const allowedKeys =
       source === 'prompt'
         ? new Set([
@@ -2456,6 +2457,7 @@ export class BridgeClient implements Client {
             'taskId',
             'firedAt',
             'stage',
+            'lastReplyStart',
           ]);
     const correlationValid =
       source === 'prompt'
@@ -2467,6 +2469,13 @@ export class BridgeClient implements Client {
           deliveryId === scheduledDeliveryId(taskId, firedAt, stage);
     if (
       !correlationValid ||
+      (lastReplyStart !== undefined &&
+        (source !== 'scheduled' ||
+          stage !== 'final' ||
+          typeof lastReplyStart !== 'number' ||
+          !Number.isInteger(lastReplyStart) ||
+          lastReplyStart <= 0 ||
+          lastReplyStart >= text.length)) ||
       !Object.keys(params).every((key) => allowedKeys.has(key))
     ) {
       throw RequestError.invalidParams(
@@ -2480,6 +2489,7 @@ export class BridgeClient implements Client {
       deliveryId,
       text,
       ...(isScheduledDeliveryStage(stage) ? { stage } : {}),
+      ...(lastReplyStart !== undefined ? { lastReplyStart } : {}),
     };
     const origin =
       source === 'scheduled'

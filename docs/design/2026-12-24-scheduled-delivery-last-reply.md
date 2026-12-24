@@ -24,6 +24,8 @@ If work is still pending when the first turn ends, its reply is delivered at onc
 
 The final message is not only the last reply, because the report is not always last. A run that has reported can still get a notice, for example about a timer it stopped or a wait that ran out, and the turn this starts ends with a short remark. Sending only that remark would lose the report. If the replies exceed the delivery size limit, the oldest text is dropped, so the end of the run is kept.
 
+WeCom and Feishu webhooks also enforce destination-specific byte limits. If either adapter rejects the combined message on size before sending it, the worker sends the last reply by itself to that destination. Other destinations still receive the combined message if they accept it.
+
 The alternative is to hold the first reply and send one message. It needs a time limit, because a run may start a server that never exits, and a daemon restart while waiting would lose the only message. With two messages the first one is never worse than today, so no limit is needed.
 
 ### Which work belongs to a run
@@ -68,6 +70,7 @@ The kind of task, the kind it was registered as, and the order of edits and fire
 - Interim at once, then the later replies in one message after all work of the run has settled, for a background shell and for a loop wakeup.
 - A report stays in the final message when a later notice of the same run produces another reply.
 - Later replies above the size limit lose their oldest text, not their newest.
+- A last reply that fits a WeCom or Feishu webhook is delivered once when the combined message exceeds that webhook's limit.
 - Replies to other work in the session are not delivered; a failed later turn adds nothing.
 - The daemon refuses a final message without an interim one, a repeated one, and one with another id, target, session or workspace.
 - After edits by another daemon that this one has not seen, including a change between one-shot and recurring, a final message reaches only the current targets, and is not lost when the scheduler removed the task.

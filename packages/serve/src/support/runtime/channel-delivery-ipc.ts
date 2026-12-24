@@ -46,6 +46,7 @@ export interface ChannelDeliveryRequest {
   channelName: string;
   target: { type: 'user'; id: string } | { type: 'chat'; id: string };
   text: string;
+  lastReplyStart?: number;
 }
 
 export interface ChannelDeliveryRequestMessage {
@@ -105,12 +106,18 @@ function isChannelDeliveryRequest(
 ): value is ChannelDeliveryRequest {
   if (typeof value !== 'object' || value === null) return false;
   const request = value as Record<string, unknown>;
+  const lastReplyStart = request['lastReplyStart'];
   return (
     isNonEmptyString(request['deliveryId']) &&
     isNonEmptyString(request['channelName']) &&
     isChannelDeliveryTarget(request['target']) &&
     isNonEmptyString(request['text']) &&
-    request['text'].length <= MAX_CHANNEL_DELIVERY_TEXT_LENGTH
+    request['text'].length <= MAX_CHANNEL_DELIVERY_TEXT_LENGTH &&
+    (lastReplyStart === undefined ||
+      (typeof lastReplyStart === 'number' &&
+        Number.isInteger(lastReplyStart) &&
+        lastReplyStart > 0 &&
+        lastReplyStart < request['text'].length))
   );
 }
 

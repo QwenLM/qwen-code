@@ -175,6 +175,7 @@ describe('Session scheduled delivery follow-up', () => {
         {
           ...final,
           text: '72 rows verified.\n\nTimer stopped, nothing left to do.',
+          lastReplyStart: '72 rows verified.\n\n'.length,
         },
       ]),
     );

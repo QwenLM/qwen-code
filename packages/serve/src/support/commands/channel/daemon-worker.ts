@@ -1439,10 +1439,24 @@ export async function runChannelDaemonWorker(
             `Channel "${request.channelName}" is not running.`,
           );
         }
-        await channel.deliverProactive(
-          { channelName: request.channelName, ...request.target },
-          request.text,
-        );
+        const target = { channelName: request.channelName, ...request.target };
+        try {
+          await channel.deliverProactive(target, request.text);
+        } catch (error) {
+          if (
+            request.lastReplyStart === undefined ||
+            !isChannelProactiveDeliveryError(error) ||
+            !('sizeLimitExceeded' in error) ||
+            error.sizeLimitExceeded !== true
+          ) {
+            throw error;
+          }
+          // These size checks reject locally, before the webhook is called.
+          await channel.deliverProactive(
+            target,
+            request.text.slice(request.lastReplyStart),
+          );
+        }
       },
       validateWebhookTask(task: ChannelWebhookTask): void {
         const channel = channels.get(task.channelName);

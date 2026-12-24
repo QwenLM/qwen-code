@@ -593,6 +593,9 @@ export function createBoundChannelDeliveryHandler(
           channelName: target.channelName,
           target: { type: target.type, id: target.id },
           text: info.text,
+          ...(info.lastReplyStart !== undefined
+            ? { lastReplyStart: info.lastReplyStart }
+            : {}),
         });
         return { status: 'delivered' };
       } catch (err) {

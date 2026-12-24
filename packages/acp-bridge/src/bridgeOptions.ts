@@ -1081,6 +1081,7 @@ export type ChannelDeliveryInfo = {
   taskId?: string;
   firedAt?: number;
   stage?: ScheduledDeliveryStage;
+  lastReplyStart?: number;
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {
