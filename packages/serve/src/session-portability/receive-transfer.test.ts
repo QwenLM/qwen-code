@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -51,6 +52,15 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await rm(root, { force: true, recursive: true, maxRetries: 3 });
 });
+
+function simulateInodeReuse(cwd: string) {
+  const stat = fs.statSync;
+  vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+    const info = stat(file, options);
+    if (file === cwd && info && 'birthtimeNs' in info) info.birthtimeNs += 1n;
+    return info;
+  });
+}
 
 async function setup(mode: 'history' | 'files' | 'missing' = 'history') {
   const source = await workspace(
@@ -213,6 +223,30 @@ describe('session transfer receiver', () => {
     await mkdir(cwd);
     await send().expect(409);
     expect(await service.getSessionLocation(sessionId)).toBeUndefined();
+  });
+
+  it('rejects an upload if the replacement directory reuses the inode', async () => {
+    const { target, check, send, service } = await setup('files');
+    await check().expect(200);
+    simulateInodeReuse(target.workspaceCwd);
+    expect((await send().expect(409)).body.code).toBe('workspace_changed');
+    expect(await service.getSessionLocation(sessionId)).toBeUndefined();
+    await expect(
+      readFile(path.join(target.workspaceCwd, report)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects an old receipt after restart if the directory inode was reused', async () => {
+    const { target, send, start, status } = await setup();
+    await send().expect(200);
+    simulateInodeReuse(target.workspaceCwd);
+    const restarted = start({
+      ...target,
+      generationGuard: createWorkspaceGenerationGuard(),
+    });
+    expect((await status(restarted.app).expect(409)).body.code).toBe(
+      'target_changed',
+    );
   });
 
   it('cannot confirm history against a missing or replaced workspace directory', async () => {

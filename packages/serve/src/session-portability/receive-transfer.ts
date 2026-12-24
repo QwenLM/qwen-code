@@ -5,7 +5,7 @@
  */
 
 import type { Application, Response } from 'express';
-import { realpathSync, statSync } from 'node:fs';
+import fs from 'node:fs';
 import { mkdir, stat, statfs } from 'node:fs/promises';
 import { z } from 'zod';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
@@ -69,10 +69,10 @@ function allowed(grant: DaemonLinkGrant, runtime: WorkspaceRuntime) {
 // Session history can outlive its workspace directory.
 function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
   try {
-    if (realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
-    const info = statSync(workspaceCwd, { bigint: true });
-    if (info.isDirectory() && info.ino)
-      return String(info.dev) + ':' + String(info.ino);
+    if (fs.realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
+    const info = fs.statSync(workspaceCwd, { bigint: true });
+    if (info.isDirectory() && info.ino && info.birthtimeNs > 0n)
+      return [info.dev, info.ino, info.birthtimeNs].join(':');
   } catch {
     return undefined;
   }
