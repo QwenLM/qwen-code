@@ -17,17 +17,16 @@ import {
   type BridgeSessionState,
 } from '../bridgeTypes.js';
 import { DAEMON_ACP_NDJSON_LIMITS } from '../channel/ndJsonStream.js';
+import {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  STAGED_LOAD_REPLAY_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
-/**
- * Capability advertised in `initialize.clientCapabilities._meta` by a
- * same-host `qwen serve` daemon to let its child `qwen --acp` process stage
- * oversized text writes and bulk load-replay envelopes through a private
- * daemon-owned `0o700` directory instead of serializing >256 KiB inline over
- * the single-threaded ACP stdio NDJSON pipe.
- */
-export const SAME_HOST_STAGING_CAPABILITY_META_KEY = 'qwenSameHostStaging';
-export const STAGED_WRITE_META_KEY = 'qwenStagedWrite';
-export const STAGED_LOAD_REPLAY_META_KEY = 'qwenLoadReplayStaged';
+export {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  STAGED_LOAD_REPLAY_META_KEY,
+  STAGED_WRITE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 export const SAME_HOST_STAGING_VERSION = 1 as const;
 
 /**
