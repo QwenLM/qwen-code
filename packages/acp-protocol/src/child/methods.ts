@@ -19,6 +19,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',
   sessionAgents: 'qwen/status/session/agents',
+  sessionTeam: 'qwen/status/session/team',
   sessionAgentTrace: 'qwen/status/session/agent_trace',
   sessionStats: 'qwen/status/session/stats',
   sessionLspStatus: 'qwen/status/session/lsp',
@@ -266,9 +267,7 @@ export const SESSION_SOURCES_METHODS = {
  * silently desync them into a runtime `-32601 methodNotFound` (which would
  * latch the drain off for the session). The desktop ACP client answers the same
  * method from its own in-memory queue; in `qwen serve` the daemon answers it
- * from `SessionEntry.midTurnMessageQueue`. Responses may also carry
- * `hasQueuedPrompt` so an armed daemon Todo guard yields to complete FIFO
- * prompts; older clients can omit it.
+ * from `SessionEntry.midTurnMessageQueue`.
  */
 export const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
 // A drain with `userInputOnly: true` (sent for send-now) takes only messages
