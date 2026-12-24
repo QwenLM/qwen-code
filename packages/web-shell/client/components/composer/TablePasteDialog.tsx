@@ -64,6 +64,12 @@ export function TablePasteDialog({
         // Native insertion keeps textarea undo history; controlled updates don't.
         const plain = text.replace(/\r\n?/g, '\n');
         const doc = textarea.ownerDocument;
+        if (getShadowAwareActiveElement(textarea) === textarea) {
+          // WebKit folds programmatic insertText into an open typing undo
+          // step. selectAll closes that typing step without adding a new one.
+          doc.execCommand?.('selectAll');
+          textarea.setSelectionRange(caret, caret);
+        }
         if (
           getShadowAwareActiveElement(textarea) !== textarea ||
           !doc.execCommand?.('insertText', false, plain)

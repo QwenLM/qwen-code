@@ -217,6 +217,53 @@ describe.each([false, true])('table paste (touch=%s)', (touch) => {
   });
 });
 
+it('closes the typing undo step before native touch insertion', () => {
+  mount(true);
+  act(() => ref.current!.setText('abc'));
+  const textarea = editor() as HTMLTextAreaElement;
+  act(() => textarea.focus());
+  textarea.setSelectionRange(2, 2);
+  const plain = text.replace(/\r\n?/g, '\n');
+  const calls: unknown[][] = [];
+  const exec = vi.fn((command: string, ...args: unknown[]) => {
+    calls.push([
+      command,
+      ...args,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    ]);
+    if (command === 'selectAll') {
+      textarea.setSelectionRange(0, textarea.value.length);
+    } else if (command === 'insertText') {
+      textarea.setRangeText(
+        plain,
+        textarea.selectionStart,
+        textarea.selectionEnd,
+        'end',
+      );
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return true;
+  });
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  Object.defineProperty(document, 'execCommand', {
+    value: exec,
+    configurable: true,
+  });
+  try {
+    paste();
+    choose('text');
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'execCommand', descriptor);
+    else Reflect.deleteProperty(document, 'execCommand');
+  }
+  expect(calls).toEqual([
+    ['selectAll', 2, 2],
+    ['insertText', false, plain, 2, 2],
+  ]);
+  expect(ref.current!.getText()).toBe(`ab${plain}c`);
+});
+
 it.each(['text', 'table', 'cancel'] as const)(
   'restores the expanded textarea on %s',
   async (choice) => {

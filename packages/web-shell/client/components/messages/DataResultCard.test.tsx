@@ -292,6 +292,75 @@ it('keeps partial cell endpoints when copying a selection', () => {
   selection.removeAllRanges();
 });
 
+it('skips a boundary cell whose endpoint selects no characters', () => {
+  const grid =
+    'data-result/v1 ' +
+    JSON.stringify({
+      columns: [
+        { name: 'code', type: 'text' },
+        { name: 'note', type: 'text' },
+      ],
+      rows: [
+        ['01', 'Ann'],
+        ['02', 'Ben'],
+        ['03', 'Cam'],
+      ],
+      truncated: false,
+      totalRows: 3,
+    });
+  render(replay(grid));
+  const cells = host.querySelectorAll('tbody td');
+  const start = cells[0]!.querySelector('bdi')!.firstChild!;
+  const boundary = cells[4]!.querySelector('bdi')!.firstChild!;
+  const range = document.createRange();
+  range.setStart(start, 0);
+  range.setEnd(boundary, 0);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  cells[0]!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith(
+    'text/plain',
+    '01\tAnn\n02\tBen',
+  );
+  selection.removeAllRanges();
+});
+
+it('keeps an empty cell fully covered by the selection', () => {
+  const grid =
+    'data-result/v1 ' +
+    JSON.stringify({
+      columns: [
+        { name: 'code', type: 'text' },
+        { name: 'note', type: 'text' },
+      ],
+      rows: [
+        ['01', ''],
+        ['02', ''],
+      ],
+      truncated: false,
+      totalRows: 2,
+    });
+  render(replay(grid));
+  const tbody = host.querySelector('tbody')!;
+  const range = document.createRange();
+  range.selectNodeContents(tbody);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  tbody.querySelector('td')!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith('text/plain', '01\t\n02\t');
+  selection.removeAllRanges();
+});
+
 it('keeps an existing MCP App in control even with a marked text block', () => {
   render({
     ...replay(wire),

@@ -75,13 +75,12 @@ function selectedTableTsv(
         endsAtCell ? contents.endContainer : range.endContainer,
         endsAtCell ? contents.endOffset : range.endOffset,
       );
-      if (intersection.collapsed) {
-        const contained =
-          range.compareBoundaryPoints(Range.START_TO_START, cellRange) <= 0 &&
-          range.compareBoundaryPoints(Range.END_TO_END, cellRange) >= 0;
-        if (!contained) return;
-      }
-      rowValues.set(column, spreadsheetCell(intersection.toString()));
+      const contained =
+        range.compareBoundaryPoints(Range.START_TO_START, cellRange) <= 0 &&
+        range.compareBoundaryPoints(Range.END_TO_END, cellRange) >= 0;
+      const text = intersection.toString();
+      if (text === '' && !contained) return;
+      rowValues.set(column, spreadsheetCell(text));
       minColumn = Math.min(minColumn, column);
       maxColumn = Math.max(maxColumn, column);
     });
