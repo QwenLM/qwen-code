@@ -1,0 +1,84 @@
+# `qwen serve` and `qwen daemon` in the new CLI
+
+[English](2026-12-24-qwen-serve-command.md) | [简体中文](2026-12-24-qwen-serve-command.zh-CN.md)
+
+Status: implemented by the pull request that adds this document. It builds on [the ACP child](2026-12-24-qwen-acp-server.md) (#22271).
+
+## Problem
+
+The daemon lives in `packages/serve` and no longer depends on the 0.x CLI, and the new CLI in `packages/qwen` can act as its ACP child. But the new CLI answers `qwen serve` with "not supported yet", so using the two together still takes the 0.x CLI and `QWEN_CLI_ENTRY`.
+
+## Goals
+
+- `qwen serve` and `qwen daemon` work in the new CLI and start its own `qwen --acp` as the child.
+- REST, SSE, Web Shell and the wire protocol do not change.
+- `qwen`, `qwen -p` and `qwen --acp` behave as before and do not load the daemon.
+
+## Non-goals
+
+- Changes to `packages/serve` or `packages/harness`.
+- More private ACP methods, self-update, extensions, and restricted Inbox sessions, whose worker lives in the 0.x CLI.
+- Message channels. `qwen channel` stays a placeholder.
+
+## Design
+
+### Routing
+
+`main.ts` looks at the first argument before it translates 0.x flags or loads the kernel:
+
+1. A worker command the daemon starts, as named by `resolveWorkerRole`. A role with `skipsStartup` runs at once. The others run after the inherited credentials below are removed.
+2. `serve` tries `tryRunServeFastPath`, then parses the full options with yargs and `serveCommand`.
+3. `daemon` parses with yargs and `daemonCommand`.
+4. Anything else goes to the kernel as before.
+
+Before yargs parses `serve` or `daemon`, `QWEN_HOME` and `QWEN_RUNTIME_DIR` are read from the user's `.env`, as the daemon itself does, so both use the same directory for daemon records.
+
+The daemon is imported only in the first three cases. The bridge starts its child from `process.argv[1]`, which is this CLI, so no setting is needed.
+
+An inherited peer-messaging address and token are removed for `serve`, `daemon` and the later workers. The external tool guard token is removed for all but `serve`, which reads and deletes it itself.
+
+The kernel's command list also declares `serve` and `daemon`, so `qwen --help` shows them. That declaration runs only when an option precedes the name, as in `qwen --debug serve`. It asks for the name first and exits with status 1.
+
+### Host
+
+`ServeHost` provides only `getVersion`. Without `selfUpdate` the update routes report that updating is unavailable.
+
+The version is the one in `packages/qwen/package.json`, not the kernel version that `qwen --version` prints. Managed mode uses it to choose the runtime to download, and an SSH runtime is refused unless it reports the same version. Both need the release version.
+
+### Options that are not supported
+
+`--experimental-lsp`, `--restore-ask-user-question` and `--openai-logging-dir` are forwarded to a child that does not know them, `--experimental-paired-engines` starts a child with `--acp-execution-engine`, which it does not know either, and `--channel` needs a channel worker. `qwen serve` names the option and exits with status 1.
+
+The check reads parsed options, not raw arguments: the result of `parseServeFastPathArgs` for the fast path, and the yargs arguments in a wrapper around the handler of `serveCommand`. Turning an option off, as in `--no-experimental-lsp`, is accepted.
+
+### Channels in settings
+
+A workspace can list channels under `serve.channels`. The daemon starts `qwen channel daemon-worker` for them, which reaches the placeholder and exits with status 1. The daemon then logs that `qwen channel` is not supported, prints "Continuing without channels", and serves everything else. `/daemon/status` shows a `channel_restore_failed` warning. This needs no code of its own.
+
+### Child processes
+
+The daemon can keep a pre-warmed child waiting on a private standby handshake. The new CLI does not implement it, so `serve` turns pre-warming off by setting `QWEN_SERVE_ACP_STANDBY` to `0`.
+
+### Uncaught errors
+
+`node-pty` reports a terminal that closed during a read or resize as an uncaught exception. As in the 0.x entry, `serve` ignores those, so closing a Web Shell terminal does not end the daemon. Any other uncaught exception prints and exits with status 1.
+
+## Known limits
+
+- `qwen --version` and the daemon show different versions until the kernel version follows the release.
+- Daemon features built on private methods the child does not implement answer `-32601`.
+- `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
+- The new CLI's CI runs for changes in `packages/serve`, but not for changes only in the packages `packages/serve` builds on.
+
+## Validation
+
+Unit tests cover routing inside the entry, removed credentials, the host and every refusal. End-to-end tests start the built CLI with a fake model and a separate home.
+
+Acceptance:
+
+- Without `QWEN_CLI_ENTRY`, Web Shell opens, and a session is created, answers a prompt and closes, on both startup paths.
+- `qwen daemon` starts, lists, logs and stops the server.
+- The four options and `--channel` are refused by name with a non-zero status.
+- Channels in settings are reported and everything else works.
+- `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.
+- No process is left after the server stops.

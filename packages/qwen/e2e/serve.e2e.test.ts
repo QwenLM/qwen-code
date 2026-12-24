@@ -1,0 +1,296 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { reply, startFakeModel, userText } from './helpers/fake-model.js';
+import {
+  CLI,
+  fakeProviderSettings,
+  killGroup,
+  newSandbox,
+  runQwen,
+} from './helpers/run-qwen.js';
+import type { Sandbox } from './helpers/sandbox.js';
+
+const ID = '11111111-1111-4111-8111-111111111111';
+
+async function until<T>(
+  what: string,
+  probe: () => Promise<T | undefined> | T | undefined,
+): Promise<T> {
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `root` and every process below it, wherever their process groups are. */
+function processTree(root: number): number[] {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number));
+  const tree = [root];
+  for (const pid of tree) {
+    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
+  }
+  return tree;
+}
+
+async function expectAllGone(pids: number[]): Promise<void> {
+  await until(`processes ${pids.join(', ')} to exit`, () =>
+    pids.some(alive) ? undefined : true,
+  );
+}
+
+function killAll(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+function request(url: string, method: string, body?: unknown) {
+  return fetch(url, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+/** Creates a session; the runtime may still be starting after /health is up. */
+function createSession(url: string): Promise<Response> {
+  return until('POST /session', async () => {
+    const res = await request(`${url}/session`, 'POST', { sessionId: ID });
+    return res.status === 503 ? undefined : res;
+  });
+}
+
+async function startServe(sandbox: Sandbox, args: string[]) {
+  const child = spawn(process.execPath, [CLI, 'serve', '--port=0', ...args], {
+    cwd: sandbox.project,
+    env: sandbox.env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (d: string) => (output += d));
+  child.stderr.setEncoding('utf8').on('data', (d: string) => (output += d));
+  onTestFinished(() => {
+    if (child.exitCode === null) killAll(processTree(child.pid!));
+    killGroup(child.pid);
+  });
+  const url = await until('the listener', () => {
+    if (child.exitCode !== null) throw new Error(`serve exited:\n${output}`);
+    return /listening on (http:\S+)/.exec(output)?.[1];
+  });
+  return {
+    url,
+    output: () => output,
+    async stop() {
+      const tree = processTree(child.pid!);
+      expect(tree.length, 'serve and its ACP child').toBeGreaterThan(1);
+      child.kill('SIGTERM');
+      await expectAllGone(tree);
+    },
+  };
+}
+
+describe('qwen serve', () => {
+  // `--profile` is not a fast path option, so it selects the full parser.
+  it.each([
+    ['fast path', []],
+    ['full parser', ['--profile=default']],
+  ])(
+    'serves Web Shell and runs a session on the %s, with this CLI as its child',
+    async (_name, args) => {
+      const sandbox = await newSandbox();
+      const fake = await startFakeModel([reply('PONG')]);
+      onTestFinished(() => fake.close());
+      await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+      const { url, stop } = await startServe(sandbox, args);
+
+      const created = await createSession(url);
+      expect(created.status).toBe(200);
+      expect(await created.json()).toMatchObject({ sessionId: ID });
+
+      const home = await fetch(url, { headers: { accept: 'text/html' } });
+      expect(home.status).toBe(200);
+      expect(await home.text()).toContain('<html');
+
+      const abort = new AbortController();
+      const events = await fetch(`${url}/session/${ID}/events`, {
+        signal: abort.signal,
+        headers: { accept: 'text/event-stream' },
+      });
+      let stream = '';
+      const reading = (async () => {
+        const decoder = new TextDecoder();
+        for await (const chunk of events.body!) stream += decoder.decode(chunk);
+      })().catch(() => {});
+      const prompted = await request(`${url}/session/${ID}/prompt`, 'POST', {
+        prompt: [{ type: 'text', text: 'PING' }],
+      });
+      expect(prompted.status).toBe(202);
+      await until('the answer and the end of the turn', () =>
+        stream.includes('PONG') && stream.includes('end_turn')
+          ? true
+          : undefined,
+      );
+      expect(userText(fake.requests[0]!)).toContain('PING');
+      abort.abort();
+      await reading;
+
+      const closed = await request(`${url}/session/${ID}`, 'DELETE');
+      expect(closed.status).toBe(204);
+      await stop();
+    },
+  );
+
+  it('ignores channels named in settings, says so, and keeps serving', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    await fs.mkdir(path.join(sandbox.project, '.qwen'));
+    await fs.writeFile(
+      path.join(sandbox.project, '.qwen', 'settings.json'),
+      JSON.stringify({
+        serve: { channels: ['tg'] },
+        channels: { tg: { type: 'telegram', token: '123:abc' } },
+      }),
+    );
+    const { url, output, stop } = await startServe(sandbox, []);
+    await until('the channel notice', () =>
+      output().includes('Continuing without channels') ? true : undefined,
+    );
+    expect(output()).toContain('`qwen channel` is not supported');
+    expect((await createSession(url)).status).toBe(200);
+    await stop();
+  });
+
+  it.each([
+    ['--experimental-lsp', []],
+    ['--restore-ask-user-question', []],
+    ['--openai-logging-dir', ['logs']],
+    ['--experimental-paired-engines', []],
+    ['--channel', ['telegram']],
+  ])('refuses %s', async (flag, value) => {
+    const r = await runQwen({ args: ['serve', '--port=0', flag, ...value] });
+    expect(r.timedOut).toBe(false);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toContain(`qwen serve: ${flag} is not supported`);
+  });
+
+  it('prints help and is listed in `qwen --help`', async () => {
+    const help = await runQwen({ args: ['serve', '--help'] });
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain('--port');
+    const root = await runQwen({ args: ['--help'] });
+    expect(root.stdout).toMatch(/^\s+serve\s+Run Qwen Code/m);
+    expect(root.stdout).toMatch(/^\s+daemon\s+Inspect and control/m);
+  });
+
+  it('asks for the command name first when an option precedes it', async () => {
+    const r = await runQwen({ args: ['--debug', 'serve'] });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('Put `serve` first');
+  });
+});
+
+it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
+  const sandbox = await newSandbox();
+  const settings = fakeProviderSettings('http://127.0.0.1:9/v1');
+  const daemon = (...args: string[]) =>
+    runQwen({ args: ['daemon', ...args], auth: 'none', settings, sandbox });
+
+  const started = await daemon('start', '--port=0', '--wait', '--json');
+  expect(started.exitCode, started.stderr).toBe(0);
+  const { pid, port, url } = JSON.parse(started.stdout) as {
+    pid: number;
+    port: number;
+    url: string;
+  };
+  onTestFinished(() => {
+    if (alive(pid)) killAll(processTree(pid));
+  });
+  expect((await createSession(url)).status).toBe(200);
+  const tree = processTree(pid);
+  expect(tree.length, 'serve and its ACP child').toBeGreaterThan(1);
+
+  const status = await daemon('status', '--json');
+  expect(JSON.parse(status.stdout)).toMatchObject({
+    status: 'running',
+    pid,
+    port,
+  });
+  const logs = await daemon('logs', `--port=${port}`);
+  expect(logs.exitCode).toBe(0);
+  expect(logs.stdout).toContain('daemon started');
+
+  const stopped = await daemon('stop', `--port=${port}`);
+  expect(stopped.exitCode, stopped.stderr).toBe(0);
+  await expectAllGone(tree);
+});
+
+// V8 writes one coverage file per process, naming every script it loaded.
+it.each([
+  ['qwen -p', ['-p', 'hi']],
+  ['qwen --acp', ['--acp']],
+  ['qwen --version', ['--version']],
+])('%s does not load the serve implementation', async (_name, args) => {
+  const sandbox = await newSandbox();
+  const coverage = path.join(sandbox.root, 'coverage');
+  sandbox.env['NODE_V8_COVERAGE'] = coverage;
+  const r = await runQwen({ args, sandbox, model: [reply('hi')] });
+  expect(r.timedOut).toBe(false);
+
+  const loaded = readdirSync(coverage).flatMap((file) =>
+    (
+      JSON.parse(readFileSync(path.join(coverage, file), 'utf8')) as {
+        result: Array<{ url: string }>;
+      }
+    ).result.map(({ url }) => url),
+  );
+  expect(
+    loaded.some((url) => url.endsWith('/packages/qwen/dist/main.js')),
+  ).toBe(true);
+  const serve = loaded.filter(
+    (url) =>
+      url.includes('/packages/serve/') ||
+      url.includes('/packages/core/') ||
+      url.includes('/packages/qwen/dist/serve/'),
+  );
+  expect(
+    serve
+      .map((url) => path.basename(url))
+      .filter(
+        (name) =>
+          name !== 'worker-roles.js' && name !== 'serve-command-metadata.js',
+      ),
+  ).toEqual([]);
+});

@@ -1,0 +1,84 @@
+# 新 CLI 的 `qwen serve` 和 `qwen daemon`
+
+[English](2026-12-24-qwen-serve-command.md) | [简体中文](2026-12-24-qwen-serve-command.zh-CN.md)
+
+状态：由添加本文档的 PR 实现。基于 [ACP 子进程](2026-12-24-qwen-acp-server.zh-CN.md)（#22271）。
+
+## 问题
+
+daemon 已搬到 `packages/serve`，不再依赖 0.x CLI；`packages/qwen` 里的新 CLI 也能当它的 ACP 子进程。但新 CLI 的 `qwen serve` 仍提示“暂不支持”，两者配合使用还需要 0.x CLI 和 `QWEN_CLI_ENTRY`。
+
+## 目标
+
+- 新 CLI 的 `qwen serve` 和 `qwen daemon` 可用，并拉起自己的 `qwen --acp` 当子进程。
+- REST、SSE、Web Shell 和线上协议不变。
+- `qwen`、`qwen -p`、`qwen --acp` 行为不变，且不加载 daemon。
+
+## 非目标
+
+- 修改 `packages/serve` 或 `packages/harness`。
+- 更多 ACP 私有方法、自更新、扩展，以及 Inbox 受限会话（它的 worker 在 0.x CLI 里）。
+- 消息渠道。`qwen channel` 保留占位。
+
+## 设计
+
+### 分流
+
+`main.ts` 在转换 0.x 参数和加载内核之前，先看第一个参数：
+
+1. daemon 拉起的 worker 命令，由 `resolveWorkerRole` 识别。带 `skipsStartup` 的角色立即运行，其余的先删除下文所说的继承凭据再运行。
+2. `serve` 先尝试 `tryRunServeFastPath`，不行再用 yargs 和 `serveCommand` 解析完整参数。
+3. `daemon` 用 yargs 和 `daemonCommand` 解析。
+4. 其他情况照旧交给内核。
+
+yargs 解析 `serve` 或 `daemon` 之前，会像 daemon 自己那样从用户的 `.env` 读取 `QWEN_HOME` 和 `QWEN_RUNTIME_DIR`，两者因此使用同一个目录存放 daemon 记录。
+
+只有前三种情况会导入 daemon。bridge 用 `process.argv[1]` 启动子进程，也就是本 CLI，因此不需要任何设置。
+
+`serve`、`daemon` 和后一类 worker 会删除继承来的会话间消息地址和令牌。外部工具守卫令牌除 `serve` 外都会删除；`serve` 会自己读取并删除它。
+
+内核的命令列表也声明了 `serve` 和 `daemon`，所以 `qwen --help` 会列出它们。只有选项写在命令名前面时（如 `qwen --debug serve`）才会执行到这个声明，它提示把命令名放在最前面，并以状态码 1 退出。
+
+### 宿主
+
+`ServeHost` 只提供 `getVersion`。没有 `selfUpdate` 时，更新接口会报告无法更新。
+
+版本取自 `packages/qwen/package.json`，不是 `qwen --version` 显示的内核版本。Managed 模式用它选择要下载的 runtime，SSH runtime 报告的版本不同则会被拒绝，两者都需要发布版本。
+
+### 不支持的选项
+
+`--experimental-lsp`、`--restore-ask-user-question`、`--openai-logging-dir` 会转发给不认识它们的子进程，`--experimental-paired-engines` 会用子进程同样不认识的 `--acp-execution-engine` 启动它，`--channel` 需要渠道 worker。`qwen serve` 会指出是哪个选项，并以状态码 1 退出。
+
+检查针对解析后的选项，而不是原始参数：快速路径用 `parseServeFastPathArgs` 的结果，完整解析则在 `serveCommand` 的 handler 外包一层，检查 yargs 参数。关闭选项（如 `--no-experimental-lsp`）可以接受。
+
+### 设置里的渠道
+
+工作区可以在 `serve.channels` 里列出渠道。daemon 会为它们启动 `qwen channel daemon-worker`，它会走到占位命令并以状态码 1 退出。daemon 随后在日志里写明 `qwen channel` 不受支持，输出 “Continuing without channels”，其余功能照常。`/daemon/status` 会显示 `channel_restore_failed` 警告。这部分不需要专门的代码。
+
+### 子进程
+
+daemon 可以预热一个子进程，让它通过私有的 standby 握手等待使用。新 CLI 没有实现这个握手，所以 `serve` 把 `QWEN_SERVE_ACP_STANDBY` 设为 `0`，关闭预热。
+
+### 未捕获的错误
+
+终端在读取或调整大小时关闭，`node-pty` 会以未捕获异常的形式报告。和 0.x 入口一样，`serve` 会忽略这类异常，关闭 Web Shell 终端不会结束 daemon。其他未捕获异常会打印出来，并以状态码 1 退出。
+
+## 已知限制
+
+- 在内核版本跟随发布版本之前，`qwen --version` 和 daemon 显示的版本不同。
+- 依赖子进程尚未实现的私有方法的 daemon 功能会返回 `-32601`。
+- `--managed` 只把 `packages/cli` 下的入口识别为源码目录，因此从源码运行新 CLI 时，它的开发模式不生效。
+- 新 CLI 的 CI 会在 `packages/serve` 变化时运行，但只改动 `packages/serve` 所依赖的包时不会运行。
+
+## 验证
+
+单元测试覆盖入口内的分流、凭据删除、宿主和每种拒绝情况。端到端测试用假模型和独立的 home 启动构建后的 CLI。
+
+验收标准：
+
+- 不设 `QWEN_CLI_ENTRY`，两条启动路径都能打开 Web Shell，并完成建会话、回答提示和关闭会话。
+- `qwen daemon` 能启动、列出、查看日志和停止服务。
+- 四个选项和 `--channel` 会被点名拒绝，状态码非 0。
+- 设置里的渠道会给出提示，其余功能正常。
+- `qwen -p` 和 `qwen --acp` 除 worker 角色表和命令名之外不加载 daemon 代码。
+- 服务停止后没有遗留进程。

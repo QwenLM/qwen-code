@@ -1,12 +1,14 @@
 name: 'Harness CI'
 
-# Lite CI for packages/qwen and the Harness packages it builds on. A PR
-# confined to them classifies as ci.yml's harness_only profile, which skips
-# the TypeScript build, unit and browser lanes; this workflow builds and
-# tests only these four packages instead, including the qwen headless e2e
-# suite against the built CLI. Harness unit tests stay with the upstream
-# Harness repository (they are named test:harness:ci, so no lane here runs
-# them).
+# CI for packages/qwen and everything it builds on. A PR confined to
+# packages/qwen and packages/harness classifies as ci.yml's harness_only
+# profile, which skips the TypeScript build, unit and browser lanes; this
+# workflow builds and typechecks packages/qwen with its workspace
+# dependencies instead (packages/serve brings in the 0.x core, the channels
+# and Web Shell), then runs its unit tests and its e2e suite against the
+# built CLI. A packages/serve change runs both this workflow and the full
+# profile. Harness unit tests stay with the upstream Harness repository (they
+# are named test:harness:ci, so no lane here runs them).
 on:
   pull_request:
     branches:
@@ -15,6 +17,7 @@ on:
     paths:
       - 'packages/harness/**'
       - 'packages/qwen/**'
+      - 'packages/serve/**'
       - '.github/workflows/harness-ci.yml'
   workflow_dispatch:
 
@@ -103,7 +106,7 @@ jobs:
 
       # Runs the built CLI against a local fake model behind a black-hole
       # proxy; needs no network or API keys.
-      - name: 'Headless e2e'
+      - name: 'E2E'
         run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:e2e'
 
       - name: 'Clean isolated HOME (self-hosted)'
