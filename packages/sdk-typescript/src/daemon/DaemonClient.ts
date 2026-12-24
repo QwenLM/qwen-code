@@ -33,10 +33,17 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
+import {
+  requestWorkspaceGitHubPrFileViewed,
+  type DaemonWorkspacePrFileViewedOptions,
+  type DaemonWorkspacePrFileViewedRequest,
+  type DaemonWorkspacePrFileViewedResult,
+} from './workspace-pr-viewed-files.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
+import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
@@ -219,6 +226,7 @@ import type {
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionStatsStatus,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonStatusReport,
   DaemonStatusHealthReport,
@@ -303,6 +311,10 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -507,6 +519,8 @@ const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
  * `query()` flow that subprocess-mode users rely on.
  */
 export interface DaemonClientOptions {
+  /** Defaults to sdk. Explicit qwen.clientType prompt metadata takes precedence. */
+  clientType?: 'cli' | 'vscode' | 'desktop' | 'web' | 'sdk' | 'unknown';
   /** Daemon base URL (e.g. `http://127.0.0.1:4170`). Trailing slash is stripped. */
   baseUrl: string;
   /** Bearer token; required for non-loopback daemon binds. */
@@ -976,6 +990,7 @@ function buildWorkspaceVoiceQuery(options?: {
 }
 
 export class DaemonClient {
+  private readonly clientType: NonNullable<DaemonClientOptions['clientType']>;
   private readonly baseUrl: string;
   private readonly token: string | undefined;
   private readonly _fetch: typeof globalThis.fetch;
@@ -1023,6 +1038,7 @@ export class DaemonClient {
   }
 
   constructor(opts: DaemonClientOptions) {
+    this.clientType = opts.clientType ?? 'sdk';
     this.baseUrl = stripTrailingSlashes(opts.baseUrl);
     this.subscriptionPaywallQuery = opts.subscriptionPaywallScene
       ? `?paywallScene=${encodeURIComponent(opts.subscriptionPaywallScene)}`
@@ -1795,6 +1811,7 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
+  readonly inboxLearning = makeInboxLearning(this.jsonRequest.bind(this));
   getInboxAgentSettings(signal?: AbortSignal) {
     return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }
@@ -1942,6 +1959,20 @@ export class DaemonClient {
       throw new Error('Daemon did not return the requested usage date');
     }
     return result;
+  }
+
+  /** Poll in-flight usage-dashboard loading progress (`GET /usage/dashboard/progress`). */
+  async usageDashboardProgress(
+    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<DaemonUsageDashboardProgressResponse> {
+    return await this.jsonRequest<DaemonUsageDashboardProgressResponse>(
+      '/usage/dashboard/progress',
+      'GET /usage/dashboard/progress',
+      {
+        timeoutMs: opts.timeoutMs ?? 5_000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {
@@ -5233,6 +5264,49 @@ export class DaemonClient {
     );
   }
 
+  sessionGoalStages(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages`,
+      'GET /session/:id/goal-stages',
+      { clientId },
+    );
+  }
+
+  sessionTeam(
+    sessionId: string,
+    query?: DaemonSessionTeamQuery,
+    clientId?: string,
+  ): Promise<DaemonSessionTeamResponse> {
+    const params = new URLSearchParams();
+    if (query?.teamName) {
+      params.set('teamName', query.teamName);
+    }
+    if (query?.createdAt !== undefined) {
+      params.set('createdAt', String(query.createdAt));
+    }
+    const qs = params.toString();
+    return this.jsonRequest<DaemonSessionTeamResponse>(
+      `/session/${urlEncode(sessionId)}/team${qs ? `?${qs}` : ''}`,
+      'GET /session/:id/team',
+      { clientId },
+    );
+  }
+
+  acknowledgeSessionGoalStage(
+    sessionId: string,
+    request: DaemonSessionGoalStageAckRequest = {},
+    clientId?: string,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.jsonRequest<DaemonSessionGoalStagesResponse>(
+      `/session/${urlEncode(sessionId)}/goal-stages/ack`,
+      'POST /session/:id/goal-stages/ack',
+      { method: 'POST', body: request, clientId },
+    );
+  }
+
   sessionGoalControl(
     sessionId: string,
     request: GoalControlRequest,
@@ -7955,7 +8029,7 @@ export class DaemonClient {
             { 'Content-Type': 'application/json' },
             clientId,
           ),
-          body: JSON.stringify(req),
+          body: this.promptBody(req),
           signal,
         },
       );
@@ -8025,7 +8099,7 @@ export class DaemonClient {
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify(req),
+        body: this.promptBody(req),
         signal,
       },
     );
@@ -8042,6 +8116,16 @@ export class DaemonClient {
       throw new Error('Expected a skill snapshot admission receipt');
     }
     return (await res.json()) as PromptResult;
+  }
+
+  private promptBody(req: PromptRequest): string {
+    if (req._meta?.['qwen.clientType'] !== undefined) {
+      return JSON.stringify(req);
+    }
+    return JSON.stringify({
+      ...req,
+      _meta: { ...req._meta, 'qwen.clientType': this.clientType },
+    });
   }
 
   private requirePinnedPromptCapability(
@@ -8423,7 +8507,9 @@ export class DaemonClient {
 
   async deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -8444,6 +8530,9 @@ export class DaemonClient {
           sessionIds,
           ...(options?.requireIdle !== undefined
             ? { requireIdle: options.requireIdle }
+            : {}),
+          ...(options?.includeChildren !== undefined
+            ? { includeChildren: options.includeChildren }
             : {}),
         }),
       },
@@ -10224,6 +10313,20 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceGitHubSetPullRequestFileViewed(
+    number: number,
+    request: DaemonWorkspacePrFileViewedRequest,
+    options?: DaemonWorkspacePrFileViewedOptions,
+  ): Promise<DaemonWorkspacePrFileViewedResult> {
+    return requestWorkspaceGitHubPrFileViewed(
+      this.client,
+      this.workspaceSelector,
+      number,
+      request,
+      options,
+    );
+  }
+
   private githubQuery(base: string, cwd?: string, sessionId?: string): string {
     const q = new URLSearchParams();
     if (cwd != null) q.set('cwd', cwd);
@@ -10877,7 +10980,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   deleteSessionsData(
     sessionIds: string[],
-    clientIdOrOptions?: string | { requireIdle?: boolean },
+    clientIdOrOptions?:
+      | string
+      | { requireIdle?: boolean; includeChildren?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
@@ -10893,6 +10998,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         sessionIds,
         ...(options?.requireIdle !== undefined
           ? { requireIdle: options.requireIdle }
+          : {}),
+        ...(options?.includeChildren !== undefined
+          ? { includeChildren: options.includeChildren }
           : {}),
       },
       typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,

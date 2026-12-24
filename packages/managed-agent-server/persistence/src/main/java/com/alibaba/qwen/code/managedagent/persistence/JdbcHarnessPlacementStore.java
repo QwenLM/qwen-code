@@ -449,6 +449,10 @@ public class JdbcHarnessPlacementStore
         if (!sameOwner(current, expected)) {
             throw blocked("harness_placement_changed");
         }
+        // The Turn that wanted this claim can end after the poller read its candidates.
+        if (lifecycle == null && !locked.demanded()) {
+            throw blocked("harness_placement_not_admitted");
+        }
         if (current.instanceId() == null) {
             requireUnambiguous(session);
         }
@@ -576,7 +580,8 @@ public class JdbcHarnessPlacementStore
         }
     }
 
-    private record LockedSession(Placement placement, String status, String sessionKind, Long reservedUntil) {
+    private record LockedSession(Placement placement, String status, String sessionKind, Long reservedUntil,
+            boolean demanded) {
     }
 
     private LockedSession lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
@@ -589,12 +594,13 @@ public class JdbcHarnessPlacementStore
                     JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         }
         var rows = jdbc.query("SELECT " + COLUMNS
-                        + ", status, session_kind, harness_claim_reserved_until FROM ma_session"
+                        + ", status, session_kind, harness_claim_reserved_until,"
+                        + " harness_claim_requested_at IS NOT NULL FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new LockedSession(
                         new Placement(row.getString(1), row.getString(2), row.getString(3),
                                 row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
-                        row.getString(8), row.getString(9), row.getObject(10, Long.class)),
+                        row.getString(8), row.getString(9), row.getObject(10, Long.class), row.getBoolean(11)),
                 tenant, session);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");

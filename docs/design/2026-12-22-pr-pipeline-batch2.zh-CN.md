@@ -54,7 +54,7 @@
   - 从 `ClassifiedFleetPr.collisionGroup` 提取规范化 `collisionGroupId`、`collisionSize`、`sharedFiles`（最多 3 个文件预览）与 `siblingPrKeys`。
   - 默认开启 `collisionSafeFirst`：无碰撞独立 PR 排最前 → 碰撞组规模升序 → 共享文件数升序 → 原序稳定保序。
 - **fail-closed 冲突归因与合后级联跟进（`watch-fleet-batch-merge.ts`、`WatchFleetBatchMergeDialog.tsx`）**：
-  - 保持每条合并前严格调用 `getMergeInfo` 核查的不变量；当前序同碰撞组 PR 合入成功后若后续兄弟 PR 因冲突失败（按冲突/可归因合并拒绝短语标记判定，明确排除 head 变更、草稿、待满足的必过检查及其它非冲突阻塞），记录 `affectedByMergedPrKey` 给出精准归因。`mergeable === 'unknown'` 或 `mergeStateStatus === 'unknown'` 仍 fail-closed 但不做同组归因；失败项重试时保留对同批更早已合入兄弟 PR 的归因。
+  - 保持每条合并前严格调用 `getMergeInfo` 核查的不变量；当前序同碰撞组 PR 合入成功后若后续兄弟 PR 因冲突失败，记录 `affectedByMergedPrKey` 给出精准归因：daemon 错误码优先（`pr_merge_conflict` 归因；`pr_head_mismatch`、`pr_not_found`、`pr_action_forbidden` 等非冲突码不归因），通用 `github_action_failed` 与 `pr_action_unprocessable`（承载规范 REST 冲突拒绝 `Pull Request is not mergeable`）回落收紧后的多词冲突短语，并明确排除 head 变更、草稿、待满足的必过检查及其它非冲突阻塞；未知结构化错误码 fail-closed 不归因。`mergeable === 'unknown'` 或 `mergeStateStatus === 'unknown'` 仍 fail-closed 但不做同组归因；失败项重试时保留对同批更早已合入兄弟 PR 的归因。
   - 合并完成态通过 `findPostMergeAffectedSiblings` 汇总已合入碰撞组里全部仍开放的兄弟 PR（含未勾选 PR），展示「刷新列表」与一键「对受影响 PR 启动 Watch」（无任何可启动项时自动隐藏）。
 
 ## 关键设计决策与权衡

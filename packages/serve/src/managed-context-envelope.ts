@@ -656,7 +656,7 @@ function isNonEmptyString(value: unknown): value is string {
  * A Runtime Session ID: 1 to 512 UTF-16 units as the Broker counts them,
  * well-formed so that every JSON encoder carries it unchanged, and no NUL.
  */
-function isRuntimeSessionId(value: unknown): value is string {
+export function isRuntimeSessionId(value: unknown): value is string {
   return (
     isNonEmptyString(value) &&
     value.length <= MAXIMUM_SESSION_ID_LENGTH &&

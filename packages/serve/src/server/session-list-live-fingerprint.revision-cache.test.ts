@@ -936,6 +936,44 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
     expect(listFn).toHaveBeenCalledTimes(3);
   });
 
+  it('invalidates a warm private-thread fingerprint on publish, activity flip, and release', async () => {
+    const bridge = createAcpSessionBridge({
+      boundWorkspace: WS_A,
+      sessionScope: 'thread',
+    });
+    bridges.push(bridge);
+    const sessionId = '77777777-7777-4777-8777-777777777777';
+    let busy = false;
+    const slot = bridge.reservePrivateSession!(
+      sessionId,
+      WS_A,
+      'spawn',
+      async () => {},
+    );
+    const read = () =>
+      computeLiveFingerprint(bridge, WS_A, true, false, 'active');
+    const empty = read();
+    slot.publish(
+      '88888888-8888-4888-8888-888888888888',
+      '2026-12-22T00:00:00.000Z',
+      () => busy,
+    );
+    const idle = read();
+    expect(idle).not.toBe(empty);
+    expect(read()).toBe(idle);
+    busy = true;
+    slot.markActivityChanged();
+    const active = read();
+    expect(active).not.toBe(idle);
+    busy = false;
+    slot.markActivityChanged();
+    expect(read()).toBe(idle);
+    slot.release();
+    const released = read();
+    expect(released).not.toBe(idle);
+    expect(released).toBe(empty);
+  });
+
   it('does not retain cached bridge instances in memory after callers drop references', async () => {
     const ref = (() => {
       const transientBridge = {

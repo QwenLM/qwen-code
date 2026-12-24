@@ -7,7 +7,14 @@
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -67,6 +74,7 @@ const schema = z.object({
   title: z.string(),
   exportedAt: z.string(),
   transcript: content,
+  artifactsIncomplete: z.boolean().optional(),
   artifactMode: z.enum(['complete', 'partial', 'excluded']),
   artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
 });
@@ -235,8 +243,13 @@ function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry) {
   );
 }
 
-export async function readBundle(file: string, filename: string) {
+export async function readBundle(
+  file: string,
+  filename: string,
+  stage?: string,
+) {
   const utf8 = new TextDecoder('utf-8', { fatal: true });
+  const files = new Map<string, string>();
   if (filename.toLowerCase().endsWith('.jsonl')) {
     const sourceSessionId = sessionIdSchema.parse(filename.slice(0, -6));
     limit((await stat(file)).size <= maxSessionHistoryBytes);
@@ -244,6 +257,7 @@ export async function readBundle(file: string, filename: string) {
       sourceSessionId,
       history: utf8.decode(await readFile(file)),
       manifest: undefined,
+      files,
     };
   }
   const zip = await openZip(file);
@@ -288,15 +302,29 @@ export async function readBundle(file: string, filename: string) {
               '/' +
               relativePath),
       );
-      check(!claims.has(entry) || claims.get(entry) === digest);
+      check(!claims.has(entry) || (!stage && claims.get(entry) === digest));
       claims.set(entry, digest);
       check(table.get(entry)?.uncompressedSize === item.file.sizeBytes);
     }
     check(table.size === claims.size + 2);
+    if (stage) {
+      for (const { file } of manifest.artifacts) {
+        if (!file) continue;
+        // Validate every selected entry before publishing any file. Never
+        // use an archive name to choose a location in the staging directory.
+        const output = path.join(stage, 'asset-' + files.size);
+        await writeFile(output, await load(file.entry, file), {
+          flag: 'wx',
+          mode: 0o600,
+        });
+        files.set(file.entry, output);
+      }
+    }
     return {
       sourceSessionId: manifest.sourceSessionId,
       history,
       manifest,
+      files,
     };
   } finally {
     zip.close();

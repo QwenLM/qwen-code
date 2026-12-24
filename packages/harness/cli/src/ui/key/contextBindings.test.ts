@@ -32,10 +32,16 @@ function makeKey(overrides: Partial<Key>): Key {
 describe('defaultContextBindings', () => {
   it('has a block for every context that needs default bindings', () => {
     const contexts = defaultContextBindings.map((b) => b.context);
-    // Global, Chat, Autocomplete, etc.
+    // Global, Chat, Transcript, Autocomplete, etc.
     expect(contexts).toContain('Global');
     expect(contexts).toContain('Chat');
+    expect(contexts).toContain('Transcript');
     expect(contexts).toContain('Dialog');
+
+    const transcriptBlock = defaultContextBindings.find(
+      (b) => b.context === 'Transcript',
+    );
+    expect(transcriptBlock?.bindings['ctrl+e']).toBe('transcript:toggleShowAll');
   });
 
   it('all context names are valid', () => {

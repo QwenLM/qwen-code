@@ -511,6 +511,22 @@ describe('BackgroundTaskRegistry', () => {
       expect(onStatusChange).toHaveBeenCalledTimes(3);
     });
 
+    it.each(['cron', 'user'])(
+      'attributes a resident restart to the calling chain %s',
+      (chain) => {
+        todoWorkChainContext.run('cron', () => reg('resident-1'));
+        registry.complete('resident-1', 'first result');
+        const notify = vi.fn();
+        registry.setNotificationCallback(notify);
+        todoWorkChainContext.run(chain, () =>
+          registry.restartCompletedAgent('resident-1', new AbortController()),
+        );
+        registry.complete('resident-1', 'second result');
+        expect(notify).toHaveBeenCalledOnce();
+        expect(notify.mock.calls[0]![2].todoWorkChainId).toBe(chain);
+      },
+    );
+
     it('leaves a completed entry unchanged when restart capacity is full', () => {
       capped(1);
       reg('resident-1');

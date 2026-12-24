@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { managedExtensionEnvironment } from './managed-extension-environment.js';
+import {
+  managedExtensionEnvironment,
+  type ManagedExtensionEnvironmentOptions,
+} from './managed-extension-environment.js';
 import { createHash } from 'node:crypto';
 import { createAbortController } from '@qwen-code/qwen-code-core/utils/abortController.js';
 import { readFileSync } from 'node:fs';
@@ -579,6 +582,7 @@ export class ManagedHookRuntime {
     ) => Promise<string | undefined>,
     manifest: ManagedHookManifest,
     private readonly extensionProcesses?: ManagedExtensionProcessOwners,
+    private readonly extensionEnvironmentOptions?: ManagedExtensionEnvironmentOptions,
   ) {
     this.manifest = parseManifest(manifest);
   }
@@ -1182,7 +1186,12 @@ export class ManagedHookRuntime {
                       session_id: control.sessionKey.sessionId,
                     },
                     entry.controller.signal,
-                    managedExtensionEnvironment(process.env, directory),
+                    managedExtensionEnvironment(
+                      process.env,
+                      directory,
+                      undefined,
+                      this.extensionEnvironmentOptions,
+                    ),
                     onStage,
                   )
                 : runner.executeHook(
