@@ -581,12 +581,12 @@ public class JdbcWorkspaceExecutionStore
      */
     public String holdForMaintenance(ContextBinding binding, String maintenanceId,
             long claimGeneration) {
-        WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
+        WorkspaceStorageKindGuard.requireMaintenanceAlias(jdbc, binding.getTenantId(), binding.getStorageId());
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String holder = StorageOwnerMembership.maintenanceHolderKey(maintenanceId, claimGeneration);
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
-            WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
+            WorkspaceStorageKindGuard.requireMaintenanceAlias(jdbc, binding.getTenantId(), binding.getStorageId());
             String key = storageKey(binding);
             WorkspaceMigrationAdmission.requireOpen(jdbc, binding.getTenantId(), binding.getStorageId());
             WorkspaceOperations.Kind kind = WorkspaceMaintenanceRecovery.kind(jdbc, binding, maintenanceId);
@@ -602,7 +602,7 @@ public class JdbcWorkspaceExecutionStore
                     StorageOwnerMembership.isWorktreePreparation(connection, key, maintenanceId, claimGeneration)));
             if (jdbc.update("UPDATE ma_storage_owner SET holder_id = ?,"
                     + " binding_id = NULL, runtime_generation = NULL, runtime_session_id = NULL,"
-                    + " maintenance_id = ?, maintenance_generation = ? WHERE physical_id = ? AND storage_kind = 'LOCAL'"
+                    + " maintenance_id = ?, maintenance_generation = ? WHERE physical_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL')"
                     + " AND (? OR member_count = 0) AND (holder_id IS NULL OR holder_id = ?)",
                     ManagedSchemaKeys.identity(holder), maintenanceId, claimGeneration, ManagedSchemaKeys.identity(key),
                     preparing, ManagedSchemaKeys.identity(holder)) != 1) {
@@ -623,7 +623,7 @@ public class JdbcWorkspaceExecutionStore
                 return;
             }
             int released = jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL,"
-                    + " maintenance_id = NULL, maintenance_generation = NULL WHERE physical_id = ? AND storage_kind = 'LOCAL'"
+                    + " maintenance_id = NULL, maintenance_generation = NULL WHERE physical_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL')"
                     + " AND holder_id = ? AND maintenance_id = ? AND maintenance_generation = ?", ManagedSchemaKeys.identity(key),
                     ManagedSchemaKeys.identity(StorageOwnerMembership.maintenanceHolderKey(maintenanceId, claimGeneration)),
                     maintenanceId, claimGeneration);

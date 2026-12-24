@@ -12,6 +12,7 @@ import {
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
+  type SessionPrActivity,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -448,4 +449,304 @@ describe('refreshWorkspaceSessionPrStates approvedBy projection', () => {
       expect(cleared?.approvedByTotal).toBeUndefined();
     },
   );
+
+  it('projects, preserves across older/unobserved comment reads, and clears changesRequestedBy and unresolvedReviewThreadAuthors', async () => {
+    const { runtime, watchDir, prPath } = await seedSweepTarget(
+      'ws-sweep-review-attr',
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-21T02:00:00.000Z',
+              commentsObservedAt: '2026-12-21T02:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'passing',
+              reviewDecision: 'changes_requested',
+              changesRequestedBy: ['qwen-code-review-bot'],
+              unresolvedReviewThreads: 13,
+              unresolvedReviewThreadAuthors: [
+                { author: 'qwen-code-review-bot', count: 13 },
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+
+    const sweep = (now: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({
+          kind: 'ok',
+          pullRequests: [
+            {
+              number: PR_NUMBER,
+              title: 'PR with review attribution',
+              url: PR_URL,
+              author: 'octocat',
+              headRefName: 'fix/review-attribution',
+              state: 'open',
+              reviewDecision: null,
+              checks: 'passing',
+              updatedAt: 1_800_000_000,
+            },
+          ],
+        }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(now),
+        },
+      );
+
+    // Older comment observation must preserve the sidecar's fresher attribution slice.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:05:00.000Z',
+      detailObservedAt: '2026-12-21T02:05:00.000Z',
+      commentsObservedAt: '2026-12-21T01:50:00.000Z',
+      headSha: 'b'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'changes_requested',
+      changesRequestedBy: ['stale-reviewer'],
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadAuthors: [{ author: 'stale-author', count: 1 }],
+    });
+    expect((await sweep('2026-12-21T02:06:00.000Z')).updated).toBe(1);
+    const preserved = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(preserved?.headSha).toBe('b'.repeat(40));
+    expect(preserved?.commentsObservedAt).toBe('2026-12-21T02:00:00.000Z');
+    expect(preserved?.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+    expect(preserved?.unresolvedReviewThreads).toBe(13);
+    expect(preserved?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+
+    // Strictly newer comment observation clears both when blockers & threads are resolved.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:15:00.000Z',
+      detailObservedAt: '2026-12-21T02:15:00.000Z',
+      commentsObservedAt: '2026-12-21T02:15:00.000Z',
+      headSha: 'c'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      approvedBy: ['alice'],
+      changesRequestedBy: [],
+    });
+    expect((await sweep('2026-12-21T02:16:00.000Z')).updated).toBe(1);
+    const cleared = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(cleared?.changesRequestedBy).toEqual([]);
+    expect(cleared?.unresolvedReviewThreads).toBeUndefined();
+    expect(cleared?.unresolvedReviewThreadAuthors).toBeUndefined();
+  });
+
+  it('lets strictly newer watch comments clear sidecar threads when the refresh comment read fails', async () => {
+    const { runtime, watchDir } = await seedBoundRefreshTarget(
+      'attr-newer-zero',
+      {
+        observedAt: '2026-12-21T02:00:00.000Z',
+        commentsObservedAt: '2026-12-21T02:00:00.000Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        reviewDecision: 'changes_requested',
+        changesRequestedBy: ['old-reviewer'],
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadAuthors: [{ author: 'old-alice', count: 2 }],
+        unresolvedReviewThreadAuthorsTotal: 3,
+      },
+    );
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:05:00.000Z',
+      detailObservedAt: '2026-12-21T02:05:00.000Z',
+      headSha: 'c'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      commentsObservedAt: '2026-12-21T02:05:00.000Z',
+      changesRequestedBy: [],
+    });
+    const refreshed = await runBoundRefreshWithFailedComments(
+      runtime,
+      watchDir,
+      '2026-12-21T02:06:00.000Z',
+    );
+    expect(refreshed.kind).toBe('ok');
+    if (refreshed.kind !== 'ok') throw new Error('expected ok');
+    const activity = refreshed.pr.activity;
+    expect(activity?.commentsObservedAt).toBe('2026-12-21T02:05:00.000Z');
+    expect(activity?.changesRequestedBy).toEqual([]);
+    expect(activity?.unresolvedReviewThreads).toBeUndefined();
+    expect(activity?.unresolvedReviewThreadAuthors).toBeUndefined();
+    expect(activity?.unresolvedReviewThreadAuthorsTotal).toBeUndefined();
+  });
+
+  it('restores thread authors at an equal comment stamp only when the unresolved count matches', async () => {
+    const sidecarActivity: SessionPrActivity = {
+      observedAt: '2026-12-21T02:00:00.000Z',
+      commentsObservedAt: '2026-12-21T02:00:00.000Z',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      approvedBy: ['approver'],
+      approvedByTotal: 6,
+      changesRequestedBy: ['qwen-code-review-bot'],
+      changesRequestedByTotal: 6,
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 11 },
+        { author: 'alice', count: 2 },
+      ],
+      unresolvedReviewThreadAuthorsTotal: 6,
+    };
+    const { runtime, watchDir } = await seedBoundRefreshTarget(
+      'attr-equal-match',
+      sidecarActivity,
+    );
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:05:00.000Z',
+      detailObservedAt: '2026-12-21T02:05:00.000Z',
+      headSha: 'c'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      commentsObservedAt: '2026-12-21T02:00:00.000Z',
+      unresolvedReviewThreads: 13,
+    });
+    const restored = await runBoundRefreshWithFailedComments(
+      runtime,
+      watchDir,
+      '2026-12-21T02:06:00.000Z',
+    );
+    expect(restored.kind).toBe('ok');
+    if (restored.kind !== 'ok') throw new Error('expected ok');
+    expect(restored.pr.activity?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 11 },
+      { author: 'alice', count: 2 },
+    ]);
+    expect(restored.pr.activity?.unresolvedReviewThreadAuthorsTotal).toBe(6);
+
+    const { runtime: changedRuntime, watchDir: changedWatchDir } =
+      await seedBoundRefreshTarget('attr-equal-changed', sidecarActivity);
+    await writePrWatchState(changedWatchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:05:00.000Z',
+      detailObservedAt: '2026-12-21T02:05:00.000Z',
+      headSha: 'c'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      commentsObservedAt: '2026-12-21T02:00:00.000Z',
+      unresolvedReviewThreads: 5,
+    });
+    const dropped = await runBoundRefreshWithFailedComments(
+      changedRuntime,
+      changedWatchDir,
+      '2026-12-21T02:06:00.000Z',
+    );
+    expect(dropped.kind).toBe('ok');
+    if (dropped.kind !== 'ok') throw new Error('expected ok');
+    expect(dropped.pr.activity?.unresolvedReviewThreads).toBe(5);
+    expect(dropped.pr.activity?.unresolvedReviewThreadAuthors).toBeUndefined();
+    expect(
+      dropped.pr.activity?.unresolvedReviewThreadAuthorsTotal,
+    ).toBeUndefined();
+  });
 });
+
+async function seedBoundRefreshTarget(
+  prefix: string,
+  activity: SessionPrActivity,
+): Promise<{ runtime: WorkspaceRuntime; watchDir: string }> {
+  const workspaceCwd = await makeTempDir(`${prefix}-ws-`);
+  const runtimeBaseDir = await makeTempDir(`${prefix}-runtime-`);
+  const watchDir = await makeTempDir(`${prefix}-watch-`);
+  const runtime = {
+    workspaceId: `${prefix}-id`,
+    workspaceCwd,
+    primary: true,
+    trusted: true,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+    bridge: { markSessionCatalogChanged: vi.fn() },
+  } as unknown as WorkspaceRuntime;
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const prPath = service.getPrSessionPathForArchiveState(SESSION_ID, 'active');
+  const chatsDir = path.dirname(prPath);
+  await fsp.mkdir(chatsDir, { recursive: true });
+  await fsp.writeFile(
+    path.join(chatsDir, `${SESSION_ID}.jsonl`),
+    `${JSON.stringify({
+      uuid: `${SESSION_ID}-user-1`,
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: '2026-12-10T14:50:00.000Z',
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hello' }] },
+      cwd: workspaceCwd,
+    })}\n`,
+    'utf8',
+  );
+  await upsertSessionPr(prPath, {
+    number: PR_NUMBER,
+    url: PR_URL,
+    state: 'open',
+    source: 'create',
+  });
+  await updateSessionPrStates(
+    prPath,
+    new Map([[PR_NUMBER, { url: PR_URL, state: 'open', activity }]]),
+  );
+  return { runtime, watchDir };
+}
+
+async function runBoundRefreshWithFailedComments(
+  runtime: WorkspaceRuntime,
+  watchDir: string,
+  now: string,
+) {
+  return refreshBoundSessionPr(runtime, SESSION_ID, PR_NUMBER, {
+    onClaimed: () => {},
+    now: () => Date.parse(now),
+    prWatch: {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      eventsForHost: () => new Set(),
+      viewPullRequest: async () => ({
+        kind: 'ok',
+        view: {
+          url: PR_URL,
+          title: 'PR with attribution',
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          reviewDecision: 'approved',
+          failingChecks: [],
+        },
+      }),
+      viewCommentActivity: async () => ({
+        kind: 'failed',
+        message: 'rate limited',
+      }),
+    },
+  });
+}
