@@ -165,6 +165,40 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
+    await render(markdown);
+    const fullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    expect(fullscreen).not.toBeNull();
+    act(() => fullscreen.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const cell = dialog!.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    expect(cell).not.toBeNull();
+    act(() => {
+      cell.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const add = [...dialog!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (candidate) => /Add .*to chat/.test(candidate.textContent ?? ''),
+    );
+    expect(add).toBeTruthy();
+    act(() => add!.click());
+    expect(snapshot()).toMatchObject({
+      messageRow: 'msg:123',
+      rows: [{ row: 1, values: ['East'] }],
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
   it('uses filtered results only when nonempty, and disables an old editor scope before insertion or focus', async () => {
     let current = true;
     target.isCurrent = () => current;
@@ -244,6 +278,52 @@ describe('table draft references', () => {
     });
     search('');
     expect(button()).toBeUndefined();
+  });
+
+  it('remaps a selected cell to its original record when sorting a filtered view', async () => {
+    await render(file);
+    search('ok');
+    const selected = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td[data-col="1"]',
+    )!;
+    act(() => selected.click());
+    key(selected, 'ArrowDown', true);
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      2,
+    );
+    key(
+      container.querySelector<HTMLTableCellElement>(
+        'tbody tr[data-index="1"] td[data-col="1"]',
+      )!,
+      'ArrowUp',
+      true,
+    );
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      1,
+    );
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
+        .click(),
+    );
+    expect(
+      container.querySelector('[data-web-shell-cell-address]')?.textContent,
+    ).toBe('B2');
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      1,
+    );
+    expect(
+      container.querySelector<HTMLTableCellElement>(
+        'tbody tr[data-index="1"] td[data-col="1"]',
+      )?.dataset.selected,
+    ).toBe('true');
+    expect(button()?.textContent).not.toContain('filtered');
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      scope: 'selection',
+      columns: [{ column: 'B', name: 'Sales' }],
+      rows: [{ row: 2, values: ['8'] }],
+    });
   });
 
   it('never reuses a file selection after the owning session changes', async () => {

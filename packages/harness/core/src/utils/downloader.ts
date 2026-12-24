@@ -8,7 +8,7 @@
 /**
  * HTTP file downloader for environment preparation.
  *
- * Uses the global `fetch()` (backed by undici, already configured with
+ * Uses `proxiedFetch()` (backed by undici, already configured with
  * proxy / timeout via the existing fetch.ts infrastructure) to download
  * files to disk via streaming.
  */
@@ -18,6 +18,7 @@ import * as path from 'node:path';
 import { once } from 'node:events';
 import { BRAND_CLI_BIN, BRAND_WEBSITE_URL } from '../config/brand.js';
 import { getErrorMessage } from './errors.js';
+import { proxiedFetch } from './fetch.js';
 import { runLogger } from './runLogger.js';
 
 export interface DownloadConfig {
@@ -74,7 +75,7 @@ export class Downloader {
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await proxiedFetch(url, {
         signal: downloadSignal,
         headers: { 'User-Agent': USER_AGENT },
       });
