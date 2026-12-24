@@ -5188,6 +5188,12 @@ export const ZH: Messages = {
   'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
   'changeOverview.emptyUncommitted':
     '修改工作区文件后，刷新即可查看未提交的变更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本轮',
+        'changes.unifiedDescription': '查看本轮差异、未提交变更与 PR。',
+      }),
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
   'sessionsOverview.noData': '没有匹配的会话',
