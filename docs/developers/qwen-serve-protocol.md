@@ -2029,6 +2029,13 @@ daemons, single-destination deliveries, and run-level failures can omit it.
 When a batch fails authorization, the daemon warning omits the structured
 `taskId`, `firedAt`, and `channelName` fields.
 
+A run whose first turn ends while work it started is still running delivers
+twice: that turn's final text at once, and the run's last final text after the
+work has settled. Both sets of result events carry the same `taskId` and
+`firedAt`. For a single destination the second `deliveryId` is the first one
+with a `:final` suffix. The daemon rejects the second delivery if the task was
+deleted, or its destinations changed, in the meantime.
+
 ### `GET /capabilities`
 
 ```json

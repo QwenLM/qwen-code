@@ -809,6 +809,11 @@ export class CronScheduler {
     return this.wakeups.size > 0;
   }
 
+  /** The work chain that armed the pending wakeup; a session holds only one. */
+  get pendingWakeupWorkChainId(): string | undefined {
+    return this.wakeups.values().next().value?.todoWorkChainId;
+  }
+
   /**
    * Whether any gate is still running, durable jobs included. A started gate
    * is a fire this process has already consumed — a durable catch-up's stamp
