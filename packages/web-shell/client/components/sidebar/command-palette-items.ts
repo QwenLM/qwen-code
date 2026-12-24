@@ -108,7 +108,6 @@ export interface PaletteSettingItem {
   settingKey?: string;
   localKey?: LocalSettingKey;
   sectionKey?: SectionCardKey;
-  scope?: SettingsScope;
   target: CommandPaletteSettingTarget;
   pinnable: true;
   icon: 'setting';
@@ -333,7 +332,6 @@ export function buildSettingPaletteItems({
       category: category.id,
       categoryLabel: category.label,
       settingKey: setting.key,
-      scope,
       target: {
         category: category.id,
         targetId: id,

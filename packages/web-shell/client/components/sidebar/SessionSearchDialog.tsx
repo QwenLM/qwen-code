@@ -522,26 +522,18 @@ export function SessionSearchDialog({
 
   const select = useCallback(
     (entry: SearchEntry) => {
-      if (unifiedPaletteEnabled) {
-        recordUsage(
-          `session:${entry.workspaceCwd ?? ''}:${entry.session.sessionId}`,
-        );
-      }
       onClose();
       onSelect(entry);
     },
-    [onClose, onSelect, recordUsage, unifiedPaletteEnabled],
+    [onClose, onSelect],
   );
 
   const selectManaged = useCallback(
     (candidate: ManagedSidebarSearchCandidate) => {
-      if (unifiedPaletteEnabled) {
-        recordUsage(`session:managed:${candidate.sessionId}`);
-      }
       onClose();
       candidate.onSelect();
     },
-    [onClose, recordUsage, unifiedPaletteEnabled],
+    [onClose],
   );
 
   const activateLocalItem = useCallback(

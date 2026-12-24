@@ -21,7 +21,7 @@ import {
 } from './command-palette-frecency';
 import { createPaletteTranslator } from './command-palette-i18n';
 import type { CommandPaletteContextProps } from './command-palette-items';
-import { CommandPaletteRow } from './CommandPaletteParts';
+import { CommandPaletteRow, PaletteHighlight } from './CommandPaletteParts';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useCommandPaletteShortcut } from './use-command-palette-shortcut';
 import { useSessionSearch } from './use-session-search';
@@ -370,6 +370,23 @@ describe('unified Cmd+K command palette', () => {
       SAMPLE_COMMANDS[0],
       'execute',
     );
+
+    vi.mocked(palette.onRunCommand!).mockClear();
+    await renderDialog();
+    await typeQuery('review');
+    await pressKey('Enter', { ctrlKey: true });
+    expect(palette.onRunCommand).toHaveBeenCalledExactlyOnceWith(
+      SAMPLE_COMMANDS[0],
+      'execute',
+    );
+  });
+
+  it('escapes regex metacharacters when highlighting palette matches', async () => {
+    await act(async () =>
+      root.render(<PaletteHighlight text="parse ([*]) literal" query="([*" />),
+    );
+    expect(container.textContent).toBe('parse ([*]) literal');
+    expect(container.querySelector('mark')?.textContent).toBe('([*');
   });
 
   it('switches filter tabs (all / sessions / settings / commands), updates counts, and hides session chrome on non-session tabs', async () => {

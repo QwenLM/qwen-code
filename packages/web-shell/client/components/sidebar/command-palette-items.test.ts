@@ -4,9 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
-import { buildSettingPaletteItems } from './command-palette-items';
+import type { CommandInfo } from '../../adapters/types';
+import { createPaletteTranslator } from './command-palette-i18n';
+import {
+  buildActionAndCommandPaletteItems,
+  buildEmptyPaletteGroups,
+  buildSettingPaletteItems,
+  canAutoExecuteCommand,
+} from './command-palette-items';
 
 function makeSetting(
   overrides: Partial<DaemonSettingDescriptor> & {
@@ -133,5 +140,84 @@ describe('buildSettingPaletteItems scope coverage', () => {
     expect(byId.get('setting:model.reasoningEffort')?.target.scope).toBe(
       'user',
     );
+  });
+});
+
+describe('command palette item helpers', () => {
+  const pt = createPaletteTranslator('en');
+  const command = (overrides: Partial<CommandInfo>): CommandInfo => ({
+    name: 'cmd',
+    description: 'Cmd',
+    ...overrides,
+  });
+
+  it('requires autoSubmit without argument hints or subcommands for auto-execute', () => {
+    expect(canAutoExecuteCommand(command({ autoSubmit: true }))).toBe(true);
+    expect(
+      canAutoExecuteCommand(command({ autoSubmit: true, argumentHint: 'x' })),
+    ).toBe(false);
+    expect(
+      canAutoExecuteCommand(
+        command({ autoSubmit: true, subcommands: ['sub'] }),
+      ),
+    ).toBe(false);
+    expect(canAutoExecuteCommand(command({}))).toBe(false);
+  });
+
+  it('disables the new-session action while session creation is overloaded', () => {
+    const build = (overloadPaused?: boolean) =>
+      buildActionAndCommandPaletteItems(
+        { onNewSession: vi.fn(() => true), overloadPaused },
+        [],
+        pt,
+      ).find((item) => item.id === 'action:new-session');
+    expect(build(false)?.disabled).toBe(false);
+    expect(build(true)?.disabled).toBe(true);
+  });
+
+  it('builds empty-query settings and commands previews and idle groups', () => {
+    const snapshot = { version: 1, frecency: {}, pinnedIds: [] };
+    const settings = buildItems(true);
+    const actions = buildActionAndCommandPaletteItems(
+      { onNewSession: vi.fn(() => true) },
+      [],
+      pt,
+    );
+
+    const settingsGroups = buildEmptyPaletteGroups({
+      filter: 'settings',
+      settings,
+      commandsAndActions: actions,
+      snapshot,
+    });
+    expect(settingsGroups.settingsPreview).toHaveLength(settings.length);
+    expect(settingsGroups.commandsPreview).toEqual([]);
+    expect(settingsGroups.quickActions).toEqual([]);
+
+    const commandsGroups = buildEmptyPaletteGroups({
+      filter: 'commands',
+      settings,
+      commandsAndActions: actions,
+      snapshot,
+    });
+    expect(commandsGroups.commandsPreview.map((item) => item.id)).toContain(
+      'action:new-session',
+    );
+    expect(commandsGroups.settingsPreview).toEqual([]);
+
+    expect(
+      buildEmptyPaletteGroups({
+        filter: 'commands',
+        settings: [],
+        commandsAndActions: [],
+        snapshot,
+      }),
+    ).toEqual({
+      pinned: [],
+      frequent: [],
+      quickActions: [],
+      settingsPreview: [],
+      commandsPreview: [],
+    });
   });
 });

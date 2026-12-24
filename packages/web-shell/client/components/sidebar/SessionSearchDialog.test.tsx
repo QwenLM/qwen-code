@@ -206,6 +206,17 @@ it('closes with Escape and restores focus to the search trigger', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+it('does not write session selections into command frecency', async () => {
+  await render({ commandPalette: { commands: [] } });
+  const sessionRow = portal.querySelector<HTMLElement>('[role="option"]')!;
+  await act(async () => sessionRow.click());
+  expect(props.onSelect).toHaveBeenCalledOnce();
+  const raw = window.localStorage.getItem(
+    'qwen-web-shell:command-palette-frecency:v1',
+  );
+  expect(raw ?? '').not.toContain('session:');
+});
+
 it('does not restore the trigger when a palette command takes over focus', async () => {
   const onRunCommand = vi.fn();
   await render({

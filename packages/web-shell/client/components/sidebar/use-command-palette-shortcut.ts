@@ -5,7 +5,11 @@
  */
 
 import { useEffect } from 'react';
-import { hasOpenModalSurface, isEditableTarget } from '../../utils/dom';
+import {
+  getShadowAwareActiveElement,
+  hasOpenModalSurface,
+  isEditableTarget,
+} from '../../utils/dom';
 import { useWebShellPortalRoot } from '../../portalRoot';
 
 function isWebTerminalTarget(event: KeyboardEvent): boolean {
@@ -62,9 +66,12 @@ export function useCommandPaletteShortcut({
       if (hasOpenModalSurface(portalRoot)) return;
 
       const active =
-        document.activeElement instanceof HTMLElement
+        (target instanceof Element
+          ? (getShadowAwareActiveElement(target) as HTMLElement | null)
+          : null) ??
+        (document.activeElement instanceof HTMLElement
           ? document.activeElement
-          : null;
+          : null);
       event.preventDefault();
       event.stopPropagation();
       onOpen(active);
