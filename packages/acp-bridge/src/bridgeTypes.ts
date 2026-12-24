@@ -1542,6 +1542,11 @@ export interface SessionPrCommentActivityInfo {
   excerpt?: string;
 }
 
+export interface SessionPrUnresolvedReviewThreadAuthorInfo {
+  author: string;
+  count: number;
+}
+
 export type SessionPrVerificationStatusInfo =
   | 'running'
   | 'passed'
@@ -1604,10 +1609,14 @@ export interface SessionPrActivityInfo {
   reviewDecision?: SessionPrReviewDecisionInfo;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthorInfo[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPrInfo {
