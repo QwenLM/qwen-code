@@ -81,13 +81,14 @@ function makeRuntime(
   options: {
     generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
     effectiveEnv?: Record<string, string | undefined>;
+    trusted?: boolean;
   } = {},
 ): WorkspaceRuntime {
   return {
     workspaceId,
     workspaceCwd,
     primary: workspaceId === 'primary',
-    trusted: true,
+    trusted: options.trusted ?? true,
     generationGuard: options.generationGuard,
     env: {
       mode: 'parent-process',
@@ -668,5 +669,119 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(afterClosedGeneration.status).toBe(200);
     expect(afterClosedGeneration.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not start a background viewed lookup after runtime trust is revoked', async () => {
+    let clock = 10_000;
+    let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
+    const fetchViewedFiles = vi.fn().mockResolvedValue({
+      kind: 'ok' as const,
+      snapshot: {
+        prNodeId: 'PR_kwDO42',
+        url: 'https://github.com/org/repo/pull/42',
+        headSha: '1'.repeat(40),
+        files: [{ path: '1.ts', viewedState: 'UNVIEWED' as const }],
+        truncated: false,
+      },
+    });
+    fetchFilesMock
+      .mockResolvedValueOnce(makeFilesResult('1'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBg = resolve;
+          }),
+      );
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('primary', '/work/trust-revoked-bg'),
+    ]);
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchViewedFiles,
+      filesCacheTtlMs: 30_000,
+      filesStaleTtlMs: 300_000,
+      now: () => clock,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(first.status).toBe(200);
+    expect(fetchViewedFiles).toHaveBeenCalledTimes(1);
+
+    clock = 45_000;
+    const stale = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(stale.status).toBe(200);
+    await vi.waitFor(() => expect(fetchFilesMock).toHaveBeenCalledTimes(2));
+
+    const entry = registry.getEntryByWorkspaceId('primary')!;
+    expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
+    registry.activateReplacement(
+      entry,
+      makeRuntime('primary', '/work/trust-revoked-bg', { trusted: false }),
+      'rev-2',
+    );
+    const blocked = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(blocked.status).toBe(403);
+
+    resolveBg(makeFilesResult('2'));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fetchViewedFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('still returns merged viewed state when onViewedFilesResolved throws', async () => {
+    const headSha = 'z'.repeat(40);
+    fetchFilesMock.mockResolvedValueOnce({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'z.ts', additions: 1, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 1,
+        deletions: 0,
+        headSha,
+      },
+    });
+    let callbackCalled = false;
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/viewed-callback-throws'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchViewedFiles: vi.fn().mockResolvedValue({
+        kind: 'ok' as const,
+        snapshot: {
+          prNodeId: 'PR_kwDO42',
+          url: 'https://github.com/org/repo/pull/42',
+          headSha,
+          files: [{ path: 'z.ts', viewedState: 'UNVIEWED' as const }],
+          truncated: false,
+        },
+      }),
+      onViewedFilesResolved: () => {
+        callbackCalled = true;
+        throw new Error('cache write failed');
+      },
+    });
+
+    const res = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(callbackCalled).toBe(true);
+    expect(res.status).toBe(200);
+    expect(res.body.viewedStateStatus).toBe('available');
+    expect(res.body.prNodeId).toBe('PR_kwDO42');
+    expect(res.body.files).toEqual([
+      { path: 'z.ts', additions: 1, deletions: 0, viewedState: 'UNVIEWED' },
+    ]);
   });
 });

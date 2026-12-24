@@ -38,6 +38,7 @@ import {
   mapActionFailureToHttp,
   sendActionError,
 } from './session-pr-actions-route.js';
+import { resolveWorkspacePrRepositoryScope } from './workspace-github-prs.js';
 
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
@@ -432,6 +433,12 @@ export function registerWorkspaceGitHubPrViewedRoutes(
 
       const rootKey = findGitRoot(cwd) ?? cwd;
       const envFp = envFingerprintForGh(env);
+      const repoScope = await resolveWorkspacePrRepositoryScope(
+        cwd,
+        canonicalRepo,
+        env,
+      );
+      if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
 
       const resolveFreshPrUrl = async (): Promise<
         { ok: true; url: string; host: string } | { ok: false; handled: true }
@@ -496,17 +503,12 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         let targetHost: string | undefined;
         let result: Awaited<ReturnType<typeof setFileViewedState>> | undefined;
 
-        const cached = prNodeIdCache.get(
-          rootKey,
-          envFp,
-          canonicalRepo,
-          prNumber,
-        );
+        const cached = prNodeIdCache.get(rootKey, envFp, repoScope, prNumber);
         if (cached !== undefined) {
           const cachedHostAllowed = await isAllowedHost(cached.host, cwd, env);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (!cachedHostAllowed) {
-            prNodeIdCache.delete(rootKey, envFp, canonicalRepo, prNumber);
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
             sendActionError(res, {
               status: 400,
               code: 'invalid_pr_reference',
@@ -523,7 +525,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           });
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (attempt.kind === 'error' && attempt.reason === 'not_found') {
-            prNodeIdCache.delete(rootKey, envFp, canonicalRepo, prNumber);
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
           } else {
             result = attempt;
             targetUrl = cached.url;
@@ -577,7 +579,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         }
 
         if (targetUrl && targetHost) {
-          prNodeIdCache.set(rootKey, envFp, canonicalRepo, prNumber, {
+          prNodeIdCache.set(rootKey, envFp, repoScope, prNumber, {
             url: targetUrl,
             host: targetHost,
             prNodeId: result.prNodeId,

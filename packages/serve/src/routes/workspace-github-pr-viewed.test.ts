@@ -352,7 +352,7 @@ describe('workspace GitHub PR viewed files routes', () => {
     );
   });
 
-  it('keeps the newer node id when a stale SWR background viewed lookup resolves after remote change and invalidation', async () => {
+  it('keeps files and viewed writes on the same PR after an in-place git remote switch', async () => {
     const repoDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-swr-race-')),
     );
@@ -399,7 +399,7 @@ describe('workspace GitHub PR viewed files routes', () => {
         prNodeId: 'PR_kwDOB1',
       });
       const resolvePullRequestUrl = vi.fn();
-      const { app, invalidatePrFiles } = makeApp({
+      const { app } = makeApp({
         runtimes: [makeRuntime('primary', repoDir, true)],
         fetchViewedFiles,
         deps: { setFileViewedState, resolvePullRequestUrl },
@@ -427,12 +427,13 @@ describe('workspace GitHub PR viewed files routes', () => {
         ['remote', 'set-url', 'origin', 'https://github.com/org/b.git'],
         { cwd: repoDir },
       );
-      invalidatePrFiles(repoDir, 42);
-      const fresh = await request(app).get(
-        '/workspaces/primary/github/prs/42/files',
-      );
+      const fresh = await request(app)
+        .get('/workspaces/primary/github/prs/42/files')
+        .set('If-None-Match', warm.headers['etag']!);
       expect(fresh.status).toBe(200);
+      expect(fresh.headers['etag']).not.toBe(warm.headers['etag']);
       expect(fresh.body.prNodeId).toBe('PR_kwDOB1');
+      expect(fetchViewedFiles).toHaveBeenCalledTimes(3);
 
       releaseOldViewed(
         viewedFilesResult('PR_kwDOA1', 'https://github.com/org/a/pull/42'),

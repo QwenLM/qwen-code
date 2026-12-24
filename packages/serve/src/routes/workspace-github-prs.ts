@@ -9,6 +9,7 @@ import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import { resolveLocalGitHubRepoFromConfig } from '@qwen-code/qwen-code-core/utils/github-pr-local-repo.js';
 import {
   fetchWorkspaceGitHubPullRequestViewedFiles,
   mergeGitHubPullRequestViewedFiles,
@@ -258,6 +259,24 @@ export function envFingerprintForGh(
     )
     .digest('hex')
     .slice(0, 16);
+}
+
+/**
+ * Repository scope for files and viewed-node caches. An explicit selector is
+ * already the caller's scope; otherwise resolve the checkout's actual GitHub
+ * remote so an in-place `git remote set-url` cannot reuse another repo's cache
+ * or node ID under the same PR number.
+ */
+export async function resolveWorkspacePrRepositoryScope(
+  cwd: string,
+  repo: string | undefined,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<string | undefined> {
+  if (repo !== undefined) return repo;
+  const local = await resolveLocalGitHubRepoFromConfig(cwd, env);
+  return local
+    ? `${canonicalGhRepoHost(local.host)}/${local.owner}/${local.repo}`
+    : undefined;
 }
 
 /**
@@ -810,6 +829,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     number: number,
     env: Readonly<Record<string, string | undefined>> | undefined,
     repo: string | undefined,
+    repoScope: string | undefined,
     background: boolean,
     canCommit: () => boolean,
   ): PrFilesInflightEntry => {
@@ -835,6 +855,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         if (publicFiles.viewedStateStatus !== undefined) {
           return {
             result: { kind: 'ok' as const, files: publicFiles },
+          };
+        }
+        if (prFilesInflight.get(key) !== entry || !canCommit()) {
+          return {
+            result: {
+              kind: 'ok' as const,
+              files: {
+                ...publicFiles,
+                viewedStateStatus: 'unavailable' as const,
+              },
+            },
           };
         }
         const remainingMs = viewedEnrichmentBudgetMs - (Date.now() - startedAt);
@@ -890,11 +921,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               viewed.snapshot,
             );
             const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
+            const viewedRepo =
+              repo !== undefined
+                ? repoScope
+                : repoScope !== undefined && target
+                  ? `${canonicalGhRepoHost(target.host)}/${target.owner}/${target.repo}`
+                  : repoScope;
             const viewedResolution: ViewedFilesResolution | undefined = target
               ? {
                   rootKey,
                   envFingerprint: envFingerprintForGh(env),
-                  repo,
+                  repo: viewedRepo,
                   prNumber: number,
                   url: viewed.snapshot.url,
                   host: target.host,
@@ -976,10 +1013,11 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     cwd: string,
     number: number,
     repo: string | undefined,
+    repoScope: string | undefined,
     refresh: boolean,
   ): Promise<FetchGitHubPullRequestFilesResult> => {
     const rootKey = resolvePrCacheKey(cwd);
-    const key = `${cwd}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${number}\u0000${repo ?? ''}`;
+    const key = `${cwd}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${number}\u0000${repoScope ?? ''}`;
     const canCommit = (): boolean =>
       isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
     const existingEntry = prFilesInflight.get(key);
@@ -1011,6 +1049,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             number,
             runtime.env.effectiveEnv,
             repo,
+            repoScope,
             true,
             canCommit,
           );
@@ -1027,6 +1066,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       number,
       runtime.env.effectiveEnv,
       repo,
+      repoScope,
       false,
       canCommit,
     ).promise;
@@ -1394,16 +1434,25 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 
       applyReadHeaders(res);
       try {
+        // gh builds its API base from the selector's host verbatim, so an
+        // explicit default port would reach `https://host:443/api/graphql`
+        // and answer 422. Hostless and malformed slugs pass through.
+        // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
+        // gate above checked so gate and spawn cannot diverge.
+        const effectiveRepo =
+          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo);
+        const repoScope = await resolveWorkspacePrRepositoryScope(
+          cwd,
+          effectiveRepo,
+          runtime.env.effectiveEnv,
+        );
+        runtime.generationGuard?.assertOpen();
         const result = await getPrFiles(
           runtime,
           cwd,
           number,
-          // gh builds its API base from the selector's host verbatim, so an
-          // explicit default port would reach `https://host:443/api/graphql`
-          // and answer 422. Hostless and malformed slugs pass through.
-          // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
-          // gate above checked so gate and spawn cannot diverge.
-          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
+          effectiveRepo,
+          repoScope,
           refresh,
         );
         try {
