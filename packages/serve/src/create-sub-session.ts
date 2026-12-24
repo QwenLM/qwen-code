@@ -131,6 +131,7 @@ import {
   normalizeSessionIdForLookup,
 } from './support/config/session-id.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { createSessionSourceRegistrar } from './create-sub-session-source.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -324,9 +325,11 @@ export interface PersonSubSessionRequest {
 
 type LaunchResult = CreateSubSessionResult & DaemonSubSessionSendResult;
 
-/** Records a listed launch on the caller's launcher. */
+/** Reports a launch to the caller's launcher. */
 interface OutgoingReport {
   readonly signal: AbortSignal;
+  /** Independent of listing capacity. Only the caller owns the source. */
+  registerSource?: ReturnType<typeof createSessionSourceRegistrar>;
   reserve(): () => void;
   /**
    * For a launch that reports nothing back (first-turn, or a plain sent one).
@@ -2534,6 +2537,16 @@ export function createSubSessionLauncher(
       ? AbortSignal.any([stopAc.signal, dispatchAbort.signal])
       : undefined;
 
+    const registerSource = (sessionId: string) => {
+      if (isolatedWorkspace || isScheduledTaskRunSource(info)) return;
+      (remote?.report ?? localReport)?.registerSource?.local(
+        subSessionName(info.name ?? '') ||
+          subSessionName(basename(boundWorkspace)),
+        boundWorkspace,
+        sessionId,
+      );
+    };
+
     const promptId = randomUUID();
     let lastEventId!: number;
     let pendingPermissionIds: readonly string[] | undefined;
@@ -3020,8 +3033,11 @@ export function createSubSessionLauncher(
           markPromptAdmitted = resolve;
         });
         const onPromptAdmitted = () => {
+          if (promptAdmitted) return;
           promptAdmitted = true;
           markPromptAdmitted();
+          // A guarded fresh send can still be rejected before dispatch.
+          if (!dispatch) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
         const scheduled = isScheduledTaskRunSource(info);
@@ -3149,6 +3165,7 @@ export function createSubSessionLauncher(
           if (!promptDispatched) {
             throw new Error('The sub-session prompt was not dispatched.');
           }
+          registerSource(sessionId);
         } finally {
           clearTimeout(timer);
         }
@@ -4203,6 +4220,12 @@ export function createSubSessionLauncher(
     let record: OutgoingSubSessionTask | undefined;
     return {
       signal: stopAc.signal,
+      registerSource: createSessionSourceRegistrar(
+        callerSessionId,
+        opts,
+        stopAc.signal,
+        trackBackgroundWork,
+      ),
       reserve() {
         const release = take(activeOutgoing, key);
         if (!release) {
@@ -4737,6 +4760,11 @@ export function createSubSessionLauncher(
               sessionId = event.sessionId;
               taskId = local.sessionId !== undefined ? event.taskId : sessionId;
               workspaceCwd = event.workspaceCwd;
+              report.registerSource?.remote(
+                name || subSessionName(basename(workspaceCwd)),
+                link.name,
+                event,
+              );
               const task = {
                 id: taskId ?? sessionId,
                 sessionId,

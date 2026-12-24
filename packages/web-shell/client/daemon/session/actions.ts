@@ -4708,11 +4708,11 @@ export function createDaemonSessionActions({
       }
     },
 
-    async listSources() {
+    async listSources(options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       return withActionTimeout(
-        dedup.fetchSessionSourcesDeduped(session),
+        dedup.fetchSessionSourcesDeduped(session, options?.includeSessions),
         'Load sources timed out',
       );
     },

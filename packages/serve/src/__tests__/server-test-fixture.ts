@@ -876,6 +876,7 @@ const EXPECTED_REGISTERED_FEATURES = [
         'workspace_artifact_library',
         'workspace_artifact_library_stream',
         'session_sources',
+        'session_source_sessions',
         'generated_ui_state',
       ];
     }

@@ -51,6 +51,111 @@ function fixture(
 }
 
 describe('session sources', () => {
+  it('persists one remote entry across follow-ups, restarts and workspace re-registration', async () => {
+    const { service, persist, notify } = fixture();
+    const receipt = {
+      title: 'Review',
+      acceptedAt: '2026-01-01T00:00:01.000Z',
+      locator: {
+        type: 'session',
+        scope: 'remote',
+        daemonLink: 'build',
+        workspaceId: 'a',
+        workspaceGeneration: 'first',
+        sessionId: 'child',
+      },
+    };
+    await service.upsert(link());
+    expect(persist.mock.calls[0][0].version).toBe(1);
+    const first = await service.upsert(receipt);
+    const next = {
+      ...receipt,
+      acceptedAt: '2026-01-01T00:00:02.000Z',
+      locator: { ...receipt.locator, workspaceGeneration: 'second' },
+    };
+    const updated = await service.upsert(next);
+    expect(updated).toMatchObject({
+      revision: 3,
+      change: 'updated',
+      source: {
+        ...next,
+        id: first.source.id,
+        kind: 'session',
+        createdAt: first.source.createdAt,
+      },
+    });
+    for (const retry of [next, receipt]) {
+      expect(await service.upsert(retry)).toEqual({
+        ...updated,
+        change: 'unchanged',
+      });
+    }
+    const snapshot = persist.mock.calls[2][0];
+    expect(snapshot.version).toBe(2);
+    const restored = restoreSessionSources(
+      [
+        {
+          type: 'system',
+          subtype: 'session_sources_snapshot',
+          systemPayload: snapshot,
+        },
+      ],
+      'session',
+    );
+    expect(restored.sourcesSnapshot).toEqual(snapshot);
+    expect(snapshot.sources).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(3);
+    await service.remove(first.source.id);
+    expect(persist.mock.calls[3][0].version).toBe(1);
+  });
+
+  it('keeps the last receipt when a host edits a title before a retry', async () => {
+    const { service } = fixture();
+    const locator = {
+      type: 'session',
+      scope: 'external',
+      targetKey: 'review',
+      sessionId: 'one',
+    };
+    const receipt = {
+      title: 'Review',
+      acceptedAt: '2026-01-01T00:00:01.000Z',
+      locator,
+    };
+    await service.upsert(receipt);
+    await service.upsert({ title: 'Reviewed', locator });
+    expect(await service.upsert(receipt)).toMatchObject({
+      change: 'unchanged',
+      revision: 2,
+      source: { title: 'Reviewed', acceptedAt: receipt.acceptedAt },
+    });
+  });
+
+  it('distinguishes sessions and targets and skips unmapped sessions on fork', async () => {
+    const { service } = fixture();
+    const locators = [
+      { scope: 'external', targetKey: 'review', sessionId: 'one' },
+      { scope: 'external', targetKey: 'review', sessionId: 'two' },
+      { scope: 'external', targetKey: 'test', sessionId: 'one' },
+      {
+        scope: 'local',
+        workspaceCwd: path.resolve('/other'),
+        sessionId: 'one',
+      },
+    ];
+    for (const locator of locators) {
+      await service.upsert({
+        title: 'Task',
+        locator: { type: 'session', ...locator },
+      });
+    }
+    const { sources } = await service.list();
+    expect(sources).toHaveLength(4);
+    const fork = fixture('fork').service;
+    expect((await fork.copyFrom(sources, [])).warnings).toHaveLength(4);
+    expect((await fork.list()).sources).toEqual([]);
+  });
+
   it('normalizes relative files lexically and keeps distinct URL fragments', async () => {
     const { service, persist } = fixture();
     const first = await service.upsert(
@@ -118,6 +223,46 @@ describe('session sources', () => {
 
   it.each([
     { ...file(), extra: true },
+    { ...file(), acceptedAt: '2026-01-01T00:00:00.000Z' },
+    {
+      title: 'Task',
+      locator: {
+        type: 'session',
+        scope: 'local',
+        workspaceCwd: 'relative',
+        sessionId: 'one',
+      },
+    },
+    {
+      title: 'Task',
+      locator: {
+        type: 'session',
+        scope: 'remote',
+        daemonLink: 'build',
+        workspaceId: 'one',
+        sessionId: 'two',
+      },
+    },
+    {
+      title: 'Task',
+      locator: {
+        type: 'session',
+        scope: 'external',
+        targetKey: 'one',
+        sessionId: 'two',
+        url: 'https://example.com',
+      },
+    },
+    {
+      title: 'Task',
+      locator: {
+        type: 'session',
+        scope: 'external',
+        targetKey: 'one',
+        sessionId: 'two',
+      },
+      acceptedAt: 'yesterday',
+    },
     { ...file(), title: ' ' },
     { ...file(), title: 'a\nb' },
     { ...file(), title: 'a\u200bb' },
@@ -228,6 +373,7 @@ describe('session sources', () => {
       systemPayload: persist.mock.calls[0][0],
     };
     for (const systemPayload of [
+      { version: 3, revision: 2, sources: [] },
       { version: 2, revision: 2, sources: [] },
       { version: 1, revision: 2, sources: [{}] },
     ]) {

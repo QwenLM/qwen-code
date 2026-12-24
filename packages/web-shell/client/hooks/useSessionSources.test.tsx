@@ -66,6 +66,20 @@ afterEach(async () => {
 });
 
 describe('useSessionSources', () => {
+  it('opts in to delegated sessions only when the capability is advertised', async () => {
+    sdk.actions.listSources.mockResolvedValue({ revision: 1, sources: [] });
+    await render();
+    expect(sdk.actions.listSources).toHaveBeenCalledWith({
+      includeSessions: false,
+    });
+    sdk.connection.capabilities.features.push('session_source_sessions');
+    await render();
+    expect(sdk.actions.listSources).toHaveBeenLastCalledWith({
+      includeSessions: true,
+    });
+    expect(sdk.actions.listSources).toHaveBeenCalledTimes(2);
+  });
+
   it('distinguishes initial failure from empty and preserves the same-owner list on refresh failure', async () => {
     sdk.actions.listSources.mockRejectedValueOnce(new Error('unavailable'));
     await render();

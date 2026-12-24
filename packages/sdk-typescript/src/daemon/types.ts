@@ -2367,21 +2367,37 @@ export interface SessionMetadataResult {
 
 type OpenStringUnion<T extends string> = T | (string & {});
 
-/** Known artifact kinds mirrored from the daemon/core contract. */
 export type SessionSourceLocator =
   | { type: 'workspace_file'; workspacePath: string }
   | { type: 'attachment'; attachmentId: string }
-  | { type: 'url'; url: string };
+  | { type: 'url'; url: string }
+  | { type: 'session'; scope: 'local'; workspaceCwd: string; sessionId: string }
+  | {
+      type: 'session';
+      scope: 'remote';
+      daemonLink: string;
+      workspaceId: string;
+      workspaceGeneration: string;
+      sessionId: string;
+    }
+  | {
+      type: 'session';
+      scope: 'external';
+      targetKey: string;
+      sessionId: string;
+    };
 
 export interface SessionSourceInput {
   title: string;
   locator: SessionSourceLocator;
   description?: string;
+  /** UTC receipt time for a delegation. Reuse the same value on retries. */
+  acceptedAt?: string;
 }
 
 export interface SessionSource extends SessionSourceInput {
   id: string;
-  kind: 'file' | 'link';
+  kind: 'file' | 'link' | 'session';
   workspaceCwd?: string;
   createdAt: string;
   updatedAt: string;
@@ -2393,7 +2409,7 @@ export interface SessionSourcesResult {
 }
 
 export interface SessionSourcesSnapshot extends SessionSourcesResult {
-  version: 1;
+  version: 1 | 2;
 }
 
 export interface SessionSourceUpsertResult {

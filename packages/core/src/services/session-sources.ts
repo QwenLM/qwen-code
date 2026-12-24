@@ -10,24 +10,41 @@ import path from 'node:path';
 export type SessionSourceLocator =
   | { type: 'workspace_file'; workspacePath: string }
   | { type: 'attachment'; attachmentId: string }
-  | { type: 'url'; url: string };
+  | { type: 'url'; url: string }
+  | { type: 'session'; scope: 'local'; workspaceCwd: string; sessionId: string }
+  | {
+      type: 'session';
+      scope: 'remote';
+      daemonLink: string;
+      workspaceId: string;
+      workspaceGeneration: string;
+      sessionId: string;
+    }
+  | {
+      type: 'session';
+      scope: 'external';
+      targetKey: string;
+      sessionId: string;
+    };
 
 export interface SessionSourceInput {
   title: string;
   locator: SessionSourceLocator;
   description?: string;
+  /** UTC receipt time for a delegation. Reuse the same value on retries. */
+  acceptedAt?: string;
 }
 
 export interface SessionSource extends SessionSourceInput {
   id: string;
-  kind: 'file' | 'link';
+  kind: 'file' | 'link' | 'session';
   workspaceCwd?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SessionSourcesSnapshot {
-  version: 1;
+  version: 1 | 2;
   revision: number;
   sources: SessionSource[];
 }
@@ -65,11 +82,11 @@ const invalid = (message: string): never => {
   throw new SessionSourceError('invalid_source', message);
 };
 
-function object(value: unknown, fields: string[]): Record<string, unknown> {
+function object(value: unknown, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return invalid('Source must be an object');
   }
-  if (Object.keys(value).some((key) => !fields.includes(key))) {
+  if (fields && Object.keys(value).some((key) => !fields.includes(key))) {
     return invalid('Unknown source field');
   }
   return value as Record<string, unknown>;
@@ -92,21 +109,97 @@ function text(
   return normalized;
 }
 
+function isTimestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value
+  );
+}
+
+function sessionLocator(raw: Record<string, unknown>): SessionSourceLocator {
+  const sessionId = text(raw['sessionId'], 'sessionId', 128, false, false);
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return invalid('Invalid sessionId');
+  const keys = ['type', 'scope', 'sessionId'];
+  switch (raw['scope']) {
+    case 'local': {
+      object(raw, [...keys, 'workspaceCwd']);
+      const workspaceCwd = text(
+        raw['workspaceCwd'],
+        'workspaceCwd',
+        4096,
+        false,
+        false,
+      );
+      if (
+        !path.isAbsolute(workspaceCwd) ||
+        path.normalize(workspaceCwd) !== workspaceCwd
+      ) {
+        return invalid('Invalid session workspace');
+      }
+      return { type: 'session', scope: 'local', workspaceCwd, sessionId };
+    }
+    case 'remote': {
+      object(raw, [
+        ...keys,
+        'daemonLink',
+        'workspaceId',
+        'workspaceGeneration',
+      ]);
+      const daemonLink = text(raw['daemonLink'], 'daemonLink', 64);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(daemonLink))
+        return invalid('Invalid daemon link');
+      return {
+        type: 'session',
+        scope: 'remote',
+        daemonLink,
+        workspaceId: text(raw['workspaceId'], 'workspaceId', 256),
+        workspaceGeneration: text(
+          raw['workspaceGeneration'],
+          'workspaceGeneration',
+          256,
+        ),
+        sessionId,
+      };
+    }
+    case 'external':
+      object(raw, [...keys, 'targetKey']);
+      return {
+        type: 'session',
+        scope: 'external',
+        targetKey: text(raw['targetKey'], 'targetKey', 512),
+        sessionId,
+      };
+    default:
+      return invalid('Unknown session source scope');
+  }
+}
+
 export function validateSessionSourceInput(value: unknown): SessionSourceInput {
-  const input = object(value, ['title', 'description', 'locator']);
+  const input = object(value, [
+    'title',
+    'description',
+    'locator',
+    'acceptedAt',
+  ]);
   const title = text(input['title'], 'title', 200);
   const description =
     input['description'] === undefined
       ? undefined
       : text(input['description'], 'description', 1000, true);
-  const raw = object(input['locator'], [
-    'type',
-    'workspacePath',
-    'attachmentId',
-    'url',
-  ]);
+  const raw = object(input['locator']);
+  const acceptedAt = input['acceptedAt'];
+  if (
+    acceptedAt !== undefined &&
+    (raw['type'] !== 'session' || !isTimestamp(acceptedAt))
+  ) {
+    return invalid('Invalid session acceptance time');
+  }
   let locator: SessionSourceLocator;
   switch (raw['type']) {
+    case 'session':
+      locator = sessionLocator(raw);
+      break;
     case 'workspace_file': {
       object(raw, ['type', 'workspacePath']);
       const sourcePath = text(
@@ -180,6 +273,7 @@ export function validateSessionSourceInput(value: unknown): SessionSourceInput {
   return {
     title,
     locator,
+    ...(acceptedAt !== undefined ? { acceptedAt } : {}),
     ...(description !== undefined ? { description } : {}),
   };
 }
@@ -189,9 +283,28 @@ export function sessionSourceId(
   locator: SessionSourceLocator,
   workspaceCwd?: string,
 ): string {
+  // A new remote runtime issues a fresh generation for the same workspace.
+  const identity =
+    locator.type === 'session' && locator.scope === 'remote'
+      ? [
+          locator.scope,
+          locator.daemonLink,
+          locator.workspaceId,
+          locator.sessionId,
+        ]
+      : locator;
   return createHash('sha256')
-    .update(JSON.stringify([sessionId, locator, workspaceCwd ?? null]))
+    .update(JSON.stringify([sessionId, identity, workspaceCwd ?? null]))
     .digest('hex');
+}
+
+function sourceKind(locator: SessionSourceLocator): SessionSource['kind'] {
+  if (locator.type === 'session') return 'session';
+  return locator.type === 'url' ? 'link' : 'file';
+}
+
+function snapshotVersion(sources: SessionSource[]): 1 | 2 {
+  return sources.some((source) => source.kind === 'session') ? 2 : 1;
 }
 
 function ordered(sources: SessionSource[]): SessionSource[] {
@@ -207,7 +320,7 @@ export function parseSessionSourcesSnapshot(
 ): SessionSourcesSnapshot {
   const raw = object(value, ['version', 'revision', 'sources']);
   if (
-    raw['version'] !== 1 ||
+    (raw['version'] !== 1 && raw['version'] !== 2) ||
     !Number.isSafeInteger(raw['revision']) ||
     (raw['revision'] as number) < 0 ||
     !Array.isArray(raw['sources']) ||
@@ -226,10 +339,12 @@ export function parseSessionSourcesSnapshot(
       'title',
       'description',
       'locator',
+      'acceptedAt',
     ]);
     const input = validateSessionSourceInput({
       title: source['title'],
       locator: source['locator'],
+      acceptedAt: source['acceptedAt'],
       ...(source['description'] !== undefined
         ? { description: source['description'] }
         : {}),
@@ -249,13 +364,9 @@ export function parseSessionSourcesSnapshot(
       input.locator,
       workspaceCwd as string | undefined,
     );
-    const kind = input.locator.type === 'url' ? 'link' : 'file';
+    const kind = sourceKind(input.locator);
     const createdAt = source['createdAt'];
     const updatedAt = source['updatedAt'];
-    const isTimestamp = (value: unknown): value is string =>
-      typeof value === 'string' &&
-      Number.isFinite(Date.parse(value)) &&
-      new Date(value).toISOString() === value;
     if (
       source['id'] !== id ||
       ids.has(id) ||
@@ -278,8 +389,10 @@ export function parseSessionSourcesSnapshot(
       updatedAt,
     } satisfies SessionSource;
   });
+  if (raw['version'] !== snapshotVersion(sources))
+    return invalid('Invalid sources snapshot version');
   return {
-    version: 1,
+    version: raw['version'],
     revision: raw['revision'] as number,
     sources: ordered(sources),
   };
@@ -366,7 +479,11 @@ export class SessionSourceService {
 
   private async commit(sources: SessionSource[]): Promise<void> {
     const next = parseSessionSourcesSnapshot(
-      { version: 1, revision: this.snapshot.revision + 1, sources },
+      {
+        version: snapshotVersion(sources),
+        revision: this.snapshot.revision + 1,
+        sources,
+      },
       this.options.sessionId,
     );
     try {
@@ -409,8 +526,11 @@ export class SessionSourceService {
       const description = input.description ?? previous?.description;
       if (
         previous &&
-        previous.title === input.title &&
-        previous.description === description
+        (input.acceptedAt !== undefined
+          ? previous.acceptedAt !== undefined &&
+            input.acceptedAt <= previous.acceptedAt
+          : previous.title === input.title &&
+            previous.description === description)
       ) {
         return {
           revision: this.snapshot.revision,
@@ -424,11 +544,13 @@ export class SessionSourceService {
           'A session can contain at most 200 sources',
         );
       const now = new Date().toISOString();
+      const acceptedAt = input.acceptedAt ?? previous?.acceptedAt;
       const source: SessionSource = {
         ...input,
+        ...(acceptedAt !== undefined ? { acceptedAt } : {}),
         ...(description !== undefined ? { description } : {}),
         id,
-        kind: input.locator.type === 'url' ? 'link' : 'file',
+        kind: sourceKind(input.locator),
         ...(workspaceCwd ? { workspaceCwd } : {}),
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
@@ -465,6 +587,7 @@ export class SessionSourceService {
       const cwd = path.resolve(this.options.workspaceCwd());
       const copied = sources.flatMap((source) => {
         if (
+          source.locator.type === 'session' ||
           (source.locator.type === 'attachment' &&
             !attachmentIds.includes(source.locator.attachmentId)) ||
           (source.locator.type === 'workspace_file' &&

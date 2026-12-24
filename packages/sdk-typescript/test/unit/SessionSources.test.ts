@@ -41,17 +41,21 @@ describe('session sources', () => {
     await client.listSessionSources('session/1', 'client-1');
     await client.upsertSessionSource('session/1', input, 'client-1');
     await client.removeSessionSource('session/1', 'source/1', 'client-1');
+    await client.listSessionSources('session/1', 'client-1', {
+      includeSessions: true,
+    });
     expect(transport.fetch).not.toHaveBeenCalled();
     expect(calls.map((call) => call.url)).toEqual([
       'http://daemon/session/session%2F1/sources',
       'http://daemon/session/session%2F1/sources',
       'http://daemon/session/session%2F1/sources/source%2F1',
+      'http://daemon/session/session%2F1/sources?includeSessions=true',
     ]);
     expect(
       calls.map((call) =>
         new Headers(call.init?.headers).get('x-qwen-client-id'),
       ),
-    ).toEqual(['client-1', 'client-1', 'client-1']);
+    ).toEqual(['client-1', 'client-1', 'client-1', 'client-1']);
     expect(calls[1]?.init?.body).toBe(JSON.stringify(input));
     expect(calls[2]?.init?.method).toBe('DELETE');
   });

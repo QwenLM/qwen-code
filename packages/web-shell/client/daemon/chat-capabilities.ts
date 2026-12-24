@@ -63,6 +63,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_artifact_library: ['artifacts'],
   workspace_artifact_library_stream: ['artifacts'],
   session_sources: [],
+  session_source_sessions: [],
   generated_ui_state: [],
   slow_client_warning: [],
   typed_event_schema: [],

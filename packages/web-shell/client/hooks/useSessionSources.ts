@@ -20,6 +20,9 @@ export function useSessionSources() {
   const signals = useWorkspaceEventSignals();
   const supported =
     connection.capabilities?.features.includes('session_sources') === true;
+  const includeSessions =
+    connection.capabilities?.features.includes('session_source_sessions') ===
+    true;
   const enabled =
     supported &&
     connection.status === 'connected' &&
@@ -62,7 +65,7 @@ export function useSessionSources() {
       error: null,
     }));
     try {
-      const result = await actions.listSources();
+      const result = await actions.listSources({ includeSessions });
       if (request.current !== id || !owner.isCurrent()) return;
       setState((previous) => ({
         ...(previous.owner === owner && previous.revision > result.revision
@@ -80,7 +83,7 @@ export function useSessionSources() {
         error: error instanceof Error ? error.message : String(error),
       }));
     }
-  }, [actions, enabled, owner]);
+  }, [actions, enabled, includeSessions, owner]);
 
   useEffect(() => {
     if (

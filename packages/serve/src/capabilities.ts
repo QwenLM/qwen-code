@@ -23,6 +23,11 @@ export {
   type ServeProtocolVersions,
 } from '@qwen-code/sdk/daemon/capabilities';
 
+/** Disable new session entries while older daemons still share the transcripts. */
+export function sessionSourceSessionsEnabled(): boolean {
+  return process.env['QWEN_DISABLE_SESSION_SOURCE_SESSIONS'] !== '1';
+}
+
 /**
  * Per-deployment feature toggles surfaced through `/capabilities`.
  *
@@ -254,6 +259,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_sources',
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
+  ],
+  [
+    'session_source_sessions',
+    (toggles) =>
+      toggles.sessionArtifactsPersistenceAvailable === true &&
+      sessionSourceSessionsEnabled(),
   ],
   [
     'generated_ui_state',
