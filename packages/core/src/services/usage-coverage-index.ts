@@ -27,6 +27,7 @@ const MAX_CACHED_COVERAGE_FILES = 16;
 const CHUNK_BYTES = 64 * 1024;
 const TRANSCRIPT_HEADER_PREFETCH_BYTES = 64 * 1024;
 const MAX_SYNC_INCREMENTAL_BYTES = 1024 * 1024;
+const MAX_SYNC_SOURCE_READ_BYTES = 256 * 1024;
 const MAX_SCAN_CATCHUP_ROUNDS = 2;
 const HEAD_ANCHOR_BYTES = 128;
 const LAST_LINE_HEAD_BYTES = 128;
@@ -112,20 +113,28 @@ interface CoverageCacheEntry {
   lastLineHeadOffset: number;
   lastLineHeadBytes: Buffer;
   epoch: number;
+  capturedWhileRacy: boolean;
+  prefixUnverified?: boolean;
   committed: Map<string, SessionCoverage>;
   trailing: CoverageRecord[];
   snapshotStamp: string;
 }
 
+export type UsageCoverageStatus = 'covered' | 'uncovered' | 'unverified';
+
 interface CoverageView {
   dev: bigint;
   ino: bigint;
   epoch: number;
+  signature: string;
   verifySources?: boolean;
+  prefixUnverified?: boolean;
   base: ReadonlyMap<string, SessionCoverage>;
   delta?: ReadonlyMap<string, SessionCoverage>;
   trailing: readonly CoverageRecord[];
 }
+
+type MatchVerification = 'valid' | 'invalid' | 'unverified';
 
 interface ParsedRangeResult {
   completeEndBytes: number;
@@ -937,6 +946,7 @@ function applyIncrementalUpdateToCache(
   signature: string,
   outcome: ParsedRangeResult,
   epoch: number,
+  prefixUnverified: boolean,
 ): void {
   if (
     coverageCache.get(key) !== expectedEntry ||
@@ -955,6 +965,9 @@ function applyIncrementalUpdateToCache(
   expectedEntry.lastLineHeadOffset = outcome.lastLineHeadOffset;
   expectedEntry.lastLineHeadBytes = outcome.lastLineHeadBytes;
   expectedEntry.epoch = epoch;
+  expectedEntry.capturedWhileRacy =
+    expectedEntry.capturedWhileRacy || isWithinRacyMtimeWindow(before);
+  expectedEntry.prefixUnverified = prefixUnverified;
   expectedEntry.trailing = outcome.trailing;
   expectedEntry.snapshotStamp = signature;
   touchCacheEntry(key, expectedEntry);
@@ -991,6 +1004,8 @@ function storeFullCacheEntry(
     lastLineHeadOffset: outcome.lastLineHeadOffset,
     lastLineHeadBytes: outcome.lastLineHeadBytes,
     epoch,
+    capturedWhileRacy: isWithinRacyMtimeWindow(before),
+    prefixUnverified: false,
     committed,
     trailing: outcome.trailing,
     snapshotStamp: signature,
@@ -1005,7 +1020,9 @@ function viewFromEntry(
     dev: entry.dev,
     ino: entry.ino,
     epoch: entry.epoch,
+    signature: entry.snapshotStamp,
     verifySources,
+    prefixUnverified: entry.prefixUnverified === true,
     base: entry.committed,
     trailing: entry.trailing,
   };
@@ -1017,11 +1034,14 @@ function viewFromState(
   base: ReadonlyMap<string, SessionCoverage>,
   trailing: readonly CoverageRecord[],
   delta?: ReadonlyMap<string, SessionCoverage>,
+  prefixUnverified = false,
 ): CoverageView {
   return {
     dev: stat.dev,
     ino: stat.ino,
     epoch,
+    signature: fileStamp(stat),
+    prefixUnverified,
     base,
     delta,
     trailing,
@@ -1041,14 +1061,48 @@ async function verifyPathIdentityAsync(
   }
 }
 
-function verifyPathIdentitySync(
+async function verifyViewSnapshotAsync(
   key: string,
-  dev: bigint,
-  ino: bigint,
-): boolean {
+  view: CoverageView,
+): Promise<boolean> {
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await openUsageFileForReadAsync(key);
+    const st = await handle.stat({ bigint: true });
+    if (!st.isFile() || fileStamp(st) !== view.signature) return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  try {
+    const st = await fs.promises.stat(key, { bigint: true });
+    return st.isFile() && st.dev === view.dev && st.ino === view.ino;
+  } catch {
+    return false;
+  }
+}
+
+function verifyViewSnapshotSync(key: string, view: CoverageView): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openUsageFileForReadSync(key);
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || fileStamp(st) !== view.signature) return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
   try {
     const st = fs.statSync(key, { bigint: true });
-    return st.isFile() && st.dev === dev && st.ino === ino;
+    return st.isFile() && st.dev === view.dev && st.ino === view.ino;
   } catch {
     return false;
   }
@@ -1178,9 +1232,10 @@ async function loadCoverageViewAsyncUncoalesced(
     const signature = fileStamp(before);
     const cached = coverageCache.get(key);
     if (cached && cached.snapshotStamp === signature) {
-      const racy = isWithinRacyMtimeWindow(before);
+      const needsRacyGuard =
+        isWithinRacyMtimeWindow(before) || cached.capturedWhileRacy;
       const anchorsStillValid =
-        !racy ||
+        !needsRacyGuard ||
         ((cached.parsedBytes > 0 || before.size === 0n) &&
           (await verifyHandleAnchorsAsync(
             handle,
@@ -1192,7 +1247,7 @@ async function loadCoverageViewAsyncUncoalesced(
           )));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return viewFromEntry(cached, racy);
+        return viewFromEntry(cached, needsRacyGuard);
       }
     }
 
@@ -1249,6 +1304,7 @@ async function loadCoverageViewAsyncUncoalesced(
           settled.signature,
           settled.outcome,
           settled.epoch,
+          true,
         );
         if (coverageCache.get(key) === cached) {
           return viewFromEntry(cached);
@@ -1260,6 +1316,7 @@ async function loadCoverageViewAsyncUncoalesced(
         cached.committed,
         settled.outcome.trailing,
         deltaCommitted,
+        true,
       );
     }
 
@@ -1331,7 +1388,18 @@ function loadCoverageViewAsyncShared(
 ): Promise<CoverageView | null> {
   const existing = inFlightRefreshes.get(key);
   if (existing) return existing;
-  const promise = loadCoverageViewAsyncUncoalesced(key).finally(() => {
+  const promise = (async (): Promise<CoverageView | null> => {
+    const view = await loadCoverageViewAsyncUncoalesced(key);
+    if (!view) return null;
+    if (await verifyViewSnapshotAsync(key, view)) return view;
+    const cached = coverageCache.get(key);
+    if (cached && cached.snapshotStamp === view.signature) {
+      coverageCache.delete(key);
+    }
+    const fresh = await loadCoverageViewAsyncUncoalesced(key);
+    if (!fresh) return null;
+    return (await verifyViewSnapshotAsync(key, fresh)) ? fresh : null;
+  })().finally(() => {
     if (inFlightRefreshes.get(key) === promise) {
       inFlightRefreshes.delete(key);
     }
@@ -1342,38 +1410,32 @@ function loadCoverageViewAsyncShared(
 
 async function loadCoverageViewAsync(
   usagePath: string,
-  allowRetry = true,
 ): Promise<CoverageView | null> {
-  const key = path.resolve(usagePath);
-  const view = await loadCoverageViewAsyncShared(key);
-  if (!view) return null;
-  if (!(await verifyPathIdentityAsync(key, view.dev, view.ino))) {
-    const cached = coverageCache.get(key);
-    if (cached && cached.dev === view.dev && cached.ino === view.ino) {
-      coverageCache.delete(key);
-    }
-    if (allowRetry) return loadCoverageViewAsync(usagePath, false);
-    return null;
-  }
-  return view;
+  return loadCoverageViewAsyncShared(path.resolve(usagePath));
 }
 
-function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
+interface SyncCoverageLoadResult {
+  view: CoverageView | null;
+  unverified: boolean;
+}
+
+function loadCoverageViewSyncUnchecked(key: string): SyncCoverageLoadResult {
   let fd: number | undefined;
   try {
     fd = openUsageFileForReadSync(key);
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile()) {
       coverageCache.delete(key);
-      return null;
+      return { view: null, unverified: false };
     }
 
     const signature = fileStamp(before);
     const cached = coverageCache.get(key);
     if (cached && cached.snapshotStamp === signature) {
-      const racy = isWithinRacyMtimeWindow(before);
+      const needsRacyGuard =
+        isWithinRacyMtimeWindow(before) || cached.capturedWhileRacy;
       const anchorsStillValid =
-        !racy ||
+        !needsRacyGuard ||
         ((cached.parsedBytes > 0 || before.size === 0n) &&
           verifyFdAnchorsSync(
             fd,
@@ -1385,14 +1447,17 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           ));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return viewFromEntry(cached, racy);
+        return {
+          view: viewFromEntry(cached, needsRacyGuard),
+          unverified: false,
+        };
       }
     }
 
     const targetSize = Number(before.size);
     if (cached && canResumeIncrementally(cached, before)) {
       if (targetSize - cached.parsedBytes > MAX_SYNC_INCREMENTAL_BYTES) {
-        return null;
+        return { view: null, unverified: true };
       }
       if (
         verifyFdAnchorsSync(
@@ -1422,7 +1487,7 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           signature !== fileStamp(fs.fstatSync(fd, { bigint: true }))
         ) {
           coverageCache.delete(key);
-          return null;
+          return { view: null, unverified: true };
         }
         applyIncrementalUpdateToCache(
           key,
@@ -1432,17 +1497,22 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           signature,
           parsed.outcome,
           cached.epoch + 1,
+          true,
         );
         if (coverageCache.get(key) === cached) {
-          return viewFromEntry(cached);
+          return { view: viewFromEntry(cached), unverified: false };
         }
-        return viewFromState(
-          before,
-          cached.epoch + 1,
-          cached.committed,
-          parsed.outcome.trailing,
-          deltaCommitted,
-        );
+        return {
+          view: viewFromState(
+            before,
+            cached.epoch + 1,
+            cached.committed,
+            parsed.outcome.trailing,
+            deltaCommitted,
+            true,
+          ),
+          unverified: false,
+        };
       }
     }
 
@@ -1450,7 +1520,7 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
       coverageCache.delete(key);
     }
     if (targetSize > MAX_SYNC_INCREMENTAL_BYTES) {
-      return null;
+      return { view: null, unverified: true };
     }
     const committed = new Map<string, SessionCoverage>();
     const parsed = parseFdByteRangeSync({
@@ -1466,22 +1536,26 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
       signature !== fileStamp(fs.fstatSync(fd, { bigint: true }))
     ) {
       coverageCache.delete(key);
-      return null;
+      return { view: null, unverified: true };
     }
     if (before.ino !== 0n) {
       storeFullCacheEntry(key, committed, before, signature, parsed.outcome, 1);
     } else {
       coverageCache.delete(key);
     }
-    return viewFromState(before, 1, committed, parsed.outcome.trailing);
+    return {
+      view: viewFromState(before, 1, committed, parsed.outcome.trailing),
+      unverified: false,
+    };
   } catch (error) {
     coverageCache.delete(key);
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT') {
       debugLogger.debug(
         `usage-coverage-index: failed to read '${key}' sync: ${error}`,
       );
     }
-    return null;
+    return { view: null, unverified: code !== 'ENOENT' };
   } finally {
     if (fd !== undefined) {
       try {
@@ -1493,18 +1567,20 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
   }
 }
 
-function loadCoverageViewSync(usagePath: string): CoverageView | null {
+function loadCoverageViewSyncWithStatus(
+  usagePath: string,
+): SyncCoverageLoadResult {
   const key = path.resolve(usagePath);
-  const view = loadCoverageViewSyncUnchecked(key);
-  if (!view) return null;
-  if (!verifyPathIdentitySync(key, view.dev, view.ino)) {
+  const loaded = loadCoverageViewSyncUnchecked(key);
+  if (!loaded.view) return loaded;
+  if (!verifyViewSnapshotSync(key, loaded.view)) {
     const cached = coverageCache.get(key);
-    if (cached && cached.dev === view.dev && cached.ino === view.ino) {
+    if (cached && cached.snapshotStamp === loaded.view.signature) {
       coverageCache.delete(key);
     }
-    return null;
+    return { view: null, unverified: true };
   }
-  return view;
+  return loaded;
 }
 
 export async function readTranscriptHeaderIdentityForSalvage(
@@ -1605,37 +1681,39 @@ async function verifyMatchAsync(
   key: string,
   view: CoverageView,
   match: CoverageMatch,
-): Promise<boolean> {
-  if (!match.source) return false;
+): Promise<MatchVerification> {
+  if (!match.source) return 'unverified';
   let handle: fs.promises.FileHandle | undefined;
   try {
     handle = await openUsageFileForReadAsync(key);
     const st = await handle.stat({ bigint: true });
     if (!st.isFile() || st.dev !== view.dev || st.ino !== view.ino) {
-      return false;
+      return 'unverified';
     }
     if (
       match.source.offset < 0 ||
       match.source.length <= 0 ||
       BigInt(match.source.offset + match.source.length) > st.size
     ) {
-      return false;
+      return 'invalid';
     }
     const bytes = await readExactHandleRangeAsync(
       handle,
       match.source.offset,
       match.source.length,
     );
-    if (!bytes) return false;
+    if (!bytes) return 'unverified';
     for (const record of parseCoverageBytesForKey(bytes, key)) {
       if (coverageRecordMatchesExpected(record, match.expected)) {
         match.source.epoch = view.epoch;
-        return true;
+        return 'valid';
       }
     }
-    return false;
-  } catch {
-    return false;
+    return 'invalid';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? 'invalid'
+      : 'unverified';
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -1645,37 +1723,42 @@ function verifyMatchSync(
   key: string,
   view: CoverageView,
   match: CoverageMatch,
-): boolean {
-  if (!match.source) return false;
+): MatchVerification {
+  if (!match.source) return 'unverified';
+  if (match.source.length > MAX_SYNC_SOURCE_READ_BYTES) {
+    return 'unverified';
+  }
   let fd: number | undefined;
   try {
     fd = openUsageFileForReadSync(key);
     const st = fs.fstatSync(fd, { bigint: true });
     if (!st.isFile() || st.dev !== view.dev || st.ino !== view.ino) {
-      return false;
+      return 'unverified';
     }
     if (
       match.source.offset < 0 ||
       match.source.length <= 0 ||
       BigInt(match.source.offset + match.source.length) > st.size
     ) {
-      return false;
+      return 'invalid';
     }
     const bytes = readExactFdRangeSync(
       fd,
       match.source.offset,
       match.source.length,
     );
-    if (!bytes) return false;
+    if (!bytes) return 'unverified';
     for (const record of parseCoverageBytesForKey(bytes, key)) {
       if (coverageRecordMatchesExpected(record, match.expected)) {
         match.source.epoch = view.epoch;
-        return true;
+        return 'valid';
       }
     }
-    return false;
-  } catch {
-    return false;
+    return 'invalid';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? 'invalid'
+      : 'unverified';
   } finally {
     if (fd !== undefined) {
       try {
@@ -1697,34 +1780,80 @@ function invalidateCacheIfIdentityMatches(
   }
 }
 
+function invalidateCacheIfSignatureMatches(
+  key: string,
+  view: CoverageView,
+): void {
+  const cached = coverageCache.get(key);
+  if (cached && cached.snapshotStamp === view.signature) {
+    coverageCache.delete(key);
+  }
+}
+
 async function queryCoverageAsync(
   usagePath: string,
   findMatch: (view: CoverageView) => CoverageMatch | undefined,
-): Promise<boolean> {
+  allowRefresh = true,
+): Promise<UsageCoverageStatus> {
   const key = path.resolve(usagePath);
   const view = await loadCoverageViewAsync(usagePath);
-  if (!view) return false;
+  if (!view) return 'uncovered';
   const match = findMatch(view);
-  if (!match || !match.source) return false;
-  if (!view.verifySources && match.source.epoch === view.epoch) return true;
-  if (await verifyMatchAsync(key, view, match)) return true;
-  invalidateCacheIfIdentityMatches(key, view);
-  return false;
+  if (!match || !match.source) {
+    if (view.prefixUnverified) {
+      if (allowRefresh) {
+        invalidateCacheIfSignatureMatches(key, view);
+        return queryCoverageAsync(usagePath, findMatch, false);
+      }
+      return 'unverified';
+    }
+    return 'uncovered';
+  }
+  if (!view.verifySources && match.source.epoch === view.epoch) {
+    return 'covered';
+  }
+  const verification = await verifyMatchAsync(key, view, match);
+  if (verification === 'valid') return 'covered';
+  if (verification === 'invalid') {
+    invalidateCacheIfIdentityMatches(key, view);
+    return 'uncovered';
+  }
+  return 'unverified';
 }
 
 function queryCoverageSync(
   usagePath: string,
   findMatch: (view: CoverageView) => CoverageMatch | undefined,
-): boolean {
+): UsageCoverageStatus {
   const key = path.resolve(usagePath);
-  const view = loadCoverageViewSync(usagePath);
-  if (!view) return false;
+  const loaded = loadCoverageViewSyncWithStatus(usagePath);
+  if (!loaded.view) return loaded.unverified ? 'unverified' : 'uncovered';
+  const view = loaded.view;
   const match = findMatch(view);
-  if (!match || !match.source) return false;
-  if (!view.verifySources && match.source.epoch === view.epoch) return true;
-  if (verifyMatchSync(key, view, match)) return true;
-  invalidateCacheIfIdentityMatches(key, view);
-  return false;
+  if (!match || !match.source) {
+    return view.prefixUnverified ? 'unverified' : 'uncovered';
+  }
+  if (!view.verifySources && match.source.epoch === view.epoch) {
+    return 'covered';
+  }
+  const verification = verifyMatchSync(key, view, match);
+  if (verification === 'valid') return 'covered';
+  if (verification === 'invalid') {
+    invalidateCacheIfIdentityMatches(key, view);
+    return 'uncovered';
+  }
+  return 'unverified';
+}
+
+export async function checkAuthoritativeLegacyCoverage(
+  usagePath: string,
+  sessionId: string,
+  project: string,
+): Promise<UsageCoverageStatus> {
+  if (!sessionId) return 'uncovered';
+  return queryCoverageAsync(usagePath, (view) =>
+    findLegacyMatch(view, sessionId, project),
+  );
 }
 
 export async function hasAuthoritativeLegacyCoverage(
@@ -1732,26 +1861,40 @@ export async function hasAuthoritativeLegacyCoverage(
   sessionId: string,
   project: string,
 ): Promise<boolean> {
-  if (!sessionId) return false;
-  return queryCoverageAsync(usagePath, (view) =>
-    findLegacyMatch(view, sessionId, project),
+  return (
+    (await checkAuthoritativeLegacyCoverage(usagePath, sessionId, project)) ===
+    'covered'
   );
+}
+
+export async function checkUsageCoverageAsync(
+  usagePath: string,
+  target: CoverageTarget,
+): Promise<UsageCoverageStatus> {
+  if (!target.sessionId) return 'uncovered';
+  return queryCoverageAsync(usagePath, (view) => findTargetMatch(view, target));
 }
 
 export async function isUsageCoveredAsync(
   usagePath: string,
   target: CoverageTarget,
 ): Promise<boolean> {
-  if (!target.sessionId) return false;
-  return queryCoverageAsync(usagePath, (view) => findTargetMatch(view, target));
+  return (await checkUsageCoverageAsync(usagePath, target)) === 'covered';
+}
+
+export function checkUsageCoverageSync(
+  usagePath: string,
+  target: CoverageTarget,
+): UsageCoverageStatus {
+  if (!target.sessionId) return 'uncovered';
+  return queryCoverageSync(usagePath, (view) => findTargetMatch(view, target));
 }
 
 export function isUsageCoveredSync(
   usagePath: string,
   target: CoverageTarget,
 ): boolean {
-  if (!target.sessionId) return false;
-  return queryCoverageSync(usagePath, (view) => findTargetMatch(view, target));
+  return checkUsageCoverageSync(usagePath, target) === 'covered';
 }
 
 /**
@@ -1824,6 +1967,7 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
         signature,
         parsed.outcome,
         cached.epoch + 1,
+        cached.prefixUnverified === true,
       );
       return;
     }

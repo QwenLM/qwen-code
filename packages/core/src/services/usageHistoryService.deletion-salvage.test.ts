@@ -17,6 +17,9 @@ import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-si
 import {
   _resetReplayCacheForTest,
   commitUsageBeforeTranscriptDeletion,
+  dedupBySessionId,
+  loadUsageHistory,
+  loadUsageHistoryWithLive,
   persistUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
   type UsageSummaryRecord,
@@ -1403,6 +1406,260 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
     expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('preserves existing usage when a rewrite introduces a session queried first', async () => {
+    const project = '/salvage/neg-first';
+    const existingSessionId = 'sess-neg-A';
+    const oldSessionId = 'sess-neg-B';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${existingSessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId: existingSessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const models5000 = {
+      'qwen-max': {
+        requests: 1,
+        inputTokens: 2_500,
+        outputTokens: 2_500,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 5_000,
+      },
+    };
+    const aLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: existingSessionId,
+          project,
+          models: models5000,
+        }),
+      ) + '\n';
+    const bLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: oldSessionId,
+          project,
+          models: models5000,
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const headLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'head-sess', project })) +
+      '\n';
+    const tailLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'tail-sess', project })) +
+      '\n';
+    const extraLine =
+      JSON.stringify(
+        makeUsageRecord({ sessionId: 'extra-sess', project, runScoped: true }),
+      ) + '\n';
+
+    fs.writeFileSync(usagePath, headLine + bLine + tailLine);
+    expect(
+      await hasAuthoritativeLegacyCoverage(usagePath, 'head-sess', project),
+    ).toBe(true);
+    fs.writeFileSync(usagePath, headLine + aLine + tailLine + extraLine);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).toBeNull();
+    fs.rmSync(transcriptPath, { force: true });
+
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) =>
+        entry.sessionId === existingSessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
+    const live = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    const liveRecord = live.find(
+      (entry) =>
+        entry.sessionId === existingSessionId && entry.project === project,
+    );
+    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+  });
+
+  it('preserves existing usage when a >1MiB append lands between prepare and commit', async () => {
+    const project = '/salvage/append-shadow';
+    const sessionId = 'sess-shadow-A';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    const rebuilt = prepared!.record;
+    const existingCover = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: rebuilt.startTime,
+      timestamp: rebuilt.timestamp,
+      transcriptRebuild: true,
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+    });
+    const fillerLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: `filler-${i}`,
+          project,
+          runScoped: true,
+        }),
+        payload: 'x'.repeat(30_000),
+      }),
+    );
+    const hugeAppend =
+      fillerLines.join('\n') + '\n' + JSON.stringify(existingCover) + '\n';
+    expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
+    fs.appendFileSync(usagePath, hugeAppend);
+    fs.rmSync(transcriptPath, { force: true });
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
+    const live = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    const liveRecord = live.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+  });
+
+  it('bounds sync source verification for an oversized matched line and preserves existing usage', async () => {
+    const project = '/salvage/huge-source';
+    const sessionId = 'sess-huge-src';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    const rebuilt = prepared!.record;
+    const ids = Array.from(
+      { length: 56_000 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    const hugeRecord = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: rebuilt.startTime,
+      timestamp: rebuilt.timestamp,
+      transcriptRebuild: true,
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+      requestExecutionIds: ids,
+    });
+    const hugeLine = JSON.stringify(hugeRecord) + '\n';
+    expect(Buffer.byteLength(hugeLine)).toBeGreaterThan(2 * 1024 * 1024);
+    fs.writeFileSync(usagePath, hugeLine);
+
+    const otherPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      'sess-huge-other.jsonl',
+    );
+    writeTranscript(otherPath, {
+      sessionId: 'sess-huge-other',
+      cwd: project,
+      tokens: 111,
+    });
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(otherPath),
+    ).not.toBeNull();
+    fs.rmSync(transcriptPath, { force: true });
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+    const history = await loadUsageHistory();
+    const record = history.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
+    const live = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    const liveRecord = live.find(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+  });
+
+  it('retains an unverified salvage record when no existing record covers it', () => {
+    const record: UsageSummaryRecord = {
+      ...makeUsageRecord({
+        sessionId: 'unverified-only',
+        project: '/salvage/unverified',
+      }),
+      salvageUnverified: true,
+    };
+    const deduped = dedupBySessionId([record]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]?.sessionId).toBe('unverified-only');
   });
 
   it('commitUsageBeforeTranscriptDeletion advances the coverage cache for the next sync check', () => {

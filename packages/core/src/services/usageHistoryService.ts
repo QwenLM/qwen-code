@@ -80,9 +80,9 @@ import {
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
 import {
+  checkUsageCoverageSync,
   hasAuthoritativeLegacyCoverage,
   isUsageCoveredAsync,
-  isUsageCoveredSync,
   readTranscriptHeaderIdentityForSalvage,
   recordUsageCommittedInCoverageCache,
   resetUsageCoverageIndexForTesting,
@@ -177,6 +177,8 @@ export interface UsageSummaryRecord {
   successfulRequestExecutionIds?: string[];
   /** Ephemeral identified activity after known runs, not a fresh run write. */
   transcriptSupplement?: boolean;
+  /** Salvage appended while coverage could not be verified; must not shadow an existing covering record. */
+  salvageUnverified?: boolean;
 }
 
 export interface PreparedUsageBeforeTranscriptDeletion {
@@ -1122,10 +1124,18 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    if (isUsageCoveredSync(prepared.usagePath, prepared.record)) {
+    const coverage = checkUsageCoverageSync(
+      prepared.usagePath,
+      prepared.record,
+    );
+    if (coverage === 'covered') {
       return false;
     }
-    appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
+    const record =
+      coverage === 'unverified'
+        ? { ...prepared.record, salvageUnverified: true as const }
+        : prepared.record;
+    appendUsageRecordsLockedSync(prepared.usagePath, [record]);
     recordUsageCommittedInCoverageCache(prepared.usagePath);
     return true;
   } catch (e) {
@@ -3659,7 +3669,21 @@ export function dedupBySessionId(
   }
 
   const out: UsageSummaryRecord[] = [];
-  for (const group of groups.values()) {
+  for (const rawGroup of groups.values()) {
+    const group = rawGroup.filter((record) => {
+      if (record.salvageUnverified !== true) return true;
+      return !rawGroup.some(
+        (other) =>
+          other !== record &&
+          other.salvageUnverified !== true &&
+          other.transcriptSupplement !== true &&
+          Number.isFinite(other.startTime) &&
+          Number.isFinite(other.timestamp) &&
+          other.startTime <= record.startTime &&
+          other.timestamp >= record.timestamp,
+      );
+    });
+    if (group.length === 0) continue;
     const runs = group.filter((r) => r.runScoped === true);
     const rebuilt = group.filter(
       (r) => r.transcriptRebuild === true && r.transcriptSupplement !== true,

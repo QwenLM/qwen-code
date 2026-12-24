@@ -562,7 +562,8 @@ describe('usage-coverage-index', () => {
       ),
     );
     expect(results.every(Boolean)).toBe(true);
-    expect(openCount).toBe(1);
+    // One scan open plus one post-close snapshot verification open, shared by all 100 callers.
+    expect(openCount).toBeLessThanOrEqual(2);
   });
 
   it('evicts oldest paths beyond the 16-entry LRU limit without stale reads', async () => {
@@ -927,6 +928,128 @@ describe('usage-coverage-index', () => {
         useAsync,
       );
     }
+  });
+
+  it('revalidates a racy snapshot after the mtime guard window passes', async () => {
+    const file = path.join(tmpDir, 'racy-window-expired.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        runScoped: true,
+      }) + '\n';
+    const oldLine =
+      makeRecordLine({
+        sessionId: 'old-exp',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      }) + '\n';
+    const newLine =
+      makeRecordLine({
+        sessionId: 'new-exp',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      }) + '\n';
+    expect(Buffer.byteLength(oldLine)).toBe(Buffer.byteLength(newLine));
+    const tailLine =
+      makeRecordLine({ sessionId: 'tail-sess', project: '/proj/a' }) + '\n';
+    expect(Buffer.byteLength(headLine)).toBeGreaterThan(128);
+    fs.writeFileSync(file, headLine + oldLine + tailLine);
+    const oldTarget = {
+      sessionId: 'old-exp',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    const newTarget = {
+      sessionId: 'new-exp',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    expect(isUsageCoveredSync(file, oldTarget)).toBe(true);
+    const oldStat = fs.statSync(file, { bigint: true });
+    fs.writeFileSync(file, headLine + newLine + tailLine);
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+      expect(isUsageCoveredSync(file, oldTarget)).toBe(false);
+      expect(isUsageCoveredSync(file, newTarget)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('revalidates a shared scan result after an in-place rewrite during close', async () => {
+    const file = path.join(tmpDir, 'inflight-rewrite.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        runScoped: true,
+      }) + '\n';
+    const aLine =
+      makeRecordLine({ sessionId: 'sess-inflight-A', project: '/proj/a' }) +
+      '\n';
+    const bLine =
+      makeRecordLine({ sessionId: 'sess-inflight-B', project: '/proj/a' }) +
+      '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const tailLine =
+      makeRecordLine({ sessionId: 'tail-sess', project: '/proj/a' }) + '\n';
+    fs.writeFileSync(file, headLine + aLine + tailLine);
+
+    let closeReached = false;
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    let delayed = false;
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(file) && !delayed) {
+        delayed = true;
+        const origClose = handle.close.bind(handle);
+        handle.close = async () => {
+          closeReached = true;
+          await closeGate;
+          return origClose();
+        };
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const first = hasAuthoritativeLegacyCoverage(file, 'other', '/proj/a');
+    while (!closeReached) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    fs.writeFileSync(file, headLine + bLine + tailLine);
+    const staleA = isUsageCoveredAsync(file, {
+      sessionId: 'sess-inflight-A',
+      project: '/proj/a',
+      startTime: 1_000,
+      timestamp: 2_000,
+    });
+    releaseClose();
+    await first;
+    await expect(staleA).resolves.toBe(false);
+    expect(
+      await isUsageCoveredAsync(file, {
+        sessionId: 'sess-inflight-B',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }),
+    ).toBe(true);
   });
 
   it('rejects same-stamp rewrite of a trailing record without a newline', async () => {
