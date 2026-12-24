@@ -666,4 +666,71 @@ describe('WebShellSidebar move session', () => {
       workspaceCwd: '/tmp/project',
     });
   });
+
+  it('skips a selected child session already moved with its parent group', async () => {
+    active.sessions = [
+      {
+        ...makeSession('parent', 'Parent'),
+        workspaceCwd: '/tmp/project',
+      },
+      {
+        ...makeSession('child', 'Child'),
+        workspaceCwd: '/tmp/project',
+      },
+    ];
+    workspace.client.moveSession.mockImplementation(
+      async (sessionId: string, opts: { targetCwd: string }) => {
+        if (sessionId === 'parent') {
+          return {
+            sessionId,
+            workspaceCwd: opts.targetCwd,
+            movedSessionIds: ['parent', 'child'],
+          };
+        }
+        throw new Error('child should not be moved separately');
+      },
+    );
+    renderSidebar();
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectToggle).not.toBeNull();
+    act(() => click(selectToggle!));
+    await flushSidebar();
+
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      click(checkboxes[0]!);
+      click(checkboxes[1]!);
+    });
+    await flushSidebar();
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-bulk-move]',
+    );
+    expect(bulkMoveBtn).not.toBeNull();
+    act(() => click(bulkMoveBtn!));
+    await flushSidebar();
+
+    const targetButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/tmp/other'));
+    expect(targetButton).toBeDefined();
+    await act(async () => {
+      click(targetButton!);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
+    expect(workspace.client.moveSession).toHaveBeenCalledWith('parent', {
+      targetCwd: '/tmp/other',
+      workspaceCwd: '/tmp/project',
+    });
+  });
 });

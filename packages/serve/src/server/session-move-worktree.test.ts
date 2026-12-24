@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -45,7 +46,7 @@ describe('session-move-worktree', () => {
   let runtimeBaseDir: string;
 
   beforeEach(() => {
-    root = mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-'));
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-')));
     runtimeBaseDir = path.join(root, 'runtime');
     mkdirSync(runtimeBaseDir, { recursive: true });
   });

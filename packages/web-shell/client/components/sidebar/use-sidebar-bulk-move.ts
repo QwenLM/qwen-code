@@ -333,10 +333,31 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       const daemon = getDaemonBaseUrl();
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
+      const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
       const preservedPaths: string[] = [];
       let movedCount = 0;
       let failedCount = 0;
       let firstError: string | undefined;
+      const recordMovedGroup = (
+        sourceCwd: string | undefined,
+        movedIds: readonly string[],
+      ) => {
+        if (!sourceCwd) return;
+        let existing = movedSessionIdsBySourceCwd.get(sourceCwd);
+        if (!existing) {
+          existing = new Set<string>();
+          movedSessionIdsBySourceCwd.set(sourceCwd, existing);
+        }
+        for (const id of movedIds) existing.add(id);
+        for (const selected of snapshot.sessions) {
+          if (getSessionWorkspaceCwd(selected) !== sourceCwd) continue;
+          if (!movedIds.includes(selected.sessionId)) continue;
+          const selectedIdentity = getIdentityForSession(selected);
+          if (movedIdentities.has(selectedIdentity)) continue;
+          movedIdentities.add(selectedIdentity);
+          movedCount += 1;
+        }
+      };
 
       try {
         for (const session of snapshot.sessions) {
@@ -344,6 +365,13 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           const identity = getIdentityForSession(session);
           const sourceCwd = getSessionWorkspaceCwd(session);
           if (sourceCwd === targetCwd) {
+            movedIdentities.add(identity);
+            continue;
+          }
+          if (
+            sourceCwd &&
+            movedSessionIdsBySourceCwd.get(sourceCwd)?.has(session.sessionId)
+          ) {
             movedIdentities.add(identity);
             continue;
           }
@@ -358,8 +386,8 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
               targetCwd,
               ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
             });
-            movedCount += 1;
-            movedIdentities.add(identity);
+            const movedIds = result.movedSessionIds ?? [session.sessionId];
+            recordMovedGroup(sourceCwd, movedIds);
             if (sourceCwd) affectedCwds.add(sourceCwd);
             if (result.preservedWorktreePath) {
               preservedPaths.push(result.preservedWorktreePath);
@@ -368,7 +396,6 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             if (current.client !== client || getDaemonBaseUrl() !== daemon) {
               continue;
             }
-            const movedIds = result.movedSessionIds ?? [session.sessionId];
             const source = workspaces.find((entry) => entry.cwd === sourceCwd);
             const targetEntry = workspaces.find(
               (entry) => entry.cwd === result.workspaceCwd,

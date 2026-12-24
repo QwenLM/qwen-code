@@ -5,6 +5,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
@@ -65,7 +66,9 @@ export interface WorktreeMovePlanDetachCrossRepo {
   readonly sidecar: WorktreeSession;
   readonly sourceWorktreeReal: string;
   readonly sourceWtService: GitWorktreeService;
+  readonly sourceWorkspaceCwd: string;
   readonly sourceBranch: string;
+  readonly headCommit: string;
   readonly worktreeRoot?: string;
 }
 
@@ -75,6 +78,7 @@ export interface WorktreeMovePlanMigrateSameRepo {
   readonly sidecar: WorktreeSession;
   readonly sourceWorktreeReal: string;
   readonly sourceWtService: GitWorktreeService;
+  readonly sourceWorkspaceCwd: string;
   readonly targetWtService: GitWorktreeService;
   readonly targetWorkspaceCwd: string;
   readonly targetRepoTopLevel: string;
@@ -89,6 +93,14 @@ export type WorktreeMovePlan =
   | WorktreeMovePlanDetachCrossRepo
   | WorktreeMovePlanMigrateSameRepo;
 
+export interface WorktreeStateSnapshot {
+  readonly head: string;
+  readonly branch: string;
+  readonly indexDigest: string;
+  readonly worktreeDigest: string;
+  readonly untrackedDigest: string;
+}
+
 export interface StagedWorktreeMove {
   readonly plan: WorktreeMovePlan;
   readonly targetCwd?: string;
@@ -96,6 +108,7 @@ export interface StagedWorktreeMove {
   readonly targetWorktreePath?: string;
   readonly targetSlug?: string;
   readonly createdTargetBranch?: string;
+  readonly sourceSnapshot?: WorktreeStateSnapshot;
 }
 
 export interface WorktreeMoveFinalResult {
@@ -311,6 +324,151 @@ async function readFirstTranscriptCwd(
   }
 }
 
+function sha256Hex(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+async function hashFileSha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let position = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
+      hash.update(chunk.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+    return hash.digest('hex');
+  } finally {
+    await handle.close();
+  }
+}
+
+async function listUntrackedEntries(
+  sourceWorktreePath: string,
+): Promise<string[]> {
+  const raw = await runGitText(sourceWorktreePath, [
+    '--no-optional-locks',
+    'ls-files',
+    '--others',
+    '--exclude-standard',
+    '--full-name',
+    '-z',
+  ]);
+  return raw
+    .split('\0')
+    .filter(
+      (rel) =>
+        rel.length > 0 &&
+        rel !== WORKTREE_SESSION_FILE &&
+        !WORKTREE_SESSION_TMP_PATTERN.test(rel),
+    );
+}
+
+async function captureWorktreeStateSnapshot(
+  worktreePath: string,
+): Promise<WorktreeStateSnapshot> {
+  const [head, branch, indexPatch, worktreePatch] = await Promise.all([
+    runGitText(worktreePath, ['rev-parse', 'HEAD']),
+    runGitText(worktreePath, [
+      'symbolic-ref',
+      '--quiet',
+      '--short',
+      'HEAD',
+    ]).catch(() => ''),
+    runGitBuffer(worktreePath, [
+      '--no-optional-locks',
+      'diff',
+      '--cached',
+      '--binary',
+      'HEAD',
+    ]),
+    runGitBuffer(worktreePath, ['--no-optional-locks', 'diff', '--binary']),
+  ]);
+  const untracked = await listUntrackedEntries(worktreePath);
+  const untrackedParts: string[] = [];
+  for (const rel of [...untracked].sort()) {
+    const src = path.join(worktreePath, rel);
+    const stat = await fs.promises.lstat(src);
+    if (stat.isSymbolicLink()) {
+      untrackedParts.push(`${rel}\0L:${await fs.promises.readlink(src)}`);
+    } else if (stat.isFile()) {
+      untrackedParts.push(
+        `${rel}\0F:${stat.mode}:${await hashFileSha256(src)}`,
+      );
+    } else {
+      untrackedParts.push(`${rel}\0D`);
+    }
+  }
+  return {
+    head: head.trim(),
+    branch: branch.trim(),
+    indexDigest: sha256Hex(indexPatch),
+    worktreeDigest: sha256Hex(worktreePatch),
+    untrackedDigest: sha256Hex(untrackedParts.join('\n')),
+  };
+}
+
+async function worktreeMatchesSnapshot(
+  worktreePath: string,
+  snapshot: WorktreeStateSnapshot,
+): Promise<boolean> {
+  try {
+    const current = await captureWorktreeStateSnapshot(worktreePath);
+    return (
+      current.head === snapshot.head &&
+      current.branch === snapshot.branch &&
+      current.indexDigest === snapshot.indexDigest &&
+      current.worktreeDigest === snapshot.worktreeDigest &&
+      current.untrackedDigest === snapshot.untrackedDigest
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeContainmentPath(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+async function hasProtectedWorkspaceInside(
+  checkoutReal: string,
+  protectedWorkspaceCwds?: readonly string[],
+): Promise<boolean> {
+  if (!protectedWorkspaceCwds || protectedWorkspaceCwds.length === 0) {
+    return false;
+  }
+  const checkout = normalizeContainmentPath(checkoutReal);
+  for (const cwd of protectedWorkspaceCwds) {
+    const real = await fs.promises.realpath(cwd).catch(() => cwd);
+    const candidate = normalizeContainmentPath(real);
+    const rel = path.relative(checkout, candidate);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function deleteLocalBranchIfAt(
+  cwd: string,
+  branch: string,
+  expectedSha: string,
+): Promise<void> {
+  if (!branch || !expectedSha) return;
+  await runGitText(cwd, [
+    'update-ref',
+    '-d',
+    `refs/heads/${branch}`,
+    expectedSha,
+  ]).catch(() => undefined);
+}
+
 async function copyOverlayEntryContained(
   srcTop: string,
   targetTop: string,
@@ -361,17 +519,12 @@ async function copyOverlayEntryContained(
 }
 
 async function listDeletedToDirectory(repoTop: string): Promise<string[]> {
-  let raw: string;
-  try {
-    raw = await runGitText(repoTop, [
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '-z',
-    ]);
-  } catch {
-    return [];
-  }
+  const raw = await runGitText(repoTop, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '-z',
+  ]);
   const records = raw.split('\0');
   const removed: string[] = [];
   for (let i = 0; i < records.length; i++) {
@@ -439,21 +592,7 @@ async function carryDirtyStateAcrossRepos(
     await fs.promises.unlink(targetFile).catch(() => undefined);
   }
 
-  const untrackedRaw = await runGitText(sourceWorktreePath, [
-    'ls-files',
-    '--others',
-    '--exclude-standard',
-    '--full-name',
-    '-z',
-  ]).catch(() => '');
-  const untrackedFiles = untrackedRaw
-    .split('\0')
-    .filter(
-      (rel) =>
-        rel.length > 0 &&
-        rel !== WORKTREE_SESSION_FILE &&
-        !WORKTREE_SESSION_TMP_PATTERN.test(rel),
-    );
+  const untrackedFiles = await listUntrackedEntries(sourceWorktreePath);
   for (const rel of untrackedFiles) {
     await copyOverlayEntryContained(
       sourceWorktreePath,
@@ -555,6 +694,8 @@ export async function preflightWorktreeSessionMove(params: {
   const sourceWorktreeRoot = sourceRuntime
     ? readRuntimeWorktreeRootForRoute(sourceRuntime).normalized
     : undefined;
+  const sourceWorkspaceCwd =
+    sourceRuntime?.workspaceCwd ?? source.getProjectRoot();
   const sourceWtService = new GitWorktreeService(
     sidecar.originalCwd || source.getProjectRoot(),
     sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : undefined,
@@ -574,6 +715,12 @@ export async function preflightWorktreeSessionMove(params: {
 
   const targetWorkspaceCwd =
     targetRuntime?.workspaceCwd ?? target.getProjectRoot();
+  const targetWorkspaceReal = await fs.promises
+    .realpath(targetWorkspaceCwd)
+    .catch(() => path.resolve(targetWorkspaceCwd));
+  if (isWithinRoot(targetWorkspaceReal, sourceWorktreeReal)) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
+  }
   const relation = await classifyRepoRelationship(
     sourceWorktreeReal,
     targetWorkspaceCwd,
@@ -584,7 +731,9 @@ export async function preflightWorktreeSessionMove(params: {
       sidecar,
       sourceWorktreeReal,
       sourceWtService,
+      sourceWorkspaceCwd,
       sourceBranch: branchInfo.branch,
+      headCommit: branchInfo.headCommit,
       ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
     };
   }
@@ -617,6 +766,7 @@ export async function preflightWorktreeSessionMove(params: {
     sidecar,
     sourceWorktreeReal,
     sourceWtService,
+    sourceWorkspaceCwd,
     targetWtService,
     targetWorkspaceCwd,
     targetRepoTopLevel,
@@ -748,9 +898,11 @@ export async function finalizeWorktreeSessionMoves(params: {
   staged: readonly StagedWorktreeMoveEntry[];
   rootSessionId: string;
   target: SessionService;
+  protectedWorkspaceCwds?: readonly string[];
   onWarning?: (message: string) => void;
 }): Promise<WorktreeMoveFinalResult> {
-  const { staged, rootSessionId, target, onWarning } = params;
+  const { staged, rootSessionId, target, protectedWorkspaceCwds, onWarning } =
+    params;
   let rootResult: WorktreeMoveFinalResult | undefined;
   let firstPreservedPath: string | undefined;
   for (const entry of staged) {
@@ -758,6 +910,7 @@ export async function finalizeWorktreeSessionMoves(params: {
       staged: entry.staged,
       persistedSessionId: entry.persistedSessionId,
       target,
+      protectedWorkspaceCwds,
       onWarning,
     });
     firstPreservedPath ??= result.preservedWorktreePath;
@@ -808,6 +961,14 @@ export async function stageWorktreeSessionMove(params: {
     ) {
       throw new SessionMoveError(sessionId, 'worktree_conflict');
     }
+    let sourceSnapshot: WorktreeStateSnapshot;
+    try {
+      sourceSnapshot = await captureWorktreeStateSnapshot(
+        plan.sourceWorktreeReal,
+      );
+    } catch {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
+    }
     if (plan.relation === 'separate_clone') {
       await runGitText(plan.targetRepoTopLevel, [
         'fetch',
@@ -820,16 +981,7 @@ export async function stageWorktreeSessionMove(params: {
     const createResult = await plan.targetWtService.createUserWorktree(
       targetSlug,
       plan.headCommit,
-      plan.relation === 'shared_common_dir'
-        ? {
-            detached: true,
-            carryDirtyState: true,
-            dirtyStateSource: plan.sourceWorktreeReal,
-          }
-        : {
-            detached: true,
-            carryDirtyState: false,
-          },
+      { detached: true, carryDirtyState: false },
     );
     if (!createResult.success || !createResult.worktree) {
       throw new SessionMoveError(
@@ -841,15 +993,18 @@ export async function stageWorktreeSessionMove(params: {
     }
     targetWorktreePath = createResult.worktree.path;
 
-    if (plan.relation === 'separate_clone') {
-      try {
-        await carryDirtyStateAcrossRepos(
-          plan.sourceWorktreeReal,
-          targetWorktreePath,
-        );
-      } catch {
-        throw new SessionMoveError(sessionId, 'worktree_conflict');
-      }
+    try {
+      await carryDirtyStateAcrossRepos(
+        plan.sourceWorktreeReal,
+        targetWorktreePath,
+      );
+    } catch {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
+    }
+    if (
+      !(await worktreeMatchesSnapshot(plan.sourceWorktreeReal, sourceSnapshot))
+    ) {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
     }
 
     let recordedBranch = '';
@@ -911,6 +1066,7 @@ export async function stageWorktreeSessionMove(params: {
       targetWorktreePath,
       targetSlug,
       createdTargetBranch,
+      sourceSnapshot,
     };
   } catch (error) {
     if (targetWorktreePath) {
@@ -947,9 +1103,16 @@ export async function finalizeWorktreeSessionMove(params: {
   staged: StagedWorktreeMove;
   persistedSessionId: string;
   target: SessionService;
+  protectedWorkspaceCwds?: readonly string[];
   onWarning?: (message: string) => void;
 }): Promise<WorktreeMoveFinalResult> {
-  const { staged, persistedSessionId, target, onWarning } = params;
+  const {
+    staged,
+    persistedSessionId,
+    target,
+    protectedWorkspaceCwds,
+    onWarning,
+  } = params;
   const { plan } = staged;
   if (plan.kind === 'none') {
     return {};
@@ -977,7 +1140,11 @@ export async function finalizeWorktreeSessionMove(params: {
         `moveSession: failed to inspect source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,
       );
     }
-    if (clean) {
+    const protectedCheckout = await hasProtectedWorkspaceInside(
+      plan.sourceWorktreeReal,
+      protectedWorkspaceCwds,
+    );
+    if (clean && !protectedCheckout) {
       const removal = await plan.sourceWtService
         .removeWorktree(plan.sourceWorktreeReal)
         .catch((error) => ({ success: false, error: String(error) }));
@@ -986,9 +1153,11 @@ export async function finalizeWorktreeSessionMove(params: {
           plan.sourceBranch &&
           plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
         ) {
-          await plan.sourceWtService
-            .deleteLocalBranch(plan.sourceBranch)
-            .catch(() => undefined);
+          await deleteLocalBranchIfAt(
+            plan.sourceWorkspaceCwd,
+            plan.sourceBranch,
+            plan.headCommit,
+          );
         }
         return { worktreeOutcome: 'detached_cleaned_source' };
       }
@@ -1007,6 +1176,56 @@ export async function finalizeWorktreeSessionMove(params: {
 
   let effectiveSidecar = staged.targetWorktreeSession!;
   const targetWorktreePath = staged.targetWorktreePath!;
+
+  const shouldPreserveSource = async (): Promise<boolean> => {
+    if (
+      await hasProtectedWorkspaceInside(
+        plan.sourceWorktreeReal,
+        protectedWorkspaceCwds,
+      )
+    ) {
+      return true;
+    }
+    if (
+      !staged.sourceSnapshot ||
+      !(await worktreeMatchesSnapshot(
+        plan.sourceWorktreeReal,
+        staged.sourceSnapshot,
+      ))
+    ) {
+      return true;
+    }
+    try {
+      return await worktreeHasWork(plan.sourceWorktreeReal, undefined, {
+        ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
+        uncarriedOnly: true,
+      });
+    } catch {
+      return true;
+    }
+  };
+
+  if (await shouldPreserveSource()) {
+    await fs.promises
+      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
+      .catch(() => undefined);
+    if (plan.relation === 'shared_common_dir') {
+      effectiveSidecar = { ...effectiveSidecar, worktreeBranch: '' };
+      await writeWorktreeSession(
+        target.getWorktreeSessionPath(persistedSessionId),
+        effectiveSidecar,
+      ).catch((error) => {
+        onWarning?.(
+          `moveSession: failed to update preserved worktree sidecar for ${persistedSessionId}: ${error}`,
+        );
+      });
+    }
+    return {
+      worktree: toDaemonWorktreeInfo(effectiveSidecar),
+      worktreeOutcome: 'migrated',
+      preservedWorktreePath: plan.sourceWorktreeReal,
+    };
+  }
 
   if (plan.relation === 'shared_common_dir' && plan.sourceBranch) {
     let attached = false;
@@ -1052,14 +1271,25 @@ export async function finalizeWorktreeSessionMove(params: {
     onWarning?.(
       `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,
     );
-  } else if (
+    await fs.promises
+      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
+      .catch(() => undefined);
+    return {
+      worktree: toDaemonWorktreeInfo(effectiveSidecar),
+      worktreeOutcome: 'migrated',
+      preservedWorktreePath: plan.sourceWorktreeReal,
+    };
+  }
+  if (
     plan.relation === 'separate_clone' &&
     plan.sourceBranch &&
     plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
   ) {
-    await plan.sourceWtService
-      .deleteLocalBranch(plan.sourceBranch)
-      .catch(() => undefined);
+    await deleteLocalBranchIfAt(
+      plan.sourceWorkspaceCwd,
+      plan.sourceBranch,
+      staged.sourceSnapshot?.head ?? plan.headCommit,
+    );
   }
 
   return {

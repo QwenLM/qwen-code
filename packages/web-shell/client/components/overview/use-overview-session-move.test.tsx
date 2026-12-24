@@ -115,4 +115,71 @@ describe('useOverviewSessionMove', () => {
     expect(latest.canMoveCard).toBe(first.canMoveCard);
     expect(latest.canMoveCard(CARD)).toBe(false);
   });
+
+  it('skips a child card covered by the parent group move and clears both selections', async () => {
+    const parent = {
+      ...CARD,
+      sessionId: 'parent',
+      workspaceCwd: '/repo/a',
+    } as SessionCard;
+    const child = {
+      ...CARD,
+      sessionId: 'child',
+      workspaceCwd: '/repo/a',
+    } as SessionCard;
+    const moveSession = vi.fn(
+      async (sessionId: string, options: { targetCwd: string }) => {
+        if (sessionId === 'parent') {
+          return {
+            sessionId,
+            workspaceCwd: options.targetCwd,
+            movedSessionIds: ['parent', 'child'],
+          };
+        }
+        throw new Error('child should not be moved separately');
+      },
+    );
+    const setRowSelection = vi.fn();
+    const onOpenSession = vi.fn();
+    act(() => {
+      root.render(
+        <Harness
+          options={makeOptions({
+            moveSession,
+            setRowSelection,
+            onOpenSession,
+            isCurrentCard: (card) => card.sessionId === 'child',
+          })}
+        />,
+      );
+    });
+
+    act(() => {
+      latest.requestMoveCards([parent, child]);
+    });
+    expect(latest.moveTarget).not.toBeNull();
+    await act(async () => {
+      await latest.submitMove('/repo/b');
+    });
+
+    expect(moveSession).toHaveBeenCalledTimes(1);
+    expect(moveSession).toHaveBeenCalledWith('parent', {
+      targetCwd: '/repo/b',
+      workspaceCwd: '/repo/a',
+    });
+    expect(latest.moveError).toBeUndefined();
+    expect(latest.moveTarget).toBeNull();
+    const updater = setRowSelection.mock.calls[0]?.[0] as
+      | ((previous: Record<string, boolean>) => Record<string, boolean>)
+      | undefined;
+    expect(updater).toBeTypeOf('function');
+    expect(
+      updater!({
+        '/repo/a\0parent': true,
+        '/repo/a\0child': true,
+        '/repo/a\0other': true,
+      }),
+    ).toEqual({ '/repo/a\0other': true });
+    expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
+  });
 });

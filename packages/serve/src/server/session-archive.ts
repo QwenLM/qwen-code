@@ -1667,6 +1667,7 @@ export async function moveDaemonSession(params: {
     | 'listWorkspaceSessions'
   >;
   assertCanMutate: () => void;
+  protectedWorkspaceCwds?: readonly string[];
   onWarning?: (message: string) => void;
 }): Promise<WorktreeMoveFinalResult> {
   const {
@@ -1677,6 +1678,7 @@ export async function moveDaemonSession(params: {
     targetRuntime,
     bridge,
     assertCanMutate,
+    protectedWorkspaceCwds,
     onWarning,
   } = params;
   const projectRoot = source.getProjectRoot();
@@ -1826,6 +1828,7 @@ export async function moveDaemonSession(params: {
       staged,
       rootSessionId: sessionIds[0]!,
       target,
+      protectedWorkspaceCwds,
       onWarning,
     });
   };

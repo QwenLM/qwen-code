@@ -4085,6 +4085,9 @@ export function registerSessionRoutes(
                   targetRuntime: target,
                   bridge: source.bridge,
                   assertCanMutate,
+                  protectedWorkspaceCwds: workspaceRegistry
+                    .listEntries()
+                    .map((entry) => entry.workspaceCwd),
                   onWarning: logSessionArchiveWarning,
                 }),
               ),

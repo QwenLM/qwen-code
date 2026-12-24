@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -73,7 +74,9 @@ describe('session-move-worktree preservation', () => {
   let runtimeBaseDir: string;
 
   beforeEach(() => {
-    root = mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-preserve-'));
+    root = realpathSync(
+      mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-preserve-')),
+    );
     runtimeBaseDir = path.join(root, 'runtime');
     mkdirSync(runtimeBaseDir, { recursive: true });
   });
@@ -435,7 +438,7 @@ describe('session-move-worktree preservation', () => {
     expect(existsSync(srcWtPath)).toBe(true);
   });
 
-  it('leaves the migrated worktree detached when the source branch moves before finalize', async () => {
+  it('preserves the source and leaves the migrated worktree detached when the source branch moves before finalize', async () => {
     const repoA = path.join(root, 'finalize-race');
     const baseCommit = initRepo(repoA, 'finalize-race-seed');
     const sibling = path.join(root, 'finalize-race-sib');
@@ -487,6 +490,7 @@ describe('session-move-worktree preservation', () => {
     });
 
     expect(result.worktreeOutcome).toBe('migrated');
+    expect(result.preservedWorktreePath).toBe(srcWtPath);
     expect(result.worktree?.branch).toBe('');
     expect(git(dstWtPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('HEAD');
     expect(git(dstWtPath, ['rev-parse', 'HEAD'])).toBe(baseCommit);
@@ -495,7 +499,9 @@ describe('session-move-worktree preservation', () => {
       target.getWorktreeSessionPath(SESSION_ID),
     );
     expect(sidecar?.worktreeBranch).toBe('');
-    expect(existsSync(srcWtPath)).toBe(false);
+    expect(existsSync(srcWtPath)).toBe(true);
+    expect(git(srcWtPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe(branch);
+    expect(existsSync(path.join(srcWtPath, WORKTREE_SESSION_FILE))).toBe(false);
   });
 
   it('reports the preserved path when a child session owns the dirty worktree', async () => {

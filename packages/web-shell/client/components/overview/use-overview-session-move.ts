@@ -167,12 +167,45 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
       setActionError(null);
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
+      const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
       const preservedPaths: string[] = [];
       let movedCount = 0;
       let failedCount = 0;
       let firstError: string | undefined;
       let movedCurrent: { sessionId: string; workspaceCwd: string } | null =
         null;
+      const getMovedCurrent = (): {
+        sessionId: string;
+        workspaceCwd: string;
+      } | null => movedCurrent;
+      const recordMovedGroup = (
+        sourceCwd: string | undefined,
+        movedIds: readonly string[],
+        workspaceCwd: string,
+      ) => {
+        if (!sourceCwd) return;
+        let existing = movedSessionIdsBySourceCwd.get(sourceCwd);
+        if (!existing) {
+          existing = new Set<string>();
+          movedSessionIdsBySourceCwd.set(sourceCwd, existing);
+        }
+        for (const id of movedIds) existing.add(id);
+        for (const selected of target.cards) {
+          if ((selected.workspaceCwd || primaryCwd) !== sourceCwd) continue;
+          if (!movedIds.includes(selected.sessionId)) continue;
+          const selectedIdentity = getSessionIdentity(selected);
+          if (!movedIdentities.has(selectedIdentity)) {
+            movedIdentities.add(selectedIdentity);
+            movedCount += 1;
+          }
+          if (!movedCurrent && isCurrentCard(selected)) {
+            movedCurrent = {
+              sessionId: selected.sessionId,
+              workspaceCwd,
+            };
+          }
+        }
+      };
 
       try {
         for (const card of target.cards) {
@@ -182,22 +215,23 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             movedIdentities.add(identity);
             continue;
           }
+          if (
+            sourceCwd &&
+            movedSessionIdsBySourceCwd.get(sourceCwd)?.has(card.sessionId)
+          ) {
+            movedIdentities.add(identity);
+            continue;
+          }
           try {
             const result = await moveSession(card.sessionId, {
               targetCwd,
               ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
             });
-            movedCount += 1;
-            movedIdentities.add(identity);
+            const movedIds = result.movedSessionIds ?? [card.sessionId];
+            recordMovedGroup(sourceCwd, movedIds, result.workspaceCwd);
             if (sourceCwd) affectedCwds.add(sourceCwd);
             if (result.preservedWorktreePath) {
               preservedPaths.push(result.preservedWorktreePath);
-            }
-            if (isCurrentCard(card)) {
-              movedCurrent = {
-                sessionId: card.sessionId,
-                workspaceCwd: result.workspaceCwd,
-              };
             }
           } catch (err) {
             failedCount += 1;
@@ -237,8 +271,9 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
           root,
         );
       }
-      if (movedCurrent) {
-        onOpenSession(movedCurrent.sessionId, movedCurrent.workspaceCwd);
+      const currentMove = getMovedCurrent();
+      if (currentMove) {
+        onOpenSession(currentMove.sessionId, currentMove.workspaceCwd);
       }
       if (failedCount > 0) {
         const remainingCards = target.cards.filter(
