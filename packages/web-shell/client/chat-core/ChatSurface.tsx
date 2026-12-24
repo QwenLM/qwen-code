@@ -31,6 +31,10 @@ import {
   ChatEditor,
   type ComposerToolbarAction,
 } from '../components/ChatEditor.js';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from '../components/table-selection/TableSelectionAction';
 import type { EditorHandle } from '../hooks/useComposerCore.js';
 import { useI18n } from '../i18n.js';
 import {
@@ -171,6 +175,7 @@ export interface ChatSurfaceProps {
   readonly composerClassName?: string;
   readonly composerVisible?: boolean;
   readonly composerEditorVisible?: boolean;
+  readonly tableComposer?: TableComposer;
   readonly composerKey?: string;
   readonly composerRef?: Ref<EditorHandle>;
   readonly composerContainerRef?: Ref<HTMLDivElement>;
@@ -249,6 +254,7 @@ export function ChatSurface({
   composerClassName,
   composerVisible = true,
   composerEditorVisible = true,
+  tableComposer,
   composerKey,
   composerRef,
   composerContainerRef,
@@ -760,7 +766,7 @@ export function ChatSurface({
     footerRef !== undefined ||
     footerStyle !== undefined;
 
-  return (
+  const surface = (
     <ReplyQuoteBridgeContext.Provider value={replyQuoteBridge}>
       <div
         className={className ? `${styles.root} ${className}` : styles.root}
@@ -821,5 +827,22 @@ export function ChatSurface({
         )}
       </div>
     </ReplyQuoteBridgeContext.Provider>
+  );
+  return (
+    <TableComposerProvider
+      value={tableComposer}
+      blocked={
+        !composerVisible ||
+        !composerEditorVisible ||
+        cardActive ||
+        composerSubmitBlocked ||
+        submitInFlight ||
+        admissionLocked ||
+        controller.phase === 'submitting' ||
+        controller.transcriptState !== 'ready'
+      }
+    >
+      {surface}
+    </TableComposerProvider>
   );
 }
