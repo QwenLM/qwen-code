@@ -175,6 +175,7 @@ function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
     if (
+      reason === 'retry' ||
       reason === 'not_delivered' ||
       reason === 'dispatch_failed' ||
       reason === 'receipt' ||

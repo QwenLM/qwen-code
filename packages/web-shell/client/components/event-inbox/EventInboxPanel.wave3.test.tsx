@@ -1185,6 +1185,8 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
     );
+    expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     const historySummary = screen.getByText('History');
     const progress = historySummary.closest('details')?.parentElement;
     expect(progress?.querySelector('strong')?.textContent).toBe('Pending');
