@@ -42,6 +42,7 @@ import type {
 
 const DEFAULT_MAX_CONCURRENT_THREADS = 4;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+const MAX_RETRY_RETENTION_MS = 10 * 60_000;
 const JS_ENTRY_PATTERN = /\.(?:[cm]?js)$/i;
 const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
 const UNRESOLVED_ENV_PLACEHOLDER_PATTERN = /\$(?:\w+|\{[^}]+\})/;
@@ -355,6 +356,7 @@ interface TrackedThread {
   modelKey: string;
   handle: RestrictedThreadConnection;
   idleTimer?: ReturnType<typeof setTimeout>;
+  retainedUntil?: number;
   closing?: Promise<void>;
 }
 
@@ -498,15 +500,20 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
   function armIdleTimer(entry: TrackedThread): void {
     clearIdleTimer(entry);
     if (idleTimeoutMs <= 0) return;
+    const remaining = entry.retainedUntil
+      ? entry.retainedUntil - Date.now()
+      : 0;
+    const delay = Math.max(idleTimeoutMs, remaining);
+    if (delay <= 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = undefined;
       if (live.get(entry.sessionId) !== entry) return;
-      if (entry.handle.isBusy()) {
+      if (entry.handle.isBusy() || (entry.retainedUntil ?? 0) > Date.now()) {
         armIdleTimer(entry);
         return;
       }
       void closeThread(entry.sessionId);
-    }, idleTimeoutMs);
+    }, delay);
     entry.idleTimer.unref();
   }
 
@@ -721,6 +728,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
         !entry.handle.isClosed() &&
         !entry.handle.isBusy(),
     );
+    delete entry.retainedUntil;
     clearIdleTimer(entry);
     try {
       return await entry.handle.run((client) =>
@@ -757,6 +765,26 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       if (!options?.reserved && activeCount() >= maxConcurrentThreads)
         return false;
       return resolveAuthorizedContext(workspaceId) !== undefined;
+    },
+    retainLiveSession(sessionId: string): boolean {
+      if (sealed || isClosing() || !turns || !sessionId || idleTimeoutMs <= 0) {
+        return false;
+      }
+      const entry = live.get(sessionId);
+      if (!entry || entry.handle.isClosed() || !isEntryStillAuthorized(entry)) {
+        return false;
+      }
+      const owner = registry.resolveLiveSessionOwner(sessionId);
+      if (owner.kind !== 'found' || owner.runtime !== entry.runtime) {
+        return false;
+      }
+      const windowMs = Math.min(idleTimeoutMs * 2, MAX_RETRY_RETENTION_MS);
+      entry.retainedUntil = Math.max(
+        entry.retainedUntil ?? 0,
+        Date.now() + windowMs,
+      );
+      if (!entry.handle.isBusy()) armIdleTimer(entry);
+      return true;
     },
     canRunReadOnly(workspaceId: string, sessionId: string): boolean {
       if (sealed || isClosing() || !turns || !sessionId) return false;

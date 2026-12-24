@@ -18,6 +18,7 @@ V2-E2 在 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-D](inbox-agent-phase1-v
 `packages/cli/src/acp-integration/session/restricted-readonly-tools.ts` 实现独立的进程内只读工具循环，不经过 `coreToolScheduler`、`ToolRegistry`、hooks、MCP、Shell 子进程、权限审批、写文件、网络客户端或子会话：
 
 - **固定 4 工具白名单：** 仅向模型声明并仅执行 `read_file`、`list_directory`、`glob`、`grep_search`。模型请求白名单外的任意工具（如 `write_file`、`edit`、`run_shell_command`、`web_fetch`）——即使与合法工具同批返回——在执行该批次任何工具前立即 fail closed 拒绝。
+- **固定已验证提交的 Git 快照：** 在真实 Git 工作区中，每轮只抓取一次 `git ls-tree -r -z HEAD`（若提示词包含 `at verified commit <sha>` 则钉扎该提交，HEAD 不一致即 fail closed），四个工具均通过 `git cat-file` 读取已跟踪普通文件 blob。抓取后的工作区修改、暂存改动、删除、符号链接与未跟踪文件都不会影响工具结果。非 Git 或无效夹具回退到有界文件系统实现。
 - **严格路径安全与工作区隔离：**
   - 所有目标路径均相对于规范化 `realpathSync(workspaceCwd)` 解析，先做词法包含校验，再逐段执行 `lstatSync` + `realpathSync` 校验。
   - 相对 `..` 逃逸、越界绝对路径、指向工作区外的符号链接或中间目录符号链接、损坏的符号链接，以及非普通文件/目录（FIFO、socket、块/字符设备）一律 fail closed 拒绝。

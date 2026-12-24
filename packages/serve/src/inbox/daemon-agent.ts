@@ -238,6 +238,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let retainRetry:
+    | ((correlationKey: string, sessionId?: string) => void)
+    | undefined;
   if (!deps.adapters) {
     const stateDir = dirname(auditFilePath);
     const turns = createInboxRestrictedTurns(registry, stateDir);
@@ -260,6 +263,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       turns,
       ...deps.restrictedRuntimeOptions,
     });
+    retainRetry = (correlationKey, sessionId) => {
+      if (sessionId) restrictedRuntime?.retainLiveSession(sessionId);
+      evidence.clearCooldown(correlationKey);
+    };
     adapters = {
       resolvePr: evidence.source,
       preview: evidence.fact,
@@ -279,7 +286,16 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       }),
     };
   }
-  registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
+  registerInboxAgentCaseRoutes(app, {
+    ...gates,
+    store,
+    onDecision(decision) {
+      if (decision?.choice === 'retry') {
+        retainRetry?.(decision.correlationKey, decision.sessionId);
+      }
+      wake();
+    },
+  });
   const execution = createInboxCaseExecution({
     registry,
     executor,

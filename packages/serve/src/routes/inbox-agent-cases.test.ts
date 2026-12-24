@@ -16,7 +16,15 @@ const base = '/daemon/inbox/agent/cases';
 const headers = { Authorization: 'Bearer test', 'x-gate': 'yes' };
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
-function setup() {
+function setup(
+  onDecision?: (decision?: {
+    caseId: string;
+    workspaceId: string;
+    correlationKey: string;
+    sessionId?: string;
+    choice?: string;
+  }) => void,
+) {
   dir = mkdtempSync(join(tmpdir(), 'cases-http-'));
   const access = { visible: true, revision: 1, offline: false };
   const store = createInboxCaseStore({
@@ -59,6 +67,7 @@ function setup() {
   app.use(express.json());
   registerInboxAgentCaseRoutes(app, {
     store,
+    ...(onDecision ? { onDecision } : {}),
     runtimeToken: 'test',
     strictGate: (req, res, next) => {
       if (req.get('x-gate')) next();
@@ -220,6 +229,18 @@ it('rejects stale approvals but allows cancel or retry, including held cases wit
     choice: 'cancel',
   }).expect(200);
   expect(cancelled.body.state).toBe('cancelled');
+});
+it('reports explicit retry decisions with their workspace and correlation', async () => {
+  const seen: Array<Record<string, unknown> | undefined> = [];
+  const { post, body, id, store } = setup((decision) => seen.push(decision));
+  const expected = store.get(id).case;
+  await post({ revision: body.revision, choice: 'retry' }).expect(200);
+  expect(seen.at(-1)).toMatchObject({
+    caseId: id,
+    workspaceId: expected.workspaceId,
+    correlationKey: expected.correlationKey,
+    choice: 'retry',
+  });
 });
 it('only accepts scoped redirects and forces a new decision', async () => {
   const { post, body } = setup();

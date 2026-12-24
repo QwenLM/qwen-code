@@ -75,7 +75,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
       promise: Promise<boolean>;
     }
   >();
-  const nextRead = new Map<string, number>();
+  const nextRead = new Map<string, { until: number; correlationKey: string }>();
+  const cooling = (key: string, now = Date.now()) =>
+    (nextRead.get(key)?.until ?? 0) > now;
   function runtime(id: string) {
     const rt = registry.getByWorkspaceId(id);
     if (
@@ -344,10 +346,13 @@ export function createInboxPrEvidence(deps: Dependencies) {
         receipt.turnId,
         refs.map((r) => [r.id, r.version]),
       ]);
-      if ((nextRead.get(key) ?? 0) > Date.now()) return false;
+      if (cooling(key)) return false;
       const start = Date.now();
       if (nextRead.size >= 60) return false;
-      nextRead.set(key, start + 300000);
+      nextRead.set(key, {
+        until: start + 300000,
+        correlationKey: c.correlationKey,
+      });
       const rejectRead = () => {
         if (signal.aborted) nextRead.delete(key);
         return false;
@@ -461,7 +466,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
       receipt?.turnId,
       c.eventRefs.map((r) => [r.id, r.version]),
     ]);
-    if ((nextRead.get(key) ?? 0) > Date.now()) return false;
+    if (cooling(key)) return false;
     const view = await inspectPrSources(
       deps,
       rt,
@@ -517,8 +522,11 @@ export function createInboxPrEvidence(deps: Dependencies) {
     };
     if (!current() || store.get(id).case.revision !== c.revision) return false;
     const start = Date.now();
-    if (nextRead.size >= 60 || (nextRead.get(key) ?? 0) > start) return false;
-    nextRead.set(key, start + 300000);
+    if (nextRead.size >= 60 || cooling(key, start)) return false;
+    nextRead.set(key, {
+      until: start + 300000,
+      correlationKey: c.correlationKey,
+    });
     const mergedHead = mergedMode
       ? (rows[0]!.pr.activity?.headSha ?? last?.head ?? '')
       : undefined;
@@ -606,7 +614,8 @@ export function createInboxPrEvidence(deps: Dependencies) {
     if (samples.get(c.id)?.phase === phase(c) && snapshot(c))
       return Promise.resolve(true);
     samples.delete(c.id);
-    for (const [key, until] of nextRead) if (until <= now) nextRead.delete(key);
+    for (const [key, entry] of nextRead)
+      if (entry.until <= now) nextRead.delete(key);
     if (flights.size >= 4 || nextRead.size >= 60) return Promise.resolve(false);
     const controller = new AbortController();
     const promise = collect(structuredClone(c), controller.signal)
@@ -621,6 +630,10 @@ export function createInboxPrEvidence(deps: Dependencies) {
         samples.delete(id);
     for (const f of flights.values())
       if (!workspaceId || f.workspaceId === workspaceId) f.controller.abort();
+  }
+  function clearCooldown(correlationKey: string) {
+    for (const [key, entry] of nextRead)
+      if (entry.correlationKey === correlationKey) nextRead.delete(key);
   }
   return {
     source: (e: InboxEvent) => observation(e)?.source,
@@ -650,5 +663,6 @@ export function createInboxPrEvidence(deps: Dependencies) {
     result,
     targetCurrent,
     invalidate,
+    clearCooldown,
   };
 }

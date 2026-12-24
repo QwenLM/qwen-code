@@ -477,70 +477,45 @@ describe('episode-backfill', () => {
     const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
     const runtime = makeRuntime('ws-a', dir, join(dir, 'runtime'));
     const caseFilePath = join(dir, 'cases.json');
+    const entry = (
+      id: string,
+      pr: number,
+      decisionId: string,
+      receipt?: string,
+    ) => ({
+      evidence: { head: 'abc123', threads: [], signals: ['failingCi'] },
+      case: {
+        id,
+        correlationKey: prKey(pr),
+        workspaceId: 'ws-a',
+        policyIds: ['pol-diag'],
+        state: 'awaiting_user',
+        title: `PR #${pr} CI failure`,
+        updatedAt: nowMs - 3600_000,
+      },
+      history: [
+        {
+          at: nowMs - 3600_000,
+          state: 'awaiting_user',
+          reason: 'readonly_diagnosis_ready',
+          decisionId,
+        },
+      ],
+      feedback: [],
+      intents: [
+        {
+          decisionId,
+          action: 'dispatch_playbook',
+          playbookId: 'diagnose_pr_readonly',
+          ...(receipt ? { receipt: { id: receipt } } : {}),
+        },
+      ],
+    });
     writeFileSync(
       caseFilePath,
       JSON.stringify([
-        {
-          evidence: {
-            head: 'abc123',
-            threads: [],
-            signals: ['failingCi'],
-          },
-          case: {
-            id: 'case-diag',
-            correlationKey: prKey(101),
-            workspaceId: 'ws-a',
-            policyIds: ['pol-diag'],
-            state: 'awaiting_user',
-            title: 'PR #101 CI failure',
-            updatedAt: nowMs - 3600_000,
-          },
-          history: [
-            {
-              at: nowMs - 3600_000,
-              state: 'awaiting_user',
-              reason: 'readonly_diagnosis_ready',
-              decisionId: 'dec-diag',
-            },
-          ],
-          feedback: [],
-          intents: [
-            {
-              decisionId: 'dec-diag',
-              action: 'dispatch_playbook',
-              playbookId: 'diagnose_pr_readonly',
-              receipt: { id: 'receipt-diag' },
-            },
-          ],
-        },
-        {
-          evidence: { head: 'def456', threads: [], signals: ['failingCi'] },
-          case: {
-            id: 'case-unconfirmed',
-            correlationKey: prKey(102),
-            workspaceId: 'ws-a',
-            policyIds: ['pol-diag'],
-            state: 'awaiting_user',
-            title: 'PR #102 CI failure',
-            updatedAt: nowMs - 3500_000,
-          },
-          history: [
-            {
-              at: nowMs - 3500_000,
-              state: 'awaiting_user',
-              reason: 'readonly_diagnosis_ready',
-              decisionId: 'dec-no-receipt',
-            },
-          ],
-          feedback: [],
-          intents: [
-            {
-              decisionId: 'dec-no-receipt',
-              action: 'dispatch_playbook',
-              playbookId: 'diagnose_pr_readonly',
-            },
-          ],
-        },
+        entry('case-diag', 101, 'dec-diag', 'receipt-diag'),
+        entry('case-unconfirmed', 102, 'dec-no-receipt'),
       ]),
       { mode: 0o600 },
     );

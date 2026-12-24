@@ -1364,3 +1364,12 @@ it('drops an invalidated closed confirmation without keeping its cooldown', asyn
     read.mockRestore();
   }
 });
+
+it('clears a plan read cooldown for an explicit retry', async () => {
+  const { e, c } = await setup();
+  expect(await e.refresh(c)).toBe(true);
+  e.invalidate();
+  expect(await e.refresh(c)).toBe(false);
+  e.clearCooldown(c.correlationKey);
+  expect(await e.refresh(c)).toBe(true);
+});

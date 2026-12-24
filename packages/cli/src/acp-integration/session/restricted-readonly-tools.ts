@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -33,6 +34,8 @@ import {
   type ProviderCompletion,
 } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { RestrictedTurnCapture } from './tool-ceiling.js';
 
 export const RESTRICTED_READONLY_TOOL_NAMES = [
@@ -917,6 +920,562 @@ function runGrepSearch(
   };
 }
 
+interface GitSnapshotEntry {
+  path: string;
+  oid: string;
+}
+interface GitWorkspaceSnapshot {
+  cwd: string;
+  files: Map<string, GitSnapshotEntry>;
+  directories: Set<string>;
+  entries: GitSnapshotEntry[];
+}
+const SNAPSHOT_MAX_BUFFER = 32 * 1024 * 1024;
+const VERIFIED_COMMIT_PATTERN =
+  /at verified commit ([a-f0-9]{40}(?:[a-f0-9]{24})?)/;
+const SNAPSHOT_OID_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+
+function snapshotGit(cwd: string, args: string[], encoding: 'utf8'): string;
+function snapshotGit(cwd: string, args: string[], maxBuffer: number): Buffer;
+function snapshotGit(
+  cwd: string,
+  args: string[],
+  option: 'utf8' | number,
+): string | Buffer {
+  return execFileSync('git', [...NO_EXEC_CONFIG, ...args], {
+    cwd,
+    env: gitEnv(),
+    timeout: 10_000,
+    maxBuffer: option === 'utf8' ? SNAPSHOT_MAX_BUFFER : option,
+    ...(option === 'utf8' ? { encoding: 'utf8' as const } : {}),
+  });
+}
+
+function createGitWorkspaceSnapshot(
+  roots: { rawRoot: string; canonicalRoot: string },
+  text?: string,
+): GitWorkspaceSnapshot | undefined {
+  let top: string;
+  let prefix: string;
+  let head: string;
+  try {
+    top = snapshotGit(
+      roots.canonicalRoot,
+      ['rev-parse', '--show-toplevel'],
+      'utf8',
+    ).trim();
+    prefix = snapshotGit(
+      roots.canonicalRoot,
+      ['rev-parse', '--show-prefix'],
+      'utf8',
+    ).trim();
+    head = snapshotGit(
+      roots.canonicalRoot,
+      ['rev-parse', '--verify', 'HEAD'],
+      'utf8',
+    ).trim();
+  } catch {
+    return undefined;
+  }
+  if (!SNAPSHOT_OID_PATTERN.test(head)) return undefined;
+  if (
+    lstatSync(join(roots.canonicalRoot, '.git'), { throwIfNoEntry: false }) &&
+    realpathSync(top) !== roots.canonicalRoot
+  ) {
+    return undefined;
+  }
+  const expected = text?.match(VERIFIED_COMMIT_PATTERN)?.[1];
+  if (expected && head !== expected) {
+    throw policyError('Workspace checkout does not match the verified commit');
+  }
+  try {
+    realpathSync(top);
+    const raw = snapshotGit(
+      roots.canonicalRoot,
+      ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'],
+      'utf8',
+    );
+    const files = new Map<string, GitSnapshotEntry>();
+    const directories = new Set<string>();
+    const entries: GitSnapshotEntry[] = [];
+    for (const record of raw.split('\0')) {
+      if (!record) continue;
+      const tab = record.indexOf('\t');
+      if (tab < 0) continue;
+      const [mode, type, oid] = record.slice(0, tab).split(' ');
+      if (
+        type !== 'blob' ||
+        (mode !== '100644' && mode !== '100755') ||
+        !oid ||
+        !SNAPSHOT_OID_PATTERN.test(oid)
+      ) {
+        continue;
+      }
+      const fullPath = record.slice(tab + 1);
+      if (!fullPath || !fullPath.startsWith(prefix)) continue;
+      const path = fullPath.slice(prefix.length);
+      if (
+        !path ||
+        CONTROL_CHAR_PATTERN.test(path) ||
+        path.startsWith('/') ||
+        path.split('/').includes('..') ||
+        isSensitiveWorkspacePath(path)
+      ) {
+        continue;
+      }
+      const entry = { path, oid };
+      files.set(path, entry);
+      entries.push(entry);
+      let slash = path.lastIndexOf('/');
+      while (slash > 0) {
+        const dir = path.slice(0, slash);
+        if (directories.has(dir)) break;
+        directories.add(dir);
+        slash = dir.lastIndexOf('/');
+      }
+    }
+    entries.sort((a, b) => a.path.localeCompare(b.path));
+    if (prefix && entries.length === 0) return undefined;
+    return { cwd: roots.canonicalRoot, files, directories, entries };
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw policyError('Unable to read verified workspace snapshot');
+  }
+}
+
+function snapshotRelativePath(
+  roots: { rawRoot: string; canonicalRoot: string },
+  rawPath: string,
+): string {
+  if (
+    typeof rawPath !== 'string' ||
+    rawPath.length === 0 ||
+    CONTROL_CHAR_PATTERN.test(rawPath)
+  ) {
+    throw policyError('Invalid path argument');
+  }
+  const { rawRoot, canonicalRoot } = roots;
+  let lexical: string;
+  if (isAbsolute(rawPath)) {
+    const candidate = resolve(rawPath);
+    if (isPathWithinRoot(canonicalRoot, candidate)) {
+      lexical = candidate;
+    } else if (
+      rawRoot !== canonicalRoot &&
+      isPathWithinRoot(rawRoot, candidate)
+    ) {
+      lexical = join(canonicalRoot, relative(rawRoot, candidate));
+    } else {
+      throw policyError('Path escapes authorized workspace');
+    }
+  } else {
+    lexical = resolve(canonicalRoot, rawPath);
+    if (!isPathWithinRoot(canonicalRoot, lexical)) {
+      throw policyError('Path escapes authorized workspace');
+    }
+  }
+  const rel = toPosix(relative(canonicalRoot, lexical));
+  if (isSensitiveWorkspacePath(rel)) {
+    throw policyError('Access to sensitive workspace path is denied');
+  }
+  return rel === '.' ? '' : rel;
+}
+
+function snapshotHasDirectory(
+  snapshot: GitWorkspaceSnapshot,
+  path: string,
+): boolean {
+  return path === '' || snapshot.directories.has(path);
+}
+
+function readGitSnapshotBlob(
+  snapshot: GitWorkspaceSnapshot,
+  entry: GitSnapshotEntry,
+): BoundedFileRead {
+  try {
+    const data = snapshotGit(
+      snapshot.cwd,
+      ['cat-file', 'blob', entry.oid],
+      RESTRICTED_READONLY_LIMITS.maxFileBytes + 1,
+    );
+    if (data.length > RESTRICTED_READONLY_LIMITS.maxFileBytes) {
+      return { kind: 'too_large' };
+    }
+    if (data.includes(0)) return { kind: 'binary' };
+    return { kind: 'text', text: data.toString('utf8') };
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    const message = error instanceof Error ? error.message : '';
+    if (
+      (error as NodeJS.ErrnoException).code ===
+        'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+      message.includes('maxBuffer')
+    ) {
+      return { kind: 'too_large' };
+    }
+    throw policyError('Unable to read workspace file');
+  }
+}
+
+function runReadFileSnapshot(
+  roots: { rawRoot: string; canonicalRoot: string },
+  snapshot: GitWorkspaceSnapshot,
+  rawArgs: unknown,
+): Record<string, unknown> {
+  const parsed = readFileArgsSchema.safeParse(rawArgs);
+  if (!parsed.success) {
+    throw policyError('Invalid arguments for read_file');
+  }
+  const requestedPath = (parsed.data.path ?? parsed.data.file_path)!;
+  const rel = snapshotRelativePath(roots, requestedPath);
+  const entry = snapshot.files.get(rel);
+  if (!entry) {
+    if (snapshotHasDirectory(snapshot, rel)) {
+      throw policyError('Expected a regular file path');
+    }
+    return { error: 'File not found', path: rel };
+  }
+  const read = readGitSnapshotBlob(snapshot, entry);
+  if (read.kind === 'too_large') {
+    throw policyError(
+      `File exceeds read-only size limit (${RESTRICTED_READONLY_LIMITS.maxFileBytes} bytes)`,
+    );
+  }
+  if (read.kind === 'binary') {
+    return {
+      path: rel,
+      skipped: true,
+      reason: 'Binary file skipped',
+    };
+  }
+  const lines = splitLines(read.text);
+  const start = parsed.data.offset ?? 0;
+  const slice =
+    parsed.data.limit !== undefined
+      ? lines.slice(start, start + parsed.data.limit)
+      : lines.slice(start);
+  return {
+    path: rel,
+    totalLines: lines.length,
+    startLine: slice.length > 0 ? start + 1 : 0,
+    endLine: slice.length > 0 ? start + slice.length : 0,
+    content: slice.join('\n'),
+  };
+}
+
+function runListDirectorySnapshot(
+  roots: { rawRoot: string; canonicalRoot: string },
+  snapshot: GitWorkspaceSnapshot,
+  rawArgs: unknown,
+): Record<string, unknown> {
+  const parsed = listDirectoryArgsSchema.safeParse(rawArgs);
+  if (!parsed.success) {
+    throw policyError('Invalid arguments for list_directory');
+  }
+  const rel = snapshotRelativePath(roots, parsed.data.path ?? '.');
+  if (!snapshotHasDirectory(snapshot, rel)) {
+    if (snapshot.files.has(rel)) {
+      throw policyError('Expected a directory path');
+    }
+    return { error: 'Directory not found', path: rel };
+  }
+  const prefix = rel ? `${rel}/` : '';
+  const children = new Map<string, 'file' | 'directory'>();
+  for (const entry of snapshot.entries) {
+    if (!entry.path.startsWith(prefix)) continue;
+    const rest = entry.path.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    const name = slash < 0 ? rest : rest.slice(0, slash);
+    if (!name) continue;
+    const childPath = rel ? `${rel}/${name}` : name;
+    if (isSensitiveWorkspacePath(childPath)) continue;
+    children.set(name, slash < 0 ? 'file' : 'directory');
+  }
+  const names = [...children.keys()].sort((a, b) => a.localeCompare(b));
+  const truncated = names.length > RESTRICTED_READONLY_LIMITS.maxDirEntries;
+  return {
+    path: rel || '.',
+    entries: names
+      .slice(0, RESTRICTED_READONLY_LIMITS.maxDirEntries)
+      .map((name) => ({ name, type: children.get(name)! })),
+    truncated,
+  };
+}
+
+function snapshotSkipsDirectory(rel: string): boolean {
+  return rel.split('/').some((segment) => SKIP_WALK_DIRS.has(segment));
+}
+
+function snapshotSkipsAncestor(rel: string): boolean {
+  const slash = rel.lastIndexOf('/');
+  return slash > 0 && snapshotSkipsDirectory(rel.slice(0, slash));
+}
+
+function runGlobSnapshot(
+  roots: { rawRoot: string; canonicalRoot: string },
+  snapshot: GitWorkspaceSnapshot,
+  rawArgs: unknown,
+  signal?: AbortSignal,
+): Record<string, unknown> {
+  const parsed = globArgsSchema.safeParse(rawArgs);
+  if (!parsed.success) {
+    throw policyError('Invalid arguments for glob');
+  }
+  validateRelativeGlobPattern(parsed.data.pattern);
+  const rel = snapshotRelativePath(roots, parsed.data.path ?? '.');
+  if (!snapshotHasDirectory(snapshot, rel)) {
+    if (snapshot.files.has(rel)) {
+      throw policyError('Expected a directory path');
+    }
+    return {
+      path: rel,
+      pattern: parsed.data.pattern,
+      files: [],
+      truncated: false,
+      error: 'Directory not found',
+    };
+  }
+  const matcher = new Minimatch(parsed.data.pattern, {
+    dot: true,
+    nocomment: true,
+    nonegate: true,
+  });
+  const prefix = rel ? `${rel}/` : '';
+  const matched: string[] = [];
+  let truncated = false;
+  let visited = 0;
+  if (rel && snapshotSkipsDirectory(rel)) {
+    return {
+      path: rel || '.',
+      pattern: parsed.data.pattern,
+      files: [],
+      truncated: false,
+      skippedLargeDirs: 0,
+    };
+  }
+  for (const entry of snapshot.entries) {
+    if (signal?.aborted) break;
+    if (!entry.path.startsWith(prefix)) continue;
+    const relFromSearch = entry.path.slice(prefix.length);
+    if (
+      snapshotSkipsAncestor(entry.path) ||
+      relFromSearch.split('/').length - 1 >
+        RESTRICTED_READONLY_LIMITS.maxWalkDepth
+    ) {
+      continue;
+    }
+    if (++visited > RESTRICTED_READONLY_LIMITS.maxWalkEntries) {
+      truncated = true;
+      break;
+    }
+    if (matcher.match(relFromSearch)) {
+      if (matched.length >= RESTRICTED_READONLY_LIMITS.maxGlobMatches) {
+        truncated = true;
+        break;
+      }
+      matched.push(entry.path);
+    }
+  }
+  return {
+    path: rel || '.',
+    pattern: parsed.data.pattern,
+    files: matched,
+    truncated,
+    skippedLargeDirs: 0,
+  };
+}
+
+function runGrepSearchSnapshot(
+  roots: { rawRoot: string; canonicalRoot: string },
+  snapshot: GitWorkspaceSnapshot,
+  rawArgs: unknown,
+  signal?: AbortSignal,
+): Record<string, unknown> {
+  const parsed = grepSearchArgsSchema.safeParse(rawArgs);
+  if (!parsed.success) {
+    throw policyError('Invalid arguments for grep_search');
+  }
+  if (parsed.data.glob !== undefined) {
+    validateRelativeGlobPattern(parsed.data.glob);
+  }
+  const rel = snapshotRelativePath(roots, parsed.data.path ?? '.');
+  const fileEntry = snapshot.files.get(rel);
+  const isFile = !!fileEntry;
+  if (!fileEntry && !snapshotHasDirectory(snapshot, rel)) {
+    return {
+      path: rel,
+      pattern: parsed.data.pattern,
+      matches: [],
+      truncated: false,
+      error: 'Path not found',
+    };
+  }
+  let regex: RegExp;
+  try {
+    regex = new RegExp(parsed.data.pattern);
+  } catch {
+    return {
+      path: rel || '.',
+      pattern: parsed.data.pattern,
+      matches: [],
+      truncated: false,
+      error: 'Invalid regular expression pattern',
+    };
+  }
+  const globFilter = parsed.data.glob;
+  const matcher = globFilter
+    ? new Minimatch(globFilter, {
+        dot: true,
+        matchBase: !globFilter.includes('/'),
+        nocomment: true,
+        nonegate: true,
+      })
+    : undefined;
+  const candidates: Array<{
+    entry: GitSnapshotEntry;
+    relFromSearch: string;
+    relFromRoot: string;
+  }> = [];
+  let truncated = false;
+  if (fileEntry) {
+    if (!snapshotSkipsAncestor(rel)) {
+      candidates.push({
+        entry: fileEntry,
+        relFromSearch: rel,
+        relFromRoot: rel,
+      });
+    }
+  } else if (!(rel && snapshotSkipsDirectory(rel))) {
+    const prefix = rel ? `${rel}/` : '';
+    let visited = 0;
+    for (const entry of snapshot.entries) {
+      if (signal?.aborted) break;
+      if (!entry.path.startsWith(prefix)) continue;
+      const relFromSearch = entry.path.slice(prefix.length);
+      if (
+        snapshotSkipsAncestor(entry.path) ||
+        relFromSearch.split('/').length - 1 >
+          RESTRICTED_READONLY_LIMITS.maxWalkDepth
+      ) {
+        continue;
+      }
+      if (++visited > RESTRICTED_READONLY_LIMITS.maxWalkEntries) {
+        truncated = true;
+        break;
+      }
+      candidates.push({
+        entry,
+        relFromSearch,
+        relFromRoot: entry.path,
+      });
+    }
+  }
+  const matches: Array<{ path: string; line: number; text: string }> = [];
+  let skippedBinaryFiles = 0;
+  let skippedLargeFiles = 0;
+  let limitExceeded = false;
+  for (const candidate of candidates) {
+    if (signal?.aborted) break;
+    if (
+      matcher &&
+      !matcher.match(candidate.relFromSearch) &&
+      !matcher.match(candidate.relFromRoot)
+    ) {
+      continue;
+    }
+    let read: BoundedFileRead;
+    try {
+      read = readGitSnapshotBlob(snapshot, candidate.entry);
+    } catch (error) {
+      if (isFile) {
+        return {
+          path: rel || '.',
+          pattern: parsed.data.pattern,
+          matches: [],
+          truncated: true,
+          skippedBinaryFiles: 0,
+          skippedLargeFiles: 0,
+          skippedLargeDirs: 0,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Unable to read workspace file',
+        };
+      }
+      truncated = true;
+      continue;
+    }
+    if (read.kind === 'too_large') {
+      skippedLargeFiles++;
+      continue;
+    }
+    if (read.kind === 'binary') {
+      skippedBinaryFiles++;
+      continue;
+    }
+    const lines = splitLines(read.text);
+    for (let i = 0; i < lines.length; i++) {
+      const lineText = lines[i]!;
+      if (regex.test(lineText)) {
+        if (matches.length >= RESTRICTED_READONLY_LIMITS.maxGrepMatches) {
+          truncated = true;
+          limitExceeded = true;
+          break;
+        }
+        matches.push({
+          path: candidate.relFromRoot,
+          line: i + 1,
+          text:
+            lineText.length > RESTRICTED_READONLY_LIMITS.maxGrepLineChars
+              ? `${lineText.slice(0, RESTRICTED_READONLY_LIMITS.maxGrepLineChars)}...`
+              : lineText,
+        });
+      }
+    }
+    if (limitExceeded) break;
+  }
+  return {
+    path: rel || '.',
+    pattern: parsed.data.pattern,
+    matches,
+    truncated,
+    skippedBinaryFiles,
+    skippedLargeFiles,
+    skippedLargeDirs: 0,
+  };
+}
+
+function restrictedToolOutput(
+  roots: { rawRoot: string; canonicalRoot: string },
+  snapshot: GitWorkspaceSnapshot | undefined,
+  name: RestrictedReadOnlyToolName,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Record<string, unknown> {
+  switch (name) {
+    case 'read_file':
+      return snapshot
+        ? runReadFileSnapshot(roots, snapshot, args)
+        : runReadFile(roots, args);
+    case 'list_directory':
+      return snapshot
+        ? runListDirectorySnapshot(roots, snapshot, args)
+        : runListDirectory(roots, args);
+    case 'glob':
+      return snapshot
+        ? runGlobSnapshot(roots, snapshot, args, signal)
+        : runGlob(roots, args, signal);
+    case 'grep_search':
+      return snapshot
+        ? runGrepSearchSnapshot(roots, snapshot, args, signal)
+        : runGrepSearch(roots, args, signal);
+    default:
+      throw policyError(
+        `Tool '${name}' is not permitted under read-only-workspace ceiling`,
+      );
+  }
+}
+
 export function executeRestrictedReadOnlyTool(
   workspaceDir: string,
   name: string,
@@ -934,27 +1493,16 @@ export function executeRestrictedReadOnlyTool(
   ) {
     throw policyError(`Invalid argument payload for tool '${name}'`);
   }
-  const args = rawArgs ?? {};
+  const args = (rawArgs ?? {}) as Record<string, unknown>;
   const roots = resolveCanonicalWorkspaceRoot(workspaceDir);
-  let output: Record<string, unknown>;
-  switch (name as RestrictedReadOnlyToolName) {
-    case 'read_file':
-      output = runReadFile(roots, args);
-      break;
-    case 'list_directory':
-      output = runListDirectory(roots, args);
-      break;
-    case 'glob':
-      output = runGlob(roots, args, signal);
-      break;
-    case 'grep_search':
-      output = runGrepSearch(roots, args, signal);
-      break;
-    default:
-      throw policyError(
-        `Tool '${name}' is not permitted under read-only-workspace ceiling`,
-      );
-  }
+  const snapshot = createGitWorkspaceSnapshot(roots);
+  const output = restrictedToolOutput(
+    roots,
+    snapshot,
+    name as RestrictedReadOnlyToolName,
+    args,
+    signal,
+  );
   return JSON.stringify(output);
 }
 
@@ -1052,7 +1600,8 @@ export async function runReadOnlyWorkspacePrompt(
 ): Promise<PromptResponse> {
   const workspaceDir = config.getTargetDir();
   // Fail closed up front if the workspace root itself is invalid.
-  resolveCanonicalWorkspaceRoot(workspaceDir);
+  const roots = resolveCanonicalWorkspaceRoot(workspaceDir);
+  const snapshot = createGitWorkspaceSnapshot(roots, text);
 
   const client = config.getLlmClient();
   const chat = client.getChat();
@@ -1199,11 +1748,14 @@ export async function runReadOnlyWorkspacePrompt(
     const responseParts: Part[] = [];
     for (const call of preparedCalls) {
       if (signal.aborted) return { stopReason: 'cancelled' };
-      const output = executeRestrictedReadOnlyTool(
-        workspaceDir,
-        call.name,
-        call.args,
-        signal,
+      const output = JSON.stringify(
+        restrictedToolOutput(
+          roots,
+          snapshot,
+          call.name as RestrictedReadOnlyToolName,
+          call.args,
+          signal,
+        ),
       );
       if (signal.aborted) return { stopReason: 'cancelled' };
       const outputBytes = Buffer.byteLength(output, 'utf8');

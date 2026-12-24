@@ -78,14 +78,14 @@
   - `pr-evidence.ts` 的 `bindings()` 允许运行/验收中的 Case 用同一 PR 的 `pr_ready_to_merge` 事件（空信号）重新绑定，使回执写入后转绿的 PR 仍可核验远端状态与完成证明；pending/ready 派发阶段仍只接受可行动的 `pr_attention` 事件。`case-result.ts` 仅对 `running`/`verifying` Case 放行该就绪事件，保持派发条件不变。
   - `pr-evidence.ts` 还为运行/验收中的 Case 绑定 `pr_merged_cleanup`，核验已合并 PR 绑定与完成轮次证明，并在不读取 GitHub 的前提下构造携带 intent 线程目标的合成 pending 快照。`case-execution.ts` 核验持久证明与 PR 归属后以 `pr_merged_before_verification` 将其转入 `awaiting_user`，保留合并事件摘要且不写 `diagnosedHead`；这样释放调度名额而不把合并当作诊断成功。
   - 当运行/验收中的已完成诊断所有事件引用消失时，`pr-evidence.ts` 绝不凭事件消失推断关闭：解析关联身份后通过 `readInboxPullRequestState()`（`gh api graphql`）独立查询 PR 状态，仅接受 URL/编号匹配且 `state === 'CLOSED'` 的结果，按运行时实时/侧挂 PR 绑定解析唯一持有 PR 的开发会话（缺失或归属不明时 fail-closed），通过 `inspectPrSources(..., developer, bound)` 以案例绑定的诊断会话复核 prompt ledger 与完成轮次证明，并构造 `closed: true` 且 facts 为空的合成快照。`case-execution.ts` 校验证持久只读证明、关联与最新 closed 快照后以 `pr_closed_before_verification` 转入 `awaiting_user` 且不写 `diagnosedHead`；缺失、归属不明或仍为 `OPEN` 的远端确认保持未知保护。关闭确认读取若在等待期间失效或被中止，则丢弃待发布样本及其冷却；绑定的会话还须由本案例创建或为唯一开发者持有者。
-  - 下次读取冷却键纳入当前 `eventRefs` 版本，使新的 PR 事件可立即刷新而不继承旧事件的五分钟冷却窗口。
+  - 下次读取冷却键纳入当前 `eventRefs` 版本，使新的 PR 事件可立即刷新而不继承旧事件的五分钟冷却窗口。通过 `onDecision` 上报的显式 Case `retry` 会清理该关联的待生效读取冷却；`restricted-runtime.ts` 同时暴露 `retainLiveSession(sessionId)`，为已授权活跃私有 worker 追加有界空闲窗口 `min(2 * idleTimeoutMs, 10 分钟)`（下一轮开始时清除），使临近过期的重试仍能完成规划、准入并进入 worker 一次。
   - `pr-evidence-runtime.ts` 在核验已完成轮次（具备有效原生转录与独立 prompt ledger）时，允许绑定会话处于 `'idle'` 或 `'cold'`（支持崩溃重启后私有 worker 已退出时的冷盘验收收口）。
 - **`case-execution.ts`**：
   - 为 `diagnose_pr_readonly` 提供明确只读提示词，包含已验证的提交 SHA 与当前活跃信号枚举，指示仅使用只读工具检查仓库代码、输出根因分析与最小修复建议，不修改文件、不宣称已改代码。
   - 在 `decide` 中，若 `journal.diagnosedHead === result.evidence.head` 则跳过 `diagnose_pr_readonly`（同一 commit 防重，PR 推送新 commit 更换 `head` 后允许再诊），并将 `playbookId` 传入 `restricted.supports(...)`。
   - 在 `execute` 锁内 `guard()` 中，传入 `playbookId` 复核 `restricted.supports(...)`，并复核 `journal.diagnosedHead !== result.evidence.head`。对 `complete_case` 要求全绿证据，并在存在 `journal.verified` 时要求证据 head 与已验证提交一致。
   - 在 `validateProof` 中，对 `diagnose_pr_readonly` 强制校验 `ceiling === 'read-only-workspace'`、`caseId`/`decisionId` 匹配及非空 `promptId !== turnId`；为已核实失败终态新增 `validateFailure`，同样绑定案例与决策标识。
-  - 派发只读诊断前，以净化环境下的 `git rev-parse --verify HEAD`（`NO_EXEC_CONFIG`）核对实际工作区检出 HEAD 与 PR 证据 head 一致，并用 `git diff --quiet --no-ext-diff --no-textconv HEAD --` 确认已跟踪文件无已暂存或未暂存改动；不一致、有改动或无法读取时在 `reserve` 前分别以 `workspace_head_mismatch` / `workspace_head_unavailable` / `workspace_dirty` 挂起。记录结果前再次核对同一检出 HEAD 与工作区洁净度，且失败时不写 `diagnosedHead`。
+  - 派发只读诊断前，以净化环境下的 `git rev-parse --verify HEAD`（`NO_EXEC_CONFIG`）核对实际工作区检出 HEAD 与 PR 证据 head 一致，并用 `git diff --quiet --no-ext-diff --no-textconv HEAD --` 确认已跟踪文件无已暂存或未暂存改动；不一致、有改动或无法读取时在 `reserve` 前分别以 `workspace_head_mismatch` / `workspace_head_unavailable` / `workspace_dirty` 挂起。记录结果前再次核对同一检出 HEAD 与工作区洁净度，且失败时不写 `diagnosedHead`。worker 的四个只读工具还会固定本轮提示词中已验证 Git 提交的快照并从中读取已跟踪 blob，因此回合中修改后还原或暂存改动不会以 PR SHA 进入摘要。
   - 在 `reconcile` 中，对已获回执的 `diagnose_pr_readonly` 先通过 `restricted.lookup(workspaceId, key)` 与 `validateProof` 复核持久证明再进入 `store.verify`。当 `result.current` 且 `result.evidence.signals` 仍包含明确可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`）时允许 `checks = 'pending'` 的证据收口（例如检查全绿但 `CHANGES_REQUESTED` + `BLOCKED` 仍解析为 pending）；`completed` 仍严格要求全绿的 `result.passed`。若验收 head 与派发 head 不同且 PR 未实际全绿，则调用 `store.staleReadOnlyDiagnosis(...)`，不写入旧摘要与 `diagnosedHead`。若 `result.passed === true` 走正常完成逻辑；否则确认工作区 HEAD 未变化且已跟踪文件洁净后安全回读原生转录最终助手文本摘要并调用 `store.recordReadOnlyDiagnosis(...)` 转入 `awaiting_user`（`readonly_diagnosis_ready`）。`lookup` 未命中已完成回执时查询已核实失败终态并调用 `store.recordFailure(...)`，未知在途轮次仍保留 `uncertain`。
 
 ## 设计决策与理由
@@ -95,13 +95,13 @@
 3. **在 `restricted-thread.ts` 中分离重入锁 `locked` 与外显忙碌态 `active`**：既让同步前置 `assertCurrent()` 完整保留 `pr-evidence` 签名与 `canRunReadOnly` 空闲校验零弱化，又在真实 RPC 全程准确阻断并发并上报忙碌态。
 4. **摘要回读 Fail-Safe 兜底**：转录损坏、符号链接或 `turn_result` 缺失/歧义时一律回退简洁保守文本，不抛错阻塞验收，且绝不把助手输出回喂给规划或执行器。
 5. **已核实失败终态与未知回执分离**：落盘的 `terminal=error|cancelled` 是已证实的负面结果而非未知在途回执；在 intent 记录 `failure` 释放调度名额，`receipt_unknown` 继续占位，同时保留人工重试。
-6. **派发前与落盘前双核对工作区 HEAD**：只有 worker 实际检出提交与 PR commit 一致且已跟踪文件洁净时转录摘要才可信；以 `NO_EXEC_CONFIG` 执行 `git rev-parse --verify HEAD` 并核对已暂存/未暂存的已跟踪差异，不匹配、有改动或无法读取时不写 `diagnosedHead`，验收前 head 前进则把旧结果标为过期而不冒名新 head。
+6. **派发前与落盘前双核对工作区 HEAD**：只有 worker 实际检出提交与 PR commit 一致、已跟踪文件洁净且工具读取该提交本轮固定快照时转录摘要才可信；以 `NO_EXEC_CONFIG` 执行 `git rev-parse --verify HEAD` 并核对已暂存/未暂存的已跟踪差异，同时以快照读取兜底，不匹配、有改动或回合中改动工作区都不写 `diagnosedHead`，验收前 head 前进则把旧结果标为过期而不冒名新 head。
 
 ## 约束与风险
 
 - **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `e6f91fa43286` 与主分支 merge base `9db55233479d` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
-- **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head 且已跟踪文件无已暂存或未暂存差异；不匹配、有改动或无法读取时以 `workspace_head_mismatch` / `workspace_dirty` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
+- **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head 且已跟踪文件无已暂存或未暂存差异，worker 工具还会从该已验证提交的本轮固定快照读取已跟踪 blob；不匹配、有改动或无法读取时以 `workspace_head_mismatch` / `workspace_dirty` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。显式重试会清理该关联读取冷却并为已授权活跃私有会话保留有界窗口，确保空闲到期前仍可完成规划与准入。
 - **已核实失败终态与未知在途轮次**：仅持久化 `terminal=error|cancelled` 记录会记为 `dispatch_failed` 并释放工作区任务名额；`in_flight`/缺失回执轮次保持 `receipt_unknown`，在人工处理前继续占位。
 - **就绪事件验收边界**：`pr_ready_to_merge` 在 Case 处于 `running`/`verifying`，或已核实复核具备 `journal.verified` 且策略明确匹配该就绪事件并能跨越 `pending`/`analyzing` 与 `archive_session` 或 `complete_case` 的 `ready`/`dispatching` 时允许重新绑定；普通 pending/ready 规划仍要求可行动的 `pr_attention` 证据，`completed` 仍要求全绿 `result.passed`。
 - **验收前关闭处理**：仅凭事件消失保持未知保护；只有独立远端确认为 `state === 'CLOSED'` 且 URL/编号/仓库匹配、针对绑定诊断会话的轮次证明与唯一 PR 归属开发会话均已核实时，才以 `pr_closed_before_verification` 转入 `awaiting_user` 并释放调度名额，且不写 `diagnosedHead`。
@@ -115,7 +115,7 @@
 - **Settings Schema**：接受 `diagnose_pr_readonly` 并拒绝未知剧本；`settings.schema.json` 同步一致。
 - **`supports` 权限矩阵**：`diagnose_pr_readonly` 仅在活跃空闲已授权受限线程上返回 `true`；其余 7 个剧本、普通开发者会话、冷盘/已关闭会话、忙碌线程、撤权配置、模型指纹漂移、关闭态以及 `resume_session` 全部返回 `false`。
 - **验收与防重闭环**：`running -> verifying -> awaiting_user (readonly_diagnosis_ready)` 并落盘清洗摘要；同一 `head` 不再提供 `diagnose_pr_readonly`；新 `head` 允许再诊；PR 巧合全绿走 `completed`；待定检查但存在当前可行动评审信号时也能收口，但 `completed` 仍要求全绿。
-- **Head 推进与就绪事件**：`running`/`verifying` 阶段被 `pr_ready_to_merge` 事件替换引用仍能刷新并完成；验收前 head 变更记录 `readonly_diagnosis_stale`，保留新事件摘要与 `review` 标记并重新规划新 head；工作区检出与 PR head 不一致或无法读取时挂起且不写 `diagnosedHead`。
+- **Head 推进与就绪事件**：`running`/`verifying` 阶段被 `pr_ready_to_merge` 事件替换引用仍能刷新并完成；验收前 head 变更记录 `readonly_diagnosis_stale`，保留新事件摘要与 `review` 标记并重新规划新 head；工作区检出与 PR head 不一致、脏或无法读取时挂起且不写 `diagnosedHead`；回合中修改并还原已跟踪文件后工具仍读取固定提交快照；临近默认空闲截止的显式重试会清理读取冷却并实际进入活跃 worker 一次。
 - **崩溃与故障对账**：崩溃前落盘的 `completed` 回执重启后自动恢复零重发；已核实 `error`/`cancelled` 终态记录 `failure` + `dispatch_failed` 并释放调度名额，同时保留人工重试；`in_flight`/未知轮次保持 `receipt_unknown` 并继续占位；`deny-all-tools` 证明仍被拒绝；失败后同一 PR 的 v2 事件可重新进入规划且不会自动重发。
 - **合并与归档边界**：验收前合并经证明/归属核验后转入 `awaiting_user`（`pr_merged_before_verification`）且不写 `diagnosedHead`；验收前关闭仅在独立关闭确认后转入 `awaiting_user`（`pr_closed_before_verification`），并按唯一开发会话 PR 归属校验绑定诊断会话、归属不明时 fail-closed；未命中明确归档策略时直接完成，已授权的归档复核在 `pending → analyzing → ready` 全链路都能正常刷新规划，并在归档会话满足条件时执行 `archive_session`，否则通过已验证同提交的 `complete_case` 完成。
 - **真实隔离打包 Daemon HTTP E2E**：基于最新 `dist/cli.js serve`、空白临时 `HOME`、诱饵 SessionStart Hook/MCP/`.env`/`QWEN.md`、受控回环 OpenAI 服务与假 `gh`，跑通完整自主闭环、提示词含 SHA/信号、同端口重启零重复派发、诱饵与 `/props` 零触发，以及违规请求 `run_shell_command` 立即 fail-closed 分支。
