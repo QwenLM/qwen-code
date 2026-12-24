@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import {
   isWorktreePathInManagedRoots,
   readRuntimeWorktreeRoot,
@@ -28,6 +28,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import type { InboxActionExecutor } from './executor.js';
+import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
 import { inspectInboxPrRuntime } from './runtime-adapter.js';
 
 export interface InboxLifecycleRequest {
@@ -152,6 +153,72 @@ export async function matchesInboxIsolation(
     return false;
   const marker = await readWorktreeSessionMarkerStrict(wt.path);
   return marker.state === 'valid' && marker.sessionId === sessionId;
+}
+
+export async function matchesColdRestrictedCreate(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  expectedSourceId: string,
+): Promise<boolean> {
+  if (
+    !/^(?!\.\.?$)[\w.-]{1,160}$/.test(sessionId) ||
+    !expectedSourceId.trim() ||
+    !runtime.sessionRuntimeBaseDir ||
+    runtime.bridge.hasSessionOrPendingRegistration(sessionId) ||
+    runtime.bridge
+      .listWorkspaceSessions(runtime.workspaceCwd)
+      .some((row) => row.sessionId === sessionId)
+  ) {
+    return false;
+  }
+  const service = runWithWorkspaceRuntimeStorage(runtime, () =>
+    createWorkspaceRuntimeSessionService(runtime),
+  );
+  const [activeWorktree, archivedWorktree] = await Promise.all([
+    readWorktreeSessionStrict(
+      service.getWorktreeSessionPathForArchiveState(sessionId, 'active'),
+    ),
+    readWorktreeSessionStrict(
+      service.getWorktreeSessionPathForArchiveState(sessionId, 'archived'),
+    ),
+  ]);
+  if (
+    activeWorktree.state !== 'missing' ||
+    archivedWorktree.state !== 'missing'
+  )
+    return false;
+  try {
+    const transcript = await lstat(service.getSessionTranscriptPath(sessionId));
+    if (
+      transcript.isSymbolicLink() ||
+      !transcript.isFile() ||
+      transcript.size <= 0
+    ) {
+      return false;
+    }
+    if (!(await service.sessionExists(sessionId))) {
+      return false;
+    }
+    if (
+      (await service.getMaintainableSessionLocation(sessionId)) !== 'active'
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if ((await service.readSessionHeadOwnership(sessionId, 'active')) !== true) {
+    return false;
+  }
+  const meta = await service.readCreationMetadataIfReadable(
+    sessionId,
+    'active',
+  );
+  return (
+    meta?.sourceType === 'inbox-agent' &&
+    meta.sourceId === expectedSourceId &&
+    !meta.parentSessionId
+  );
 }
 
 export async function resolveInboxSession(
@@ -335,7 +402,8 @@ export async function resolveInboxSession(
     if ((await creationStore!.bind(intent, receipt.receiptId)) !== true)
       return reconcile;
     return { kind: 'created', sessionId };
-  } catch {
+  } catch (error) {
+    if (isRestrictedNotDeliveredError(error)) throw error;
     return attempted ? reconcile : blocked;
   }
 }

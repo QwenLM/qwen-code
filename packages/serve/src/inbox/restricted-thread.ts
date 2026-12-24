@@ -23,6 +23,10 @@ import type {
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import {
+  isRestrictedNotDeliveredError,
+  RestrictedNotDeliveredError,
+} from './restricted-delivery.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
 import {
   matchesInboxIsolation,
@@ -32,17 +36,32 @@ import {
 import { parsePullRequestViewUrlParts } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { InboxCaseStore } from './case-store.js';
 
-interface Options {
+export interface RestrictedInheritedModel {
+  model: string;
+  contextWindowSize: number;
+  apiKey: string;
+  baseUrl: string;
+}
+
+export interface RestrictedThreadConnectOptions {
   registry: WorkspaceRegistry;
   ids: RequestedSessionIdAdmission;
   stateDir: string;
   bundle: string;
-  inheritedModel: (runtime: WorkspaceRuntime) => {
-    model: string;
-    contextWindowSize: number;
-    apiKey: string;
-    baseUrl: string;
-  };
+  inheritedModel: (runtime: WorkspaceRuntime) => RestrictedInheritedModel;
+}
+
+export interface RestrictedThreadConnection {
+  close: () => Promise<void>;
+  exited: Promise<void>;
+  isBusy: () => boolean;
+  isClosed: () => boolean;
+  run: <T>(
+    operation: (client: ClientSideConnection) => Promise<T>,
+  ) => Promise<T>;
+}
+
+interface Options extends RestrictedThreadConnectOptions {
   assertCurrent: () => void;
 }
 
@@ -50,7 +69,7 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Restricted thread unavailable');
 }
 
-function assertPaths(
+export function assertRestrictedThreadPaths(
   cwd: string,
   runtimeBaseDir: string,
   stateDir: string,
@@ -75,22 +94,55 @@ function assertPaths(
   check(st.isDirectory() && !(st.mode & 0o077));
 }
 
-async function connect(
-  options: Options,
+export async function connectRestrictedThread(
+  options: RestrictedThreadConnectOptions,
   runtime: WorkspaceRuntime,
   sessionId: string,
   sourceId: string,
   restore: boolean,
   guard: () => void,
-) {
+  signal?: AbortSignal,
+): Promise<RestrictedThreadConnection> {
+  let spawned = false;
+  try {
+    return await connectRestrictedThreadImpl(
+      options,
+      runtime,
+      sessionId,
+      sourceId,
+      restore,
+      guard,
+      () => {
+        spawned = true;
+      },
+      signal,
+    );
+  } catch (error) {
+    throw spawned || isRestrictedNotDeliveredError(error)
+      ? error
+      : new RestrictedNotDeliveredError(error);
+  }
+}
+
+async function connectRestrictedThreadImpl(
+  options: RestrictedThreadConnectOptions,
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  sourceId: string,
+  restore: boolean,
+  guard: () => void,
+  onSpawn: () => void,
+  signal?: AbortSignal,
+): Promise<RestrictedThreadConnection> {
   const {
     workspaceCwd: cwd,
     sessionRuntimeBaseDir: runtimeBaseDir,
     bridge,
   } = runtime;
   const { ids, stateDir, bundle } = options;
-  check(bridge.reservePrivateSession);
-  assertPaths(cwd, runtimeBaseDir, stateDir, bundle);
+  const reservePrivateSession = bridge.reservePrivateSession;
+  check(reservePrivateSession);
+  assertRestrictedThreadPaths(cwd, runtimeBaseDir, stateDir, bundle);
   const reservation = restore
     ? ids.reserveRestore(sessionId, runtime)
     : await ids.reserveCreate(sessionId, runtime);
@@ -126,12 +178,17 @@ async function connect(
       options.registry.resolveLiveSessionOwner(sessionId).kind === 'not_found',
     );
     let stop: () => Promise<void> = async () => {};
-    const slot = bridge.reservePrivateSession(
-      sessionId,
-      cwd,
-      restore ? 'resume' : 'spawn',
-      () => stop(),
-    );
+    let slot: ReturnType<typeof reservePrivateSession>;
+    try {
+      slot = reservePrivateSession(
+        sessionId,
+        cwd,
+        restore ? 'resume' : 'spawn',
+        () => stop(),
+      );
+    } catch (error) {
+      throw new RestrictedNotDeliveredError(error);
+    }
     let home: string | undefined;
     try {
       const { model, apiKey, baseUrl, contextWindowSize } =
@@ -153,11 +210,15 @@ async function connect(
           GIT_CONFIG_VALUE_0: 'false',
         },
       });
+      onSpawn();
       child.stderr!.resume();
       let closed = false;
       let active = false;
+      let finished = false;
       const exited = new Promise<void>((resolve) => {
         const finish = () => {
+          if (finished) return;
+          finished = true;
           closed = true;
           slot.release();
           if (home) rmSync(home, { recursive: true, force: true });
@@ -180,6 +241,14 @@ async function connect(
         }
         await exited;
       };
+      const onAbort = () => {
+        void stop();
+      };
+      if (signal?.aborted) {
+        onAbort();
+        throw new Error('Restricted thread aborted');
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
       const client = new ClientSideConnection(
         () => ({
           async sessionUpdate() {},
@@ -220,6 +289,7 @@ async function connect(
         });
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
       }
       const stat = lstatSync(service.getSessionTranscriptPath(sessionId));
       check(
@@ -232,6 +302,9 @@ async function connect(
       slot.publish(sourceId, stat.birthtime.toISOString(), () => active);
       return {
         close: stop,
+        exited,
+        isBusy: () => active,
+        isClosed: () => closed,
         async run<T>(operation: (client: ClientSideConnection) => Promise<T>) {
           check(!closed && !active && child.connected);
           active = true;
@@ -302,16 +375,21 @@ export async function openRestrictedThread(
     );
   };
   guard();
-  assertPaths(workspaceCwd, sessionRuntimeBaseDir, stateDir, options.bundle);
+  assertRestrictedThreadPaths(
+    workspaceCwd,
+    sessionRuntimeBaseDir,
+    stateDir,
+    options.bundle,
+  );
   check(runtime.bridge.reservePrivateSession);
   let key = 'restore' in action ? z.uuidv4().parse(action.restore) : '';
-  let worker: Awaited<ReturnType<typeof connect>> | undefined;
+  let worker: RestrictedThreadConnection | undefined;
   const admission = createInboxRestrictedAdmission({
     registry,
     stateDir,
     createThread: async (op) => {
       check(op.runtime === runtime);
-      worker = await connect(
+      worker = await connectRestrictedThread(
         options,
         runtime,
         op.sessionId,
@@ -459,7 +537,7 @@ export async function openRestrictedThread(
             completedTurns.get(proof.turnId) === proof.promptId,
         );
       }
-      worker = await connect(
+      worker = await connectRestrictedThread(
         options,
         runtime,
         sessionId,
@@ -509,13 +587,16 @@ export async function openRestrictedThread(
     };
   } catch (error) {
     await worker?.close();
-    if (
-      'create' in action &&
-      key &&
-      store.get(caseId).case.state === 'dispatching' &&
-      store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
-    )
-      store.uncertain(caseId, key);
+    if ('create' in action && key) {
+      if (isRestrictedNotDeliveredError(error)) {
+        store.notDeliveredInternal(caseId, key);
+      } else if (
+        store.get(caseId).case.state === 'dispatching' &&
+        store.journal(caseId).intents.some((i) => i.key === key && !i.receipt)
+      ) {
+        store.uncertain(caseId, key);
+      }
+    }
     throw error;
   }
 }
