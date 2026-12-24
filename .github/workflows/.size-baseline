@@ -67,8 +67,8 @@
 28497 release-managed-agent-reference.yml
 15416 release-managed-runtime.yml
 11950 release-sdk-java.yml
-22345 release-sdk-python.yml
-34114 release-sdk.yml
+28547 release-sdk-python.yml
+34377 release-sdk.yml
 20642 release-vscode-companion.yml
 60256 release.yml
 7017 renew-desktop-rpm-root.yml
