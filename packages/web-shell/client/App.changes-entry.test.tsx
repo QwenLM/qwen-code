@@ -87,6 +87,49 @@ describe('App unified Changes turn entry', () => {
     expect(container.textContent).not.toContain('Failed to restore panel');
   });
 
+  it('does not re-enable disabled sidebar Changes entries for host callbacks', async () => {
+    seedWriteFileTurn();
+    const { container } = renderApp({
+      rightPanel: { items: ['files'] },
+      onFileReviewOpen: vi.fn(),
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestArtifactPanelProps?.items).toEqual(['files']);
+    });
+  });
+
+  it('keeps changeOverview-only sidebar free of Turn for host callbacks', async () => {
+    seedWriteFileTurn();
+    const { container } = renderApp({
+      rightPanel: { items: ['changeOverview'] },
+      onFileReviewOpen: vi.fn(),
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestArtifactPanelProps?.items).toEqual([
+        'changeOverview',
+      ]);
+      expect(testState.latestArtifactPanelProps?.tabs).toBeDefined();
+    });
+  });
+
   it('falls back to built-in turn review when the host returns false', async () => {
     seedWriteFileTurn();
     const onRightPanelOpen = vi.fn().mockReturnValue(false);
@@ -122,9 +165,10 @@ describe('App unified Changes turn entry', () => {
         expect.objectContaining({ kind: 'review' }),
       );
       const panelProps = testState.latestArtifactPanelProps;
-      expect(panelProps?.items).toContain('review');
+      expect(panelProps?.items).toEqual(['files']);
       const reviewTab = panelProps?.tabs.find((tab) => tab.kind === 'review');
       expect(reviewTab).toBeDefined();
+      expect(reviewTab?.allowTurnFallback).toBe(true);
     });
   });
 });

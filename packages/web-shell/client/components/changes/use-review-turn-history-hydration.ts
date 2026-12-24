@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import type { TurnOutputFileChange } from '../artifacts/TurnOutputs';
@@ -34,6 +34,12 @@ export function useReviewTurnHistoryHydration({
   unavailableMessage,
   maxPages,
 }: UseReviewTurnHistoryHydrationOptions) {
+  const inFlightRef = useRef(
+    new Map<
+      string,
+      Promise<Awaited<ReturnType<typeof loadReviewHistoryChanges>>>
+    >(),
+  );
   return useCallback(
     async (tab: ReviewTab | undefined) => {
       if (!tab?.needsTurnHistory || !tab.sourceSessionId) return;
@@ -65,8 +71,16 @@ export function useReviewTurnHistoryHydration({
           }),
         );
       };
-      try {
-        const loaded = await loadReviewHistoryChanges({
+      const requestKey = JSON.stringify([
+        tab.id,
+        tab.sourceSessionId,
+        tab.sourceTurnId ?? null,
+        tab.sourceToolCallIds ?? [],
+        tab.workspaceCwd ?? null,
+      ]);
+      let request = inFlightRef.current.get(requestKey);
+      if (!request) {
+        request = loadReviewHistoryChanges({
           client,
           sourceSessionId: tab.sourceSessionId,
           sourceTurnId: tab.sourceTurnId,
@@ -79,9 +93,19 @@ export function useReviewTurnHistoryHydration({
           isCurrent: () => owner.isCurrent(),
           maxPages,
         });
+        inFlightRef.current.set(requestKey, request);
+        const clearInFlight = () => {
+          if (inFlightRef.current.get(requestKey) === request) {
+            inFlightRef.current.delete(requestKey);
+          }
+        };
+        request.then(clearInFlight, clearInFlight);
+      }
+      try {
+        const loaded = await request;
         finish(loaded);
       } catch {
-        finish();
+        // Keep `needsTurnHistory` so re-selecting the tab retries the read.
       }
     },
     [

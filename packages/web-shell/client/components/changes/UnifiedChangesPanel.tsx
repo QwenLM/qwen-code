@@ -283,8 +283,10 @@ export function UnifiedChangesPanel({
     refreshGeneration,
   } = useChangeOverview(workspaceCwd ?? '', sessionId, gitActive);
 
-  const [selectedId, setSelectedId] = useState<string>(() =>
-    getInitialChangesScope(initialScope, gitActive, hasTurnChanges),
+  const [selectedId, setSelectedId] = useState<string>(
+    () =>
+      initialScope ??
+      getInitialChangesScope(initialScope, gitActive, hasTurnChanges),
   );
   const lastScopeRequestIdRef = useRef(scopeRequestId);
   useEffect(() => {
@@ -295,7 +297,8 @@ export function UnifiedChangesPanel({
       lastScopeRequestIdRef.current = scopeRequestId;
       if (initialScope) {
         setSelectedId(
-          getInitialChangesScope(initialScope, gitActive, hasTurnChanges),
+          initialScope ??
+            getInitialChangesScope(initialScope, gitActive, hasTurnChanges),
         );
       }
     }

@@ -286,6 +286,7 @@ export type ArtifactPanelTab =
       initialScope?: 'turn' | 'uncommitted';
       scopeRequestId?: number;
       needsTurnHistory?: boolean;
+      allowTurnFallback?: boolean;
     }
   | {
       id: string;
@@ -955,6 +956,9 @@ export function ArtifactPanel({
       ));
   const attachmentPreview = previewAttachmentId === activeTab?.id;
   const hasTurnChangesItem = items.includes('review');
+  const showTurnChanges =
+    hasTurnChangesItem ||
+    (activeTab?.kind === 'review' && activeTab.allowTurnFallback === true);
   const hasGitChangesItem =
     items.includes('changeOverview') &&
     changeOverviewAvailable &&
@@ -1625,7 +1629,7 @@ export function ArtifactPanel({
                 Boolean(activeTab.workspaceCwd)
               }
               turnChangesCount={
-                hasTurnChangesItem
+                showTurnChanges
                   ? (activeTab.changes ?? reviewChanges).length
                   : 0
               }
@@ -1643,7 +1647,7 @@ export function ArtifactPanel({
               }
               probeWorkspaceGitRoot={probeWorkspaceGitRoot}
               renderTurnChanges={() =>
-                hasTurnChangesItem ? (
+                showTurnChanges ? (
                   <ReviewChanges
                     changes={activeTab.changes ?? reviewChanges}
                     selectedPath={activeTab.selectedPath ?? selectedReviewPath}

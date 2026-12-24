@@ -608,4 +608,273 @@ describe('App unified Changes restore', () => {
       );
     });
   });
+
+  it('falls back to Uncommitted when a turn-origin Changes tab history is missing', async () => {
+    const workspaceGitDiff = setupWorkspaceGitDiff();
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue(
+      transcriptPage('session-1'),
+    );
+    testState.messages = [];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'gone-turn',
+              sourceToolCallIds: ['gone-tool'],
+              initialScope: 'turn',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      expect(workspaceGitDiff).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Failed to restore panel');
+      const uncommitted = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes('Uncommitted'));
+      expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+      expect(
+        container.querySelector('button[aria-label="Refresh"]'),
+      ).not.toBeNull();
+    });
+  });
+
+  it('restores the selected Turn when a turn-origin Changes tab history is available', async () => {
+    setupWorkspaceGitDiff();
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue(
+      transcriptPage('session-1', {
+        toolCallId: 'write-old',
+        path: 'src/old.ts',
+        content: 'export const old = true;\n',
+      }),
+    );
+    testState.messages = writeFileTurnMessages(
+      'write-new',
+      'src/edited.ts',
+      'export const edited = true;\n',
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'old-turn',
+              sourceToolCallIds: ['write-old'],
+              initialScope: 'turn',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      const selectedTexts = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[role="tab"][aria-selected="true"]',
+        ),
+      ).map((tab) => tab.textContent ?? '');
+      expect(selectedTexts.some((text) => text.includes('Turn'))).toBe(true);
+      expect(container.textContent).toContain('src/old.ts');
+      expect(container.textContent).not.toContain('Failed to restore panel');
+    });
+  });
+
+  it('shows Uncommitted for a changeOverview-only host even when Turn restore fails', async () => {
+    const workspaceGitDiff = setupWorkspaceGitDiff();
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue(
+      transcriptPage('session-1'),
+    );
+    testState.messages = [];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'gone-turn',
+              sourceToolCallIds: ['gone-tool'],
+              initialScope: 'turn',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      expect(workspaceGitDiff).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Failed to restore panel');
+      const uncommitted = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes('Uncommitted'));
+      expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+      expect(
+        container.querySelector('button[aria-label="Refresh"]'),
+      ).not.toBeNull();
+    });
+  });
+
+  it('coalesces in-flight history loads and retries after a transient failure', async () => {
+    setupWorkspaceGitDiff();
+    testState.messages = [];
+    const resolvedPages: Array<(value: unknown) => void> = [];
+    mockWorkspace.client.getSessionTranscriptPage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvedPages.push(resolve);
+        }),
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'file:/tmp/project:README.md',
+              kind: 'file',
+              title: 'README.md',
+              workspacePath: 'README.md',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Old review',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'old-turn',
+              sourceToolCallIds: ['write-old'],
+              initialScope: 'uncommitted',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(resolvedPages).toHaveLength(1);
+    });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="README.md"]')
+        ?.click();
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="Old review"]')
+        ?.click();
+    });
+    await flush();
+    expect(resolvedPages).toHaveLength(1);
+
+    await act(async () => {
+      resolvedPages[0]!({
+        v: 1,
+        sessionId: 'session-1',
+        events: [],
+        partial: true,
+        hasMore: false,
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(resolvedPages).toHaveLength(1);
+    expect(container.textContent).not.toContain('Failed to restore panel');
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="README.md"]')
+        ?.click();
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="Old review"]')
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(resolvedPages).toHaveLength(2);
+    });
+
+    await act(async () => {
+      resolvedPages[1]!(
+        transcriptPage('session-1', {
+          toolCallId: 'write-old',
+          path: 'src/old.ts',
+          content: 'export const old = true;\n',
+        }),
+      );
+      await Promise.resolve();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      const turnTab = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes('Turn'));
+      expect(turnTab).toBeDefined();
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        .find((tab) => tab.textContent?.includes('Turn'))
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain('src/old.ts');
+    });
+  });
 });

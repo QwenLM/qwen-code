@@ -3916,15 +3916,7 @@ export function App({
   const rightPanelItems = rightPanel?.items ?? DEFAULT_RIGHT_PANEL_ITEMS;
   const reviewItemEnabled = rightPanelItems.includes('review');
   const hostHandlesReviewOpen = Boolean(onRightPanelOpen || onFileReviewOpen);
-  const reviewFallbackEnabled = reviewItemEnabled || hostHandlesReviewOpen;
-  const effectiveRightPanelItems = useMemo(
-    () =>
-      reviewFallbackEnabled && !reviewItemEnabled
-        ? [...rightPanelItems, 'review' as const]
-        : rightPanelItems,
-    [reviewFallbackEnabled, reviewItemEnabled, rightPanelItems],
-  );
-  const turnFileOutputsAllowed = reviewFallbackEnabled;
+  const turnFileOutputsAllowed = reviewItemEnabled || hostHandlesReviewOpen;
   // Workspace-scoped entries are the only ones usable before a session
   // exists; the empty new-task page offers just those.
   const emptyStateRightPanelItems = rightPanelItems.filter((item) =>
@@ -6882,8 +6874,9 @@ export function App({
       sourceTurnId?: string,
       sourceSessionId?: string,
       unfilteredChanges?: readonly TurnOutputFileChange[],
+      allowTurnFallback = false,
     ) => {
-      if (!reviewFallbackEnabled) return;
+      if (!rightPanelItems.includes('review') && !allowTurnFallback) return;
       const sourceMessages =
         artifactPanelRestoreInputsRef.current.getDisplayMessages();
       const sourceCwd =
@@ -6919,6 +6912,7 @@ export function App({
         sourceToolCallIds: sourceChanges.map((change) => change.toolCallId),
         initialScope: 'turn',
         scopeRequestId: ++changesScopeRequestIdRef.current,
+        ...(allowTurnFallback ? { allowTurnFallback: true } : {}),
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === reviewTab.id)
@@ -6938,7 +6932,7 @@ export function App({
       connection.workspaceCwd,
       connection.standaloneSession?.projectlessOutputDirectory,
       getDefaultReviewPanelWidth,
-      reviewFallbackEnabled,
+      rightPanelItems,
       t,
     ],
   );
@@ -8427,7 +8421,7 @@ export function App({
                   return { ...tab, sessionId: connection.sessionId };
                 case 'review': {
                   if (
-                    !reviewFallbackEnabled &&
+                    !rightPanelItems.includes('review') &&
                     !rightPanelItems.includes('changeOverview')
                   )
                     return undefined;
@@ -8437,7 +8431,7 @@ export function App({
                     tab,
                     changeOverviewEnabled:
                       rightPanelItems.includes('changeOverview'),
-                    reviewEnabled: reviewFallbackEnabled,
+                    reviewEnabled: rightPanelItems.includes('review'),
                     fallbackWorkspaceCwd: connection.workspaceCwd,
                     resolveWorkspaceId: (cwd) =>
                       resolveArtifactWorkspaceOwner(workspace.capabilities, cwd)
@@ -8859,7 +8853,6 @@ export function App({
     resetEmptyArtifactPanel,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
-    reviewFallbackEnabled,
     sessionAgentTraceSupported,
     sessionActions,
     trajectoryAvailable,
@@ -9132,7 +9125,10 @@ export function App({
         onFileReviewOpen(request);
         return;
       }
-      if (onRightPanelOpen && onRightPanelOpen(request) !== false) {
+      const hostDeclined = onRightPanelOpen
+        ? onRightPanelOpen(request) === false
+        : false;
+      if (onRightPanelOpen && !hostDeclined) {
         return;
       }
       if (request.kind === 'background_task') {
@@ -9191,6 +9187,7 @@ export function App({
           request.turnId,
           request.sourceSessionId,
           request.unfilteredChanges,
+          hostDeclined,
         );
         return;
       }
@@ -27902,9 +27899,7 @@ export function App({
     trajectoryTabId: connection.sessionId
       ? trajectoryTabId(connection.sessionId)
       : undefined,
-    items: isChatEmptyState
-      ? emptyStateRightPanelItems
-      : effectiveRightPanelItems,
+    items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,

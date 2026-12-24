@@ -376,6 +376,42 @@ describe('ArtifactPanel unified Changes boundaries', () => {
     );
   });
 
+  it('renders Turn changes for a host-fallback review tab even when items omits review', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            items={['files']}
+            currentSessionId="s1"
+            tabs={[
+              {
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
+                workspaceCwd: '/primary',
+                workspaceId: 'primary-id',
+                sourceSessionId: 's1',
+                changes: [turnChange],
+                initialScope: 'turn',
+                allowTurnFallback: true,
+              },
+            ]}
+            activeTabId="review"
+            reviewChanges={[turnChange]}
+            selectedReviewPath={null}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('src/edited.ts');
+  });
+
   it('disables git overview fetches when showing recorded diffs for a removed workspace', () => {
     act(() => {
       root.render(

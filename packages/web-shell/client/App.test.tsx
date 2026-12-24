@@ -5217,10 +5217,12 @@ describe('task activity key', () => {
           (tab) => tab.id === 'old-review',
         );
         if (mode === 'missing-persisted-edit') {
-          expect(tab?.kind).toBe('pending');
-          expect(tab?.kind === 'pending' && tab.loadError).toContain(
-            'Saved panel content is unavailable',
-          );
+          expect(tab?.kind).toBe('review');
+          expect(tab?.kind === 'review' && tab.changes).toEqual([]);
+          expect(tab?.kind === 'review' && tab.sourceToolCallIds).toEqual([
+            'write-old',
+            'write-missing',
+          ]);
           return;
         }
         expect(tab?.kind).toBe('review');

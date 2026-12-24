@@ -188,7 +188,7 @@ export interface RestoredReviewChangesTab<TChange> {
   sourceSessionId?: string;
   sourceTurnId?: string;
   sourceToolCallIds?: readonly string[];
-  initialScope: 'uncommitted';
+  initialScope: 'turn' | 'uncommitted';
   changes?: readonly TChange[];
   unfilteredChanges?: readonly TChange[];
   needsTurnHistory?: boolean;
@@ -286,17 +286,32 @@ export function prepareRestoredReviewTab<
     tab.initialScope === 'uncommitted' && !changeOverviewEnabled
       ? undefined
       : tab.initialScope;
-  return {
-    handled: false,
-    normalizedScope,
-    uncommittedFallback:
-      normalizedScope === 'uncommitted' && changeOverviewEnabled
-        ? restoreUncommitted(
-            tab.workspaceCwd ?? fallbackWorkspaceCwd,
-            hasTurnIdentity,
-          )
-        : undefined,
-  };
+  let uncommittedFallback: RestoredReviewChangesTab<TChange> | undefined;
+  if (changeOverviewEnabled) {
+    const workspaceCwd = tab.workspaceCwd ?? fallbackWorkspaceCwd;
+    uncommittedFallback =
+      reviewEnabled && hasTurnIdentity
+        ? restoreUncommittedChangesPreservingTurn<TChange>({
+            id: tab.id,
+            title: tab.title,
+            workspaceCwd,
+            workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
+            sessionId,
+            sourceTurnId: tab.sourceTurnId,
+            sourceToolCallIds: tab.sourceToolCallIds,
+            initialScope:
+              normalizedScope === 'uncommitted' ? 'uncommitted' : 'turn',
+          })
+        : restoreUncommittedChangesTab<TChange>({
+            id: tab.id,
+            title: tab.title,
+            workspaceCwd,
+            workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
+            sessionId,
+            latestReviewChanges,
+          });
+  }
+  return { handled: false, normalizedScope, uncommittedFallback };
 }
 
 export function restoreUncommittedChangesTab<TChange>({
@@ -333,11 +348,13 @@ export type RestoreUncommittedWithTurnInput<TChange> = Omit<
 > & {
   sourceTurnId?: string;
   sourceToolCallIds?: readonly string[];
+  initialScope?: 'turn' | 'uncommitted';
 };
 
 export function restoreUncommittedChangesPreservingTurn<TChange>({
   sourceTurnId,
   sourceToolCallIds,
+  initialScope = 'uncommitted',
   ...input
 }: RestoreUncommittedWithTurnInput<TChange>):
   | RestoredReviewChangesTab<TChange>
@@ -349,6 +366,7 @@ export function restoreUncommittedChangesPreservingTurn<TChange>({
   if (!base) return undefined;
   return {
     ...base,
+    initialScope,
     ...(sourceTurnId ? { sourceTurnId } : {}),
     ...(sourceToolCallIds?.length ? { sourceToolCallIds } : {}),
     changes: [],

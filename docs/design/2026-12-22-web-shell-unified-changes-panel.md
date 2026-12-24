@@ -73,9 +73,10 @@ the delivery-unit view has broad scope but no diffs.
     transcript defaults to `Turn` and expands the clicked file path.
 - If `rightPanel.items` omits `'review'` but a host callback (`onRightPanelOpen`
   or `onFileReviewOpen`) exists, transcript turn-file actions stay visible for
-  host takeover; the built-in Changes view is enabled as the fallback when
-  `onRightPanelOpen` returns `false`. Stored review tabs are skipped only when
-  both built-in Changes ranges are disabled and no host callback exists.
+  host takeover. Sidebar menus and empty-state actions still follow the
+  original `rightPanel.items`; only the specific request declined by
+  `onRightPanelOpen` returning `false` opens a built-in fallback Turn tab.
+  Stored review tabs are skipped when both built-in Changes ranges are disabled.
 - If the singleton `Changes` tab (`kind === 'review'`) is already open and the
   user clicks a `TurnOutputs` card or file row in the transcript, the tab
   updates its `changes`, `selectedPath`, `initialScope: 'turn'`, and bumps a
@@ -147,10 +148,14 @@ Fallback and chrome rules:
   - Otherwise it is migrated into the unified `id: 'review'`, `kind: 'review'`
     tab with `initialScope: 'uncommitted'`, deduplicated with any stored
     `review` tab, and `activeTabId: 'change_overview'` is remapped to `'review'`.
-  - A stored `review` tab with `initialScope: 'uncommitted'` keeps its
-    `sourceTurnId` / `sourceToolCallIds` when turn edits are missing from
+  - A stored `review` tab with `initialScope: 'uncommitted'` or `'turn'` keeps
+    its `sourceTurnId` / `sourceToolCallIds` when turn edits are missing from
     memory: `Uncommitted` renders immediately and the original turn history
-    loads in the background so switching to `Turn` does not show another turn.
+    loads in the background (coalescing in-flight reads per tab/turn and
+    retrying after transient failures); when the selected turn history loads,
+    `Turn` becomes selected and stale turns fall back to `Uncommitted`. Hosts
+    that only enable `changeOverview` restore `Uncommitted` without depending
+    on Turn restoration.
   - A legacy active `review` tab without `initialScope` stays on `Turn` instead
     of inheriting an inactive `change_overview` tab's `uncommitted` scope; under
     active `change_overview`, a stale pending turn merges into the usable Git
