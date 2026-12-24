@@ -78,6 +78,30 @@ describe('SessionChannelDeliveries', () => {
     });
   });
 
+  it('waits for the interim batch before submitting its final batch', async () => {
+    let release!: () => void;
+    submit.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    pending.add(CHAIN);
+    const targets = [target, { ...target, channelName: 'feishu' }];
+    deliveries.submitScheduledRun(CHAIN, { ...delivery, targets }, 'waiting');
+    await flush();
+    deliveries.recordReply(CHAIN, 'verified');
+    pending.clear();
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(deliveries.owesLastReply(CHAIN)).toBe(false);
+
+    release();
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targets, stage: 'final', text: 'verified' }),
+    );
+  });
+
   it('sends nothing more when no later turn replied', async () => {
     pending.add(CHAIN);
     deliveries.submitScheduledRun(CHAIN, delivery, 'started a server');

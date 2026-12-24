@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   scheduledDeliveryId,
   type ScheduledDeliveryStage,
@@ -22,6 +23,7 @@ export interface ScheduledRunDelivery {
 
 interface OpenRun {
   delivery: ScheduledRunDelivery;
+  interim: Promise<void>;
   lastReply?: string;
 }
 
@@ -46,24 +48,27 @@ export class SessionChannelDeliveries {
     },
   ) {}
 
-  submit(params: Record<string, unknown> & { text: string }): void {
+  async submit(
+    params: Record<string, unknown> & { text: string },
+  ): Promise<void> {
     // Best-effort: the unref'd timer means delivery is silently dropped
     // if the process exits before the next tick — consistent with the
     // no-retry delivery contract.
-    const timer = setTimeout(() => {
-      void this.host
-        .submit({ ...params, text: normalizeChannelDeliveryText(params.text) })
-        .catch((error) => {
-          try {
-            debugLogger.warn(
-              `Channel delivery submission failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          } catch {
-            // Delivery diagnostics must not create an unhandled rejection.
-          }
-        });
-    }, 0);
-    timer.unref();
+    await delay(0, undefined, { ref: false });
+    try {
+      await this.host.submit({
+        ...params,
+        text: normalizeChannelDeliveryText(params.text),
+      });
+    } catch (error) {
+      try {
+        debugLogger.warn(
+          `Channel delivery submission failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } catch {
+        // Delivery diagnostics must not create an unhandled rejection.
+      }
+    }
   }
 
   submitScheduledRun(
@@ -71,9 +76,12 @@ export class SessionChannelDeliveries {
     delivery: ScheduledRunDelivery,
     reply: string,
   ): void {
-    const isOpen = this.host.hasPendingWork(workChainId);
-    if (isOpen) this.#openRuns.set(workChainId, { delivery });
-    this.#submitScheduled(delivery, reply, isOpen ? 'interim' : undefined);
+    if (!this.host.hasPendingWork(workChainId)) {
+      void this.#submitScheduled(delivery, reply);
+      return;
+    }
+    const interim = this.#submitScheduled(delivery, reply, 'interim');
+    this.#openRuns.set(workChainId, { delivery, interim });
   }
 
   owesLastReply(workChainId: string | undefined): boolean {
@@ -97,8 +105,11 @@ export class SessionChannelDeliveries {
       for (const [workChainId, run] of this.#openRuns) {
         if (this.host.hasPendingWork(workChainId)) continue;
         this.#openRuns.delete(workChainId);
-        if (run.lastReply) {
-          this.#submitScheduled(run.delivery, run.lastReply, 'final');
+        const { delivery, interim, lastReply } = run;
+        if (lastReply) {
+          void interim.then(() =>
+            this.#submitScheduled(delivery, lastReply, 'final'),
+          );
         }
       }
     });
@@ -108,8 +119,8 @@ export class SessionChannelDeliveries {
     { taskId, firedAt, targets }: ScheduledRunDelivery,
     text: string,
     stage?: ScheduledDeliveryStage,
-  ): void {
-    this.submit({
+  ): Promise<void> {
+    return this.submit({
       deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
       source: 'scheduled',
       ...(targets.length === 1 ? { target: targets[0] } : { targets }),

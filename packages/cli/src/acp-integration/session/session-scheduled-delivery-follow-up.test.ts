@@ -7,6 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as core from '@qwen-code/qwen-code-core';
 import {
+  boundGoalHost,
+  countChatPushes,
   createEmptyStream,
   createFailingStream,
   createStreamWithChunks,
@@ -14,6 +16,8 @@ import {
   mockChat,
   mockClient,
   mockConfig,
+  mockGoalRuntime,
+  mockToolRegistry,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -220,6 +224,89 @@ describe('Session scheduled delivery follow-up', () => {
     send.mockResolvedValueOnce(createFailingStream('model unavailable'));
     finishShell('batch');
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    await idle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(delivered()).toEqual([interim]);
+  });
+
+  it('leaves queued user input with the host while a report uses tools', async () => {
+    await runTask(['batch'], 'Waiting for the batch.');
+    const execute = vi.fn().mockResolvedValue({
+      llmContent: '72 rows',
+      returnDisplay: '72 rows',
+    });
+    mockToolRegistry.getTool.mockReturnValue({
+      name: 'read_file',
+      kind: core.Kind.Read,
+      build: () => ({
+        params: {},
+        getDefaultPermission: async () => 'allow',
+        getDescription: () => 'Check the batch',
+        toolLocations: () => [],
+        execute,
+      }),
+    });
+    const drain = vi.fn(() => ({ messages: ['private question'] }));
+    vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
+      method === 'craft/drainMidTurnQueue' ? drain() : {},
+    );
+    send
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: core.StreamEventType.CHUNK,
+            value: {
+              functionCalls: [{ id: 'check', name: 'read_file', args: {} }],
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(say('72 rows verified.'));
+
+    finishShell('batch');
+    await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(drain).not.toHaveBeenCalled();
+    expect(JSON.stringify(send.mock.calls[3][1])).not.toContain(
+      'private question',
+    );
+  });
+
+  it('discards a report cancelled while its Goal turn is settling', async () => {
+    await runTask(['batch'], 'Waiting for the batch.');
+    countChatPushes();
+    const permit = { goalId: 'goal-1', revision: 1, turnId: 'report' };
+    mockGoalRuntime.getSnapshot.mockReturnValue({
+      v: 2,
+      activity: 'running',
+      goal: { goalId: permit.goalId, revision: 1, status: 'active' },
+    });
+    mockGoalRuntime.permitForTurn.mockReturnValue(permit);
+    // The client releases the permit before Session checks it again.
+    mockGoalRuntime.finishTurn.mockImplementationOnce(async () => {
+      mockGoalRuntime.permitForTurn.mockReturnValue(undefined);
+      vi.mocked(mockConfig.getGoalRuntimeReady).mockImplementationOnce(
+        async () => {
+          await session.cancelPendingPrompt();
+          return mockConfig.getGoalRuntime();
+        },
+      );
+    });
+    send.mockResolvedValueOnce(say('72 rows verified.'));
+    finishShell('batch');
+    await boundGoalHost!.startGoalTurn({
+      permit,
+      continuationContext: 'verify batch',
+    });
+    await vi.waitFor(() =>
+      expect(mockClient.extNotification).toHaveBeenCalledWith(
+        '_qwencode/end_turn',
+        expect.objectContaining({
+          source: 'background_notification',
+          reason: 'cancelled',
+        }),
+      ),
+    );
     await idle();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(delivered()).toEqual([interim]);

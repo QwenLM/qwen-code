@@ -6053,7 +6053,7 @@ export class Session implements SessionContext {
           : undefined,
       );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
-        this.channelDeliveries.submit({
+        void this.channelDeliveries.submit({
           deliveryId: channelDelivery.deliveryId,
           source: 'prompt',
           target: channelDelivery.target,
@@ -7744,7 +7744,7 @@ export class Session implements SessionContext {
                   toolRun,
                   pendingSend.signal,
                   promptId,
-                  onFullTurnModel,
+                  { onFullTurnModel },
                 );
                 nextMessage = nextAfterTools.message;
                 if (toolRun.loopDetected) {
@@ -8076,7 +8076,7 @@ export class Session implements SessionContext {
                       toolRun,
                       pendingSend.signal,
                       promptId,
-                      onFullTurnModel,
+                      { onFullTurnModel },
                     );
                   nextMessage = nextAfterTools.message;
                   if (toolRun.loopDetected) {
@@ -8559,9 +8559,9 @@ export class Session implements SessionContext {
    * A cron or background-notification turn on the shared agent loop: its
    * rounds go through `LlmClient`, its tool batches run as a prompt's do, and
    * its stop point is the client's. Queued input never cuts its responses short
-   * and does not continue it at its stop point; input is taken at a tool
-   * boundary as today. The session keeps the turn's message, its record and
-   * its settlement.
+   * and does not continue it at its stop point. A turn bound for a Channel
+   * leaves user input with the host for a separate prompt even at a tool
+   * boundary, so a private reply cannot become the scheduled report.
    */
   async #runAutomaticTurnOnSharedLoop(turn: {
     message: Content;
@@ -8733,6 +8733,7 @@ export class Session implements SessionContext {
           toolRun,
           signal,
           promptId,
+          { skipMidTurnInput: responseCapture.channelDelivery !== undefined },
         );
         nextMessage = next.message;
         if (toolRun.loopDetected) {
@@ -9312,15 +9313,18 @@ export class Session implements SessionContext {
     toolRun: RunToolResult,
     abortSignal: AbortSignal,
     promptId: string,
-    onFullTurnModel?: (model: string) => boolean,
+    options: {
+      onFullTurnModel?: (model: string) => boolean;
+      skipMidTurnInput?: boolean;
+    },
   ): Promise<NextMessageAfterToolRun> {
     if (toolRun.loopDetected) {
       debugLogger.debug('Stopping ACP turn after daemon loop detection.');
       return { message: null };
     }
-    const drained = await this.#drainMidTurnInput(abortSignal, {
-      onFullTurnModel,
-    });
+    const drained = options.skipMidTurnInput
+      ? { parts: [] }
+      : await this.#drainMidTurnInput(abortSignal, options);
     const backgroundParts = await this.#takeCurrentTurnBackgroundParts(
       promptId,
       abortSignal,
@@ -12049,16 +12053,19 @@ export class Session implements SessionContext {
           });
           // A refused round keeps nothing whole, so onMessageKept never fires.
           recordNotificationTurn(false);
-          // Blank unless the turn ended with a reply.
-          this.channelDeliveries.recordReply(
-            item.todoWorkChainId,
-            channelDelivery?.finalText ?? '',
-          );
+          const partial =
+            ac.signal.aborted ||
+            result.stopReason !== 'end_turn' ||
+            result.stoppedShort === true;
+          if (channelDelivery && !partial) {
+            this.channelDeliveries.recordReply(
+              item.todoWorkChainId,
+              channelDelivery.finalText,
+            );
+          }
           await finishBackgroundNotificationTurn(
             ac.signal.aborted ? 'cancelled' : result.stopReason,
-            ac.signal.aborted ||
-              result.stopReason !== 'end_turn' ||
-              result.stoppedShort === true,
+            partial,
           );
         } catch (error) {
           if (!admitted) {
