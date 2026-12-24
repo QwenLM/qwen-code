@@ -20,6 +20,7 @@ import {
 } from '../../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import { UsageDashboardTab } from './UsageDashboardTab';
+import { UsageErrorsView } from './UsageErrorsView';
 import { UsageQuotaWindows, formatQuotaCountdown } from './UsageQuotaWindows';
 import { usageErrorsMessages } from './usage-errors-messages';
 
@@ -600,6 +601,106 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     ).toBeNull();
   });
 
+  it('expires resetAt-less quota windows while staying open and after hidden-to-visible catch-up', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const windows: DaemonUsageQuotaWindow[] = [
+      {
+        id: 'expiring-unbounded',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.8,
+        status: 'warning',
+        observedAt: new Date(
+          baseMs - (24 * 60 * 60_000 - 60_000),
+        ).toISOString(),
+        source: 'ratelimit_headers',
+      },
+    ];
+    const renderWindows = () => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <UsageQuotaWindows windows={windows} />
+          </I18nProvider>,
+        );
+      });
+    };
+    const section = () =>
+      container!.querySelector('[data-testid="usage-quota-windows"]');
+
+    renderWindows();
+    expect(section()).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(2 * 60_000);
+    });
+    expect(section()).toBeNull();
+
+    act(() => {
+      root!.unmount();
+    });
+    root = createRoot(container!);
+    vi.setSystemTime(baseMs);
+    renderWindows();
+    expect(section()).not.toBeNull();
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => true,
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      vi.advanceTimersByTime(2 * 60_000);
+    });
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => false,
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(section()).toBeNull();
+  });
+
+  it('hides the Errors entry and reports unavailability when the daemon omits errors', () => {
+    const base = makeDashboard();
+    mockState = {
+      dashboard: makeDashboard({
+        summary: { ...base.summary, requests: 1 },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    expect(container!.querySelector('[role="tab"]')).toBeNull();
+    expect(container!.querySelector('#usage-view-tab-errors')).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="usage-errors-empty"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="usage-errors-unavailable"]'),
+    ).toBeNull();
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageErrorsView totalRequestsFallback={1} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="usage-errors-unavailable"]')
+        ?.textContent,
+    ).toContain('not available');
+    expect(
+      container!.querySelector('[data-testid="usage-errors-empty"]'),
+    ).toBeNull();
+  });
+
   it('does not force dir=ltr on localized Arabic countdown and remaining text', () => {
     vi.useFakeTimers();
     const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
@@ -640,7 +741,7 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(remainingSpan!.getAttribute('dir')).not.toBe('ltr');
   });
 
-  it('provides all 5 locales and keeps zh-TW free of Simplified-only glyphs', () => {
+  it('provides all locales and keeps zh-TW free of Simplified-only glyphs', () => {
     const en = usageErrorsMessages.en;
     const reasonKeys = Object.keys(en.reasons).sort();
     const windowKeys = Object.keys(en.windows).sort();
@@ -649,6 +750,7 @@ describe('UsageDashboardTab errors view & quota windows', () => {
       expect(m.overview.length).toBeGreaterThan(0);
       expect(m.errors.length).toBeGreaterThan(0);
       expect(m.quotaTitle.length).toBeGreaterThan(0);
+      expect(m.unavailable.trim()).toBeTruthy();
       expect(m.durationDays.trim()).toBeTruthy();
       expect(m.durationHours.trim()).toBeTruthy();
       expect(m.durationMinutes.trim()).toBeTruthy();
@@ -686,6 +788,7 @@ describe('UsageDashboardTab errors view & quota windows', () => {
       zhTw.emptyTitle,
       zhTw.emptyWithRequests('10'),
       zhTw.emptyNoRequests,
+      zhTw.unavailable,
       zhTw.quotaTitle,
       zhTw.quotaSub,
       zhTw.statusNormal,

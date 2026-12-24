@@ -67,6 +67,45 @@ function incrementMapCount<K>(
   map.set(key, (map.get(key) ?? 0) + delta);
 }
 
+interface RecordErrorUnit {
+  model: string;
+  startTime: number;
+  endTime: number;
+  day: string;
+  count: number;
+  requestExecutionIds?: ReadonlySet<string>;
+  matched: number;
+}
+
+function pickRecordUnit(
+  units: readonly RecordErrorUnit[],
+  tsMs: number,
+): RecordErrorUnit {
+  if (units.length === 1) return units[0]!;
+  const contains = (unit: RecordErrorUnit): boolean =>
+    Number.isFinite(tsMs) &&
+    Number.isFinite(unit.startTime) &&
+    Number.isFinite(unit.endTime) &&
+    unit.startTime <= tsMs &&
+    tsMs <= unit.endTime;
+  return [...units].sort((a, b) => {
+    const aContains = contains(a) ? 1 : 0;
+    const bContains = contains(b) ? 1 : 0;
+    if (aContains !== bContains) return bContains - aContains;
+    const aDuration = a.endTime - a.startTime;
+    const bDuration = b.endTime - b.startTime;
+    if (
+      Number.isFinite(aDuration) &&
+      Number.isFinite(bDuration) &&
+      aDuration !== bDuration
+    ) {
+      return aDuration - bDuration;
+    }
+    if (a.endTime !== b.endTime) return b.endTime - a.endTime;
+    return a.day.localeCompare(b.day);
+  })[0]!;
+}
+
 export function buildUsageDashboardErrors(params: {
   windowRecords: readonly UsageSummaryRecord[];
   errorRecords?: readonly ApiErrorLedgerRecord[];
@@ -88,16 +127,14 @@ export function buildUsageDashboardErrors(params: {
     baseRequests,
   } = params;
 
-  // Session-level ledger counts include rows outside the requested range so a
-  // session that spans local midnight does not double-count its legacy
-  // summary errors on the end day.
-  const ledgerSessionModelCounts = new Map<string, number>();
+  // Match ledger rows to individual run-summary units (execution IDs first,
+  // then the run's [startTime, timestamp] window) so each ledger row offsets
+  // at most one record and historical runs keep their failures on their own
+  // day instead of being absorbed by a later run in the same session.
+  const recordUnits: RecordErrorUnit[] = [];
+  const unitsBySessionModel = new Map<string, RecordErrorUnit[]>();
   const recordErrorsByDay = new Map<string, number>();
   const recordErrorsByModel = new Map<string, number>();
-  const recordBySessionModel = new Map<
-    string,
-    { count: number; latestDay: string }
-  >();
   const reasonCounts = new Map<ModelFailureReason, number>();
   const modelReasons = new Map<string, Map<ModelFailureReason, number>>();
   const failedByDay = new Map<string, number>();
@@ -124,10 +161,76 @@ export function buildUsageDashboardErrors(params: {
     incrementMapCount(failedByModel, model, count);
   };
 
+  let totalRecordErrors = 0;
+  for (const record of windowRecords) {
+    if (!record.models) continue;
+    const day = localDateKey(record.timestamp);
+    const requestExecutionIds =
+      Array.isArray(record.requestExecutionIds) &&
+      record.requestExecutionIds.length > 0
+        ? new Set(record.requestExecutionIds)
+        : undefined;
+    for (const [model, metrics] of Object.entries(record.models)) {
+      const count = metrics.errors ?? 0;
+      if (count <= 0) continue;
+      incrementMapCount(recordErrorsByDay, day, count);
+      incrementMapCount(recordErrorsByModel, model, count);
+      totalRecordErrors += count;
+      const unit: RecordErrorUnit = {
+        model,
+        startTime: record.startTime,
+        endTime: record.timestamp,
+        day,
+        count,
+        requestExecutionIds,
+        matched: 0,
+      };
+      recordUnits.push(unit);
+      const sessionKey = `${record.sessionId}\0${model}`;
+      const units = unitsBySessionModel.get(sessionKey);
+      if (units) units.push(unit);
+      else unitsBySessionModel.set(sessionKey, [unit]);
+    }
+  }
+
   if (errorRecords) {
     for (const entry of errorRecords) {
-      const sessionKey = `${entry.sessionId}\0${entry.model}`;
-      incrementMapCount(ledgerSessionModelCounts, sessionKey, 1);
+      const tsMs = Date.parse(entry.timestamp);
+      const candidates = unitsBySessionModel.get(
+        `${entry.sessionId}\0${entry.model}`,
+      );
+      let matchedUnit: RecordErrorUnit | undefined;
+      if (candidates && candidates.length > 0) {
+        if (entry.executionId) {
+          const idMatches = candidates.filter((unit) =>
+            unit.requestExecutionIds?.has(entry.executionId!),
+          );
+          if (idMatches.length > 0) {
+            matchedUnit = pickRecordUnit(idMatches, tsMs);
+          }
+        }
+        if (!matchedUnit) {
+          const hasEntryId = Boolean(entry.executionId);
+          const windowMatches = candidates.filter((unit) => {
+            // When both sides carry execution IDs, a mismatch means the row
+            // belongs to a different request; only fall back to time windows
+            // when either side lacks ID evidence.
+            if (hasEntryId && unit.requestExecutionIds) return false;
+            if (
+              !Number.isFinite(tsMs) ||
+              !Number.isFinite(unit.startTime) ||
+              !Number.isFinite(unit.endTime)
+            ) {
+              return false;
+            }
+            return unit.startTime <= tsMs && tsMs <= unit.endTime;
+          });
+          if (windowMatches.length > 0) {
+            matchedUnit = pickRecordUnit(windowMatches, tsMs);
+          }
+        }
+      }
+      if (matchedUnit) matchedUnit.matched += 1;
       if (entry.localDate < rangeStartKey || entry.localDate > rangeEndKey) {
         continue;
       }
@@ -136,38 +239,14 @@ export function buildUsageDashboardErrors(params: {
     }
   }
 
-  let totalRecordErrors = 0;
-  for (const record of windowRecords) {
-    if (!record.models) continue;
-    const day = localDateKey(record.timestamp);
-    for (const [model, metrics] of Object.entries(record.models)) {
-      const count = metrics.errors ?? 0;
-      if (count <= 0) continue;
-      incrementMapCount(recordErrorsByDay, day, count);
-      incrementMapCount(recordErrorsByModel, model, count);
-      totalRecordErrors += count;
-      const sessionKey = `${record.sessionId}\0${model}`;
-      const existing = recordBySessionModel.get(sessionKey);
-      if (existing) {
-        existing.count += count;
-        if (day > existing.latestDay) existing.latestDay = day;
-      } else {
-        recordBySessionModel.set(sessionKey, { count, latestDay: day });
-      }
-    }
-  }
-
   let totalFailed = 0;
   for (const failed of failedByDay.values()) totalFailed += failed;
 
-  for (const [sessionKey, recordErrors] of recordBySessionModel) {
-    const sep = sessionKey.indexOf('\0');
-    const model = sessionKey.slice(sep + 1);
-    const ledgerCount = ledgerSessionModelCounts.get(sessionKey) ?? 0;
-    const surplus = Math.max(0, recordErrors.count - ledgerCount);
+  for (const unit of recordUnits) {
+    const surplus = Math.max(0, unit.count - unit.matched);
     if (surplus <= 0) continue;
-    addModelReason(model, MODEL_FAILURE_REASON_UNKNOWN, surplus);
-    recordFailure(recordErrors.latestDay, model, surplus);
+    addModelReason(unit.model, MODEL_FAILURE_REASON_UNKNOWN, surplus);
+    recordFailure(unit.day, unit.model, surplus);
     totalFailed += surplus;
   }
 

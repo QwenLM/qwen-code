@@ -76,6 +76,8 @@ export interface QuotaHeaderContext {
   model?: string;
   observedAt?: Date;
   fallbackStatus?: UsageQuotaWindowStatus;
+  /** Already-known windows that may cover a Retry-After cooldown. */
+  existingWindows?: readonly UsageQuotaWindow[];
 }
 
 export interface QuotaErrorContext {
@@ -379,6 +381,20 @@ function extractQuotaBucketFromHeaders(
   };
 }
 
+function hasCoveringThrottleWindow(
+  windows: readonly UsageQuotaWindow[],
+  retryResetMs: number,
+): boolean {
+  return windows.some((window) => {
+    if (window.status !== 'throttled' && window.status !== 'exhausted') {
+      return false;
+    }
+    if (!window.resetAt) return false;
+    const resetMs = Date.parse(window.resetAt);
+    return Number.isFinite(resetMs) && resetMs >= retryResetMs;
+  });
+}
+
 export function extractQuotaWindowSignalsFromHeaders(
   rawHeaders: HeadersLike,
   ctx: QuotaHeaderContext,
@@ -490,23 +506,28 @@ export function extractQuotaWindowSignalsFromHeaders(
   }
 
   if (
-    (ctx.fallbackStatus === 'throttled' ||
-      ctx.fallbackStatus === 'exhausted') &&
-    !windows.some((w) => w.resetAt !== undefined)
+    ctx.fallbackStatus === 'throttled' ||
+    ctx.fallbackStatus === 'exhausted'
   ) {
     const retryAfterMs = parseRetryAfterHeaderMs(headers, observedAtMs);
     if (retryAfterMs !== undefined) {
-      windows.push({
-        id: buildWindowId(provider, model, 'cooldown'),
-        provider,
-        ...(model ? { model } : {}),
-        window: 'cooldown',
-        label: 'Rate limit cooldown',
-        status: ctx.fallbackStatus,
-        resetAt: new Date(observedAtMs + retryAfterMs).toISOString(),
-        observedAt: observedAtIso,
-        source: 'retry_after',
-      });
+      const retryResetMs = observedAtMs + retryAfterMs;
+      const coveringWindows = ctx.existingWindows
+        ? [...ctx.existingWindows, ...windows]
+        : windows;
+      if (!hasCoveringThrottleWindow(coveringWindows, retryResetMs)) {
+        windows.push({
+          id: buildWindowId(provider, model, 'cooldown'),
+          provider,
+          ...(model ? { model } : {}),
+          window: 'cooldown',
+          label: 'Rate limit cooldown',
+          status: ctx.fallbackStatus,
+          resetAt: new Date(retryResetMs).toISOString(),
+          observedAt: observedAtIso,
+          source: 'retry_after',
+        });
+      }
     }
   }
 
@@ -676,21 +697,7 @@ export function extractQuotaWindowSignalsFromError(
     statusCode === 402 ||
     statusCode === 529;
 
-  const hasResetAlready = windows.some((w) => w.resetAt !== undefined);
-  const headers = getHeadersFromError(error);
-  if (headers) {
-    const fromHeaders = extractQuotaWindowSignalsFromHeaders(headers, {
-      provider,
-      model,
-      observedAt,
-      fallbackStatus:
-        isThrottleLike && !hasResetAlready ? 'throttled' : undefined,
-    });
-    for (const entry of fromHeaders) {
-      pushUnique(entry);
-    }
-  }
-
+  let quotaMessageWindow: UsageQuotaWindow | undefined;
   if (
     !subscriptionQuota &&
     (ctx.failureReason === MODEL_FAILURE_REASON_QUOTA_EXCEEDED ||
@@ -702,7 +709,7 @@ export function extractQuotaWindowSignalsFromError(
     );
     if (parsed.resetAt || parsed.window) {
       const windowName = parsed.window ?? 'quota';
-      pushUnique({
+      quotaMessageWindow = {
         id: buildWindowId(provider, model, windowName),
         provider,
         ...(model ? { model } : {}),
@@ -713,8 +720,29 @@ export function extractQuotaWindowSignalsFromError(
         ...(parsed.resetAt ? { resetAt: parsed.resetAt } : {}),
         observedAt: observedAtIso,
         source: 'quota_error_message',
-      });
+      };
     }
+  }
+
+  const headers = getHeadersFromError(error);
+  if (headers) {
+    const existingWindows = quotaMessageWindow
+      ? [...windows, quotaMessageWindow]
+      : windows;
+    const fromHeaders = extractQuotaWindowSignalsFromHeaders(headers, {
+      provider,
+      model,
+      observedAt,
+      fallbackStatus: isThrottleLike ? 'throttled' : undefined,
+      existingWindows,
+    });
+    for (const entry of fromHeaders) {
+      pushUnique(entry);
+    }
+  }
+
+  if (quotaMessageWindow) {
+    pushUnique(quotaMessageWindow);
   }
 
   return windows;

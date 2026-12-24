@@ -465,10 +465,13 @@ export function UsageDashboardTab() {
   const current = date === 'yesterday' ? yesterday : (date ?? today);
   const earliest = today && shiftDay(today, -365);
   const failedCount = dashboard?.errors?.totalFailed ?? 0;
+  const errorsSupported = dashboard?.errors !== undefined;
+  const activeView: UsageView =
+    view === 'errors' && errorsSupported ? 'errors' : 'overview';
   const panelProps = {
     role: 'tabpanel' as const,
-    id: VIEW_PANEL_IDS[view],
-    'aria-labelledby': VIEW_TAB_IDS[view],
+    id: VIEW_PANEL_IDS[activeView],
+    'aria-labelledby': VIEW_TAB_IDS[activeView],
     tabIndex: 0,
   };
 
@@ -479,49 +482,51 @@ export function UsageDashboardTab() {
 
   const periodToggle = (
     <div className={styles.toolbar} ref={toolbar}>
-      <div
-        className={`${styles.segmented} ${styles.viewTabs}`}
-        role="tablist"
-        aria-label={errorMessages.viewSwitchLabel}
-      >
-        <button
-          ref={(el) => {
-            viewTabRefs.current[0] = el;
-          }}
-          type="button"
-          role="tab"
-          id={VIEW_TAB_IDS.overview}
-          className={styles.segment}
-          aria-selected={view === 'overview'}
-          aria-controls={VIEW_PANEL_IDS.overview}
-          tabIndex={view === 'overview' ? 0 : -1}
-          onClick={() => setView('overview')}
-          onKeyDown={(e) => handleViewTabKeyDown(e, 0)}
+      {errorsSupported && (
+        <div
+          className={`${styles.segmented} ${styles.viewTabs}`}
+          role="tablist"
+          aria-label={errorMessages.viewSwitchLabel}
         >
-          {errorMessages.overview}
-        </button>
-        <button
-          ref={(el) => {
-            viewTabRefs.current[1] = el;
-          }}
-          type="button"
-          role="tab"
-          id={VIEW_TAB_IDS.errors}
-          className={styles.segment}
-          aria-selected={view === 'errors'}
-          aria-controls={VIEW_PANEL_IDS.errors}
-          tabIndex={view === 'errors' ? 0 : -1}
-          onClick={() => setView('errors')}
-          onKeyDown={(e) => handleViewTabKeyDown(e, 1)}
-        >
-          {errorMessages.errors}
-          {failedCount > 0 && (
-            <span className={errorStyles.viewCount}>
-              {failedCount.toLocaleString()}
-            </span>
-          )}
-        </button>
-      </div>
+          <button
+            ref={(el) => {
+              viewTabRefs.current[0] = el;
+            }}
+            type="button"
+            role="tab"
+            id={VIEW_TAB_IDS.overview}
+            className={styles.segment}
+            aria-selected={activeView === 'overview'}
+            aria-controls={VIEW_PANEL_IDS.overview}
+            tabIndex={activeView === 'overview' ? 0 : -1}
+            onClick={() => setView('overview')}
+            onKeyDown={(e) => handleViewTabKeyDown(e, 0)}
+          >
+            {errorMessages.overview}
+          </button>
+          <button
+            ref={(el) => {
+              viewTabRefs.current[1] = el;
+            }}
+            type="button"
+            role="tab"
+            id={VIEW_TAB_IDS.errors}
+            className={styles.segment}
+            aria-selected={activeView === 'errors'}
+            aria-controls={VIEW_PANEL_IDS.errors}
+            tabIndex={activeView === 'errors' ? 0 : -1}
+            onClick={() => setView('errors')}
+            onKeyDown={(e) => handleViewTabKeyDown(e, 1)}
+          >
+            {errorMessages.errors}
+            {failedCount > 0 && (
+              <span className={errorStyles.viewCount}>
+                {failedCount.toLocaleString()}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
       {today && current && yesterday && (
         <div className={styles.dayControls}>
           <button
@@ -706,7 +711,7 @@ export function UsageDashboardTab() {
     </>
   );
 
-  if (view === 'errors') {
+  if (activeView === 'errors') {
     const errorsRangeLabel = (
       <>
         {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}

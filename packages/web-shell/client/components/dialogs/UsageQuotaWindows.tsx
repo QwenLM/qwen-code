@@ -95,10 +95,15 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
   const messages = usageErrorsMessages[language];
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const hasTimedWindow = Boolean(windows?.some((w) => Boolean(w.resetAt)));
+  const hasExpiringWindow = Boolean(
+    windows?.some((window) => {
+      if (window.resetAt) return Number.isFinite(Date.parse(window.resetAt));
+      return Number.isFinite(Date.parse(window.observedAt));
+    }),
+  );
 
   useEffect(() => {
-    if (!hasTimedWindow) return;
+    if (!hasExpiringWindow) return;
     setNowMs(Date.now());
     let intervalId: number | undefined;
 
@@ -132,7 +137,7 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
       stop();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [hasTimedWindow, windows]);
+  }, [hasExpiringWindow, windows]);
 
   if (!windows || windows.length === 0) return null;
   const active = windows.filter((window) => isWindowActiveAt(window, nowMs));

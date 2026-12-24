@@ -184,6 +184,82 @@ describe('quota-window-tracker', () => {
     expect(signals[0]?.utilization).toBeUndefined();
   });
 
+  it('keeps Retry-After cooldown beside a normal utilization window and dedupes only covering throttle windows', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const normalBucketPlusRetry = Object.assign(
+      new Error('Too Many Requests'),
+      {
+        status: 429,
+        headers: {
+          'retry-after': '120',
+          'x-ratelimit-limit-requests': '100',
+          'x-ratelimit-remaining-requests': '80',
+          'x-ratelimit-reset-requests': '5s',
+        },
+      },
+    );
+    const signals = extractQuotaWindowSignalsFromError(normalBucketPlusRetry, {
+      provider: 'openai',
+      model: 'gpt-4.1',
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      observedAt,
+    });
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toMatchObject({
+      window: 'requests',
+      utilization: 0.2,
+      status: 'normal',
+      resetAt: '2026-07-15T10:00:05.000Z',
+    });
+    expect(signals[1]).toMatchObject({
+      window: 'cooldown',
+      status: 'throttled',
+      resetAt: '2026-07-15T10:02:00.000Z',
+      source: 'retry_after',
+    });
+    expect(signals[1]?.utilization).toBeUndefined();
+
+    const exhaustedCovering = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: {
+        'retry-after': '120',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '3m',
+      },
+    });
+    const deduped = extractQuotaWindowSignalsFromError(exhaustedCovering, {
+      provider: 'openai',
+      model: 'gpt-4.1',
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      observedAt,
+    });
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]).toMatchObject({
+      window: 'requests',
+      status: 'exhausted',
+      resetAt: '2026-07-15T10:03:00.000Z',
+    });
+
+    const exhaustedShorter = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: {
+        'retry-after': '120',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '5s',
+      },
+    });
+    const withCooldown = extractQuotaWindowSignalsFromError(exhaustedShorter, {
+      provider: 'openai',
+      model: 'gpt-4.1',
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      observedAt,
+    });
+    expect(withCooldown.map((w) => w.window)).toEqual(['requests', 'cooldown']);
+    expect(withCooldown[1]?.resetAt).toBe('2026-07-15T10:02:00.000Z');
+  });
+
   it('parses UTC reset timestamp from quota exhausted error message and rolls across year boundary', () => {
     const observedAt = new Date('2026-12-28T10:00:00.000Z');
     const err = Object.assign(
@@ -355,6 +431,54 @@ describe('quota-window-tracker', () => {
         const active = await loadActiveQuotaWindows();
         expect(active).toHaveLength(1);
         expect(active[0]?.window).toBe('cooldown');
+      });
+    });
+  });
+
+  it('persists a Retry-After cooldown beside a normal utilization window from the same 429', async () => {
+    const observedAt = new Date();
+    const err = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: {
+        'retry-after': '120',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '80',
+        'x-ratelimit-reset-requests': '5s',
+      },
+    });
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      const enabledConfig = {
+        getUsageStatisticsEnabled: () => true,
+      } as unknown as Config;
+      recordQuotaWindowSignalsFromErrorBestEffort(enabledConfig, err, {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        observedAt,
+      });
+      await vi.waitFor(async () => {
+        const activeAtStart = await loadActiveQuotaWindows(
+          new Date(observedAt.getTime() + 1000),
+        );
+        expect(activeAtStart.map((w) => w.window).sort()).toEqual([
+          'cooldown',
+          'requests',
+        ]);
+        expect(
+          activeAtStart.find((w) => w.window === 'requests'),
+        ).toMatchObject({ utilization: 0.2, status: 'normal' });
+        expect(
+          activeAtStart.find((w) => w.window === 'cooldown'),
+        ).toMatchObject({ status: 'throttled', source: 'retry_after' });
+      });
+      const activeAfterTenSeconds = await loadActiveQuotaWindows(
+        new Date(observedAt.getTime() + 10_000),
+      );
+      expect(activeAfterTenSeconds).toHaveLength(1);
+      expect(activeAfterTenSeconds[0]).toMatchObject({
+        window: 'cooldown',
+        status: 'throttled',
+        source: 'retry_after',
       });
     });
   });

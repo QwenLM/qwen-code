@@ -27,6 +27,7 @@ export interface UsageErrorsMessages {
   emptyTitle: string;
   emptyWithRequests: (requests: string) => string;
   emptyNoRequests: string;
+  unavailable: string;
   quotaTitle: string;
   quotaSub: string;
   statusNormal: string;
@@ -72,6 +73,7 @@ export const usageErrorsMessages: Record<
     emptyWithRequests: (requests) =>
       `${requests} requests completed without recorded model errors.`,
     emptyNoRequests: 'Failures will appear here when model requests fail.',
+    unavailable: 'Failure statistics are not available from this daemon.',
     quotaTitle: 'Rate-limit & quota windows',
     quotaSub: 'observed from recent provider responses',
     statusNormal: 'Normal',
@@ -144,6 +146,7 @@ export const usageErrorsMessages: Record<
     emptyWithRequests: (requests) =>
       `共 ${requests} 次请求，未观测到模型错误。`,
     emptyNoRequests: '发生模型请求失败后将在此展示统计。',
+    unavailable: '当前 daemon 不提供失败统计。',
     quotaTitle: '配额与限流窗口',
     quotaSub: '来自近期上游响应的真实观测',
     statusNormal: '正常',
@@ -216,6 +219,7 @@ export const usageErrorsMessages: Record<
     emptyWithRequests: (requests) =>
       `共 ${requests} 次請求，未觀測到模型錯誤。`,
     emptyNoRequests: '發生模型請求失敗後將在此顯示統計。',
+    unavailable: '目前 daemon 不提供失敗統計。',
     quotaTitle: '額度與限流視窗',
     quotaSub: '來自近期上游回應的真實觀測',
     statusNormal: '正常',
@@ -288,6 +292,7 @@ export const usageErrorsMessages: Record<
     emptyWithRequests: (requests) =>
       `Выполнено ${requests} запросов без зафиксированных ошибок.`,
     emptyNoRequests: 'Ошибки появятся здесь при сбоях запросов к моделям.',
+    unavailable: 'Статистика сбоев недоступна в этом daemon.',
     quotaTitle: 'Окна квот и лимитов',
     quotaSub: 'по данным недавних ответов провайдера',
     statusNormal: 'Норма',
@@ -359,6 +364,7 @@ export const usageErrorsMessages: Record<
     emptyTitle: 'لا توجد أخطاء في طلبات النموذج خلال هذه الفترة.',
     emptyWithRequests: (requests) => `اكتمل ${requests} طلبًا دون أخطاء مسجلة.`,
     emptyNoRequests: 'ستظهر الأخطاء هنا عند فشل طلبات النموذج.',
+    unavailable: 'إحصاءات الفشل غير متوفرة من هذا الخادم الخفي.',
     quotaTitle: 'نوافذ الحصة والحدود',
     quotaSub: 'مرصودة من استجابات المزوّد الأخيرة',
     statusNormal: 'طبيعي',
@@ -431,6 +437,7 @@ export const usageErrorsMessages: Record<
     emptyWithRequests: (requests) =>
       `${requests} 件のリクエストがエラーなしで完了しました。`,
     emptyNoRequests: 'モデルリクエストが失敗するとここに表示されます。',
+    unavailable: 'このデーモンでは失敗統計を利用できません。',
     quotaTitle: 'レート制限とクォータ枠',
     quotaSub: '最近のプロバイダー応答からの観測値',
     statusNormal: '正常',

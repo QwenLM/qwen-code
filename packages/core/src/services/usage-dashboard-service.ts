@@ -1654,6 +1654,7 @@ export function buildUsageDashboard(
     options.quotaWindows,
     now,
   );
+  summary.requests = errors.totalRequests;
 
   debugLogger.debug(
     `built dashboard range=${range} records=${records.length} ledgerDays=${ledgerDaily?.size ?? 0} models=${models.length} skills=${skills.length} dailyPoints=${daily.length} errors=${errors.totalFailed} quotaWindows=${activeQuotaWindows.length}`,

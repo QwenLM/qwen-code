@@ -76,7 +76,14 @@ export function UsageErrorsView({
         </div>
       )}
       <UsageQuotaWindows windows={quotaWindows} />
-      {totalFailed === 0 ? (
+      {!errors ? (
+        <div
+          className={styles.emptyCard}
+          data-testid="usage-errors-unavailable"
+        >
+          <div className={styles.emptyTitle}>{messages.unavailable}</div>
+        </div>
+      ) : totalFailed === 0 ? (
         <div className={styles.emptyCard} data-testid="usage-errors-empty">
           <div className={styles.emptyTitle}>{messages.emptyTitle}</div>
           <div className={styles.emptySub}>

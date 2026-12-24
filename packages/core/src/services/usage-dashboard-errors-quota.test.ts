@@ -91,6 +91,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeRecord({
         sessionId: 's1',
         timestamp: new Date(2026, 6, 14, 11, 0, 0).getTime(),
+        startTime: new Date(2026, 6, 14, 10, 0, 0).getTime(),
         models: {
           'qwen3-coder': {
             requests: 10,
@@ -106,6 +107,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeRecord({
         sessionId: 's2',
         timestamp: new Date(2026, 6, 15, 11, 0, 0).getTime(),
+        startTime: new Date(2026, 6, 15, 10, 0, 0).getTime(),
         models: {
           'qwen3-coder': {
             requests: 10,
@@ -133,6 +135,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeErrorRecord({
         id: 'e1',
         sessionId: 's1',
+        timestamp: new Date(2026, 6, 14, 10, 30, 0).toISOString(),
         localDate: '2026-07-14',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
@@ -140,6 +143,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeErrorRecord({
         id: 'e2',
         sessionId: 's1',
+        timestamp: new Date(2026, 6, 14, 10, 45, 0).toISOString(),
         localDate: '2026-07-14',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
@@ -147,6 +151,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeErrorRecord({
         id: 'e3',
         sessionId: 's2',
+        timestamp: new Date(2026, 6, 15, 10, 30, 0).toISOString(),
         localDate: '2026-07-15',
         model: 'qwen3-coder',
         failureReason: MODEL_FAILURE_REASON_TIMEOUT,
@@ -154,6 +159,7 @@ describe('usage-dashboard errors and quota windows', () => {
       makeErrorRecord({
         id: 'e4',
         sessionId: 's2',
+        timestamp: new Date(2026, 6, 15, 10, 45, 0).toISOString(),
         localDate: '2026-07-15',
         model: 'claude-sonnet',
         failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
@@ -302,6 +308,8 @@ describe('usage-dashboard errors and quota windows', () => {
       now,
     );
     expect(week.errors!.totalFailed).toBe(1);
+    expect(week.summary.requests).toBe(week.errors!.totalRequests);
+    expect(week.summary.requests).toBe(1);
     expect(
       week.errors!.daily.find((day) => day.date === '2026-07-14')?.failed,
     ).toBe(1);
@@ -325,7 +333,92 @@ describe('usage-dashboard errors and quota windows', () => {
       now,
     );
     expect(today.errors!.totalFailed).toBe(0);
+    expect(today.summary.requests).toBe(today.errors!.totalRequests);
+    expect(today.summary.requests).toBe(0);
     expect(today.errors!.byReason).toEqual([]);
+  });
+
+  it('matches ledger rows to individual runs within one session so later runs do not erase earlier failures', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-multi-run',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 55, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 10, 5, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-multi-run',
+        runScoped: true,
+        startTime: new Date(2026, 11, 23, 9, 55, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 5, 0).getTime(),
+        requestExecutionIds: ['exec-dec-23'],
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      // Only the Dec 23 run has a ledger row, and its timestamp falls outside
+      // that run's window so it must match through requestExecutionIds.
+      makeErrorRecord({
+        id: 'run-dec-23',
+        executionId: 'exec-dec-23',
+        sessionId: 'sess-multi-run',
+        timestamp: new Date(2026, 11, 23, 12, 30, 0).toISOString(),
+        localDate: '2026-12-23',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(week.summary.requests).toBe(week.errors!.totalRequests);
+    expect(week.summary.requests).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-22')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-23')?.failed,
+    ).toBe(1);
+
+    const day22 = buildUsageDashboard(
+      records,
+      { range: 'today', date: '2026-12-22', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(day22.errors!.totalFailed).toBe(1);
+    expect(day22.errors!.totalRequests).toBe(1);
+    expect(day22.summary.requests).toBe(1);
+
+    const day23 = buildUsageDashboard(
+      records,
+      { range: 'today', date: '2026-12-23', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(day23.errors!.totalFailed).toBe(1);
+    expect(day23.errors!.totalRequests).toBe(1);
+    expect(day23.summary.requests).toBe(1);
   });
 
   it('keeps errorRate <= 1 when live ledger errors precede session record flush', () => {
@@ -355,6 +448,8 @@ describe('usage-dashboard errors and quota windows', () => {
     expect(dashboard.errors!.totalFailed).toBe(2);
     expect(dashboard.errors!.totalRequests).toBe(2);
     expect(dashboard.errors!.errorRate).toBe(1);
+    expect(dashboard.summary.requests).toBe(2);
+    expect(dashboard.summary.requests).toBe(dashboard.errors!.totalRequests);
     expect(dashboard.errors!.byModel[0]).toMatchObject({
       model: 'qwen3-coder',
       failed: 2,
