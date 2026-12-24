@@ -482,6 +482,52 @@ describe('classifyInboxCaseOutcome', () => {
     expect(unknownThenFailed.evidencedSessionId).toBeUndefined();
   });
 
+  it('ignores delivery evidence before a retry when there is no current decision', () => {
+    const retriedFromFailure = classifyInboxCaseOutcome(
+      makeCase({ state: 'pending', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'receipt_unknown', 30_000),
+        entry('awaiting_user', 'dispatch_failed', 40_000),
+        entry('pending', 'retry', 50_000),
+      ],
+    );
+    expect(retriedFromFailure).toMatchObject({
+      kind: 'in_progress',
+      severity: 'info',
+      isAnomaly: false,
+      latestReason: 'retry',
+    });
+    expect(retriedFromFailure.evidencedSessionId).toBeUndefined();
+
+    const retriedFromNotDelivered = classifyInboxCaseOutcome(
+      makeCase({ state: 'pending', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'not_delivered', 30_000),
+        entry('pending', 'retry', 50_000),
+      ],
+    );
+    expect(retriedFromNotDelivered.kind).toBe('in_progress');
+    expect(retriedFromNotDelivered.latestReason).toBe('retry');
+
+    const cancelledAfterRetry = classifyInboxCaseOutcome(
+      makeCase({ state: 'cancelled', decision: undefined, attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'not_delivered', 30_000),
+        entry('pending', 'retry', 50_000),
+        entry('cancelled', 'cancel', 60_000, undefined),
+      ],
+    );
+    expect(cancelledAfterRetry).toMatchObject({
+      kind: 'cancelled',
+      severity: 'info',
+      isTerminal: true,
+      isAnomaly: false,
+    });
+  });
+
   it('classifies readonly_diagnosis_ready as readonly_diagnosed with strict receipt proof for handler', () => {
     const diagnosed = classifyInboxCaseOutcome(
       makeCase({

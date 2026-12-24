@@ -304,6 +304,8 @@ export function InboxScheduler({
   const settingsPanel = useRef<HTMLDivElement>(null);
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
   const openRef = useRef(open);
@@ -744,16 +746,23 @@ export function InboxScheduler({
   }
 
   function recheckCase(workspaceId: string, id: string) {
+    const workspaceVisible = Boolean(
+      view?.settings.workspaceIds.includes(workspaceId),
+    );
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
-      if (signal.aborted) return;
-      setDetail((current) =>
-        current &&
-        current.case.workspaceId === workspaceId &&
-        current.case.id === id
-          ? selected
-          : current,
-      );
+      if (signal.aborted || !workspaceVisible) return;
+      const current = detailRef.current;
+      if (
+        !current ||
+        current.case.workspaceId !== workspaceId ||
+        current.case.id !== id
+      ) {
+        return;
+      }
+      syncInboxDecisionCase(client, selected.case);
+      setStaleDetail(false);
+      setDetail(selected);
     });
   }
 

@@ -125,7 +125,9 @@ function resolveRelevantDelivery(
   }
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const entry = history[i];
-    if (entry && DELIVERY_REASONS.has(entry.reason)) {
+    if (!entry) continue;
+    if (entry.reason === 'retry') return undefined;
+    if (DELIVERY_REASONS.has(entry.reason)) {
       return entry;
     }
   }

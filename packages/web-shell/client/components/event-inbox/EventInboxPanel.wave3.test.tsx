@@ -782,6 +782,34 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
           },
         ],
       };
+      const pendingCase: DaemonInboxCase = {
+        ...initial,
+        state: 'pending',
+        revision: initial.revision + 2,
+        updatedAt: 140_000,
+        decision: undefined,
+      };
+      const pendingHistory: DaemonInboxCaseDetail['history'] = [
+        ...updatedDetail.history,
+        { at: 140_000, state: 'pending', reason: 'retry', decisionId },
+      ];
+      const pendingDetail: DaemonInboxCaseDetail = {
+        case: pendingCase,
+        history: pendingHistory,
+      };
+      const cancelledCase: DaemonInboxCase = {
+        ...pendingCase,
+        state: 'cancelled',
+        revision: initial.revision + 3,
+        updatedAt: 150_000,
+      };
+      const cancelledDetail: DaemonInboxCaseDetail = {
+        case: cancelledCase,
+        history: [
+          ...pendingHistory,
+          { at: 150_000, state: 'cancelled', reason: 'cancel' },
+        ],
+      };
       mockClient.listInboxCases.mockImplementation(
         async ({ state }: { state?: string }) =>
           caseState === 'awaiting_user'
@@ -792,11 +820,17 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
               ? { items: [] }
               : { items: [initial] },
       );
+      mockClient.getInboxCase.mockReset();
+      mockClient.decideInboxCase.mockReset();
       mockClient.getInboxCase
         .mockResolvedValueOnce(initialDetail)
         .mockResolvedValueOnce(updatedDetail)
-        .mockResolvedValue(updatedDetail);
-      mockClient.decideInboxCase.mockResolvedValue(updatedDetail.case);
+        .mockResolvedValueOnce(pendingDetail)
+        .mockResolvedValueOnce(cancelledDetail)
+        .mockResolvedValue(cancelledDetail);
+      mockClient.decideInboxCase
+        .mockResolvedValueOnce(pendingCase)
+        .mockResolvedValueOnce(cancelledCase);
 
       await act(async () => {
         render(
@@ -877,9 +911,212 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
           },
           expect.any(AbortSignal),
         );
+        await waitFor(() =>
+          expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
+        );
+        expect(screen.queryByText('Dispatch failed')).toBeNull();
+        const pendingHistorySummary = screen.getByText('History');
+        const pendingProgress =
+          pendingHistorySummary.closest('details')?.parentElement;
+        expect(pendingProgress?.querySelector('strong')?.textContent).toBe(
+          'Pending',
+        );
+        fireEvent.click(pendingHistorySummary);
+        expect(pendingProgress?.querySelectorAll('details li')).toHaveLength(4);
+        expect(pendingProgress?.textContent).toContain('dispatch_failed');
+        expect(pendingProgress?.textContent).toContain('retry');
+        await waitFor(() =>
+          expect(
+            (
+              screen.getByRole('button', {
+                name: 'Cancel case',
+              }) as HTMLButtonElement
+            ).disabled,
+          ).toBe(false),
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel case' }));
+        await waitFor(() =>
+          expect(
+            screen
+              .getByTestId('inbox-case-outcome-card')
+              .getAttribute('data-outcome-kind'),
+          ).toBe('cancelled'),
+        );
+        const cancelledCard = screen.getByTestId('inbox-case-outcome-card');
+        expect(cancelledCard.getAttribute('data-outcome-kind')).not.toBe(
+          'dispatch_failed',
+        );
+        expect(
+          cancelledCard.nextElementSibling?.querySelector('strong')
+            ?.textContent,
+        ).toBe('Cancelled');
+        expect(mockClient.decideInboxCase).toHaveBeenCalledTimes(2);
       } else {
         expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
       }
     },
   );
+
+  it('removes a re-checked cancelled case from the decision snapshot and list', async () => {
+    const initial = makeCase('recheck-cancel', {
+      state: 'awaiting_user',
+      sessionId: 'source-session',
+      title: 'Recheck Cancelled Row',
+      attempts: 1,
+    });
+    const decisionId = initial.decision?.id;
+    const initialDetail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId,
+        },
+      ],
+    };
+    const cancelled: DaemonInboxCase = {
+      ...initial,
+      state: 'cancelled',
+      revision: initial.revision + 1,
+      updatedAt: 130_000,
+    };
+    const cancelledDetail: DaemonInboxCaseDetail = {
+      case: cancelled,
+      history: [
+        ...initialDetail.history,
+        { at: 120_000, state: 'cancelled', reason: 'cancel', decisionId },
+        {
+          at: 130_000,
+          state: 'cancelled',
+          reason: 'not_delivered',
+          decisionId,
+        },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(initialDetail)
+      .mockResolvedValueOnce(cancelledDetail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Recheck Cancelled Row/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId('inbox-case-outcome-card')
+          .getAttribute('data-outcome-kind'),
+      ).toBe('cancelled'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'back' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /Recheck Cancelled Row/ }),
+      ).toBeNull(),
+    );
+  });
+
+  it('restores retry and cancel actions when re-check succeeds after a failed refresh', async () => {
+    const initial = makeCase('refresh-fail', {
+      state: 'awaiting_user',
+      sessionId: 'source-session',
+      title: 'Refresh Failed Case',
+      attempts: 1,
+    });
+    const decisionId = initial.decision?.id;
+    const initialDetail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId,
+        },
+      ],
+    };
+    const failedDetail: DaemonInboxCaseDetail = {
+      case: { ...initial, revision: initial.revision + 1, updatedAt: 130_000 },
+      history: [
+        ...initialDetail.history,
+        {
+          at: 130_000,
+          state: 'awaiting_user',
+          reason: 'dispatch_failed',
+          decisionId,
+        },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.decideInboxCase.mockReset();
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(initialDetail)
+      .mockRejectedValueOnce(new Error('temporary refresh failure'))
+      .mockResolvedValueOnce(failedDetail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Refresh Failed Case/ }),
+    );
+    await screen.findByTestId('inbox-case-outcome-card');
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel case' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull(),
+    );
+    expect(screen.queryByRole('button', { name: 'Cancel case' })).toBeNull();
+    const cardBeforeRecheck = screen.getByTestId('inbox-case-outcome-card');
+    fireEvent.click(
+      within(cardBeforeRecheck).getByRole('button', {
+        name: 'Re-check status',
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId('inbox-case-outcome-card')
+          .getAttribute('data-outcome-kind'),
+      ).toBe('dispatch_failed'),
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel case' })).toBeTruthy();
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+    expect(mockClient.updateInboxAgentSettings).not.toHaveBeenCalled();
+    expect(mockClient.analyzeInbox).not.toHaveBeenCalled();
+  });
 });
