@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { SidebarSessionSource } from './SessionSourceTabs';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -50,6 +58,7 @@ function isCancelled(signal: AbortSignal) {
 
 function isRecentSession(
   session: DaemonSessionSummary,
+  source: string,
   includeChildren = false,
 ) {
   return !(
@@ -58,8 +67,9 @@ function isRecentSession(
     session.isPinned ||
     session.sourceType === 'qwen-live' ||
     session.sourceId?.startsWith('realtime_voice:') ||
-    (session.sourceType &&
-      !['default', 'standalone'].includes(session.sourceType))
+    (source === 'default'
+      ? !['default', 'standalone'].includes(session.sourceType ?? 'default')
+      : session.sourceType !== source)
   );
 }
 
@@ -67,10 +77,11 @@ function isRecentSession(
 // cross-scope ID disambiguation, including rows outside the Recent window.
 function hasEnoughRecentSessions(
   sessions: readonly DaemonSessionSummary[],
+  source = 'default',
   eligibleIds = new Set<string>(),
 ) {
   for (const session of sessions) {
-    if (!isRecentSession(session)) continue;
+    if (!isRecentSession(session, source)) continue;
     eligibleIds.add(session.sessionId);
     if (eligibleIds.size >= LIMIT) return true;
   }
@@ -80,13 +91,14 @@ function hasEnoughRecentSessions(
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
   sortBy?: SessionSort,
+  source = 'default',
 ) {
   const unique = new Map<
     string,
     { entry: RecentSessionEntry; time: number; height: number }
   >();
   const candidates = entries.filter(({ session }) =>
-    isRecentSession(session, true),
+    isRecentSession(session, source, true),
   );
   const resolved = sessionFamilyEntries(
     candidates.map(({ session, workspaceCwd }) =>
@@ -128,6 +140,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   signal: AbortSignal,
+  source = 'default',
   workspaceCwd?: string,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -144,7 +157,7 @@ async function readRecentPage(
     if (
       !cursor ||
       seenCursors.has(cursor) ||
-      hasEnoughRecentSessions(page.sessions, eligibleIds)
+      hasEnoughRecentSessions(page.sessions, source, eligibleIds)
     ) {
       break;
     }
@@ -477,7 +490,11 @@ async function readBatchedWorkspacePages(
           if (
             !nextCursor ||
             state.seenCursors.has(nextCursor) ||
-            hasEnoughRecentSessions(member.sessions, state.eligibleIds)
+            hasEnoughRecentSessions(
+              member.sessions,
+              workspaceOptions.sourceType,
+              state.eligibleIds,
+            )
           ) {
             state.done = true;
           } else {
@@ -520,6 +537,7 @@ interface RecentSessionsProps {
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
   sourceMetadataEnabled: boolean;
+  sessionSource?: SidebarSessionSource;
   organizationEnabled: boolean;
   batchCatalogEnabled?: boolean;
   liveStateEnabled?: boolean;
@@ -559,8 +577,9 @@ export function RecentSessions({
   groupByParent = false,
   client,
   workspaces,
-  includeStandalone,
+  includeStandalone: standaloneEnabled,
   sourceMetadataEnabled,
+  sessionSource,
   organizationEnabled,
   batchCatalogEnabled = false,
   liveStateEnabled = false,
@@ -576,6 +595,12 @@ export function RecentSessions({
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
+  // The section follows the active source switch, so a non-default source
+  // never leaks default sessions into Recent (and standalone rows only
+  // belong to the default source).
+  const activeSource = sourceMetadataEnabled ? sessionSource : undefined;
+  const includeStandalone =
+    standaloneEnabled && (!activeSource || activeSource === 'default');
   const { t } = useI18n();
   const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
@@ -635,6 +660,7 @@ export function RecentSessions({
     workspaceKey,
     includeStandalone,
     sourceMetadataEnabled,
+    sessionSource,
     organizationEnabled,
     sortBy,
     groupByParent,
@@ -748,7 +774,11 @@ export function RecentSessions({
             ? { view: 'organized' as const, group: 'all' }
             : {}),
           pageSize: PAGE_SIZE,
-          ...(sourceMetadataEnabled ? { sourceType: 'default' } : {}),
+          ...(activeSource
+            ? { sourceType: activeSource }
+            : sourceMetadataEnabled
+              ? { sourceType: 'default' as const }
+              : {}),
         };
         const readSingleWorkspace = (cwd: string) =>
           readRecentPage(
@@ -759,6 +789,7 @@ export function RecentSessions({
                 { signal },
               ),
             signal,
+            activeSource,
             cwd,
           );
         const readStandalone = () =>
@@ -803,7 +834,8 @@ export function RecentSessions({
         for (const { cwd, page } of storeChecks) {
           if (
             page &&
-            (!page.nextCursor || hasEnoughRecentSessions(page.sessions))
+            (!page.nextCursor ||
+              hasEnoughRecentSessions(page.sessions, activeSource))
           ) {
             workspaceEntriesCache.set(
               cwd,
@@ -922,7 +954,7 @@ export function RecentSessions({
           })),
         );
         setAmbiguousScopes(collectAmbiguousScopes(allEntries));
-        setEntries(sortRecentSessions(allEntries, sortBy));
+        setEntries(sortRecentSessions(allEntries, sortBy, activeSource));
         setFailed(anyFailed);
         setLoading(false);
         onStandaloneSessionsChangeRef.current?.(
@@ -998,6 +1030,7 @@ export function RecentSessions({
     workspaceKey,
     includeStandalone,
     sourceMetadataEnabled,
+    sessionSource,
     organizationEnabled,
     liveStateCoversWorkspaces,
     groupByParent,
@@ -1008,6 +1041,7 @@ export function RecentSessions({
     currentSessionId,
     refreshKey,
     retry,
+    activeSource,
   ]);
 
   useEffect(() => {

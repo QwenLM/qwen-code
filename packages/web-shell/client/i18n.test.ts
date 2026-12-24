@@ -2211,6 +2211,7 @@ const INVARIANT_PROTOCOL_KEYS = new Set<string>([
   'artifact.value.kind.Excel',
   'artifact.value.kind.PowerPoint',
   'artifact.value.kind.CSV',
+  'sidebar.sessionSource.scheduledTasks',
 ]);
 
 describe('zh coverage sweep catalog parity', () => {

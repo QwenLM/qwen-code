@@ -158,6 +158,7 @@ export function SessionSortMenu({
   value,
   onChange,
   workspaceValue,
+  allowStandalone = true,
   onWorkspaceChange,
   groupValue,
   onGroupChange,
@@ -176,6 +177,7 @@ export function SessionSortMenu({
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
+  allowStandalone?: boolean;
   onWorkspaceChange: (value: WorkspaceFilter) => void;
   groupValue: SessionGroupBy;
   onGroupChange: (value: SessionGroupBy) => void;
@@ -369,9 +371,11 @@ export function SessionSortMenu({
               <DropdownMenuRadioItem value="all">
                 {t('sidebar.filterAll')}
               </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="standalone">
-                {t('sidebar.noWorkspace')}
-              </DropdownMenuRadioItem>
+              {allowStandalone && (
+                <DropdownMenuRadioItem value="standalone">
+                  {t('sidebar.noWorkspace')}
+                </DropdownMenuRadioItem>
+              )}
               {workspaces.length > 0 && <DropdownMenuSeparator />}
               {workspaces.map((workspace) => {
                 const label =

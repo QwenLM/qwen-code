@@ -87,8 +87,6 @@ import {
   LayoutGridIcon,
   PanelsTopLeftIcon,
   LoaderCircleIcon,
-  ListTodoIcon,
-  MessageCircleIcon,
   EllipsisVerticalIcon,
   ArchiveIcon,
   DownloadIcon,
@@ -142,7 +140,10 @@ import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
 import { Empty, EmptyMedia, EmptyDescription } from '../ui/empty';
-import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
+import {
+  SessionSourceTabs,
+  type SidebarSessionSource,
+} from './SessionSourceTabs';
 import { Field, FieldGroup, FieldLabel } from '../ui/field';
 import {
   Select,
@@ -440,7 +441,6 @@ const GROUP_MENU_WIDTH = 240;
 const GROUP_MENU_MARGIN = 8;
 const CUSTOM_GROUP_COLOR_OPTION = '__custom__';
 const DEFAULT_CUSTOM_GROUP_COLOR: DaemonSessionGroupHexColor = '#416ef5';
-type SidebarSessionSource = 'default' | 'channel';
 
 interface StandaloneSessionRowAdapter {
   busy: boolean;
@@ -903,7 +903,7 @@ interface WebShellSidebarProps {
   onSearchQueryChange?: (query: string) => void;
   /** Selection styling only; the attached session still owns its actions. */
   currentSessionActive?: boolean;
-  /** Whether to show the Tasks/Channels session-source switch. Defaults to true. */
+  /** Whether to show the Tasks/Channels/Scheduled tasks session-source switch. Defaults to true. */
   showSessionSourceSwitch?: boolean;
   /** Show Live conversations and, in rail layout, the Live entry. Defaults to false. */
   showLive?: boolean;
@@ -1767,7 +1767,9 @@ export function WebShellSidebar({
   const hasArchivedOriginOptions = managedArchivedSessions !== undefined;
   const effectiveArchiveType: ArchivedConversationType =
     (!hasArchivedSourceOptions &&
-      (archiveType === 'tasks' || archiveType === 'channels')) ||
+      (archiveType === 'tasks' ||
+        archiveType === 'channels' ||
+        archiveType === 'scheduled_tasks')) ||
     (!hasArchivedOriginOptions &&
       (archiveType === 'local' || archiveType === 'cloud'))
       ? 'all'
@@ -1779,7 +1781,9 @@ export function WebShellSidebar({
           ? 'default'
           : effectiveArchiveType === 'channels'
             ? 'channel'
-            : undefined
+            : effectiveArchiveType === 'scheduled_tasks'
+              ? 'scheduled_task'
+              : undefined
         : 'default'
       : undefined;
   const showLocalArchived = effectiveArchiveType !== 'cloud';
@@ -1851,10 +1855,20 @@ export function WebShellSidebar({
       value: readWorkspaceFilter(sortHost),
     }),
   );
-  const workspaceFilter =
+  const storedWorkspaceFilter =
     workspaceFilterPreference.host === sortHost
       ? workspaceFilterPreference.value
       : readWorkspaceFilter(sortHost);
+  const standaloneSource =
+    selectedSessionSource === undefined || selectedSessionSource === 'default';
+  const resetStandaloneFilter =
+    !standaloneSource && storedWorkspaceFilter === 'standalone';
+  const workspaceFilter = resetStandaloneFilter ? 'all' : storedWorkspaceFilter;
+  useEffect(() => {
+    if (!resetStandaloneFilter) return;
+    writeWorkspaceFilter(sortHost, 'all');
+    setWorkspaceFilterPreference({ host: sortHost, value: 'all' });
+  }, [resetStandaloneFilter, sortHost]);
   const changeWorkspaceFilter = (value: WorkspaceFilter) => {
     writeWorkspaceFilter(sortHost, value);
     setWorkspaceFilterPreference({ host: sortHost, value });
@@ -2425,7 +2439,7 @@ export function WebShellSidebar({
   // restored expansions.
   const awaitingInitialSessionCatalogBySourceRef = useRef<
     Record<SidebarSessionSource, boolean>
-  >({ default: true, channel: true });
+  >({ default: true, channel: true, scheduled_task: true });
   const [groupsCatalogReady, setGroupsCatalogReady] =
     useState(!organizationEnabled);
   // organizationEnabled can flip true mid-session (capabilities can land after
@@ -2708,10 +2722,10 @@ export function WebShellSidebar({
   );
   const previousRunningBySourceRef = useRef<
     Record<SidebarSessionSource, Map<string, boolean> | null>
-  >({ default: null, channel: null });
+  >({ default: null, channel: null, scheduled_task: null });
   const previousSecondaryRunningBySourceRef = useRef<
     Record<SidebarSessionSource, Map<string, boolean> | null>
-  >({ default: null, channel: null });
+  >({ default: null, channel: null, scheduled_task: null });
   const lastTrackedSessionSourceRef = useRef(sessionSource);
   const autoOpenedContextRef = useRef<string | null>(null);
   const [visibleRecentRows, setVisibleRecentRows] = useState('[]');
@@ -3040,7 +3054,7 @@ export function WebShellSidebar({
     if (
       !archivedExpanded ||
       !showLocalArchived ||
-      archiveSourceType === 'channel'
+      (archiveSourceType !== undefined && archiveSourceType !== 'default')
     ) {
       setStandaloneArchivedStatus((current) =>
         current.count === 0 &&
@@ -3058,7 +3072,10 @@ export function WebShellSidebar({
             },
       );
     }
-    if (!archivedExpanded || archiveSourceType === 'channel') {
+    if (
+      !archivedExpanded ||
+      (archiveSourceType !== undefined && archiveSourceType !== 'default')
+    ) {
       setKnownStandaloneArchivedCount(0);
     }
     if (!archivedExpanded || !showLocalArchived) return;
@@ -3790,7 +3807,15 @@ export function WebShellSidebar({
   // Keep action buttons compact; the version and update share a separate row.
   const footerCompact =
     !collapsed && sidebarWidth < SIDEBAR_FOOTER_COMPACT_WIDTH;
-  const newSessionDisabled = creatingSession || overloadPaused;
+  // On a non-default source tab the created default-source session would not
+  // appear in the scoped list, so the create affordances are disabled instead
+  // of reading as dead buttons.
+  const newSessionSourceScoped =
+    !channelNavigationEnabled &&
+    selectedSessionSource !== undefined &&
+    selectedSessionSource !== 'default';
+  const newSessionDisabled =
+    creatingSession || overloadPaused || newSessionSourceScoped;
   const effectiveFastModelDiagnostic =
     fastModelDiagnostic?.state === 'invalid' && onOpenFastModelSettings
       ? fastModelDiagnostic
@@ -8405,15 +8430,19 @@ export function WebShellSidebar({
       onLoadStandaloneSession &&
       onStandaloneNotice,
   );
+  // The standalone section lists default-source chats; a non-default source
+  // tab scopes the recent list away from them, so a visible section there
+  // would be a list whose rows and create button belong to another tab.
   const standaloneSessionsVisible = Boolean(
     !sectionView &&
       (workspaceFilter === 'all' || workspaceFilter === 'standalone') &&
-      standaloneSessionsSupported,
+      standaloneSessionsSupported &&
+      standaloneSource,
   );
   const archivedStandaloneSessionsVisible =
     standaloneSessionsSupported &&
     showLocalArchived &&
-    archiveSourceType !== 'channel';
+    (archiveSourceType === undefined || archiveSourceType === 'default');
   const handleStandaloneMutation = useCallback(() => {
     setStandaloneRefreshKey((value) => value + 1);
   }, []);
@@ -8434,6 +8463,7 @@ export function WebShellSidebar({
         refreshPaused={sessionTransitioning}
         workspaces={projectWorkspaces}
         includeStandalone={Boolean(adapter)}
+        sessionSource={selectedSessionSource}
         sourceMetadataEnabled={sourceMetadataEnabled}
         organizationEnabled={organizationEnabled}
         batchCatalogEnabled={sessionCatalogBatchSupported}
@@ -8686,6 +8716,10 @@ export function WebShellSidebar({
             {
               value: 'channels' as const,
               label: t('sidebar.sessionSource.channels'),
+            },
+            {
+              value: 'scheduled_tasks' as const,
+              label: t('sidebar.sessionSource.scheduledTasks'),
             },
           ]
         : []),
@@ -10451,6 +10485,7 @@ export function WebShellSidebar({
                         value={sessionSort}
                         onChange={changeSessionSort}
                         workspaceValue={workspaceFilter}
+                        allowStandalone={standaloneSource}
                         onWorkspaceChange={changeWorkspaceFilter}
                         groupValue={sessionGroupBy}
                         onGroupChange={changeSessionGroupBy}
@@ -10561,31 +10596,10 @@ export function WebShellSidebar({
                 !liveView &&
                 showSessionSourceSwitch &&
                 sourceMetadataEnabled && (
-                  <Tabs
-                    className="px-2 pb-2"
-                    value={sessionSource}
-                    onValueChange={(value) =>
-                      setSessionSource(value as SidebarSessionSource)
-                    }
-                  >
-                    <TabsList
-                      className="w-full"
-                      aria-label={t('sidebar.sessionSource')}
-                    >
-                      <TabsTrigger value="default" className="min-w-0">
-                        <ListTodoIcon />
-                        <span className="min-w-0 truncate">
-                          {t('sidebar.sessionSource.tasks')}
-                        </span>
-                      </TabsTrigger>
-                      <TabsTrigger value="channel" className="min-w-0">
-                        <MessageCircleIcon />
-                        <span className="min-w-0 truncate">
-                          {t('sidebar.sessionSource.channels')}
-                        </span>
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                  <SessionSourceTabs
+                    sessionSource={sessionSource}
+                    setSessionSource={setSessionSource}
+                  />
                 )}
               {liveView &&
                 connection.capabilities &&
@@ -10767,6 +10781,7 @@ export function WebShellSidebar({
                           value={sessionSort}
                           onChange={changeSessionSort}
                           workspaceValue={workspaceFilter}
+                          allowStandalone={standaloneSource}
                           onWorkspaceChange={changeWorkspaceFilter}
                           groupValue={sessionGroupBy}
                           onGroupChange={changeSessionGroupBy}
@@ -11323,7 +11338,14 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
-                                      ...(ws.trusted && !overloadPaused
+                                      // The source term mirrors the inline
+                                      // button's gate; creatingSession stays
+                                      // off the menu gate — the entry is the
+                                      // double-submission guard's mount point
+                                      // while a create is in flight.
+                                      ...(ws.trusted &&
+                                      !overloadPaused &&
+                                      !newSessionSourceScoped
                                         ? {
                                             newSession: () =>
                                               handleNewSession(wsCwd),
@@ -11335,6 +11357,7 @@ export function WebShellSidebar({
                                       ...(ws.trusted &&
                                       !ws.ssh &&
                                       !overloadPaused &&
+                                      !newSessionSourceScoped &&
                                       onNewWorktreeSession &&
                                       gitBranch
                                         ? {

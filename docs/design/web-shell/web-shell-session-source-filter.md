@@ -22,6 +22,16 @@ historical data.
 - The Sidebar groups scheduled-task run sessions (`sourceType: 'default'` and
   a `scheduled_task_run:` sourceId) into dedicated sections. Bound controller
   sessions use `sourceType: 'scheduled_task'` and stay outside the default catalog.
+  The opt-in `scheduled_task` option in the Sidebar's Session source switch
+  lists exactly those bound controller sessions (exact source filter); the
+  default `Tasks` tab is unchanged for daemons with session source metadata.
+  On a daemon without that metadata, the bound controller session stays
+  listed on the default `Tasks` tab, but is now grouped under its task
+  instead of standing as an independent row. In the shipped rail layout the
+  Session source switch does not render (the rail's dedicated Channels entry
+  replaces the source tabs); there the `scheduled_task` list is reachable
+  through the archived panel's type filter, and rail-layout reachability of
+  the switch itself is tracked by #16379.
 - The Split View picker reads the default catalog plus a separate
   `sourceType: 'scheduled_task'` catalog, merges both, and narrows client-side to
   `isSplitViewSessionSource` plus `qwen-live` — offering default, legacy,
