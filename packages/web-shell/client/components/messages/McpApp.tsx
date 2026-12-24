@@ -48,6 +48,8 @@ import {
   type EffectStatus,
 } from '../../generated-ui/effects';
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 type HostRequestResult = Awaited<
   ReturnType<NonNullable<AppBridge['fallbackRequestHandler']>>
 >;
@@ -205,7 +207,7 @@ export function McpApp({
   const sessionId = useContext(McpAppSessionContext);
   const surfaceVisible = useContext(McpAppVisibilityContext);
   const readOnly = useContext(McpAppReadOnlyContext);
-  if (readOnly) {
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined' || readOnly) {
     return (
       <div className={frameStyles.fallback}>
         {isBundledGeneratedUi(display) ? (
