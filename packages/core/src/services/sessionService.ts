@@ -544,6 +544,15 @@ export interface RemoveSessionsResult {
   errors: Array<{ sessionId: string; error: Error }>;
 }
 
+interface TransferTranscriptRemoval {
+  commit?: (
+    assertSourceAbsent: () => void,
+    syncSourceDirectory: () => Promise<void>,
+    saveUsage: () => void,
+  ) => Promise<void>;
+  resume?: boolean;
+}
+
 export interface RemoveSessionOptions {
   assertStorageUnchanged?: () => Promise<void>;
   assertCanMutate?: () => void;
@@ -4994,6 +5003,7 @@ export class SessionService {
   removeTransferredSession(
     sessionId: string,
     assertCurrent: () => void,
+    transfer: TransferTranscriptRemoval = {},
   ): Promise<boolean> {
     return withTransferCleanup(
       this,
@@ -5001,14 +5011,29 @@ export class SessionService {
       sessionId,
       assertCurrent,
       async (options, parent) => {
-        const removed = await this.removeSessionTranscripts(
-          sessionId,
-          options,
-          'active',
-          parent,
-          true,
-        );
-        if (!removed) return false;
+        if (transfer.resume) {
+          options.assertCanMutate?.();
+          options.assertCleanupOwned?.();
+          await transfer.commit?.(
+            () => options.assertCleanupOwned?.(),
+            () =>
+              this.confirmSessionTranscriptDeletionForLifecycle(
+                'active',
+                parent,
+              ),
+            () => {},
+          );
+        } else if (
+          !(await this.removeSessionTranscripts(
+            sessionId,
+            options,
+            'active',
+            parent,
+            transfer,
+          ))
+        ) {
+          return false;
+        }
         this.cleanupRemovedSessionFiles(sessionId, options, true);
         await this.removeSessionOrganization(
           sessionId,
@@ -5017,6 +5042,7 @@ export class SessionService {
         );
         return true;
       },
+      { allowMissing: transfer.resume },
     );
   }
 
@@ -5207,7 +5233,7 @@ export class SessionService {
     options: RemoveSessionOptions = {},
     expectedLocation?: SessionArchiveState,
     expectedParentIdentity?: SessionTranscriptParentIdentity,
-    transferred = false,
+    transfer?: TransferTranscriptRemoval,
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
@@ -5219,7 +5245,7 @@ export class SessionService {
       const physicalSnapshot = await this.resolveMaintainableSessionSnapshot(
         sessionId,
         true,
-        transferred,
+        Boolean(transfer),
       );
       if (physicalSnapshot.location === undefined) return false;
       if (options.onlyIfSubSessionStartup) {
@@ -5307,7 +5333,7 @@ export class SessionService {
       const preparedSessionIds = new Set<string>();
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
-        if (!transferred) {
+        if (!transfer) {
           artifactSnapshots.push(
             ...(await this.collectSessionArtifactSnapshots(
               identity.filePath,
@@ -5346,17 +5372,27 @@ export class SessionService {
       options.assertCanMutate?.();
       this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       for (const identity of physicalSnapshot.identities) {
-        if (transferred) {
+        const saveUsage = () =>
+          this.commitUsageSalvageBestEffort(
+            preparedUsage.get(identity.filePath) ?? null,
+          );
+        if (transfer) {
           advanceSessionArchiveGeneration(identity.filePath);
-          fs.unlinkSync(identity.filePath);
+          if (transfer.commit) {
+            await transfer.commit(
+              () => options.assertCleanupOwned?.(),
+              () => syncDurableDirectory(durableParent!),
+              saveUsage,
+            );
+          } else {
+            fs.unlinkSync(identity.filePath);
+          }
         } else {
           this.removeFileIfExists(identity.filePath);
         }
         this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         transcriptRemoved = true;
-        this.commitUsageSalvageBestEffort(
-          preparedUsage.get(identity.filePath) ?? null,
-        );
+        if (!transfer?.commit) saveUsage();
       }
       if (durableParent) {
         await syncDurableDirectory(durableParent);

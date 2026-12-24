@@ -5,6 +5,7 @@
  */
 
 import type { Application, Response } from 'express';
+import { statSync } from 'node:fs';
 import { mkdir, stat, statfs } from 'node:fs/promises';
 import { z } from 'zod';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
@@ -49,6 +50,10 @@ const transferOptions = z
     protocolVersion: z.literal(1),
     receiverId: z.string().uuid(),
     workspaceGeneration: z.string().min(1),
+    workspaceIdentity: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     sessionId: sessionIdSchema,
     includeArtifacts: z.boolean(),
     sizeBytes: z
@@ -69,6 +74,22 @@ function allowed(grant: DaemonLinkGrant, runtime: WorkspaceRuntime) {
 // Replacing a directory does not necessarily reload its registered runtime.
 function transferGeneration(runtime: WorkspaceRuntime, directory: string) {
   return sha(JSON.stringify([runtime.generationGuard?.id, directory]));
+}
+
+function workspaceStorageIdentity(
+  runtime: WorkspaceRuntime,
+  directory: string,
+) {
+  try {
+    const storage = statSync(operationsDir(runtime), { bigint: true });
+    if (storage.isDirectory() && storage.ino && storage.birthtimeNs > 0n)
+      return sha(
+        [directory, storage.dev, storage.ino, storage.birthtimeNs].join(':'),
+      );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return undefined;
 }
 
 function selection(
@@ -234,6 +255,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         receiverId: current(res).id,
         workspaceId: runtime.workspaceId,
         sessionId,
+        workspaceIdentity: workspaceStorageIdentity(runtime, directory),
       });
     }),
   );
@@ -254,7 +276,18 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
           upload.digest === options.digest &&
             (await stat(upload.file)).size === options.sizeBytes,
         );
-        assertGranted();
+        const assertTransferAccess = () => {
+          assertGranted();
+          check(
+            !options.workspaceIdentity ||
+              options.workspaceIdentity ===
+                workspaceStorageIdentity(ctx.runtime, directory),
+            'target_changed',
+            'Destination session storage changed.',
+            409,
+          );
+        };
+        assertTransferAccess();
         await runImportOperation(ctx.runtime, async () => {
           const record = await importSession(deps, ctx, {
             file: upload.file,
@@ -264,7 +297,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
             operationId,
             transfer: {
               directory,
-              assertGranted,
+              assertGranted: assertTransferAccess,
               sessionId: options.sessionId,
               receiverId: options.receiverId,
             },

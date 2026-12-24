@@ -5,7 +5,7 @@
  */
 
 import { createWriteStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { link, open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import {
@@ -32,6 +32,7 @@ import {
   assertMovable,
   finishMove,
   linkVersion,
+  moveRecoveryBundlePath,
   type MoveSource,
 } from './move-cleanup.js';
 import { fileVersion } from './export-files.js';
@@ -103,14 +104,24 @@ async function prepare(
     );
     await assertMovable(ctx, sessionId, transcript);
   }
-  const { stream, artifacts, origins, sourceVersion, assertUnchanged } =
-    await prepareSessionBundle(
-      ctx,
-      sessionId,
-      includeArtifacts ? stage : undefined,
-      new Date(exportedAt),
-    );
-  await pipeline(stream, createWriteStream(file, { flags: 'wx', mode: 0o600 }));
+  const {
+    stream,
+    artifacts,
+    origins,
+    sourceVersion,
+    bookmarkVersion,
+    assertUnchanged,
+  } = await prepareSessionBundle(
+    ctx,
+    sessionId,
+    includeArtifacts ? stage : undefined,
+    new Date(exportedAt),
+    move,
+  );
+  await pipeline(
+    stream,
+    createWriteStream(file, { flags: 'wx', mode: 0o600, flush: move }),
+  );
   const sizeBytes = (await stat(file)).size;
   const digest = await fileDigest(file);
   await assertUnchanged();
@@ -129,8 +140,10 @@ async function prepare(
     source = {
       directory,
       version,
+      bookmarkVersion,
       link: linkVersion(input.linkName),
       files: origins,
+      requiresRecoveryBundle: true,
     };
   }
   return {
@@ -148,6 +161,33 @@ async function prepare(
       })),
     },
   };
+}
+
+async function keepRecoveryBundle(
+  file: string,
+  journal: string,
+  digest: string,
+) {
+  const recovery = moveRecoveryBundlePath(journal);
+  try {
+    await link(file, recovery);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    check(
+      fileVersion(recovery) && (await fileDigest(recovery)) === digest,
+      'source_changed',
+      'The saved recovery bundle differs from the transfer.',
+      409,
+    );
+  }
+  if (process.platform !== 'win32') {
+    const directory = await open(path.dirname(recovery), 'r');
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  }
 }
 
 async function query(
@@ -250,7 +290,7 @@ export async function sendTransfer(
       const result = await query(ctx, journal, previous);
       if (result && result.status !== 'failed') return finish(result);
       check(
-        result ||
+        previous.item.targetIdentity ||
           previous.item.workspaceGeneration === input.workspaceGeneration,
         'target_changed',
         'The original destination is no longer selected.',
@@ -274,6 +314,7 @@ export async function sendTransfer(
             item.digest === previous.item.digest &&
             previous.move?.directory === record.move?.directory &&
             previous.move?.version === record.move?.version &&
+            previous.move?.bookmarkVersion === record.move?.bookmarkVersion &&
             previous.move?.link === record.move?.link &&
             previous.move?.files.every(
               (f, i) => f.version === record.move?.files[i]?.version,
@@ -282,8 +323,16 @@ export async function sendTransfer(
         'The source changed. Start a new transfer.',
         409,
       );
-      const link = await preflight(item);
+      const { link, targetIdentity } = await preflight(item);
       ctx.assertCurrent();
+      check(
+        !previous?.item.targetIdentity ||
+          previous.item.targetIdentity === targetIdentity,
+        'target_changed',
+        'The destination workspace or its session storage changed.',
+        409,
+      );
+      item.targetIdentity = targetIdentity;
       if (record.move)
         check(
           record.move.link === linkVersion(item.linkName),
@@ -292,6 +341,8 @@ export async function sendTransfer(
           409,
         );
       await recordOperation(journal, record);
+      // The target can disappear while a successful receipt is in transit.
+      if (record.move) await keepRecoveryBundle(file, journal, item.digest);
       ctx.assertCurrent();
       try {
         await upload(item, file, link);

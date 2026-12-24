@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstatSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { linkSync, lstatSync, renameSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { withTransferCleanup } from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
 import { releaseArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
@@ -26,9 +27,15 @@ import {
   sha,
   type PortableContext,
 } from './bundle.js';
-import { fileVersion, type TransferFile } from './export-files.js';
+import {
+  fileVersion,
+  matchesSnapshotForRelease,
+  matchesTransferFile,
+  type TransferFile,
+} from './export-files.js';
 import { fileDigest } from './input.js';
 import { recordOperation } from './import-session.js';
+import { bookmarksMatchVersion } from './portable-bookmarks.js';
 import { runImportOperation, type PortabilityDeps } from './routes.js';
 import { configuredLink, confirm } from './transfer-client.js';
 import type { TransferRecord } from './send-transfer.js';
@@ -36,9 +43,12 @@ import type { TransferRecord } from './send-transfer.js';
 export interface MoveSource {
   directory: string;
   version: string;
+  bookmarkVersion?: string;
   link: string;
   files: TransferFile[];
-  phase?: 'removing' | 'removed';
+  recoveryIdentity?: string;
+  requiresRecoveryBundle?: true;
+  phase?: 'removing' | 'staged' | 'committed' | 'removed';
 }
 
 export function linkVersion(name: string) {
@@ -55,12 +65,15 @@ function unchanged(same: unknown): asserts same {
   );
 }
 
-function matches(file: TransferFile) {
-  return (
-    file.version &&
-    fileVersion(file.file) === file.version &&
-    realpathSync.native(file.file) === file.file
-  );
+export function moveRecoveryBundlePath(journal: string) {
+  return join(dirname(journal), basename(journal, '.json') + '.recovery.zip');
+}
+
+function transcriptIdentity(file: string) {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() && stat.ino && stat.birthtimeNs > 0n
+    ? [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+    : undefined;
 }
 
 export async function assertIndependent(
@@ -94,8 +107,11 @@ export async function assertMovable(
   path: string,
 ) {
   check(
-    (await hasCompletedReply(path, id)) &&
-      canMoveIdleSession(ctx.runtime.workspaceCwd, path, id),
+    (await hasCompletedReply(
+      path,
+      id,
+      createWorkspaceRuntimeSessionService(ctx.runtime),
+    )) && canMoveIdleSession(ctx.runtime.workspaceCwd, path, id),
     'session_busy',
     'Wait until the session has finished its last turn.',
     409,
@@ -109,18 +125,30 @@ export async function finishMove(
   record: TransferRecord,
 ): Promise<TransferRecord> {
   const move = record.move;
-  if (!move || record.status !== 'confirmed') return record;
+  if (!move) return record;
   const { runtime } = ctx;
   const { sessionId, linkName, sourceVersion } = record.item;
   const service = createWorkspaceRuntimeSessionService(runtime);
   const transcript = service.getSessionTranscriptPath(sessionId);
+  const recovery = join(
+    dirname(transcript),
+    '.transfer-' + basename(journal, '.json') + '.jsonl',
+  );
+  const recoveryBundle = moveRecoveryBundlePath(journal);
+  let verifiedBundleVersion: string | undefined;
+  const hasRecoveryBundle = () =>
+    !!verifiedBundleVersion &&
+    fileVersion(recoveryBundle) === verifiedBundleVersion;
   const archived = join(
     service.getChatsDirForArchiveState('archived'),
     `${sessionId}.jsonl`,
   );
-  const assertAccess = () => {
+  const assertSourceWorkspace = () => {
     ctx.assertCurrent();
     unchanged(directoryIdentity(runtime) === move.directory);
+  };
+  const assertAccess = () => {
+    assertSourceWorkspace();
     check(
       linkVersion(linkName) === move.link,
       'target_changed',
@@ -131,7 +159,9 @@ export async function finishMove(
   const assertSource = () => {
     assertAccess();
     unchanged(
-      fileVersion(transcript) === move.version && move.files.every(matches),
+      fileVersion(transcript) === move.version &&
+        bookmarksMatchVersion(transcript, move.bookmarkVersion) &&
+        move.files.every(matchesTransferFile),
     );
     check(
       deps.workspaceRegistry.resolveLiveSessionOwner(sessionId).kind ===
@@ -144,11 +174,108 @@ export async function finishMove(
     );
   };
   const save = () => recordOperation(journal, record);
+  const saveMove = async (changes: Partial<MoveSource>) => {
+    const updated = { ...move, ...changes };
+    await recordOperation(journal, { ...record, move: updated });
+    Object.assign(move, updated);
+  };
+  const assertSourceAbsent = () => {
+    assertSourceWorkspace();
+    unchanged(
+      !lstatSync(transcript, { throwIfNoEntry: false }) &&
+        !lstatSync(archived, { throwIfNoEntry: false }) &&
+        deps.workspaceRegistry.resolveLiveSessionOwner(sessionId).kind ===
+          'not_found',
+    );
+  };
+  const assertTarget = async () => {
+    assertAccess();
+    const receipt = await confirm(record.item);
+    if (receipt === 'awaiting_confirmation')
+      throw new PortabilityError(
+        502,
+        'target_unavailable',
+        'The destination did not confirm the move.',
+      );
+    check(
+      receipt === 'confirmed',
+      'target_changed',
+      'The received session changed.',
+      409,
+    );
+    assertAccess();
+  };
+  const restoreSource = async (
+    assertOwned: () => void,
+    syncDirectory: () => Promise<void>,
+  ) => {
+    const staged = lstatSync(recovery, { throwIfNoEntry: false });
+    const original = staged ? recovery : transcript;
+    const version = fileVersion(original);
+    unchanged(
+      version &&
+        transcriptIdentity(original) === move.recoveryIdentity &&
+        (await fileDigest(original)) === sourceVersion &&
+        fileVersion(original) === version &&
+        !lstatSync(archived, { throwIfNoEntry: false }),
+    );
+    assertSourceWorkspace();
+    assertOwned();
+    if (staged) {
+      if (transcriptIdentity(transcript) !== move.recoveryIdentity) {
+        assertSourceAbsent();
+        try {
+          linkSync(recovery, transcript);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+            throw new SessionTranscriptChangedError();
+          throw error;
+        }
+      }
+      await syncDirectory();
+      unchanged(
+        transcriptIdentity(transcript) === move.recoveryIdentity &&
+          transcriptIdentity(recovery) === move.recoveryIdentity,
+      );
+      unlinkSync(recovery);
+      await syncDirectory();
+    }
+    unchanged(transcriptIdentity(transcript) === move.recoveryIdentity);
+    await saveMove({
+      phase: undefined,
+      recoveryIdentity: undefined,
+      version: fileVersion(transcript)!,
+    });
+  };
+  const discardRecovery = async (
+    assertOwned: () => void,
+    syncDirectory: () => Promise<void>,
+  ) => {
+    if (!hasRecoveryBundle() || !lstatSync(recovery, { throwIfNoEntry: false }))
+      return;
+    const version = fileVersion(recovery);
+    unchanged(
+      version &&
+        transcriptIdentity(recovery) === move.recoveryIdentity &&
+        (await fileDigest(recovery)) === sourceVersion &&
+        fileVersion(recovery) === version,
+    );
+    assertOwned();
+    assertSourceAbsent();
+    if (hasRecoveryBundle()) {
+      unlinkSync(recovery);
+      await syncDirectory();
+    }
+  };
   const prepareRemoval = async () => {
     assertAccess();
     const location =
       await service.getSessionTranscriptLocationForLifecycle(sessionId);
-    if (move.phase === 'removed' || (move.phase === 'removing' && !location)) {
+    if (
+      move.phase === 'removed' ||
+      move.phase === 'committed' ||
+      (move.phase === 'removing' && !location)
+    ) {
       // A crash after unlink must never apply the operation to a replacement session.
       unchanged(!location);
       if (move.phase === 'removing') {
@@ -167,7 +294,7 @@ export async function finishMove(
       await service.assertSessionMoveSupported(sessionId, service);
       unchanged(
         (await fileDigest(transcript)) === sourceVersion &&
-          move.files.every(matches),
+          move.files.every(matchesTransferFile),
       );
       for (const file of move.files)
         unchanged((await fileDigest(file.file)) === file.digest);
@@ -193,39 +320,88 @@ export async function finishMove(
   };
   const cleanup = async (remove: boolean) => {
     assertAccess();
-    if (remove) {
-      assertSource();
-      move.phase = 'removing';
-      await save();
+    const bundleVersion = fileVersion(recoveryBundle);
+    if (
+      bundleVersion &&
+      (await fileDigest(recoveryBundle)) === record.item.digest
+    )
+      verifiedBundleVersion = bundleVersion;
+    const resume = move.phase === 'committed';
+    if (remove || resume) {
+      if (remove) {
+        assertSource();
+        unchanged(
+          !(move.requiresRecoveryBundle || move.bookmarkVersion) ||
+            hasRecoveryBundle(),
+        );
+        const recoveryIdentity = transcriptIdentity(transcript);
+        unchanged(recoveryIdentity);
+        await saveMove({ phase: 'staged', recoveryIdentity });
+      }
       try {
         unchanged(
-          await service.removeTransferredSession(sessionId, assertSource),
+          await service.removeTransferredSession(
+            sessionId,
+            resume ? assertSourceAbsent : assertSource,
+            {
+              resume,
+              commit: async (assertOwned, syncDirectory, saveUsage) => {
+                if (!resume) {
+                  unchanged(!lstatSync(recovery, { throwIfNoEntry: false }));
+                  renameSync(transcript, recovery);
+                  const version = fileVersion(recovery);
+                  try {
+                    await syncDirectory();
+                    await assertTarget();
+                    assertOwned();
+                    assertSourceAbsent();
+                    unchanged(
+                      version &&
+                        fileVersion(recovery) === version &&
+                        bookmarksMatchVersion(
+                          transcript,
+                          move.bookmarkVersion,
+                        ) &&
+                        move.files.every(matchesTransferFile) &&
+                        (!(
+                          move.requiresRecoveryBundle || move.bookmarkVersion
+                        ) ||
+                          hasRecoveryBundle()),
+                    );
+                    saveUsage();
+                    await saveMove({ phase: 'committed' });
+                  } catch (error) {
+                    await restoreSource(assertOwned, syncDirectory);
+                    throw error;
+                  }
+                }
+                await discardRecovery(assertOwned, syncDirectory);
+              },
+            },
+          ),
         );
       } finally {
         invalidateSessionListsAndMarkCatalog(runtime, ['active'], {
           sessionIds: [sessionId],
         });
       }
-      move.phase = 'removed';
-      await save();
+      await saveMove({ phase: 'removed', recoveryIdentity: undefined });
     }
 
+    const assertRemoved = () => {
+      assertAccess();
+      assertSourceAbsent();
+    };
     for (const file of move.files) {
       if (file.source !== 'pending' || !file.snapshot) continue;
-      const assertRemoved = () => {
-        assertAccess();
-        unchanged(
-          !lstatSync(transcript, { throwIfNoEntry: false }) &&
-            !lstatSync(archived, { throwIfNoEntry: false }) &&
-            deps.workspaceRegistry.resolveLiveSessionOwner(sessionId).kind ===
-              'not_found',
-        );
-      };
       assertRemoved();
-      if (
-        !matches(file) ||
-        lstatSync(file.file).nlink !== 1 ||
-        (await fileDigest(file.file)) !== file.digest
+      if (!hasRecoveryBundle()) {
+        file.source = 'retained';
+        file.reason = 'recovery_bundle_unavailable';
+      } else if (
+        !matchesSnapshotForRelease(file) ||
+        (lstatSync(file.file, { throwIfNoEntry: false }) &&
+          (await fileDigest(file.file)) !== file.digest)
       ) {
         file.source = 'retained';
         file.reason = 'file_changed';
@@ -237,23 +413,53 @@ export async function finishMove(
           undefined,
           () => {
             assertRemoved();
-            if (lstatSync(file.file, { throwIfNoEntry: false }))
-              unchanged(matches(file));
+            unchanged(hasRecoveryBundle() && matchesSnapshotForRelease(file));
           },
-        ).catch((error: unknown) => {
-          // A crash can leave a snapshot with its reference already removed.
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-          throw error;
-        });
+          {
+            started: file.releaseStarted === true,
+            markStarted: async () => {
+              file.releaseStarted = true;
+              await save();
+            },
+          },
+        );
         file.source = released ? 'released' : 'retained';
         if (!released) file.reason = 'ownership_unverified';
       }
       await save();
     }
+    await recordOperation(journal, { ...record, status: 'completed' });
     record.status = 'completed';
-    await save();
   };
   try {
+    if (move.phase === 'staged') {
+      await runImportOperation(runtime, () =>
+        deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
+          withTransferCleanup(
+            service,
+            runtime.sessionRuntimeBaseDir,
+            sessionId,
+            assertSourceWorkspace,
+            async (options, parent) => {
+              await restoreSource(
+                () => options.assertCanMutate?.(),
+                () =>
+                  service.confirmSessionTranscriptDeletionForLifecycle(
+                    'active',
+                    parent,
+                  ),
+              );
+              invalidateSessionListsAndMarkCatalog(runtime, ['active'], {
+                sessionIds: [sessionId],
+              });
+              return true;
+            },
+            { allowMissing: true },
+          ),
+        ),
+      );
+    }
+    if (record.status !== 'confirmed') return record;
     const remove = await runImportOperation(runtime, () =>
       deps.archiveCoordinator.runExclusiveAfterShared(
         sessionId,
@@ -262,23 +468,7 @@ export async function finishMove(
     );
     // Closing a live session and waiting for readers can take a long time.
     // Refresh the receipt outside both locks, then take the source without queuing.
-    assertAccess();
-    let receipt;
-    try {
-      receipt = await confirm(record.item);
-    } catch (error) {
-      if (error instanceof PortabilityError && error.code === 'target_changed')
-        throw error;
-      return { ...record, status: 'awaiting_confirmation' as const };
-    }
-    if (receipt === 'awaiting_confirmation')
-      return { ...record, status: receipt };
-    check(
-      receipt === 'confirmed',
-      'target_changed',
-      'The received session changed.',
-      409,
-    );
+    await assertTarget();
     await runImportOperation(runtime, () =>
       deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
         cleanup(remove),
@@ -295,7 +485,9 @@ export async function finishMove(
       error.code === 'target_changed'
     )
       record.status = 'target_changed';
-    else return { ...record, status: 'confirmed' as const };
+    else if (error instanceof PortabilityError && error.status >= 500)
+      return { ...record, status: 'awaiting_confirmation' as const };
+    else return record;
     await save();
   }
   return record;

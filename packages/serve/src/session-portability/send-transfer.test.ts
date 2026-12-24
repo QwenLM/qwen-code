@@ -24,6 +24,11 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import {
+  addSessionBookmark,
+  readSessionBookmarksSidecar,
+  sessionBookmarksSidecarPathForTranscript,
+} from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
 import * as snapshots from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   stableSessionArtifactId,
@@ -48,6 +53,9 @@ import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerTransferRoutes } from './transfer-routes.js';
 import { sha } from './bundle.js';
+import { operationsDir } from './import-session.js';
+import { readBundle } from './input.js';
+import { moveRecoveryBundlePath } from './move-cleanup.js';
 import { registerTransferReceiver } from './receive-transfer.js';
 import { getTransferStatus, sendTransfer } from './send-transfer.js';
 import { discoverTransferTarget } from './transfer-client.js';
@@ -94,6 +102,7 @@ async function setup(
   disconnect?:
     | 'before-upload'
     | 'after-commit'
+    | 'replace-storage'
     | 'replace-link'
     | 'failed-receipt'
     | 'partial-receipt',
@@ -137,7 +146,7 @@ async function setup(
     }
     next();
   });
-  app.post(url, (_req, res, next) => {
+  app.post(url, async (_req, res, next) => {
     traffic.uploads++;
     if (traffic.uploads === 1) {
       if (disconnect === 'before-upload') {
@@ -145,6 +154,11 @@ async function setup(
         return;
       }
       if (disconnect === 'after-commit') res.json = () => res.destroy();
+      if (disconnect === 'replace-storage') {
+        const storage = target.sessionRuntimeBaseDir;
+        await rename(storage, storage + '-original');
+        await mkdir(storage);
+      }
     }
     next();
   });
@@ -190,9 +204,13 @@ async function setup(
     input,
     deps,
     source,
+    target,
     traffic,
     transcript,
     sourceFile,
+    recoveryFile: moveRecoveryBundlePath(
+      path.join(operationsDir(source), sha('send\0' + operationId) + '.json'),
+    ),
     destination: path.join(target.workspaceCwd, report),
     targetHistory:
       createWorkspaceRuntimeSessionService(target).getSessionTranscriptPath(
@@ -462,11 +480,11 @@ describe('session transfer sender', () => {
   });
 });
 
-async function setupMove(includeArtifacts: boolean, dropReply = false) {
-  const fixture = await setup(
-    includeArtifacts,
-    dropReply ? 'after-commit' : undefined,
-  );
+async function setupMove(
+  includeArtifacts: boolean,
+  disconnect?: 'after-commit' | 'before-upload' | 'replace-storage',
+) {
+  const fixture = await setup(includeArtifacts, disconnect);
   const { deps, input } = fixture;
   const app = express();
   app.use(express.json());
@@ -504,6 +522,114 @@ async function setupMove(includeArtifacts: boolean, dropReply = false) {
 }
 
 describe('cross-daemon moves', () => {
+  it('restores the source when the target is deleted after the last confirmation before cleanup', async () => {
+    const { deps, move, targetHistory, checkSource } = await setupMove(false);
+    const run = deps.archiveCoordinator.runExclusiveMany.bind(
+      deps.archiveCoordinator,
+    );
+    const beforeRemoval = vi
+      .spyOn(deps.archiveCoordinator, 'runExclusiveMany')
+      .mockImplementationOnce(async (ids, cleanup) => {
+        await rm(targetHistory);
+        return run(ids, cleanup);
+      });
+    try {
+      expect((await move().expect(200)).body.status).toBe('target_changed');
+      expect(beforeRemoval).toHaveBeenCalledOnce();
+      await checkSource();
+    } finally {
+      beforeRemoval.mockRestore();
+    }
+  });
+
+  it('retries an unreceived upload after the unchanged receiver restarts', async () => {
+    const { input, target, move, status, checkSource, traffic } =
+      await setupMove(false, 'before-upload');
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    target.generationGuard = createWorkspaceGenerationGuard();
+    const { workspaces } = await discoverTransferTarget(input.linkName);
+    const targetWorkspaceGeneration = workspaces[0]!.workspaceGeneration;
+    expect(targetWorkspaceGeneration).not.toBe(input.workspaceGeneration);
+    expect((await status().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    await checkSource();
+    expect(
+      (await move({ targetWorkspaceGeneration }).expect(200)).body.status,
+    ).toBe('completed');
+    expect(traffic.uploads).toBe(2);
+  });
+
+  it('rejects the original operation after the receiver replaces its workspace directory', async () => {
+    const { input, target, move, checkSource, traffic } = await setupMove(
+      false,
+      'before-upload',
+    );
+    await move().expect(200);
+    await rename(target.workspaceCwd, target.workspaceCwd + '-original');
+    await mkdir(target.workspaceCwd);
+    const { workspaces } = await discoverTransferTarget(input.linkName);
+    const targetWorkspaceGeneration = workspaces[0]!.workspaceGeneration;
+    expect(
+      (await move({ targetWorkspaceGeneration }).expect(409)).body.code,
+    ).toBe('target_changed');
+    expect(traffic.uploads).toBe(1);
+    await checkSource();
+  });
+
+  it('refuses to publish if the receiver replaces its session storage after preflight', async () => {
+    const { move, targetHistory, checkSource } = await setupMove(
+      false,
+      'replace-storage',
+    );
+    expect((await move().expect(409)).body.code).toBe('target_changed');
+    await expect(readFile(targetHistory)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await checkSource();
+  });
+
+  it('retains an importable recovery bundle after source cleanup', async () => {
+    const { recoveryFile, transcript, move } = await setupMove(true);
+    expect((await move().expect(200)).body.status).toBe('completed');
+    await expect(readFile(transcript)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    const bundle = await readBundle(recoveryFile, sessionId + '.zip');
+    expect(bundle.sourceSessionId).toBe(sessionId);
+    expect(bundle.history).toContain('answer');
+    expect(bundle.manifest?.artifacts).toMatchObject([{ status: 'included' }]);
+  });
+
+  it('keeps the source if its recovery bundle disappears before a retry', async () => {
+    const { move, recoveryFile, checkSource } = await setupMove(
+      false,
+      'after-commit',
+    );
+    await move().expect(200);
+    await rm(recoveryFile);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    await checkSource();
+  });
+
+  it('keeps a bookmark added at the source after the receipt was lost', async () => {
+    const { move, transcript, checkSource } = await setupMove(
+      false,
+      'after-commit',
+    );
+    await move().expect(200);
+    const bookmarkFile = sessionBookmarksSidecarPathForTranscript(transcript);
+    const turnId = sessionId + '########1';
+    addSessionBookmark(bookmarkFile, turnId);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(readSessionBookmarksSidecar(bookmarkFile)).toMatchObject([
+      { turnId },
+    ]);
+    await checkSource();
+  });
+
   it('rechecks the receiver after waiting for source maintenance', async () => {
     const { move, source, traffic, targetHistory, checkSource } =
       await setupMove(false);
@@ -656,7 +782,7 @@ describe('cross-daemon moves', () => {
         transcript,
         destination,
         targetHistory,
-      } = await setupMove(files, true);
+      } = await setupMove(files, 'after-commit');
       expect((await move().expect(200)).body).toMatchObject({
         status: 'awaiting_confirmation',
         artifacts: [
@@ -699,7 +825,7 @@ describe('cross-daemon moves', () => {
     'keeps the source after a change to %s',
     async (change) => {
       const { move, status, traffic, transcript, sourceFile, destination } =
-        await setupMove(true, true);
+        await setupMove(true, 'after-commit');
       await move().expect(200);
       let expected = await readFile(transcript, 'utf8');
       if (change === 'same bytes') {
@@ -733,7 +859,7 @@ describe('cross-daemon moves', () => {
   it('waits for an external writer after delivery, then finishes without resending', async () => {
     const { move, status, traffic, checkSource, source } = await setupMove(
       false,
-      true,
+      'after-commit',
     );
     await move().expect(200);
     const lease = await createWorkspaceRuntimeSessionService(

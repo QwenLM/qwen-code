@@ -4608,7 +4608,7 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 }
 ```
 
-3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
+3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender verifies the destination directory and session storage before uploading again. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
 
 | Status                               | Meaning                                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -4618,7 +4618,11 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 | `source_changed` or `target_changed` | Review both copies. Automatic cleanup has stopped.                                           |
 | `failed`                             | The receiver rejected the transfer. Check the destination before starting another operation. |
 
-History-only moves retain every source file. With files selected the destination must restore every eligible file. The sender can release its reference to a verified managed webpage snapshot. Shared snapshots remain available to other sessions. Workspace files stay on disk because registration does not prove exclusive ownership.
+Both move modes carry saved turn bookmarks. History-only moves retain every source file. With files selected the destination must restore every eligible file. The sender can release its reference to a verified managed webpage snapshot. Shared snapshots remain available to other sessions. Workspace files stay on disk because registration does not prove exclusive ownership.
+
+The sender parks the original transcript during its final destination check. If the check fails, the sender restores the original transcript. After a sender restart, repeating the move reconciles the parked transcript. A replacement session with the same ID keeps its data.
+
+The sender keeps the verified upload ZIP in its runtime directory under `session-portability/`. Find the operation's JSON journal by `item.operationId` and use the file with the same basename and the `.recovery.zip` extension. To recover the copy, pass that ZIP to `POST /workspaces/:workspace/session-imports` or the SDK `importSessions` method with `idPolicy: "preserve"` and the desired `includeArtifacts` setting. The target workspace must have the original session ID available.
 
 ### `POST /session/:id/move`
 

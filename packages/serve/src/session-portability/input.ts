@@ -26,6 +26,10 @@ import { z } from 'zod';
 import { isPortableArtifactPath } from './artifact-path.js';
 import { MAX_UPLOAD_BYTES } from '../fs/policy.js';
 import {
+  bookmarkFeature,
+  portableBookmarksSchema,
+} from './portable-bookmarks.js';
+import {
   bundleLimits,
   sha,
   sessionIdSchema,
@@ -66,18 +70,25 @@ const artifact = z.object({
     .extend({ entry: z.string(), relativePath: z.string() })
     .optional(),
 });
-const schema = z.object({
-  format: z.literal('qwen-session'),
-  version: z.literal(1),
-  requiredFeatures: z.array(z.never()).optional(),
-  sourceSessionId: sessionIdSchema,
-  title: z.string(),
-  exportedAt: z.string(),
-  transcript: content,
-  artifactsIncomplete: z.boolean().optional(),
-  artifactMode: z.enum(['complete', 'partial', 'excluded']),
-  artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
-});
+const schema = z
+  .object({
+    format: z.literal('qwen-session'),
+    version: z.literal(1),
+    requiredFeatures: z.array(z.literal(bookmarkFeature)).max(1).optional(),
+    bookmarks: portableBookmarksSchema.optional(),
+    sourceSessionId: sessionIdSchema,
+    title: z.string(),
+    exportedAt: z.string(),
+    transcript: content,
+    artifactsIncomplete: z.boolean().optional(),
+    artifactMode: z.enum(['complete', 'partial', 'excluded']),
+    artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
+  })
+  .refine((manifest) =>
+    manifest.requiredFeatures?.length
+      ? !!manifest.bookmarks?.length
+      : manifest.bookmarks === undefined,
+  );
 export async function withStaging<T>(
   directory: string,
   run: (stage: string) => Promise<T>,

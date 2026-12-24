@@ -34,6 +34,12 @@ const destination = receiver.extend({
   workspaceId,
   sessionId: sessionIdSchema,
 });
+const preflightResult = destination.extend({
+  workspaceIdentity: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
 const receipt = destination.extend({
   digest: z.string(),
   includeArtifacts: z.boolean(),
@@ -60,6 +66,7 @@ export type TransferSnapshot = TransferInput & {
   sizeBytes: number;
   exportedAt: string;
   sourceVersion: string;
+  targetIdentity?: string;
   artifacts: Array<{ artifactId: string; status: string }>;
 };
 
@@ -141,6 +148,7 @@ function options(item: TransferSnapshot) {
   const {
     receiverId,
     workspaceGeneration,
+    targetIdentity,
     sessionId,
     includeArtifacts,
     digest,
@@ -150,6 +158,7 @@ function options(item: TransferSnapshot) {
     protocolVersion: 1,
     receiverId,
     workspaceGeneration,
+    ...(targetIdentity && { workspaceIdentity: targetIdentity }),
     sessionId,
     includeArtifacts,
     digest,
@@ -172,14 +181,14 @@ export async function preflight(item: TransferSnapshot) {
     '/' + workspaceId.parse(item.workspaceId) + '/check',
     JSON.stringify(options(item)),
   );
-  const target = destination.safeParse(reply);
+  const target = preflightResult.safeParse(reply);
   check(
     target.success && matches(target.data, item),
     'target_changed',
     'The destination changed.',
     409,
   );
-  return link;
+  return { link, targetIdentity: target.data.workspaceIdentity };
 }
 
 export async function upload(

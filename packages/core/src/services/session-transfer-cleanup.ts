@@ -25,10 +25,12 @@ export async function withTransferCleanup(
     options: RemoveSessionOptions,
     parent: SessionTranscriptParentIdentity,
   ) => Promise<boolean>,
+  { allowMissing = false } = {},
 ) {
   if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return false;
   const file = service.getSessionTranscriptPath(sessionId);
-  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return false;
+  if (!allowMissing && !fs.lstatSync(file, { throwIfNoEntry: false }))
+    return false;
   return withHistoryMaintenance(
     root,
     service.getProjectRoot(),

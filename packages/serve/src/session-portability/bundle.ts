@@ -20,6 +20,11 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { stageArtifacts } from './export-files.js';
 import { sessionLiveOnBridge } from '../server/session-archive.js';
+import {
+  bookmarkFeature,
+  bookmarksMatchVersion,
+  readPortableBookmarks,
+} from './portable-bookmarks.js';
 
 const MiB = 1024 * 1024;
 export const bundleLimits = {
@@ -103,6 +108,7 @@ export async function prepareSessionBundle(
   sessionId: string,
   stage?: string,
   transferTime?: Date,
+  includeBookmarks = false,
 ) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -158,6 +164,7 @@ export async function prepareSessionBundle(
     await assertNoWriter();
   }
   const path = service.getSessionTranscriptPath(sessionId);
+  const bookmarks = includeBookmarks ? readPortableBookmarks(path) : undefined;
   const before = await lstat(path);
   check(
     before.isFile() && before.size <= bundleLimits.maxSessionHistoryBytes,
@@ -226,6 +233,10 @@ export async function prepareSessionBundle(
       artifactMode,
       artifacts,
       ...(history.artifactsIncomplete && { artifactsIncomplete: true }),
+      ...(bookmarks?.version && {
+        requiredFeatures: [bookmarkFeature],
+        bookmarks: bookmarks.bookmarks,
+      }),
     }),
   );
   check(
@@ -265,6 +276,12 @@ export async function prepareSessionBundle(
         before.mtimeMs === after.mtimeMs,
       'session_changed',
       'Session changed while exporting.',
+      409,
+    );
+    check(
+      !bookmarks || bookmarksMatchVersion(path, bookmarks.version),
+      'source_changed',
+      'Session bookmarks changed while exporting.',
       409,
     );
     assertCurrent();
@@ -309,5 +326,6 @@ export async function prepareSessionBundle(
     origins: files.map((file) => file.origin),
     assertUnchanged,
     sourceVersion: transferTime ? sha(text) : undefined,
+    bookmarkVersion: bookmarks?.version,
   };
 }

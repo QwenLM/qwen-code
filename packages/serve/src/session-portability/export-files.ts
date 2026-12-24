@@ -5,9 +5,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { lstatSync, type BigIntStats } from 'node:fs';
+import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import {
   getWebPreviewSnapshotId,
@@ -47,8 +48,63 @@ export interface TransferFile {
     PersistedSessionArtifact,
     'kind' | 'storage' | 'title' | 'url' | 'managedId' | 'metadata'
   >;
+  snapshotDirectoryVersion?: string;
+  releaseStarted?: boolean;
   source: 'retained' | 'released' | 'pending';
   reason?: string;
+}
+
+function snapshotDirectoryVersion(stat?: BigIntStats) {
+  if (!stat?.isDirectory() || !stat.ino || stat.birthtimeNs <= 0n)
+    return undefined;
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
+export function matchesTransferFile(file: TransferFile): boolean {
+  try {
+    return (
+      !!file.version &&
+      fileVersion(file.file) === file.version &&
+      realpathSync.native(
+        file.snapshot?.url ? fileURLToPath(file.snapshot.url) : file.file,
+      ) === file.file
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+export function matchesSnapshotForRelease(file: TransferFile): boolean {
+  if (!file.snapshot?.url || !file.snapshotDirectoryVersion) return false;
+  const directory = path.dirname(file.file);
+  const original = fileURLToPath(file.snapshot.url);
+  try {
+    if (
+      realpathSync.native(path.dirname(path.dirname(original))) !==
+      path.dirname(directory)
+    )
+      return false;
+    const current = lstatSync(directory, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!current) return file.releaseStarted === true;
+    if (snapshotDirectoryVersion(current) !== file.snapshotDirectoryVersion)
+      return false;
+    const content = lstatSync(file.file, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    return content
+      ? content.nlink === 1n && matchesTransferFile(file)
+      : file.releaseStarted === true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
 }
 
 type Staged = {
@@ -172,15 +228,21 @@ async function stageFile(
   }
   ctx.assertCurrent();
   if (!workspace) {
-    const file = path.join(
+    const original = path.join(
       runtime.sessionRuntimeBaseDir,
       'artifacts',
       'snapshots',
       snapshotId!,
       'index.html',
     );
+    // The runtime base directory can be configured through an alias.
+    const file = await realpath(original).catch(() => undefined);
+    if (!file) return 'missing';
     const version = await lstat(file, { bigint: true })
       .then(versionOf)
+      .catch(() => undefined);
+    const directoryVersion = await lstat(path.dirname(file), { bigint: true })
+      .then(snapshotDirectoryVersion)
       .catch(() => undefined);
     const html = await readArtifactSnapshot(
       artifact,
@@ -205,6 +267,7 @@ async function stageFile(
       artifactId,
       file,
       version,
+      snapshotDirectoryVersion: directoryVersion,
       source: 'pending',
       snapshot: { kind, storage, title, url, managedId, metadata },
     };
