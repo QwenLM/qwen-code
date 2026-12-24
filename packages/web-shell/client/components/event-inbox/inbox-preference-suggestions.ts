@@ -589,16 +589,6 @@ export function dismissPreferenceSuggestion(
   return true;
 }
 
-export function clearDismissedPreferenceSuggestions(
-  daemonOrigin?: string,
-): void {
-  const storageKey = preferenceStorageKey(daemonOrigin);
-  const current = syncPreferenceStoreCache(storageKey);
-  if (current.dismissed.length === 0) return;
-  const nextEvents = current.events.map(cloneEvent);
-  writePreferenceStoreState(storageKey, nextEvents, []);
-}
-
 function isPatternCoveredByEnabledPolicy(
   policies: readonly DaemonInboxAgentPolicy[],
   pattern: {

@@ -28,6 +28,7 @@ import {
   DaemonTargetProvider,
   useDaemonTarget,
 } from '../../config/daemon-target';
+import { DaemonWorkspaceProvider } from '../../daemon/workspace/DaemonWorkspaceProvider';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
 import {
@@ -874,6 +875,66 @@ describe('InboxScheduler preference suggestions', () => {
       expect(parsedB.dismissed.length).toBeGreaterThan(0);
     } finally {
       window.history.replaceState(null, '', originalHref);
+    }
+  });
+
+  it('scopes embedded-shell signals to the workspace provider baseUrl without a daemon target provider', async () => {
+    const embedded = 'https://embedded.example';
+    const client = makeClient();
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_errored',
+          workspaceId: 'alpha',
+        },
+      ]),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input) => {
+        const path = new URL(String(input), window.location.origin).pathname;
+        if (path === '/capabilities') {
+          return Response.json({ qwenCodeVersion: '0.31.0', features: [] });
+        }
+        return Response.json({});
+      }),
+    );
+    try {
+      render(
+        <DaemonWorkspaceProvider baseUrl={embedded}>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client as unknown as DaemonClient}
+              open
+              onOpen={vi.fn()}
+              onEvents={vi.fn()}
+              start="decisions"
+              decisions={{
+                available: true,
+                cases: [makeCase()],
+                refresh: vi.fn(),
+                revalidate: vi.fn(),
+              }}
+            />
+          </I18nProvider>
+        </DaemonWorkspaceProvider>,
+      );
+
+      await approveCase(client);
+
+      await waitFor(() => {
+        const raw = window.localStorage.getItem(preferenceStorageKey(embedded));
+        expect(raw).not.toBeNull();
+        const parsed = JSON.parse(raw!) as { events: unknown[] };
+        expect(parsed.events).toHaveLength(1);
+      });
+      expect(
+        window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
+      ).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
