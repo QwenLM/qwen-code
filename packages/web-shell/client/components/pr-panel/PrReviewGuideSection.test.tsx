@@ -94,6 +94,24 @@ const SAMPLE_GUIDE_RESPONSE: DaemonGitHubPrReviewGuideResponse = {
   },
 };
 
+function makeGuideResponseForHead2(
+  stopTitle = 'Head B stop',
+): DaemonGitHubPrReviewGuideResponse {
+  const base = SAMPLE_GUIDE_RESPONSE;
+  return {
+    ...base,
+    currentHeadSha: HEAD_SHA_2,
+    guide: {
+      ...base.guide!,
+      headSha: HEAD_SHA_2,
+      stops: [
+        { ...base.guide!.stops[0]!, title: stopTitle },
+        ...base.guide!.stops.slice(1),
+      ],
+    },
+  };
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -341,8 +359,18 @@ describe('PrReviewGuideSection', () => {
     expect(byId('pr-guide-stale-banner')).toBeNull();
   });
 
-  it('shows a stale banner when the parent headSha prop advances past the cached guide', async () => {
-    const fetchGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
+  it('shows a stale banner and re-queries when the parent headSha prop advances past the cached guide', async () => {
+    const staleHead2Response: DaemonGitHubPrReviewGuideResponse = {
+      ...SAMPLE_GUIDE_RESPONSE,
+      status: 'stale',
+      stale: true,
+      currentHeadSha: HEAD_SHA_2,
+    };
+    const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
+      options?.headSha === HEAD_SHA_2
+        ? staleHead2Response
+        : SAMPLE_GUIDE_RESPONSE,
+    );
     mount({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
     await flush();
     expect(byId('pr-guide-stale-banner')).toBeNull();
@@ -350,6 +378,10 @@ describe('PrReviewGuideSection', () => {
     rerender({ fetchGuide, currentHeadSha: HEAD_SHA_2 });
     await flush();
 
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(fetchGuide.mock.calls[1]![0]).toMatchObject({
+      headSha: HEAD_SHA_2,
+    });
     const banner = byId('pr-guide-stale-banner');
     expect(banner).not.toBeNull();
     expect(banner?.textContent).toContain('1111111');
@@ -652,6 +684,115 @@ describe('PrReviewGuideSection', () => {
       headSha: HEAD_SHA_2,
     });
     expect(byId('pr-guide-stale-banner')).not.toBeNull();
+  });
+
+  it('re-queries the new head when parent headSha advances and shows the ready guide for B', async () => {
+    const guideB = makeGuideResponseForHead2();
+    const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
+      options?.headSha === HEAD_SHA_2 ? guideB : SAMPLE_GUIDE_RESPONSE,
+    );
+    mount({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_2 });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(fetchGuide.mock.calls[1]![0]).toMatchObject({
+      headSha: HEAD_SHA_2,
+    });
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Head B stop');
+  });
+
+  it('clears a stale banner from an old-head refresh response by re-querying B', async () => {
+    const guideB = makeGuideResponseForHead2();
+    const staleBFromOldRequest: DaemonGitHubPrReviewGuideResponse = {
+      ...guideB,
+      status: 'stale',
+      stale: true,
+      currentHeadSha: HEAD_SHA_1,
+    };
+    const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
+      options?.headSha === HEAD_SHA_2 ? guideB : staleBFromOldRequest,
+    );
+    mount({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+    expect(byId('pr-guide-stale-banner')).not.toBeNull();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_2 });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(fetchGuide.mock.calls[1]![0]).toMatchObject({
+      headSha: HEAD_SHA_2,
+    });
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Head B stop');
+  });
+
+  it('marks an already-displayed guide stale when the first head arrives (undefined -> newer)', async () => {
+    const staleHead2Response: DaemonGitHubPrReviewGuideResponse = {
+      ...SAMPLE_GUIDE_RESPONSE,
+      status: 'stale',
+      stale: true,
+      currentHeadSha: HEAD_SHA_2,
+    };
+    const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
+      options?.headSha === HEAD_SHA_2
+        ? staleHead2Response
+        : SAMPLE_GUIDE_RESPONSE,
+    );
+    mount({ fetchGuide, currentHeadSha: undefined, refreshSeq: 0 });
+    await flush();
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_2, refreshSeq: 0 });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    const banner = byId('pr-guide-stale-banner');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('1111111');
+    expect(banner?.textContent).toContain('2222222');
+  });
+
+  it('does not mark a matching first head stale or issue an extra cache read', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
+    mount({ fetchGuide, currentHeadSha: undefined, refreshSeq: 0 });
+    await flush();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_1, refreshSeq: 0 });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
+  });
+
+  it('does not re-query when a headless cache read already matches the head that arrives', async () => {
+    let resolveInitial!: (value: DaemonGitHubPrReviewGuideResponse) => void;
+    const initialPromise = new Promise<DaemonGitHubPrReviewGuideResponse>(
+      (resolve) => {
+        resolveInitial = resolve;
+      },
+    );
+    const fetchGuide = vi.fn().mockReturnValueOnce(initialPromise);
+    mount({ fetchGuide, currentHeadSha: undefined, refreshSeq: 0 });
+    await flush();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_1, refreshSeq: 0 });
+    await flush();
+
+    await act(async () => {
+      resolveInitial(SAMPLE_GUIDE_RESPONSE);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
   });
 
   it('localizes the deterministic fallback stop title and summary in non-English locales', async () => {

@@ -331,9 +331,14 @@ export function PrReviewGuideSection({
       responseRef.current?.currentHeadSha ??
       responseRef.current?.guide?.headSha;
     if (currentHeadSha && serverHead) {
-      setPropHeadOverride(
-        currentHeadSha !== serverHead ? currentHeadSha : null,
-      );
+      const mismatch = currentHeadSha !== serverHead;
+      setPropHeadOverride(mismatch ? currentHeadSha : null);
+      if (mismatch) {
+        // A completed cache read may have used the previous head (e.g. a
+        // refresh whose metadata arrived after the guide GET); re-read the
+        // cache for the new head so an existing fresh guide is picked up.
+        void loadCachedGuideRef.current();
+      }
     } else {
       setPropHeadOverride(null);
     }

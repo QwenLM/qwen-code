@@ -795,4 +795,70 @@ describe('github-pr-review-guide-fetch parsers', () => {
     expect(result.hasInconsistentHeadSha).toBeUndefined();
     expect(mocked).toHaveBeenCalledTimes(2);
   });
+
+  it('marks an empty trailing page unconfirmed only when changedFilesHint exceeds fetched files', async () => {
+    const shaA = 'a'.repeat(40);
+    const page1 = JSON.stringify(
+      Array.from({ length: 100 }, (_, index) => ({
+        filename: `p1-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        blob_url: `https://github.com/acme/demo/blob/${shaA}/p1-${index}.ts`,
+      })),
+    );
+    const mocked = vi.mocked(runGhRaw);
+    const target = {
+      host: 'github.com',
+      hostname: 'github.com',
+      hasPort: false,
+      owner: 'acme',
+      repo: 'demo',
+      number: 9,
+    };
+
+    mocked.mockReset();
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page1,
+      stderr: '',
+    } as never);
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: '[]',
+      stderr: '',
+    } as never);
+    const truncated = await fetchGitHubPullRequestFilesWithPatches(
+      target,
+      process.cwd(),
+      { changedFilesHint: 101 },
+    );
+    expect(truncated.kind).toBe('ok');
+    if (truncated.kind !== 'ok') throw new Error('expected ok result');
+    expect(truncated.files).toHaveLength(100);
+    expect(truncated.observedHeadSha).toBe(shaA);
+    expect(truncated.hasUnconfirmedHeadPages).toBe(true);
+
+    mocked.mockReset();
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page1,
+      stderr: '',
+    } as never);
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: '[]',
+      stderr: '',
+    } as never);
+    const exact = await fetchGitHubPullRequestFilesWithPatches(
+      target,
+      process.cwd(),
+      { changedFilesHint: 100 },
+    );
+    expect(exact.kind).toBe('ok');
+    if (exact.kind !== 'ok') throw new Error('expected ok result');
+    expect(exact.files).toHaveLength(100);
+    expect(exact.observedHeadSha).toBe(shaA);
+    expect(exact.hasUnconfirmedHeadPages).toBeUndefined();
+  });
 });

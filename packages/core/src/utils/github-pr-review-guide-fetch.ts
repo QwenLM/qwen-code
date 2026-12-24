@@ -483,6 +483,12 @@ export async function fetchGitHubPullRequestFilesWithPatches(
       }
     }
     if (parsedPage.files.length < PR_REVIEW_GUIDE_FILES_PER_PAGE) {
+      const hint = nonNegativeInt(options?.changedFilesHint);
+      if (parsedPage.files.length === 0 && hint > allFiles.length) {
+        // An empty trailing page while metadata promised more files suggests
+        // the PR head moved mid-pagination; force the route to re-confirm head.
+        hasUnconfirmedHeadPages = true;
+      }
       break;
     }
     if (page === PR_REVIEW_GUIDE_MAX_FILE_PAGES) {
