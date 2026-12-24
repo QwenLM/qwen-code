@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, lstatSync, readSync } from 'node:fs';
 import { sep } from 'node:path';
 import {
@@ -488,6 +489,13 @@ function collectSidecarCandidates(
   return [...bySession.values()];
 }
 
+function auditUndoEpisodeId(workspaceId: string, executionId: string): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([workspaceId, executionId]))
+    .digest('hex');
+  return `backfill-undo-${digest.slice(0, 32)}`;
+}
+
 function scanAuditLog(
   auditFilePath: string | undefined,
   authorizedWorkspaceIds: ReadonlySet<string>,
@@ -528,11 +536,8 @@ function scanAuditLog(
     const key = JSON.stringify([entry.workspaceId, entry.executionId]);
     if (i >= suppressions.length && pendingKeys.has(key)) continue;
     if (!authorizedWorkspaceIds.has(entry.workspaceId)) continue;
-    if (
-      entry.kind === 'archive_session' &&
-      entry.status === 'undone' &&
-      consumedUndoKeys.has(key)
-    ) {
+    if (entry.kind === 'archive_session' && consumedUndoKeys.has(key)) {
+      seen.add(key);
       continue;
     }
     if (seen.has(key)) continue;
@@ -557,7 +562,12 @@ function scanAuditLog(
           : entry.status === 'skipped_stale'
             ? 'expired'
             : 'cancelled';
+    const auditUndoId =
+      entry.kind === 'archive_session' && entry.status === 'undone'
+        ? auditUndoEpisodeId(entry.workspaceId, entry.executionId)
+        : undefined;
     episodes.push({
+      ...(auditUndoId ? { id: auditUndoId } : {}),
       source: 'backfill',
       workspaceId: entry.workspaceId,
       correlationKey: JSON.stringify([
@@ -872,20 +882,30 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       }
     }
 
-    const chatsDirWorkspaces = new Map<string, Set<string>>();
-    const trackWorkspaceDirectory = (directory: BackfillWorkspaceDirectory) => {
-      const chatsDir = resolveWorkspaceChatsDir(directory);
-      if (!chatsDir) return;
-      const ids = chatsDirWorkspaces.get(chatsDir) ?? new Set<string>();
-      ids.add(directory.workspaceId);
-      chatsDirWorkspaces.set(chatsDir, ids);
-    };
-    for (const runtime of runtimes.values()) trackWorkspaceDirectory(runtime);
-    for (const entry of deps.listWorkspaceDirectories?.() ?? []) {
-      trackWorkspaceDirectory(entry);
+    const registryEntries = deps.listWorkspaceDirectories?.();
+    let registryComplete = registryEntries !== undefined;
+    const registryChatsDirs = new Map<string, Set<string>>();
+    const registryChatsDirByWorkspace = new Map<string, string>();
+    for (const entry of registryEntries ?? []) {
+      if (!entry.sessionRuntimeBaseDir) {
+        registryComplete = false;
+        continue;
+      }
+      const chatsDir = resolveWorkspaceChatsDir(entry);
+      if (!chatsDir) {
+        registryComplete = false;
+        continue;
+      }
+      const ids = registryChatsDirs.get(chatsDir) ?? new Set<string>();
+      ids.add(entry.workspaceId);
+      registryChatsDirs.set(chatsDir, ids);
+      registryChatsDirByWorkspace.set(
+        JSON.stringify([entry.workspaceId, entry.workspaceCwd]),
+        chatsDir,
+      );
     }
     const sharedChatsDirs = new Set(
-      [...chatsDirWorkspaces.entries()]
+      [...registryChatsDirs.entries()]
         .filter(([, ids]) => ids.size > 1)
         .map(([chatsDir]) => chatsDir),
     );
@@ -905,13 +925,16 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
         (sidecarsByPath.get(sidecar.prPath) ?? 0) + 1,
       );
     }
-    const hasWorkspaceRegistry = deps.listWorkspaceDirectories !== undefined;
     const eligibleSidecars = allSidecars.filter(
       (sidecar) =>
         sidecar.owned === true ||
         (sidecar.owned === undefined &&
-          hasWorkspaceRegistry &&
+          registryEntries !== undefined &&
+          registryComplete &&
           !sharedChatsDirs.has(sidecar.chatsDir) &&
+          registryChatsDirByWorkspace.get(
+            JSON.stringify([sidecar.workspaceId, sidecar.runtime.workspaceCwd]),
+          ) === sidecar.chatsDir &&
           sidecarsByPath.get(sidecar.prPath) === 1),
     );
     eligibleSidecars.sort(
@@ -988,8 +1011,14 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       }
     }
 
-    const { addedEpisodes, skippedDuplicates } =
-      deps.store.appendBatch(candidates);
+    const removeEpisodeIds = [...caseScan.consumedUndoKeys].map((key) => {
+      const [workspaceId, executionId] = JSON.parse(key) as [string, string];
+      return auditUndoEpisodeId(workspaceId, executionId);
+    });
+    const { addedEpisodes, skippedDuplicates } = deps.store.appendBatch(
+      candidates,
+      { removeEpisodeIds },
+    );
 
     return {
       scannedSessions: selectedSidecars.length,

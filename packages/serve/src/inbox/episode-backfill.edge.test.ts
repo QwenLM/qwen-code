@@ -24,6 +24,7 @@ import { createInboxCaseStore } from './case-store.js';
 import {
   createInboxEpisodeBackfill,
   type BackfillTrustedRuntime,
+  type BackfillWorkspaceDirectory,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
 
@@ -788,7 +789,10 @@ describe('episode-backfill edge cases', () => {
       ...DEFAULT_INBOX_AGENT_LEARNING,
       enabled: true,
     };
-    const createFixture = (storeFile: string, withRegistry = true) => {
+    const createFixture = (
+      storeFile: string,
+      registry: true | false | BackfillWorkspaceDirectory[] = true,
+    ) => {
       const store = createInboxEpisodeStore({
         file: storeFile,
         visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
@@ -802,9 +806,12 @@ describe('episode-backfill edge cases', () => {
         resolveTrustedRuntime: (ws) =>
           ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
         resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
-        ...(withRegistry
-          ? { listWorkspaceDirectories: () => [runtimeA, runtimeB] }
-          : {}),
+        ...(registry === false
+          ? {}
+          : {
+              listWorkspaceDirectories: () =>
+                registry === true ? [runtimeA, runtimeB] : registry,
+            }),
         now: () => nowMs,
       });
       return { store, backfill };
@@ -872,6 +879,39 @@ describe('episode-backfill edge cases', () => {
       skippedDuplicates: 0,
     });
     expect(noRegistry.store.list().items).toEqual([]);
+    const emptyRegistry: BackfillWorkspaceDirectory[] = [];
+    const incompleteRegistry: BackfillWorkspaceDirectory[] = [
+      { workspaceId: 'ws-a', workspaceCwd: projectA },
+      { workspaceId: 'ws-b', workspaceCwd: projectB },
+    ];
+    const partialIncompleteRegistry: BackfillWorkspaceDirectory[] = [
+      {
+        workspaceId: 'ws-a',
+        workspaceCwd: projectA,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+      },
+      { workspaceId: 'ws-b', workspaceCwd: projectB },
+    ];
+    for (const [label, registry] of [
+      ['empty', emptyRegistry],
+      ['incomplete', incompleteRegistry],
+      ['partial', partialIncompleteRegistry],
+    ] as const) {
+      for (const workspaceId of ['ws-a', 'ws-b']) {
+        const fixture = createFixture(
+          join(dir, `episodes-${label}-${workspaceId}.json`),
+          registry,
+        );
+        expect(
+          await fixture.backfill({ ...request, workspaceIds: [workspaceId] }),
+        ).toEqual({
+          scannedSessions: 0,
+          addedEpisodes: 0,
+          skippedDuplicates: 0,
+        });
+        expect(fixture.store.list().items).toEqual([]);
+      }
+    }
   });
 
   it('skips case feedback that cannot be attributed to the current decision snapshot', async () => {

@@ -372,6 +372,10 @@ export interface InboxEpisodeAppendBatchResult {
   episodes: InboxEpisode[];
 }
 
+export interface InboxEpisodeAppendBatchOptions {
+  removeEpisodeIds?: readonly string[];
+}
+
 export interface InboxEpisodeStoreDeps {
   file: string;
   visible: (workspaceId: string) => boolean;
@@ -479,10 +483,17 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
 
   function appendBatch(
     inputs: readonly InboxEpisodeInput[],
+    options: InboxEpisodeAppendBatchOptions = {},
   ): InboxEpisodeAppendBatchResult {
     const nowMs = now();
+    const removeIds = new Set(options.removeEpisodeIds ?? []);
+    const remainingRows =
+      removeIds.size > 0
+        ? rows.filter((row) => !removeIds.has(row.episode.id))
+        : rows;
+    const baseRemoved = rows.length - remainingRows.length;
     const { kept: baseRows, evicted: baseEvicted } = applyRetentionAndCap(
-      rows,
+      remainingRows,
       nowMs,
     );
     const dedupKeys = new Set(baseRows.map((row) => row.dedupKey));
@@ -517,6 +528,7 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     );
     const finalIds = new Set(finalRows.map((row) => row.episode.id));
     const existingEvicted =
+      baseRemoved > 0 ||
       baseEvicted > 0 ||
       (sizeEvicted > 0 &&
         baseRows.some((row) => !finalIds.has(row.episode.id)));
