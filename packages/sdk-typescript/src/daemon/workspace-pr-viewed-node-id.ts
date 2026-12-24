@@ -6,18 +6,44 @@
 
 export class WorkspacePrViewedNodeIdStore {
   private readonly ids = new Map<string, string>();
+  private readonly ambiguous = new Set<string>();
 
-  set(
-    workspaceSelector: string,
-    key: string,
-    prNodeId: string | undefined,
+  recordFilesRead(
+    number: number,
+    cwd: string | undefined,
+    sessionId: string | undefined,
+    repo: string | undefined,
+    result: {
+      available: boolean;
+      viewedStateStatus?: string;
+      prNodeId?: string;
+    },
   ): void {
-    const scopedKey = `${workspaceSelector}\u0000${key}`;
-    if (prNodeId !== undefined) this.ids.set(scopedKey, prNodeId);
-    else this.ids.delete(scopedKey);
+    if (cwd != null || sessionId != null) return;
+    const key = this.key(number, repo);
+    if (result.prNodeId) {
+      const previous = this.ids.get(key);
+      if (previous !== undefined && previous !== result.prNodeId) {
+        this.ambiguous.add(key);
+        this.ids.delete(key);
+      } else if (!this.ambiguous.has(key)) {
+        this.ids.set(key, result.prNodeId);
+      }
+    } else if (
+      !result.available ||
+      result.viewedStateStatus === 'unavailable'
+    ) {
+      this.ids.delete(key);
+    }
   }
 
-  get(workspaceSelector: string, key: string): string | undefined {
-    return this.ids.get(`${workspaceSelector}\u0000${key}`);
+  expectedPrNodeId(number: number, repo?: string): string | undefined {
+    const key = this.key(number, repo);
+    if (this.ambiguous.has(key)) return undefined;
+    return this.ids.get(key);
+  }
+
+  private key(number: number, repo?: string): string {
+    return `${number}\u0000${(repo ?? '').trim().toLowerCase()}`;
   }
 }

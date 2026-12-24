@@ -992,7 +992,6 @@ export class DaemonClient {
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
   private readonly etagCache = new DaemonEtagCache();
-  readonly prViewedNodeIds = new WorkspacePrViewedNodeIdStore();
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -9227,6 +9226,8 @@ export class DaemonClient {
 }
 
 export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
+  private readonly prViewedNodeIds = new WorkspacePrViewedNodeIdStore();
+
   async restoreWorktreeSession(
     sessionId: string,
     req: RestoreWorktreeSessionRequest = {},
@@ -10293,7 +10294,6 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
-    const key = `${number}\u0000${repo ?? ''}`;
     const files =
       await this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
         this.workspaceSelector,
@@ -10301,13 +10301,7 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         'GET /workspaces/:workspace/github/prs/:number/files',
         { mode: 'rest', conditionalGet: true },
       );
-    this.client.prViewedNodeIds.set(
-      this.workspaceSelector,
-      key,
-      !files.available || files.viewedStateStatus === 'unavailable'
-        ? undefined
-        : files.prNodeId,
-    );
+    this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
     return files;
   }
 
@@ -10318,9 +10312,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
   ): Promise<DaemonWorkspacePrFileViewedResult> {
     const expectedPrNodeId =
       request.expectedPrNodeId ??
-      this.client.prViewedNodeIds.get(
-        this.workspaceSelector,
-        `${number}\u0000${request.repo ?? ''}`,
+      this.prViewedNodeIds.expectedPrNodeId(
+        number,
+        request.repo ?? options?.repo,
       );
     return requestWorkspaceGitHubPrFileViewed(
       this.client,

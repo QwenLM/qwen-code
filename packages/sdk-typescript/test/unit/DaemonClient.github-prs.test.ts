@@ -302,4 +302,103 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       expectedPrNodeId: 'PR_A',
     });
   });
+  it('isolates legacy node IDs per workspace handle, directory and repo selection', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    let twelve = 0;
+    let thirteen = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/files/viewed')) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        bodies.push(body);
+        return jsonResponse({
+          v: 1,
+          workspaceCwd: '/repo',
+          prNumber: Number(
+            url.pathname.match(/\/prs\/(\d+)\/files\/viewed$/)?.[1] ?? 12,
+          ),
+          prNodeId: String(body.expectedPrNodeId ?? 'PR_A'),
+          path: 'a.ts',
+          viewed: true,
+          viewedState: 'VIEWED',
+        });
+      }
+      const prNumber = Number(
+        url.pathname.match(/\/prs\/(\d+)\/files$/)?.[1] ?? 0,
+      );
+      let prNodeId = 'PR_A';
+      if (prNumber === 12) {
+        twelve += 1;
+        prNodeId = twelve === 1 ? 'PR_A' : 'PR_B';
+      } else if (prNumber === 13) {
+        thirteen += 1;
+        prNodeId = thirteen === 1 ? 'PR_A' : 'PR_B';
+      } else if (
+        prNumber === 81 &&
+        url.searchParams.get('cwd') === '/repo/nested'
+      ) {
+        prNodeId = 'PR_B';
+      } else if (
+        prNumber === 11 &&
+        url.searchParams.get('repo') === 'github.com/org/b'
+      ) {
+        prNodeId = 'PR_B';
+      }
+      return jsonResponse({
+        v: 1,
+        workspaceCwd: '/repo',
+        available: true,
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: 'a'.repeat(40),
+        prNodeId,
+        viewedStateStatus: 'available',
+      });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws1 = client.workspaceByCwd('/repo');
+    const ws2 = client.workspaceByCwd('/repo');
+    await ws1.workspaceGitHubPullRequestFiles(12);
+    await ws2.workspaceGitHubPullRequestFiles(12);
+    await ws1.workspaceGitHubSetPullRequestFileViewed(12, {
+      path: 'a.ts',
+      viewed: true,
+    });
+    expect(bodies[0]).toMatchObject({ expectedPrNodeId: 'PR_A' });
+    const ws3 = client.workspaceByCwd('/repo');
+    await ws3.workspaceGitHubPullRequestFiles(13);
+    await ws3.workspaceGitHubPullRequestFiles(13);
+    await ws3.workspaceGitHubSetPullRequestFileViewed(13, {
+      path: 'a.ts',
+      viewed: true,
+    });
+    expect(bodies[1]).not.toHaveProperty('expectedPrNodeId');
+    const ws4 = client.workspaceByCwd('/repo');
+    await ws4.workspaceGitHubPullRequestFiles(81);
+    await ws4.workspaceGitHubPullRequestFiles(81, '/repo/nested');
+    await ws4.workspaceGitHubSetPullRequestFileViewed(81, {
+      path: 'a.ts',
+      viewed: true,
+    });
+    expect(bodies[2]).toMatchObject({ expectedPrNodeId: 'PR_A' });
+    const ws5 = client.workspaceByCwd('/repo');
+    await ws5.workspaceGitHubPullRequestFiles(11);
+    await ws5.workspaceGitHubPullRequestFiles(
+      11,
+      undefined,
+      undefined,
+      'github.com/org/b',
+    );
+    await ws5.workspaceGitHubSetPullRequestFileViewed(
+      11,
+      { path: 'a.ts', viewed: true },
+      { repo: 'github.com/org/b' },
+    );
+    expect(bodies[3]).toMatchObject({ expectedPrNodeId: 'PR_B' });
+  });
 });

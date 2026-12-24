@@ -703,6 +703,24 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const sendUnavailableRuntime = (): void => {
           sendWorkspaceRuntimeUnavailable(res);
         };
+        const localRepositoryScopeStable = async (): Promise<boolean> => {
+          if (
+            repo !== undefined ||
+            repoScope?.startsWith('unresolved:') === true
+          ) {
+            return true;
+          }
+          return repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          );
+        };
+        const repositoryChangedResult: FetchGitHubPullRequestDecisionResult = {
+          kind: 'error',
+          reason: 'failed',
+          message: REPOSITORY_CHANGED_MESSAGE,
+        };
         const automationMemoKey = (
           target: GitHubPullRequestDecision,
           loadToken: number,
@@ -769,6 +787,9 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
             });
             if (fetched.kind !== 'ok') return fetched;
+            if (!(await localRepositoryScopeStable())) {
+              return repositoryChangedResult;
+            }
             if (!deps.fetchAutomationReports) {
               return fetched;
             }
@@ -782,6 +803,9 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
               refresh,
             );
+            if (!(await localRepositoryScopeStable())) {
+              return repositoryChangedResult;
+            }
             return result;
           },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
@@ -801,6 +825,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
             reason: outcome.result.reason,
             message: outcome.result.message,
           });
+          if (outcome.result.message === REPOSITORY_CHANGED_MESSAGE) {
+            sendRepositoryScopeChanged();
+            return;
+          }
           sendActionError(
             res,
             mapActionFailureToHttp(

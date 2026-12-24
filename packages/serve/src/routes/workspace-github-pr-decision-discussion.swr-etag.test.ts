@@ -833,6 +833,11 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       )
       .mockResolvedValueOnce(
         okDecision({
+          url: 'https://github.com/org/a/pull/42',
+        }),
+      )
+      .mockResolvedValueOnce(
+        okDecision({
           url: 'https://github.com/org/b/pull/42',
         }),
       );
@@ -853,11 +858,19 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(first.status).toBe(409);
     expect(first.body.code).toBe('github_repository_changed');
     expect(first.body.decision).toBeUndefined();
+    writeOrigin('a');
+    const retryA = await getDecision(app);
+    expect(retryA.status).toBe(200);
+    expect(JSON.parse(retryA.text).decision.url).toBe(
+      'https://github.com/org/a/pull/42',
+    );
+    writeOrigin('b');
     const second = await getDecision(app);
     expect(second.status).toBe(200);
     expect(JSON.parse(second.text).decision.url).toBe(
       'https://github.com/org/b/pull/42',
     );
+    expect(fetchDecision).toHaveBeenCalledTimes(3);
     writeOrigin('a');
     const cache = createWorkspacePrDecisionCache({ now: () => 10_000 });
     const fetchCachedDecision = vi

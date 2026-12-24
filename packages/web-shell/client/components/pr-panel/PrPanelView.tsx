@@ -196,6 +196,16 @@ function daemonErrorMessage(err: unknown): string | null {
   return null;
 }
 
+function normalizeGitHubPrUrl(url: string | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
 function sameGitHubPullRequestUrl(
   left: string | undefined,
   right: string | undefined,
@@ -466,6 +476,7 @@ export function PrPanelView({
   const [refreshing, setRefreshing] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [discussion, setDiscussion] = useState<PrDiscussionData | null>(null);
+  const [conversationTarget, setConversationTarget] = useState('');
   const [discussionLoading, setDiscussionLoading] = useState(false);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -504,6 +515,7 @@ export function PrPanelView({
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
+  const conversationTargetRef = useRef('');
   const canSubmitCommentRef = useRef(false);
   const discussionResetSeqRef = useRef(0);
   const discussionEventSeqRef = useRef(0);
@@ -555,11 +567,31 @@ export function PrPanelView({
     discussionGenRef.current += 1;
     discussionResetSeqRef.current += 1;
     discussionRef.current = null;
+    conversationTargetRef.current = '';
     postedCommentsRef.current = [];
+    setConversationTarget('');
     setDiscussion(null);
     setDiscussionError(null);
     setDiscussionLoading(false);
     setLoadingOlder(false);
+  }, []);
+
+  const activateConversationTarget = useCallback((url: string): void => {
+    const normalized = normalizeGitHubPrUrl(url);
+    if (!normalized) return;
+    const previous = conversationTargetRef.current;
+    if (previous === normalized) return;
+    conversationTargetRef.current = normalized;
+    setConversationTarget(normalized);
+    if (previous === '') return;
+    discussionResetSeqRef.current += 1;
+    postedCommentsRef.current = [];
+    const current = discussionRef.current;
+    if (current && normalizeGitHubPrUrl(current.url) !== normalized) {
+      discussionRef.current = null;
+      setDiscussion(null);
+      setDiscussionError(null);
+    }
   }, []);
 
   const rememberConfirmedViewedState = useCallback(
@@ -606,6 +638,7 @@ export function PrPanelView({
       const controller = new AbortController();
       decisionAbortRef.current = controller;
       const gen = ++decisionGenRef.current;
+      const targetAtStart = conversationTargetRef.current;
       if (refresh) setRefreshing(true);
       else setDecisionLoading(true);
       setDecisionError(null);
@@ -617,6 +650,17 @@ export function PrPanelView({
           { ...selector, refresh, signal: controller.signal },
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
+        const fetchedTarget = normalizeGitHubPrUrl(data.decision.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          return;
+        }
+        activateConversationTarget(data.decision.url);
         const nextHeadSha = data.decision.headSha ?? null;
         const prevDecisionHeadSha = decisionHeadShaRef.current;
         const loadedFilesHeadSha = filesHeadShaRef.current;
@@ -668,6 +712,7 @@ export function PrPanelView({
       selector,
       clearPendingViewedMutations,
       resetDiscussion,
+      activateConversationTarget,
     ],
   );
 
@@ -684,6 +729,7 @@ export function PrPanelView({
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
       const startedAtSeq = ++discussionEventSeqRef.current;
+      const targetAtStart = conversationTargetRef.current;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
       setLoadingOlder(false);
@@ -695,6 +741,17 @@ export function PrPanelView({
           return;
         }
         const fetched = res.discussion;
+        const fetchedTarget = normalizeGitHubPrUrl(fetched.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          return;
+        }
+        activateConversationTarget(fetched.url);
         // Reconcile only comments whose write completed after this GET began;
         // a refresh started after submission is authoritative and must allow
         // deletions on GitHub to disappear.
@@ -738,7 +795,12 @@ export function PrPanelView({
         }
       }
     },
-    [discussionSupported, hasDiscussionFetcher, resetDiscussion],
+    [
+      discussionSupported,
+      hasDiscussionFetcher,
+      resetDiscussion,
+      activateConversationTarget,
+    ],
   );
 
   const loadFiles = useCallback(
@@ -2275,6 +2337,7 @@ export function PrPanelView({
         {(discussionSupported || decision !== undefined) && (
           <PrDiscussionTimeline
             prNumber={prNumber}
+            targetKey={conversationTarget}
             prUrl={effectivePrUrl}
             now={effectiveNow}
             discussion={discussion}

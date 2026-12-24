@@ -936,19 +936,22 @@ describe('workspace GitHub PR viewed files routes', () => {
       const okViewed = vi
         .fn()
         .mockResolvedValue(viewedOk('PR_kwDO42', 'src/a.ts'));
-      const { app } = makeApp({
-        runtimes: [makeRuntime('primary', repoDir, true)],
-        fetchViewedFiles: vi.fn().mockResolvedValue({
-          kind: 'error',
-          reason: 'failed',
-          message: 'unavailable',
-        }),
-        deps: { setFileViewedState: okViewed, resolvePullRequestUrl },
-      });
-      const post = () =>
-        request(app)
+      const makeStepApp = () =>
+        makeApp({
+          runtimes: [makeRuntime('primary', repoDir, true)],
+          fetchViewedFiles: vi.fn().mockResolvedValue({
+            kind: 'error',
+            reason: 'failed',
+            message: 'unavailable',
+          }),
+          deps: { setFileViewedState: okViewed, resolvePullRequestUrl },
+        }).app;
+      const postOn = (targetApp: ReturnType<typeof makeStepApp>) =>
+        request(targetApp)
           .post('/workspaces/primary/github/prs/42/files/viewed')
           .send({ path: 'src/a.ts', viewed: true });
+      const app = makeStepApp();
+      const post = () => postOn(app);
       const hiddenCfg = (name: string) =>
         `${cfg(name)}[include]\n\tpath = extra.inc\n`;
       fs.writeFileSync(configPath, hiddenCfg('a'));
@@ -961,6 +964,19 @@ describe('workspace GitHub PR viewed files routes', () => {
       fs.writeFileSync(configPath, cfg('b'));
       expect((await post()).status).toBe(409);
       expect(okViewed).not.toHaveBeenCalled();
+      const ambiguousApp = makeStepApp();
+      fs.writeFileSync(configPath, hiddenCfg('a'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/a/pull/42'),
+      );
+      expect((await getWorkspaceFiles(ambiguousApp)).status).toBe(200);
+      fs.writeFileSync(configPath, hiddenCfg('b'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/b/pull/42'),
+      );
+      expect((await getWorkspaceFiles(ambiguousApp)).status).toBe(200);
+      expect((await postOn(ambiguousApp)).status).toBe(409);
+      expect(okViewed).not.toHaveBeenCalled();
       const steps = [
         { config: hiddenCfg('a'), repo: 'a' },
         { config: hiddenCfg('b'), repo: 'b' },
@@ -972,25 +988,38 @@ describe('workspace GitHub PR viewed files routes', () => {
         fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
           singleFileFilesResult(url),
         );
+        const stepApp = makeStepApp();
         expect(
           (
-            await request(app).get(
+            await request(stepApp).get(
               `/workspaces/primary/github/prs/42/files${step.query ?? ''}`,
             )
           ).status,
         ).toBe(200);
-        expect((await post()).status).toBe(200);
+        expect((await postOn(stepApp)).status).toBe(200);
         expect(okViewed).toHaveBeenLastCalledWith(
           url,
           repoDir,
           expect.objectContaining({ prNodeId: 'PR_kwDO42' }),
         );
       }
+      const hostApp = makeStepApp();
+      fs.writeFileSync(configPath, cfg('a'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/a/pull/42'),
+      );
+      expect(
+        (
+          await request(hostApp).get(
+            '/workspaces/primary/github/prs/42/files?repo=org%2Fa',
+          )
+        ).status,
+      ).toBe(200);
       fs.writeFileSync(
         configPath,
         '[remote "origin"]\n\turl = https://ghe.example.com/org/a.git\n',
       );
-      expect((await post()).status).toBe(409);
+      expect((await postOn(hostApp)).status).toBe(409);
       expect(okViewed).toHaveBeenCalledTimes(3);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });

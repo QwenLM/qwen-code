@@ -38,6 +38,7 @@ import styles from './PrDiscussionTimeline.module.css';
 
 export interface PrDiscussionTimelineProps {
   prNumber: number;
+  targetKey?: string;
   prUrl: string;
   now: number;
   discussion?: PrDiscussionData | null;
@@ -139,6 +140,7 @@ function reviewStateMeta(
 
 export function PrDiscussionTimeline({
   prNumber,
+  targetKey,
   prUrl,
   now,
   discussion,
@@ -199,7 +201,7 @@ export function PrDiscussionTimeline({
     setCommentDraft('');
     setSubmitError(null);
     lastScrolledTargetRef.current = null;
-  }, [prNumber]);
+  }, [prNumber, targetKey]);
 
   const effectiveAuthor = discussion?.author ?? fallbackAuthor ?? '';
   const effectiveBody = discussion ? discussion.body : (fallbackBody ?? '');

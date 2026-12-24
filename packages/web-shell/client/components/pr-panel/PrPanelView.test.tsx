@@ -926,6 +926,12 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
     expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Draft on A.',
+      ),
+    );
     await clickId('pr-panel-refresh');
     expect(byId('pr-panel-labels')).toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
@@ -941,6 +947,9 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
     expect(byId('pr-discussion-composer-submit')).not.toBeNull();
     expect(container.textContent).toContain('Other PR body.');
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
     expect(fetchDiscussion).toHaveBeenCalledTimes(3);
     let rejectRefresh!: (error: unknown) => void;
     workspaceJsonRequest.mockReturnValueOnce(
@@ -965,5 +974,69 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
     expect(byId('pr-discussion-composer-submit')).toBeNull();
+  });
+  it('resets the discussion draft and ignores late comments when a successful refresh changes target', async () => {
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(makeSampleDiscussionResponse())
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          url: 'https://github.com/org/other/pull/108',
+          body: 'Other PR body.',
+        }),
+      );
+    let resolveComment!: (value: unknown) => void;
+    const createComment = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveComment = resolve;
+        }),
+    );
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce(
+        makeSampleDecisionResponse(
+          {},
+          {
+            url: 'https://github.com/org/other/pull/108',
+            title: 'Other PR title',
+          },
+        ),
+      );
+    mount({ discussionSupported: true, fetchDiscussion, createComment });
+    await flush();
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Draft on A.',
+      ),
+    );
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    await flush();
+    expect(createComment).toHaveBeenCalledWith('Draft on A.');
+    await clickId('pr-panel-refresh');
+    await flush();
+    expect(container.textContent).toContain('Other PR body.');
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+    await act(async () => {
+      resolveComment({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        comment: {
+          id: 'IC_LATE_A',
+          author: 'dev',
+          createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+          body: 'Late A comment',
+          url: `${SAMPLE_PR_URL}#issuecomment-999`,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.textContent).not.toContain('Late A comment');
+    expect(byId('pr-discussion-comment-IC_LATE_A')).toBeNull();
   });
 });

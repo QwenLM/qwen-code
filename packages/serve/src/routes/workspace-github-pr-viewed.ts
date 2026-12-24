@@ -535,7 +535,23 @@ export function registerWorkspaceGitHubPrViewedRoutes(
             read.repoScope.startsWith('inferred:') &&
             read.repoScope !== repoScope,
         );
+      const legacyTargetKeys = new Set<string>();
+      const legacyNodeIds = new Set<string>();
+      for (const read of legacyReads) {
+        if (read.target) {
+          legacyTargetKeys.add(
+            `${canonicalGhRepoHost(read.target.host)}/${read.target.owner.toLowerCase()}/${read.target.repo.toLowerCase()}#${read.target.number}`,
+          );
+        }
+        if (read.prNodeId) legacyNodeIds.add(read.prNodeId);
+      }
+      const ambiguousUnresolvedRead =
+        expectedPrNodeId === undefined &&
+        canonicalRepo === undefined &&
+        repoScope?.startsWith('unresolved:') === true &&
+        (legacyTargetKeys.size > 1 || legacyNodeIds.size > 1);
       if (
+        ambiguousUnresolvedRead ||
         conflictingInferredRead ||
         (expectedPrNodeId === undefined &&
           canonicalRepo === undefined &&
