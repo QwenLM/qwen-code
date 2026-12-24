@@ -36,6 +36,7 @@ import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
+import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
 import { commandMetadata } from './commands/command-metadata.js';
 import {
   MCP_COMMANDS,
@@ -962,6 +963,7 @@ describe('runCliEntry', () => {
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
       undefined,
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
@@ -976,6 +978,7 @@ describe('runCliEntry', () => {
       expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
         '/boot.json',
         4096,
+        undefined,
       );
       expect(mocks.main).not.toHaveBeenCalled();
     },
@@ -2238,6 +2241,16 @@ describe('bootstrap import boundaries', () => {
       ),
     ]);
     expect(bootstrapCommands).toEqual(registeredCommands);
+
+    const bootstrapDescriptions = Object.fromEntries(
+      TOP_LEVEL_COMMANDS.map(([command, description]) => [
+        command.split(' ')[0],
+        description,
+      ]),
+    );
+    for (const metadata of Object.values(serveCommandMetadata)) {
+      expect(bootstrapDescriptions[metadata.command]).toBe(metadata.describe);
+    }
   });
 
   it('keeps bootstrap MCP help commands aligned with MCP registrations', () => {

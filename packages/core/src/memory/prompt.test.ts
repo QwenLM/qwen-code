@@ -83,6 +83,26 @@ describe('managed auto-memory prompt helpers', () => {
     expect(prompt).toContain('live tool definitions are authoritative');
   });
 
+  it('excludes dated run logs, prefers in-place topic updates, and keeps workspace operational facts out of user memory', () => {
+    const prompt = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](note.md) — a note.',
+      { memoryDir: '/home/u/.qwen/memories', indexContent: null },
+    );
+
+    expect(prompt).toContain('One-off execution or run outcomes');
+    expect(prompt).toContain('project/*_YYYYMMDD.md');
+    expect(prompt).toContain(
+      'update an existing topic file in place when an initiative or decision advances instead of creating a dated or versioned sibling file',
+    );
+    expect(prompt).toContain(
+      'never save workspace-bound facts in user memory.',
+    );
+    expect(prompt).toContain(
+      'workspace-bound operational rules (e.g., project-specific node IDs, workspace IDs, or workspace-only workflows)',
+    );
+  });
+
   it('builds a standalone managed auto-memory section', () => {
     const result = buildManagedAutoMemoryPrompt(
       '/tmp/project/.qwen/memory',
@@ -1307,6 +1327,10 @@ describe("the main session's resident auto-memory policy", () => {
       'the feedback scope',
       'PROJECT for conventions every contributor must follow',
     ],
+    [
+      'workspace-bound operational rules stay in PROJECT',
+      'or workspace-bound operational rules.',
+    ],
     ['absolute dates', 'Convert relative dates to absolute ones'],
     ['the reference scope', 'PROJECT, or USER for personal resources'],
     ['the body structure', '**Why:** and **How to apply:** lines'],
@@ -1316,6 +1340,11 @@ describe("the main session's resident auto-memory policy", () => {
       'Write only the topic file because the TEAM index is generated',
     ],
     ['what not to save', 'temporary details even when asked'],
+    [
+      'in-place topic updates over dated sibling files',
+      'updating existing topic files in place instead of creating dated sibling files',
+    ],
+    ['skipping dated run logs', 'dated run/delivery status logs'],
     ['the frontmatter template', 'the lists `keywords` and `usage_scenarios`'],
     ['the category list', 'Pick one category from basic_information'],
     ['metadata limits', 'keep it within 64 characters'],

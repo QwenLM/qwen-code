@@ -34,6 +34,8 @@ import {
   findHostedCommittedModelOutput,
   publishHostedModelRequest,
 } from './hosted-model-recovery.js';
+import { verifyWorkspaceRestore } from './hosted-harness-session/workspace-restore.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
 import {
   HOSTED_WORKSPACE_FILE_PROFILE,
@@ -728,9 +730,122 @@ it('declares the nested refs the commit would parse from a model request', async
   }
 });
 
+it('verifies a saved model request on load only until its Turn settles', async () => {
+  const f = await fixture();
+  try {
+    await new ManagedHookActivationController(f.session).runTurn(
+      f.promptId,
+      async (scope) => {
+        const finish = await scope.beginMainAttempt(
+          'fixture',
+          await publishHostedModelRequest(
+            f.session,
+            createHostedModelRequest(
+              f.session,
+              f.promptId,
+              prepared,
+              0,
+              false,
+              undefined,
+              { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+            ),
+          ),
+        );
+        await finish(true, {});
+      },
+    );
+    const read = f.session.resources.read.bind(f.session.resources);
+    vi.spyOn(f.session.resources, 'read').mockImplementation((ref) =>
+      ref.kind === 'hosted-model-request'
+        ? Promise.reject(new Error('lost model request'))
+        : read(ref),
+    );
+    const verify = () =>
+      verifyWorkspaceRestore(
+        { managed: f.session } as HostedSession,
+        new Map(),
+        { publish: vi.fn(), read },
+        f.session.authority.committedSequence,
+      );
+    await expect(verify()).rejects.toThrow('lost model request');
+    await f.terminal();
+    await expect(verify()).resolves.toBe(false);
+  } finally {
+    await f.session.close();
+  }
+});
+
+it.each(['current', 'earlier'])(
+  'restores request contents from the %s saved form',
+  async (form) => {
+    const f = await fixture();
+    try {
+      const entry = (role: string, text: string) => ({
+        role,
+        parts: [{ text }],
+      });
+      const [first, answer, last] = [
+        entry('user', 'first'),
+        entry('model', 'answer'),
+        entry('user', 'last'),
+      ];
+      const changed = entry('model', 'answer, projected');
+      const added = entry('user', 'only sent');
+      const original: LlmPreparedRequest = {
+        ...prepared,
+        history: [first, answer, last],
+        request: {
+          ...prepared.request,
+          contents: [structuredClone(first), changed, added, { ...last }],
+        },
+      };
+      let request = createHostedModelRequest(
+        f.session,
+        f.promptId,
+        original,
+        0,
+        false,
+        undefined,
+        { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+      );
+      let ref;
+      if (form === 'current') {
+        const publish = vi.spyOn(f.session.resources, 'publish');
+        ref = await publishHostedModelRequest(f.session, request);
+        expect(
+          JSON.parse(publish.mock.calls[0]![1].toString()).prepared.request
+            .contents,
+        ).toEqual([0, changed, added, 2]);
+      } else {
+        request = {
+          ...request,
+          requestDigest: createHash('sha256')
+            .update(JSON.stringify(original))
+            .digest('hex'),
+        };
+        ref = await f.session.resources.publish(
+          'hosted-model-request',
+          Buffer.from(JSON.stringify(request)),
+        );
+      }
+      await new ManagedHookActivationController(f.session).runTurn(
+        f.promptId,
+        async (scope) => {
+          await scope.beginMainAttempt('fixture', ref);
+        },
+      );
+      expect(await findHostedModelRequest(f.session, f.promptId)).toEqual(
+        request,
+      );
+    } finally {
+      await f.session.close();
+    }
+  },
+);
+
 it('restores a screenshot-sized model request from a cold session owner', async () => {
   const f = await fixture();
-  const data = Buffer.alloc(5 * 1024 * 1024, 0x61).toString('base64');
+  const data = Buffer.alloc(7 * 1024 * 1024, 0x61).toString('base64');
   const content = {
     role: 'user',
     parts: [{ inlineData: { mimeType: 'image/png', data } }],

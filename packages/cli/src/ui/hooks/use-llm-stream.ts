@@ -97,6 +97,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
   createVideoNotifier,
@@ -4580,12 +4581,26 @@ export const useLlmStream = (
           promptSubmitted?: PromptSubmitted;
         };
         try {
+          const goalTurn =
+            submitType === SendMessageType.Goal && queuedGoal
+              ? config.isGoalStagesEnabled?.()
+                ? {
+                    ...queuedGoal,
+                    goalStages: {
+                      enabled: true,
+                      stages: await readGoalStages(
+                        config.getSessionId?.() ?? '',
+                      ),
+                    },
+                  }
+                : queuedGoal
+              : undefined;
           preparedQuery =
             submitType === SendMessageType.Goal
-              ? queuedGoal
+              ? goalTurn
                 ? {
                     queryToSend: renderGoalContinuationTurn(
-                      queuedGoal,
+                      goalTurn,
                       config.getToolRegistry?.(),
                     ),
                     shouldProceed: true,
