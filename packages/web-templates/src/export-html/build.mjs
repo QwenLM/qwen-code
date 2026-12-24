@@ -962,11 +962,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reply selection quote chips decode leading quote blocks in the read-only
 // transcript and render compact static chips; interactive composer copy stays
 // transcript-stubbed (empty locale stub) and third-party input bytes are
-// unchanged. After merging main 32176baee222 with both the chart collapse
+// unchanged. After merging main 69490352c64f with both the chart collapse
 // exemption and the follow-up review fixes (split-segment locate, full-length
 // suffix scoring, disabled composer restore, managed preview stripping, queued
 // attachment preservation), the merged tree measures 2,193,697 injected JS
-// bytes (component CSS 2,049,255), about +11 KB over the 2,182,267
+// bytes (component CSS 2,050,794), about +11 KB over the 2,182,267
 // shared-tree baseline. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_697;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
