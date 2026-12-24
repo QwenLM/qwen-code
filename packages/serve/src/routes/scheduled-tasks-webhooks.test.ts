@@ -29,7 +29,10 @@ import {
   registerScheduledTaskWebhookTriggerRoutes,
   registerWorkspaceQualifiedScheduledTaskWebhookTriggerRoutes,
 } from './scheduled-task-webhooks.js';
-import { ScheduledTaskWebhookGuard } from '../scheduled-task-webhooks.js';
+import {
+  ScheduledTaskWebhookGuard,
+  getScheduledTaskWebhooksFilePath,
+} from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
 
 function safeBody(req: Request): Record<string, unknown> {
@@ -47,6 +50,7 @@ interface FakeBridgeHarness {
   pendingInteractionSessions: Set<string>;
   workspaceOverrides: Map<string, string>;
   setPromptBlocker: (fn: (() => Promise<void>) | null) => void;
+  setSpawnBlocker: (fn: (() => Promise<void>) | null) => void;
 }
 
 function createFakeBridge(workspaceCwd: string): FakeBridgeHarness {
@@ -58,9 +62,11 @@ function createFakeBridge(workspaceCwd: string): FakeBridgeHarness {
   const pendingInteractionSessions = new Set<string>();
   const workspaceOverrides = new Map<string, string>();
   let promptBlocker: (() => Promise<void>) | null = null;
+  let spawnBlocker: (() => Promise<void>) | null = null;
 
   const bridge: ScheduledTasksSessionBridge = {
     async spawnOrAttach() {
+      if (spawnBlocker) await spawnBlocker();
       seq += 1;
       const sessionId = `10000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
       activeSessions.add(sessionId);
@@ -121,6 +127,9 @@ function createFakeBridge(workspaceCwd: string): FakeBridgeHarness {
     setPromptBlocker: (fn) => {
       promptBlocker = fn;
     },
+    setSpawnBlocker: (fn) => {
+      spawnBlocker = fn;
+    },
   };
 }
 
@@ -132,7 +141,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   let secondaryRuntimeDir: string;
 
   beforeEach(async () => {
-    tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-sched-wh-'));
+    tmpRoot = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-sched-wh-')),
+    );
     primaryWorkspace = path.join(tmpRoot, 'primary');
     secondaryWorkspace = path.join(tmpRoot, 'secondary');
     primaryRuntimeDir = path.join(tmpRoot, 'runtime-primary');
@@ -154,6 +165,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     secondaryTrusted?: boolean;
     secondaryDraining?: boolean;
     rateLimiter?: ReturnType<typeof createRateLimiter>;
+    hidePrimaryBridge?: boolean;
   }) {
     const primaryBridgeHarness = createFakeBridge(primaryWorkspace);
     const secondaryBridgeHarness = createFakeBridge(secondaryWorkspace);
@@ -234,7 +246,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       boundWorkspace: primaryWorkspace,
       mutate,
       safeBody,
-      bridge: primaryBridgeHarness.bridge,
+      bridge: options?.hidePrimaryBridge
+        ? undefined
+        : primaryBridgeHarness.bridge,
       getRuntime: () => primaryRuntime,
     });
     registerWorkspaceQualifiedScheduledTasksRoutes(app, {
@@ -869,6 +883,138 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     await Storage.runWithResolvedRuntimeBaseDir(primaryRuntimeDir, async () => {
       expect(primaryRuntimeDir).not.toBe(secondaryRuntimeDir);
     });
+  });
+
+  it('keeps corrupt webhook storage intact and surfaces a diagnostic error', async () => {
+    const { app } = buildApp();
+    const taskA = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Corrupt store A',
+      cron: '0 9 * * *',
+      prompt: 'Check A.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    const taskB = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Corrupt store B',
+      cron: '0 9 * * *',
+      prompt: 'Check B.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    expect(taskA.status).toBe(201);
+    expect(taskB.status).toBe(201);
+    const putA = await request(app)
+      .put(`/scheduled-tasks/${taskA.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(putA.status).toBe(200);
+
+    const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhooksFilePath(primaryWorkspace),
+    );
+    const valid = await fsp.readFile(webhookPath, 'utf8');
+    const corrupt = valid.trimEnd().slice(0, -1);
+    await fsp.writeFile(webhookPath, corrupt, 'utf8');
+
+    const getRes = await request(app)
+      .get(`/scheduled-tasks/${taskA.body.id}/webhook`)
+      .set(AUTH);
+    expect(getRes.status).toBe(500);
+    expect(getRes.body.code).toBe('webhook_store_corrupt');
+    const putRes = await request(app)
+      .put(`/scheduled-tasks/${taskB.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(putRes.status).toBe(500);
+    expect(putRes.body.code).toBe('webhook_store_corrupt');
+    expect(await fsp.readFile(webhookPath, 'utf8')).toBe(corrupt);
+
+    const listRes = await request(app).get('/scheduled-tasks').set(AUTH);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.tasks).toHaveLength(2);
+    expect(await fsp.readFile(webhookPath, 'utf8')).toBe(corrupt);
+  });
+
+  it('rejects configuring a webhook before the task has a bound session', async () => {
+    const { app } = buildApp({ hidePrimaryBridge: true });
+    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Unbound webhook task',
+      cron: '0 9 * * *',
+      prompt: 'Run later.',
+      recurring: true,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.sessionId ?? null).toBeNull();
+    const put = await request(app)
+      .put(`/scheduled-tasks/${created.body.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put.status).toBe(409);
+    expect(put.body.code).toBe('webhook_session_unbound');
+  });
+
+  it('drops stale in-flight deliveries after the webhook is deleted and recreated', async () => {
+    const { app, primaryBridgeHarness } = buildApp();
+    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Inflight webhook task',
+      cron: '0 9 * * *',
+      prompt: 'Process release.',
+      recurring: true,
+      sessionMode: 'per_run',
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.body.id as string;
+    const put1 = await request(app)
+      .put(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put1.status).toBe(200);
+    const secret1 = put1.body.webhook.secret as string;
+
+    let enteredResolve!: () => void;
+    let releaseResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    primaryBridgeHarness.setSpawnBlocker(async () => {
+      enteredResolve();
+      await hold;
+    });
+
+    const oldTriggerPromise = request(app)
+      .post(`/scheduled-tasks/${taskId}/webhook/trigger`)
+      .set('Authorization', `Bearer ${secret1}`)
+      .send({ event: 'release' })
+      .then((res) => res);
+    await entered;
+
+    const deleted = await request(app)
+      .delete(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH);
+    expect(deleted.status).toBe(200);
+    const recreated = await request(app)
+      .put(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(recreated.status).toBe(200);
+    expect(recreated.body.webhook.secret).not.toBe(secret1);
+
+    releaseResolve();
+    const oldTrigger = await oldTriggerPromise;
+    primaryBridgeHarness.setSpawnBlocker(null);
+    expect(oldTrigger.status).toBe(202);
+    expect(oldTrigger.body.triggered).toBe(true);
+
+    const deliveries = await request(app)
+      .get(`/scheduled-tasks/${taskId}/webhook/deliveries`)
+      .set(AUTH);
+    expect(deliveries.status).toBe(200);
+    expect(deliveries.body.total).toBe(0);
+    expect(deliveries.body.deliveries).toEqual([]);
   });
 
   it('wires pre-auth raw HMAC trigger and bearer-gated management routes end-to-end in createServeApp and suppresses both under executionSandbox', async () => {

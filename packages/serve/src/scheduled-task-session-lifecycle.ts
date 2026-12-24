@@ -27,6 +27,8 @@ import {
   getCronFilePath,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { deleteScheduledTaskWebhookRecord } from './scheduled-task-webhooks.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 /** A task is session-bound when it carries a non-empty `sessionId`. Mirrors the
  * strict check the other scheduled-task modules use (`scheduled-tasks.ts`,
@@ -142,9 +144,11 @@ export async function removeTasksForSessions(
   }
   const targets = new Set(sessionIds.map(cronTaskSessionDeletionId));
   const removedDeletionIds: string[] = [];
+  let removedTasks: Array<{ taskId: string; sessionId: string }> = [];
   await updateCronTasks(
     projectRoot,
     (tasks) => {
+      const removed: Array<{ taskId: string; sessionId: string }> = [];
       const next = tasks.filter((task) => {
         if (
           !isBoundTask(task) ||
@@ -152,10 +156,23 @@ export async function removeTasksForSessions(
         )
           return true;
         removedDeletionIds.push(JSON.stringify([task.sessionId, task.id]));
+        removed.push({ taskId: task.id, sessionId: task.sessionId });
         return false;
       });
+      removedTasks = removed;
       return next.length === tasks.length ? tasks : next;
     },
     { ...options, deletionIds: () => [...removedDeletionIds, ...targets] },
   );
+  for (const removed of removedTasks) {
+    await deleteScheduledTaskWebhookRecord(
+      projectRoot,
+      removed.taskId,
+      removed.sessionId,
+    ).catch((error) => {
+      writeStderrLine(
+        `qwen serve: failed to clean up scheduled task webhook for ${removed.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
 }

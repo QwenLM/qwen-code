@@ -126,6 +126,7 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_EN: Record<string, MessageEntry> =
     'scheduledTasks.webhook.openSession': 'Open session',
     'scheduledTasks.webhook.error.loadFailed':
       'Failed to load webhook configuration.',
+    'scheduledTasks.webhook.retryLoad': 'Retry',
     'scheduledTasks.webhook.error.saveFailed':
       'Failed to save webhook configuration.',
     'scheduledTasks.webhook.error.rotateFailed':
@@ -251,6 +252,7 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH: Record<string, MessageEntry> =
     'scheduledTasks.webhook.hidePayload': '收起预览',
     'scheduledTasks.webhook.openSession': '打开会话',
     'scheduledTasks.webhook.error.loadFailed': '加载 Webhook 配置失败。',
+    'scheduledTasks.webhook.retryLoad': '重试',
     'scheduledTasks.webhook.error.saveFailed': '保存 Webhook 配置失败。',
     'scheduledTasks.webhook.error.rotateFailed': '轮换 Webhook 密钥失败。',
     'scheduledTasks.webhook.error.deleteFailed': '移除 Webhook 配置失败。',
@@ -375,6 +377,7 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW: Record<
   'scheduledTasks.webhook.hidePayload': '隱藏預覽',
   'scheduledTasks.webhook.openSession': '開啟工作階段',
   'scheduledTasks.webhook.error.loadFailed': '載入 Webhook 設定失敗。',
+  'scheduledTasks.webhook.retryLoad': '重試',
   'scheduledTasks.webhook.error.saveFailed': '儲存 Webhook 設定失敗。',
   'scheduledTasks.webhook.error.rotateFailed': '輪換 Webhook 金鑰失敗。',
   'scheduledTasks.webhook.error.deleteFailed': '移除 Webhook 設定失敗。',
@@ -504,6 +507,7 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_RU: Record<string, MessageEntry> =
     'scheduledTasks.webhook.openSession': 'Открыть сессию',
     'scheduledTasks.webhook.error.loadFailed':
       'Не удалось загрузить конфигурацию вебхука.',
+    'scheduledTasks.webhook.retryLoad': 'Повторить',
     'scheduledTasks.webhook.error.saveFailed':
       'Не удалось сохранить конфигурацию вебхука.',
     'scheduledTasks.webhook.error.rotateFailed':
@@ -631,6 +635,7 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_AR: Record<string, MessageEntry> =
     'scheduledTasks.webhook.hidePayload': 'إخفاء المعاينة',
     'scheduledTasks.webhook.openSession': 'فتح الجلسة',
     'scheduledTasks.webhook.error.loadFailed': 'فشل تحميل إعدادات Webhook.',
+    'scheduledTasks.webhook.retryLoad': 'إعادة المحاولة',
     'scheduledTasks.webhook.error.saveFailed': 'فشل حفظ إعدادات Webhook.',
     'scheduledTasks.webhook.error.rotateFailed': 'فشل تدوير مفتاح Webhook.',
     'scheduledTasks.webhook.error.deleteFailed': 'فشل إزالة إعدادات Webhook.',

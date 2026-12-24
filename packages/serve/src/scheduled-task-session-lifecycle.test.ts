@@ -20,6 +20,13 @@ import {
   enableTasksForSessions,
   removeTasksForSessions,
 } from './scheduled-task-session-lifecycle.js';
+import {
+  appendScheduledTaskWebhookDelivery,
+  createWebhookDeliveryRecord,
+  getScheduledTaskWebhookRecord,
+  listScheduledTaskWebhookDeliveryRecords,
+  upsertScheduledTaskWebhookRecord,
+} from './scheduled-task-webhooks.js';
 
 function task(over: Partial<DurableCronTask>): DurableCronTask {
   return {
@@ -117,6 +124,72 @@ describe('scheduled-task session lifecycle', () => {
     ]);
     await removeTasksForSessions(workspace, ['sess-1']);
     expect(Object.keys(await byId()).sort()).toEqual(['b', 'c']);
+  });
+
+  it('cleans webhook config and deliveries for removed session tasks without touching another session', async () => {
+    await seed([
+      task({ id: 'shared', sessionId: 'sess-1' }),
+      task({ id: 'shared', sessionId: 'sess-2' }),
+    ]);
+    await upsertScheduledTaskWebhookRecord(workspace, {
+      taskId: 'shared',
+      sessionId: 'sess-1',
+      enabled: true,
+      authMode: 'bearer',
+    });
+    await upsertScheduledTaskWebhookRecord(workspace, {
+      taskId: 'shared',
+      sessionId: 'sess-2',
+      enabled: true,
+      authMode: 'bearer',
+    });
+    await appendScheduledTaskWebhookDelivery(
+      workspace,
+      'shared',
+      'sess-1',
+      createWebhookDeliveryRecord({
+        eventType: 'release',
+        matched: true,
+        status: 'triggered',
+        payloadPreview: '{}',
+      }),
+    );
+    await appendScheduledTaskWebhookDelivery(
+      workspace,
+      'shared',
+      'sess-2',
+      createWebhookDeliveryRecord({
+        eventType: 'release',
+        matched: true,
+        status: 'triggered',
+        payloadPreview: '{}',
+      }),
+    );
+
+    await removeTasksForSessions(workspace, ['sess-1']);
+
+    expect(
+      await getScheduledTaskWebhookRecord(workspace, 'shared', 'sess-1'),
+    ).toBeUndefined();
+    expect(
+      await listScheduledTaskWebhookDeliveryRecords(
+        workspace,
+        'shared',
+        'sess-1',
+      ),
+    ).toEqual({ deliveries: [], total: 0 });
+    expect(
+      await getScheduledTaskWebhookRecord(workspace, 'shared', 'sess-2'),
+    ).toBeDefined();
+    expect(
+      (
+        await listScheduledTaskWebhookDeliveryRecords(
+          workspace,
+          'shared',
+          'sess-2',
+        )
+      ).total,
+    ).toBe(1);
   });
 
   it('advances owner deletion generations only for removed tasks', async () => {

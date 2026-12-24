@@ -225,6 +225,9 @@ export function ScheduledTaskWebhookDialog({
   const [tab, setTab] = useState<'config' | 'deliveries'>('config');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [configLoadFailed, setConfigLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [deliveriesError, setDeliveriesError] = useState<string | null>(null);
   const [config, setConfig] = useState<DaemonScheduledTaskWebhookConfig | null>(
     null,
   );
@@ -284,6 +287,7 @@ export function ScheduledTaskWebhookDialog({
     const fn = actionsRef.current.listScheduledTaskWebhookDeliveries;
     if (!fn) return;
     setLoadingDeliveries(true);
+    setDeliveriesError(null);
     try {
       const res = await fn(task.id, {
         workspaceId: task.workspaceId,
@@ -293,7 +297,7 @@ export function ScheduledTaskWebhookDialog({
       setDeliveries(res.deliveries);
       setDeliveriesTotal(res.total);
     } catch (err) {
-      setError(
+      setDeliveriesError(
         err instanceof Error
           ? err.message
           : tRef.current('scheduledTasks.webhook.error.deliveriesFailed'),
@@ -310,34 +314,51 @@ export function ScheduledTaskWebhookDialog({
     setConfirmRotate(false);
     setConfirmRemove(false);
     setExpandedDeliveryIds(new Set());
+    hydrateDraft(null);
+    setDeliveries([]);
+    setDeliveriesTotal(0);
+    setDeliveriesError(null);
+    setConfigLoadFailed(false);
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
         const getFn = actionsRef.current.getScheduledTaskWebhook;
-        const loaded = getFn
-          ? await getFn(task.id, task.workspaceId, expectedOwner)
-          : null;
-        if (!active) return;
-        hydrateDraft(loaded);
+        try {
+          const loaded = getFn
+            ? await getFn(task.id, task.workspaceId, expectedOwner)
+            : null;
+          if (!active) return;
+          hydrateDraft(loaded);
+        } catch (err) {
+          if (!active) return;
+          setConfigLoadFailed(true);
+          setError(
+            err instanceof Error
+              ? err.message
+              : tRef.current('scheduledTasks.webhook.error.loadFailed'),
+          );
+        }
         const listFn = actionsRef.current.listScheduledTaskWebhookDeliveries;
         if (listFn) {
-          const deliveryRes = await listFn(task.id, {
-            workspaceId: task.workspaceId,
-            expectedSessionId: expectedOwner,
-            limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
-          });
-          if (!active) return;
-          setDeliveries(deliveryRes.deliveries);
-          setDeliveriesTotal(deliveryRes.total);
+          try {
+            const deliveryRes = await listFn(task.id, {
+              workspaceId: task.workspaceId,
+              expectedSessionId: expectedOwner,
+              limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
+            });
+            if (!active) return;
+            setDeliveries(deliveryRes.deliveries);
+            setDeliveriesTotal(deliveryRes.total);
+          } catch (err) {
+            if (!active) return;
+            setDeliveriesError(
+              err instanceof Error
+                ? err.message
+                : tRef.current('scheduledTasks.webhook.error.deliveriesFailed'),
+            );
+          }
         }
-      } catch (err) {
-        if (!active) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : tRef.current('scheduledTasks.webhook.error.loadFailed'),
-        );
       } finally {
         if (active) setLoading(false);
       }
@@ -346,7 +367,7 @@ export function ScheduledTaskWebhookDialog({
     return () => {
       active = false;
     };
-  }, [expectedOwner, hydrateDraft, task.id, task.workspaceId]);
+  }, [expectedOwner, hydrateDraft, loadAttempt, task.id, task.workspaceId]);
 
   const triggerUrl = useMemo(
     () => resolveTriggerUrl(baseUrl, task, config),
@@ -377,7 +398,13 @@ export function ScheduledTaskWebhookDialog({
   }, [conditions.length]);
 
   const handleSave = useCallback(async () => {
-    if (!actions.upsertScheduledTaskWebhook) return;
+    if (
+      !actions.upsertScheduledTaskWebhook ||
+      configLoadFailed ||
+      !task.sessionId
+    ) {
+      return;
+    }
     setError(null);
 
     const parsedEvents = Array.from(
@@ -445,6 +472,7 @@ export function ScheduledTaskWebhookDialog({
     actions,
     authMode,
     conditions,
+    configLoadFailed,
     enabled,
     eventTypesText,
     expectedOwner,
@@ -453,6 +481,7 @@ export function ScheduledTaskWebhookDialog({
     onChanged,
     t,
     task.id,
+    task.sessionId,
     task.workspaceId,
   ]);
 
@@ -579,7 +608,20 @@ export function ScheduledTaskWebhookDialog({
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
-            {error}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{error}</span>
+              {configLoadFailed && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                  disabled={loading}
+                >
+                  {t('scheduledTasks.webhook.retryLoad')}
+                </Button>
+              )}
+            </div>
           </div>
         )}
 
@@ -960,7 +1002,7 @@ export function ScheduledTaskWebhookDialog({
                   type="button"
                   size="sm"
                   onClick={() => void handleSave()}
-                  disabled={saving}
+                  disabled={saving || configLoadFailed || !task.sessionId}
                 >
                   {saving
                     ? t('scheduledTasks.webhook.saving')
@@ -986,6 +1028,15 @@ export function ScheduledTaskWebhookDialog({
                 <span>{t('scheduledTasks.webhook.deliveriesRefresh')}</span>
               </Button>
             </div>
+
+            {deliveriesError && (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {deliveriesError}
+              </div>
+            )}
 
             {loadingDeliveries ? (
               <div className="py-6 text-center text-sm text-muted-foreground">

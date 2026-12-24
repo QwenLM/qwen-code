@@ -40,6 +40,7 @@ import {
 import {
   WEBHOOK_MAX_BODY_BYTES,
   ScheduledTaskWebhookGuard,
+  ScheduledTaskWebhookStoreError,
   appendScheduledTaskWebhookDelivery,
   buildScheduledTaskWebhookPrompt,
   buildWebhookTriggerPath,
@@ -54,6 +55,7 @@ import {
   loadScheduledTaskLatestDeliveries,
   redactAndTruncatePayloadPreview,
   rotateScheduledTaskWebhookRecordSecret,
+  scheduledTaskWebhookIdentity,
   toWebhookConfigView,
   upsertScheduledTaskWebhookRecord,
   validateAndNormalizeWebhookFilter,
@@ -125,9 +127,28 @@ export function registerScheduledTaskWebhookManagementRoutes(
     return { task: tasks[match.index]!, expectedOwner };
   };
 
+  const withManagementTarget = (
+    handler: (
+      req: Request,
+      res: Response,
+      target: ScheduledTaskTarget,
+    ) => Promise<void>,
+  ): RequestHandler =>
+    withTarget(async (req, res, target) => {
+      try {
+        await handler(req, res, target);
+      } catch (error) {
+        if (error instanceof ScheduledTaskWebhookStoreError) {
+          res.status(500).json({ error: error.message, code: error.code });
+          return;
+        }
+        throw error;
+      }
+    });
+
   app.get(
     `${base}/:id/webhook`,
-    withTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -167,7 +188,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.put(
     `${base}/:id/webhook`,
     mutate(),
-    withTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -183,6 +204,14 @@ export function registerScheduledTaskWebhookManagementRoutes(
         res.status(409).json({
           error: 'External webhook triggers require a recurring task.',
           code: 'webhook_requires_recurring',
+        });
+        return;
+      }
+      if (!task.sessionId) {
+        res.status(409).json({
+          error:
+            'Bind this task to a dedicated session before configuring a webhook.',
+          code: 'webhook_session_unbound',
         });
         return;
       }
@@ -276,7 +305,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.post(
     `${base}/:id/webhook/rotate-secret`,
     mutate(),
-    withTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -321,7 +350,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.delete(
     `${base}/:id/webhook`,
     mutate(),
-    withTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -339,7 +368,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
 
   app.get(
     `${base}/:id/webhook/deliveries`,
-    withTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -484,6 +513,7 @@ function registerScheduledTaskWebhookTriggerSurface(
         }
         const webhookRecord = matchedRecords[0]!;
         const ownerSessionId = webhookRecord.sessionId;
+        const expectedWebhookId = scheduledTaskWebhookIdentity(webhookRecord);
         const safeHeaders = extractSafeWebhookHeaders(req);
         const rawText = rawBody.toString('utf8');
         const contentType = (req.get('content-type') ?? '').toLowerCase();
@@ -538,6 +568,7 @@ function registerScheduledTaskWebhookTriggerSurface(
               id,
               ownerSessionId,
               delivery,
+              expectedWebhookId,
             ),
           ).catch((error) => {
             writeStderrLine(
@@ -833,6 +864,7 @@ function registerScheduledTaskWebhookTriggerSurface(
                 id,
                 ownerSessionId,
                 delivery,
+                expectedWebhookId,
               ),
             ).catch((deliveryError) => {
               writeStderrLine(
@@ -1031,6 +1063,7 @@ function registerScheduledTaskWebhookTriggerSurface(
               id,
               ownerSessionId,
               delivery,
+              expectedWebhookId,
             ),
           ).catch((deliveryError) => {
             writeStderrLine(
@@ -1063,6 +1096,10 @@ function registerScheduledTaskWebhookTriggerSurface(
       } catch (error) {
         if (sendActivityGateError(res, error)) return;
         if (sendGenerationClosedError(res, error)) return;
+        if (error instanceof ScheduledTaskWebhookStoreError) {
+          res.status(500).json({ error: error.message, code: error.code });
+          return;
+        }
         writeStderrLine(
           `qwen serve: POST ${routePath} failed: ${error instanceof Error ? error.message : String(error)}`,
         );

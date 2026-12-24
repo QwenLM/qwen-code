@@ -335,6 +335,121 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     });
   });
 
+  it('blocks saving when webhook config loading fails and recovers after retry', async () => {
+    getScheduledTaskWebhook.mockRejectedValueOnce(new Error('Load timed out'));
+    const existingConfig: DaemonScheduledTaskWebhookConfig = {
+      taskId: 'task-1',
+      enabled: false,
+      authMode: 'hmac_sha256',
+      secretPreview: 'qwh_retry…9999',
+      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+      filter: {
+        eventTypes: ['pull_request'],
+        mode: 'all',
+        conditions: [{ path: 'action', operator: 'equals', value: 'opened' }],
+      },
+      secretUpdatedAt: 1_700_000_000_000,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    };
+    getScheduledTaskWebhook.mockResolvedValueOnce(existingConfig);
+
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+
+    await screen.findByText('Load timed out');
+    const saveButton = screen.getByRole('button', {
+      name: /save webhook/i,
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    fireEvent.click(saveButton);
+    expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^retry$/i }));
+    await screen.findByText('qwh_retry…9999');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: /save webhook/i,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it('keeps config saving independent from webhook delivery loading failures', async () => {
+    const existingConfig: DaemonScheduledTaskWebhookConfig = {
+      taskId: 'task-1',
+      enabled: true,
+      authMode: 'bearer',
+      secretPreview: 'qwh_deliv…8888',
+      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+      secretUpdatedAt: 1_700_000_000_000,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    };
+    getScheduledTaskWebhook.mockResolvedValue(existingConfig);
+    listScheduledTaskWebhookDeliveries.mockRejectedValue(
+      new Error('Deliveries timed out'),
+    );
+    upsertScheduledTaskWebhook.mockResolvedValue(existingConfig);
+
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText('qwh_deliv…8888');
+
+    fireEvent.click(screen.getByRole('tab', { name: /deliveries/i }));
+    await screen.findByText('Deliveries timed out');
+
+    fireEvent.click(screen.getByRole('tab', { name: /configuration/i }));
+    const saveButton = screen.getByRole('button', {
+      name: /save webhook/i,
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    fireEvent.click(saveButton);
+    await waitFor(() => {
+      expect(upsertScheduledTaskWebhook).toHaveBeenCalled();
+    });
+  });
+
+  it('disables webhook saving for an unbound task', async () => {
+    listScheduledTasks.mockResolvedValue([{ ...SAMPLE_TASK, sessionId: null }]);
+    getScheduledTaskWebhook.mockResolvedValue(null);
+
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText(/has no bound session yet/i);
+    const saveButton = screen.getByRole('button', {
+      name: /save webhook/i,
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    fireEvent.click(saveButton);
+    expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
+  });
+
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();
     renderWithProviders(

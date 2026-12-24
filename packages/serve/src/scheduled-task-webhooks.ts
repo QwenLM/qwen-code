@@ -74,35 +74,39 @@ const SAFE_WEBHOOK_HEADER_ALLOWLIST: readonly string[] = [
 const SENSITIVE_KEY_RE =
   /(secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)/i;
 
+const RAW_AUTHORIZATION_HEADER_RE =
+  /((?:proxy-)?authorization\s*[:=]\s*)([^\r\n]+)/gi;
+
 const RAW_TEXT_CREDENTIAL_RE =
-  /(authorization\s*[:=]\s*(?:bearer|basic|token)\s+|bearer\s+|(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*[:=]\s*)([^\s"',;}&]+)/gi;
+  /(authorization\s*[:=]\s*(?:bearer|basic|token)\s+|bearer\s+|(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*)([^\s"',;}&]+)/gi;
 
 const RAW_JSON_KEY_VALUE_RE =
-  /("(?:[^"\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.)*"\s*:\s*")((?:\\.|[^"\\])*)("?)/gi;
+  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
 
 const RAW_DOUBLE_KEY_SINGLE_VALUE_RE =
-  /("(?:[^"\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.)*"\s*:\s*')((?:\\.|[^'\\])*)('?)/gi;
+  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
 
 const RAW_SINGLE_QUOTED_KEY_VALUE_RE =
-  /('(?:[^'\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.)*'\s*:\s*')((?:\\.|[^'\\])*)('?)/gi;
+  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
 
 const RAW_SINGLE_KEY_DOUBLE_VALUE_RE =
-  /('(?:[^'\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.)*'\s*:\s*")((?:\\.|[^"\\])*)("?)/gi;
+  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
 
 const RAW_DOUBLE_KEY_UNQUOTED_VALUE_RE =
-  /("(?:[^"\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.)*"\s*:\s*(?!["']))([^\s,;}&\]}]+)/gi;
+  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*(?!["']))([^\s,}\]]+)/gi;
 
 const RAW_SINGLE_KEY_UNQUOTED_VALUE_RE =
-  /('(?:[^'\\]|\\.)*(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.)*'\s*:\s*(?!["']))([^\s,;}&\]}]+)/gi;
+  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*(?!["']))([^\s,}\]]+)/gi;
 
 const RAW_DOUBLE_QUOTED_VALUE_RE =
-  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*[:=]\s*")((?:\\.|[^"\\])*)("?)/gi;
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
 
 const RAW_SINGLE_QUOTED_VALUE_RE =
-  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*[:=]\s*')((?:\\.|[^'\\])*)('?)/gi;
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
 
 function redactInlineSecretText(text: string): string {
   return text
+    .replace(RAW_AUTHORIZATION_HEADER_RE, '$1[REDACTED]')
     .replace(RAW_JSON_KEY_VALUE_RE, '$1[REDACTED]$3')
     .replace(RAW_DOUBLE_KEY_SINGLE_VALUE_RE, '$1[REDACTED]$3')
     .replace(RAW_SINGLE_QUOTED_KEY_VALUE_RE, '$1[REDACTED]$3')
@@ -115,6 +119,7 @@ function redactInlineSecretText(text: string): string {
 }
 
 export interface StoredScheduledTaskWebhook {
+  webhookId: string;
   taskId: string;
   sessionId: string | null;
   enabled: boolean;
@@ -125,6 +130,20 @@ export interface StoredScheduledTaskWebhook {
   filter?: DaemonScheduledTaskWebhookFilter;
   createdAt: number;
   updatedAt: number;
+}
+
+export type ScheduledTaskWebhookStoreErrorCode =
+  | 'webhook_store_corrupt'
+  | 'webhook_store_unreadable';
+
+export class ScheduledTaskWebhookStoreError extends Error {
+  readonly code: ScheduledTaskWebhookStoreErrorCode;
+
+  constructor(code: ScheduledTaskWebhookStoreErrorCode, message: string) {
+    super(message);
+    this.name = 'ScheduledTaskWebhookStoreError';
+    this.code = code;
+  }
 }
 
 interface StoredWebhooksFile {
@@ -398,6 +417,9 @@ export function validateAndNormalizeWebhookFilter(raw: unknown): {
 
 function isStoredWebhook(raw: unknown): raw is StoredScheduledTaskWebhook {
   if (!isRecord(raw)) return false;
+  if (typeof raw['webhookId'] !== 'string' || raw['webhookId'].length === 0) {
+    return false;
+  }
   if (typeof raw['taskId'] !== 'string' || raw['taskId'].length === 0) {
     return false;
   }
@@ -449,15 +471,32 @@ async function readWebhooksFile(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
     }
-    throw error;
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to read ${WEBHOOKS_FILE_NAME}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredWebhooksFile>;
-    if (!parsed || !Array.isArray(parsed.webhooks)) return [];
-    return parsed.webhooks.filter(isStoredWebhook);
+    parsed = JSON.parse(raw);
   } catch {
-    return [];
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_corrupt',
+      `${WEBHOOKS_FILE_NAME} contains invalid JSON; fix or remove the corrupt file before retrying.`,
+    );
   }
+  if (
+    !isRecord(parsed) ||
+    parsed['version'] !== 1 ||
+    !Array.isArray(parsed['webhooks']) ||
+    !parsed['webhooks'].every(isStoredWebhook)
+  ) {
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_corrupt',
+      `${WEBHOOKS_FILE_NAME} has an invalid structure; fix or remove the corrupt file before retrying.`,
+    );
+  }
+  return parsed['webhooks'];
 }
 
 async function readDeliveriesFile(
@@ -471,20 +510,45 @@ async function readDeliveriesFile(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {};
     }
-    throw error;
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to read ${DELIVERIES_FILE_NAME}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredDeliveriesFile>;
-    if (!parsed || !isRecord(parsed.byTask)) return {};
-    const out: Record<string, DaemonScheduledTaskWebhookDelivery[]> = {};
-    for (const [key, value] of Object.entries(parsed.byTask)) {
-      if (PROTOTYPE_POLLUTION_KEYS.has(key) || !Array.isArray(value)) continue;
-      out[key] = value.slice(0, SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES);
-    }
-    return out;
+    parsed = JSON.parse(raw);
   } catch {
-    return {};
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_corrupt',
+      `${DELIVERIES_FILE_NAME} contains invalid JSON; fix or remove the corrupt file before retrying.`,
+    );
   }
+  if (
+    !isRecord(parsed) ||
+    parsed['version'] !== 1 ||
+    !isRecord(parsed['byTask'])
+  ) {
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_corrupt',
+      `${DELIVERIES_FILE_NAME} has an invalid structure; fix or remove the corrupt file before retrying.`,
+    );
+  }
+  const out: Record<string, DaemonScheduledTaskWebhookDelivery[]> = {};
+  for (const [key, value] of Object.entries(parsed['byTask'])) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+    if (!Array.isArray(value) || !value.every(isRecord)) {
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_corrupt',
+        `${DELIVERIES_FILE_NAME} has an invalid structure; fix or remove the corrupt file before retrying.`,
+      );
+    }
+    out[key] = value.slice(
+      0,
+      SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
+    ) as unknown as DaemonScheduledTaskWebhookDelivery[];
+  }
+  return out;
 }
 
 export async function loadScheduledTaskWebhooks(
@@ -549,6 +613,7 @@ export async function upsertScheduledTaskWebhookRecord(
     const secretGenerated = !existing;
     const secret = existing ? existing.secret : generateWebhookSecret();
     const record: StoredScheduledTaskWebhook = {
+      webhookId: existing ? existing.webhookId : randomUUID(),
       taskId: input.taskId,
       sessionId: input.sessionId,
       enabled: input.enabled,
@@ -623,33 +688,41 @@ export async function deleteScheduledTaskWebhookRecord(
   const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const deliveriesPath =
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  const removed = await withFileLock(configPath, async () => {
+  return withFileLock(configPath, async () => {
     const records = await readWebhooksFile(workspaceCwd);
     const nextRecords = records.filter(
       (entry) => !(entry.taskId === taskId && entry.sessionId === sessionId),
     );
-    if (nextRecords.length === records.length) return false;
-    await writePrivateJsonAtomic(configPath, {
-      version: 1,
-      webhooks: nextRecords,
-    } satisfies StoredWebhooksFile);
-    return true;
+    const removed = nextRecords.length !== records.length;
+    if (removed) {
+      await writePrivateJsonAtomic(configPath, {
+        version: 1,
+        webhooks: nextRecords,
+      } satisfies StoredWebhooksFile);
+    }
+    try {
+      const byTask = await readDeliveriesFile(workspaceCwd);
+      const key = webhookOwnerStorageKey(taskId, sessionId);
+      if (Object.hasOwn(byTask, key)) {
+        delete byTask[key];
+        await writePrivateJsonAtomic(deliveriesPath, {
+          version: 1,
+          byTask,
+        } satisfies StoredDeliveriesFile);
+      }
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: failed to clean up scheduled task webhook deliveries for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return removed;
   });
-  await withFileLock(deliveriesPath, async () => {
-    const byTask = await readDeliveriesFile(workspaceCwd);
-    const key = webhookOwnerStorageKey(taskId, sessionId);
-    if (!Object.hasOwn(byTask, key)) return;
-    delete byTask[key];
-    await writePrivateJsonAtomic(deliveriesPath, {
-      version: 1,
-      byTask,
-    } satisfies StoredDeliveriesFile);
-  }).catch((error) => {
-    writeStderrLine(
-      `qwen serve: failed to clean up scheduled task webhook deliveries for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  });
-  return removed;
+}
+
+export function scheduledTaskWebhookIdentity(
+  record: Pick<StoredScheduledTaskWebhook, 'webhookId'>,
+): string {
+  return record.webhookId;
 }
 
 export async function appendScheduledTaskWebhookDelivery(
@@ -657,9 +730,23 @@ export async function appendScheduledTaskWebhookDelivery(
   taskId: string,
   sessionId: string | null,
   delivery: DaemonScheduledTaskWebhookDelivery,
-): Promise<void> {
+  expectedWebhookId?: string,
+): Promise<boolean> {
+  const lockPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  await withFileLock(filePath, async () => {
+  return withFileLock(lockPath, async () => {
+    if (expectedWebhookId !== undefined) {
+      const records = await readWebhooksFile(workspaceCwd);
+      const current = records.find(
+        (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
+      );
+      if (
+        !current ||
+        scheduledTaskWebhookIdentity(current) !== expectedWebhookId
+      ) {
+        return false;
+      }
+    }
     const byTask = await readDeliveriesFile(workspaceCwd);
     const key = webhookOwnerStorageKey(taskId, sessionId);
     const prev = Object.hasOwn(byTask, key) ? byTask[key]! : [];
@@ -671,6 +758,7 @@ export async function appendScheduledTaskWebhookDelivery(
       version: 1,
       byTask,
     } satisfies StoredDeliveriesFile);
+    return true;
   });
 }
 
@@ -1064,7 +1152,7 @@ export function buildScheduledTaskWebhookPrompt(input: {
     : 'Event type: (unspecified)';
   const escapedPayload =
     `${eventLine}\n${input.payloadPreview || '{}'}`.replace(
-      /<\/external_webhook_payload>/gi,
+      /<\/external_webhook_payload\s*>/gi,
       '<\\/external_webhook_payload>',
     );
   return [
