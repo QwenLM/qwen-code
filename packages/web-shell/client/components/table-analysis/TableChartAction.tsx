@@ -60,15 +60,23 @@ export function TableChartAction({
   const m = chartMessages[language];
   const trigger = useRef<HTMLButtonElement>(null);
   const panelClose = useRef<HTMLButtonElement>(null);
-  const [button, setButton] = useState<HTMLButtonElement | null>(null);
+  const [chart, setChart] = useState<{
+    button: HTMLButtonElement;
+    selection: TableSelection;
+  } | null>(null);
   const [panel, setPanel] = useState<ChartSample>();
+  const button = chart?.button ?? null;
+  const isCurrentRef = useRef(isCurrent);
+  useLayoutEffect(() => {
+    isCurrentRef.current = isCurrent;
+  });
   const TableAnalysisPanel = analysis?.Panel;
   const preview = analysis?.destination === 'preview';
   const destination =
     analysis?.destination === 'preview'
       ? button?.closest<HTMLElement>('[data-web-shell-delimited-preview]')
       : analysis?.destination;
-  const open = !!button && isCurrent();
+  const open = !!chart && isCurrent();
   const register = useInteractionBlocker();
   const modal = open && (!panel || destination === 'drawer');
   useEffect(() => {
@@ -78,7 +86,7 @@ export function TableChartAction({
   const dismiss = analysis?.dismiss;
   useLayoutEffect(() => {
     if (!panel || !dismiss) return;
-    const release = () => setButton(null);
+    const release = () => setChart(null);
     dismiss.current = release;
     return () => {
       if (dismiss.current === release) dismiss.current = undefined;
@@ -89,9 +97,13 @@ export function TableChartAction({
   // Radix itself sets aria-hidden on the background while the dialog is open.
   useLayoutEffect(() => {
     if (!button) return;
+    if (!open) {
+      setChart(null);
+      return;
+    }
     const check = () => {
-      if (hidden(button) || !isCurrent() || (panel && !destination))
-        setButton(null);
+      if (hidden(button) || !isCurrentRef.current() || (panel && !destination))
+        setChart(null);
     };
     check();
     const observer = new MutationObserver(check);
@@ -107,16 +119,16 @@ export function TableChartAction({
       });
     }
     return () => observer.disconnect();
-  }, [button, isCurrent, open, panel, destination]);
+  }, [button, open, panel, destination]);
 
   if (!button && panel) setPanel(undefined);
-  const onOpenChange = (show: boolean) => {
+  const onOpenChange = (nextOpen: boolean) => {
     const element = trigger.current;
-    if (show && element && isCurrent() && !hidden(element)) {
+    if (nextOpen && element && isCurrent() && !hidden(element)) {
       dismiss?.current?.();
       setPanel(undefined);
-      setButton(element);
-    } else setButton(null);
+      setChart({ button: element, selection: resolveSelection(element) });
+    } else setChart(null);
   };
   const restore = () => {
     const reveal = afterClose.current;
@@ -133,7 +145,7 @@ export function TableChartAction({
     else restore();
   };
   const closePanel = () => {
-    setButton(null);
+    setChart(null);
     if (destination !== 'drawer') restore();
   };
   return (
@@ -152,21 +164,25 @@ export function TableChartAction({
           {m.chart}
         </Button>
       </DialogTrigger>
-      {open && (
+      {open && chart && (
         <TableChart
-          selection={resolveSelection(button)}
+          selection={chart.selection}
           onAdd={(point) => {
-            if (hidden(button) || !isCurrent() || afterClose.current)
+            if (
+              hidden(chart.button) ||
+              !isCurrentRef.current() ||
+              afterClose.current
+            )
               return 'unavailable' as const;
             const reveal = onAdd(point);
             if (!reveal) return false;
             afterClose.current = reveal;
             if (panel) closePanel();
-            else setButton(null);
+            else setChart(null);
             return true;
           }}
         >
-          {(chart, sample) =>
+          {(chartNode, sample) =>
             panel ? (
               destination &&
               TableAnalysisPanel && (
@@ -176,11 +192,11 @@ export function TableChartAction({
                   closeRef={panelClose}
                   sample={panel}
                   valid={sameSample(panel, sample)}
-                  onInvalidate={() => setButton(null)}
+                  onInvalidate={() => setChart(null)}
                   onClose={closePanel}
                   onCloseAutoFocus={onCloseAutoFocus}
                 >
-                  {chart}
+                  {chartNode}
                 </TableAnalysisPanel>
               )
             ) : (
@@ -207,7 +223,12 @@ export function TableChartAction({
                       data-web-shell-analysis-open=""
                       className="h-9"
                       onClick={() => {
-                        if (isCurrent() && !hidden(button)) setPanel(sample);
+                        if (
+                          chart &&
+                          isCurrentRef.current() &&
+                          !hidden(chart.button)
+                        )
+                          setPanel(sample);
                       }}
                     >
                       <PanelRightIcon aria-hidden />
@@ -215,7 +236,7 @@ export function TableChartAction({
                     </Button>
                   )}
                 </div>
-                {chart}
+                {chartNode}
               </DialogContent>
             )
           }
