@@ -207,10 +207,10 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
   Session，会先跑完正在执行的 Turn 并交出持有的 Session，完成后立即退出。该配置是
   这一过程的最长时间；留空时使用 Harness 默认的 45 秒。chart 会把 Pod 的
   `terminationGracePeriodSeconds` 设为比它多 15 秒。到时限仍在输出的模型回复会被
-  切断：60 秒租约到期后，其他 Pod 会重新请求该回复；但带 Hook 的 Session 中，该 Turn
-  会停在 `recovery_blocked`，需要手动取消。如果 Turn 经常超过 45 秒，请调大该值。
-  调大后，正在停止的 Pod 会更久地占用内存；节点排空或自动扩缩容组件也可能有自己
-  更短的时限。
+  切断：60 秒租约到期后，其他 Pod 会重新请求该回复；但带 Hook 或 MCP
+  server 的 Session 中，该 Turn 会停在 `recovery_blocked`，需要手动取消。如果 Turn
+  经常超过 45 秒，请调大该值。调大后，正在停止的 Pod 会更久地占用内存；节点排空或
+  自动扩缩容组件也可能有自己更短的时限。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
   原地热加载 `tls.crt`/`tls.key`。由于 Node.js 仅在进程启动时读取
   `NODE_EXTRA_CA_CERTS`，轮换内部 CA 需采用两步滚动：先将新旧 CA 同时写入 `ca.crt`
