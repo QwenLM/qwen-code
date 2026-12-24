@@ -500,24 +500,28 @@ export function createBoundChannelDeliveryHandler(
     // cron_delete bypasses the HTTP routes. Check every still-registered
     // task, including one edited to fire just once. A consumed one-shot
     // has already lost its registration and is normally absent from disk.
-    const { sessionId, taskId } = info;
-    let taskExists = true;
+    const { sessionId, taskId, firedAt } = info;
+    let taskAllowsFinal = true;
     if (
       info.stage === 'final' &&
       taskId &&
+      firedAt !== undefined &&
       authorizations.hasScheduledTask(boundWorkspace, sessionId, taskId)
     ) {
       const core = await loadCoreRuntime();
-      const tasks = await core.Storage.runWithResolvedRuntimeBaseDir(
+      taskAllowsFinal = await core.Storage.runWithResolvedRuntimeBaseDir(
         runtimeBaseDir ?? core.Storage.getRuntimeBaseDir(),
-        () => core.readCronTasks(boundWorkspace),
-      );
-      taskExists = tasks.some(
-        (task) => task.id === taskId && task.sessionId === sessionId,
+        () =>
+          core.hasCronTaskOrExpiryFire(
+            boundWorkspace,
+            sessionId,
+            taskId,
+            firedAt,
+          ),
       );
     }
     const authorized =
-      taskExists && authorizations.consume(boundWorkspace, info);
+      taskAllowsFinal && authorizations.consume(boundWorkspace, info);
     const failed = (
       deliveryId: string,
       code: ChannelDeliveryErrorCode,

@@ -3000,6 +3000,27 @@ describe('CronScheduler', () => {
       expect((await readCronTasks(tmpDir))[0]!.lastFiredAt).toBe(createdAt);
     });
 
+    it.each(['reload', 'tick'])('records expiry on %s', async (mode) => {
+      const task = hourly('report', 'report', hoursAgo(8 * 24), {
+        sessionId: 'session-1',
+        lastFiredAt: mode === 'reload' ? hoursAgo(2) : Date.now(),
+        delivery: dingtalk(),
+      });
+      const fired = await loadStarted([task]);
+      if (mode === 'tick') {
+        expect(fired).toHaveLength(0);
+        scheduler.tick(new Date(nextDurableFireMs(task)! + 1000));
+      }
+      expectOnly(fired, { prompt: 'report' });
+      await waitForEmptyDisk();
+      const at = fired[0]!.lastFiredAt!;
+      const recorded = (sessionId: string, time: number) =>
+        cronTasksFile.hasCronTaskOrExpiryFire(tmpDir, sessionId, task.id, time);
+      expect(await recorded('session-1', at)).toBe(true);
+      expect(await recorded('session-1', at - 60000)).toBe(false);
+      expect(await recorded('session-2', at)).toBe(false);
+    });
+
     it('fires an aged overdue recurring task one final time at load and deletes it', async () => {
       const fired = await loadStarted([
         // Past the 7-day max age.

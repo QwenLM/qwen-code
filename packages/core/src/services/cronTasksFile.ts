@@ -763,6 +763,37 @@ async function acquireUpdateLock(
   }
 }
 
+// The scheduler removes the row before a final fire's background work
+// finishes. Only that fire can use this entry in the bounded deletion log.
+export function cronTaskExpiryId(
+  sessionId: string,
+  taskId: string,
+  firedAt: number,
+): string {
+  return JSON.stringify([sessionId, taskId, firedAt]);
+}
+
+export async function hasCronTaskOrExpiryFire(
+  projectRoot: string,
+  sessionId: string,
+  taskId: string,
+  firedAt: number,
+): Promise<boolean> {
+  const tasks = await readCronTasks(projectRoot);
+  if (
+    tasks.some((task) => task.id === taskId && task.sessionId === sessionId)
+  ) {
+    return true;
+  }
+  const state = await readTaskDeletionGenerationsOrUnknown(
+    getCronFilePath(projectRoot),
+  );
+  return (
+    state?.generations.has(cronTaskExpiryId(sessionId, taskId, firedAt)) ??
+    false
+  );
+}
+
 export function cronTaskLegacyDeletionId(taskId: string): string {
   // Keep bare ids disjoint from owner/session and already tagged guards.
   return taskId.startsWith('[') ||

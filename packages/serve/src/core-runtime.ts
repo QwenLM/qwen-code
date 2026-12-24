@@ -41,7 +41,10 @@ export {
 export { registerDaemonEventLoopLagGauge } from '@qwen-code/qwen-code-core/telemetry/event-loop-lag-metrics.js';
 export { startEventLoopLagMonitor } from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js';
 export { resolveTelemetrySettings } from '@qwen-code/qwen-code-core/telemetry/config.js';
-export { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+export {
+  readCronTasks,
+  hasCronTaskOrExpiryFire,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 export { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 
 export function loadProviderInstallRuntime() {
