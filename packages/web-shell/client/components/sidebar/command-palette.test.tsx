@@ -450,6 +450,36 @@ describe('unified Cmd+K command palette', () => {
     );
   });
 
+  it('hides untrusted workspaces from workspace switch actions', async () => {
+    dialogProps.workspaces = [
+      ...dialogProps.workspaces,
+      { cwd: '/repo-untrusted', displayName: 'Untrusted', trusted: false },
+    ];
+    await renderDialog();
+    const commandsTab = portal.querySelector<HTMLButtonElement>(
+      '[data-palette-filter="commands"]',
+    )!;
+    await act(async () => commandsTab.click());
+    await typeQuery('Repo');
+
+    expect(
+      portal.querySelector(
+        '[data-palette-item-id="action:switch-workspace:/repo-a"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      portal.querySelector(
+        '[data-palette-item-id="action:switch-workspace:/repo-b"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      portal.querySelector(
+        '[data-palette-item-id="action:switch-workspace:/repo-untrusted"]',
+      ),
+    ).toBeNull();
+    expect(portal.textContent).not.toContain('Untrusted');
+  });
+
   it('toggles pin without closing or activating the row and moves the item into Pinned', async () => {
     await renderDialog();
     await typeQuery('theme');

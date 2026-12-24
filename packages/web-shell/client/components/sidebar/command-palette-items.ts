@@ -43,6 +43,7 @@ export interface CommandPaletteSettingTarget {
 export interface CommandPaletteWorkspaceOption {
   cwd: string;
   displayName?: string;
+  trusted?: boolean;
 }
 
 export interface CommandPaletteContextProps {
@@ -633,9 +634,12 @@ export function buildActionAndCommandPaletteItems(
     });
   }
 
-  if (context.onSelectWorkspace && workspaces.length > 1) {
+  const switchableWorkspaces = workspaces.filter(
+    (workspace) => workspace.trusted !== false,
+  );
+  if (context.onSelectWorkspace && switchableWorkspaces.length > 1) {
     const selectWorkspace = context.onSelectWorkspace;
-    for (const ws of workspaces) {
+    for (const ws of switchableWorkspaces) {
       const label = workspaceLabel(ws);
       const isCurrent = ws.cwd === context.selectedWorkspaceCwd;
       items.push({

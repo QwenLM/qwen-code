@@ -33,12 +33,21 @@ export function runPaletteSlashCommand(
   deps.closeMobileDrawer();
   deps.expandMobileComposerIfCollapsed();
   window.setTimeout(() => {
+    const editor = deps.editorRef.current;
+    if (!editor) return;
     if (mode === 'execute') {
-      deps.editorRef.current?.submit({ text: `/${command.name}` });
+      editor.submit({
+        text: `/${command.name}`,
+        forceSlash: true,
+        preserveDraft: true,
+      });
     } else {
-      deps.editorRef.current?.setText(`/${command.name} `);
+      editor.setText(`/${command.name} `, {
+        prepend: true,
+        exitShellMode: true,
+      });
     }
-    deps.editorRef.current?.focus();
+    editor.focus();
   }, 0);
 }
 
@@ -56,6 +65,8 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
   openPanel: (panel: 'plugins') => void;
   onOpenTokenUsage: (() => void) | undefined;
   onOpenContextUsage: (() => void) | undefined;
+  onSelectWorkspace?: (workspaceCwd: string) => void;
+  selectedWorkspaceCwd?: string;
   shortcutDisabled: boolean;
 }
 
@@ -73,6 +84,8 @@ export function useAppCommandPalette({
   openPanel,
   onOpenTokenUsage,
   onOpenContextUsage,
+  onSelectWorkspace,
+  selectedWorkspaceCwd,
   shortcutDisabled,
   editorRef,
   closePanel,
@@ -119,6 +132,8 @@ export function useAppCommandPalette({
       onOpenSkills: projectFeaturesAvailable ? openSkills : undefined,
       onOpenTokenUsage,
       onOpenContextUsage,
+      onSelectWorkspace,
+      selectedWorkspaceCwd,
       shortcutDisabled,
     }),
     [
@@ -129,8 +144,10 @@ export function useAppCommandPalette({
       onOpenSettingTarget,
       onOpenTokenUsage,
       onRunCommand,
+      onSelectWorkspace,
       openSkills,
       projectFeaturesAvailable,
+      selectedWorkspaceCwd,
       settingsAvailable,
       settingsPresentation,
       shortcutDisabled,
@@ -177,7 +194,9 @@ export function mergeSidebarCommandPalette(
     onSelectWorkspace:
       appPalette.onSelectWorkspace ?? sidebar.onSelectWorkspace,
     selectedWorkspaceCwd:
-      appPalette.selectedWorkspaceCwd ?? sidebar.selectedWorkspaceCwd,
+      'selectedWorkspaceCwd' in appPalette
+        ? appPalette.selectedWorkspaceCwd
+        : sidebar.selectedWorkspaceCwd,
     onOpenSettings:
       appPalette.onOpenSettings ??
       (sidebar.canOpenSettings === false ||

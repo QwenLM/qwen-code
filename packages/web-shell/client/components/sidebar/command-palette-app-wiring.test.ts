@@ -122,6 +122,8 @@ function makeAppPaletteArgs(
     openPanel: vi.fn(),
     onOpenTokenUsage: vi.fn(),
     onOpenContextUsage: vi.fn(),
+    onSelectWorkspace: vi.fn(),
+    selectedWorkspaceCwd: '/repo-a',
     shortcutDisabled: false,
     ...overrides,
   };
@@ -142,7 +144,10 @@ describe('runPaletteSlashCommand', () => {
       expect(editor.submit).not.toHaveBeenCalled();
 
       vi.runAllTimers();
-      expect(editor.setText).toHaveBeenCalledExactlyOnceWith('/review ');
+      expect(editor.setText).toHaveBeenCalledExactlyOnceWith('/review ', {
+        prepend: true,
+        exitShellMode: true,
+      });
       expect(editor.submit).not.toHaveBeenCalled();
       expect(editor.focus).toHaveBeenCalledOnce();
     } finally {
@@ -164,6 +169,8 @@ describe('runPaletteSlashCommand', () => {
       vi.runAllTimers();
       expect(editor.submit).toHaveBeenCalledExactlyOnceWith({
         text: '/compress',
+        forceSlash: true,
+        preserveDraft: true,
       });
       expect(editor.setText).not.toHaveBeenCalled();
       expect(editor.focus).toHaveBeenCalledOnce();
@@ -277,6 +284,24 @@ describe('mergeSidebarCommandPalette', () => {
     expect(noOverview.onOpenSessions).toBeUndefined();
     expect(noOverview.onOpenPlugins).toBe(noOverviewBridge.onOpenPlugins);
   });
+
+  it('preserves app workspace wiring even when the app explicitly provides an undefined current workspace', () => {
+    const appSelect = vi.fn();
+    const sidebar = makeBridge({
+      onSelectWorkspace: vi.fn(),
+      selectedWorkspaceCwd: '/sidebar-current',
+    });
+    const appPalette = makeAppPalette({ onSelectWorkspace: appSelect });
+    appPalette.selectedWorkspaceCwd = undefined;
+
+    const merged = mergeSidebarCommandPalette(appPalette, sidebar)!;
+    expect(merged.onSelectWorkspace).toBe(appSelect);
+    expect(merged.selectedWorkspaceCwd).toBeUndefined();
+
+    const fallback = mergeSidebarCommandPalette(makeAppPalette(), sidebar)!;
+    expect(fallback.onSelectWorkspace).toBe(sidebar.onSelectWorkspace);
+    expect(fallback.selectedWorkspaceCwd).toBe('/sidebar-current');
+  });
 });
 
 describe('useAppCommandPalette', () => {
@@ -289,6 +314,8 @@ describe('useAppCommandPalette', () => {
 
     expect(result.current.shortcutDisabled).toBe(true);
     expect(result.current.commands).toEqual([insertCommand, executeCommand]);
+    expect(result.current.onSelectWorkspace).toBe(args.onSelectWorkspace);
+    expect(result.current.selectedWorkspaceCwd).toBe('/repo-a');
     expect(result.current.onOpenSkills).toBeTypeOf('function');
     act(() => result.current.onOpenSkills?.());
     expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith('skills');
@@ -317,7 +344,10 @@ describe('useAppCommandPalette', () => {
       const editor = args.editorRef.current as unknown as ReturnType<
         typeof makeEditor
       >;
-      expect(editor.setText).toHaveBeenCalledExactlyOnceWith('/review ');
+      expect(editor.setText).toHaveBeenCalledExactlyOnceWith('/review ', {
+        prepend: true,
+        exitShellMode: true,
+      });
       expect(editor.submit).not.toHaveBeenCalled();
       expect(editor.focus).toHaveBeenCalledOnce();
     } finally {
