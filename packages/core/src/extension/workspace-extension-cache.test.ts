@@ -763,6 +763,88 @@ describe('workspace extension cache review regressions', () => {
     expect(firstHook(fresh)).toBeDefined();
   });
 
+  it('caches snapshots for permanently non-normalizable absolute hook commands', async () => {
+    const pluginRoot = writePortablePlugin('hook-absolute', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: {
+          SessionStart: [{ command: '/bin/sh', args: ['-c', 'true'] }],
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(firstHook(cold)).toBeUndefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+    const warm = manager();
+    expect(warm.hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+  });
+
+  it('caches valid MCP servers alongside a loader-invalid declaration', async () => {
+    const pluginRoot = writePortablePlugin('mcp-invalid-sibling', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          good: { type: 'stdio', command: 'node', args: ['ok'] },
+          bad: { type: 'stdio', command: 'node', args: 'oops' },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(
+      Object.keys(cold.getLoadedExtensions()[0]?.mcpServers ?? {}),
+    ).toEqual(['good']);
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+    const warm = manager();
+    expect(warm.hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+    expect(
+      Object.keys(warm.getLoadedExtensions()[0]?.mcpServers ?? {}),
+    ).toEqual(['good']);
+  });
+
+  it('rejects a snapshot when an expected MCP server becomes invalid after a hard-linked retarget', async () => {
+    const pluginRoot = writePortablePlugin('mcp-expected-invalid', 'v1');
+    const outside = path.join(root, 'outside-release');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v1'), { recursive: true });
+    fs.linkSync(path.join(outside, 'run'), path.join(releases, 'v1', 'run'));
+    fs.symlinkSync('v1', path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: './releases/current/run' },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.getLoadedExtensions()[0]?.mcpServers?.['demo']).toBeDefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync(outside, path.join(releases, 'current'), 'dir');
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+    const fresh = manager();
+    await fresh.refreshCache();
+    expect(
+      fresh.getLoadedExtensions()[0]?.mcpServers?.['demo'],
+    ).toBeUndefined();
+  });
+
   it('invalidates when a declared portable hook symlink is removed', async () => {
     const pluginRoot = writePortablePlugin('hook-link', 'v1');
     fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });

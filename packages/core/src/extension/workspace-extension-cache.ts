@@ -428,10 +428,12 @@ function watchPortableHookExecutables(
         try {
           normalized = normalizeCommand(candidate, root);
         } catch {
-          // An invalid candidate may become loadable later (for example a
-          // symlink retargeted into the plugin root); do not publish a
-          // snapshot whose omission of this handler cannot be revalidated.
-          return false;
+          // Only `./` candidates can later become loadable through a symlink
+          // retarget; permanently invalid spellings can be skipped safely.
+          if (candidate.startsWith('./') && !candidate.includes('\\')) {
+            return false;
+          }
+          continue;
         }
         if (!path.isAbsolute(normalized)) continue;
         if (candidate.startsWith('./') && !candidate.includes('\\')) {
@@ -583,11 +585,34 @@ function portableMcpResolutionMatches(
     declarations as Record<string, unknown>,
   )) {
     if (!rawDeclaration || typeof rawDeclaration !== 'object') continue;
+    const rawType = (rawDeclaration as { type?: unknown }).type;
+    if (rawType !== 'stdio') continue;
     const { command, cwd } = rawDeclaration as {
       command?: unknown;
       cwd?: unknown;
     };
     if (typeof command !== 'string' || command.length === 0) continue;
+    const rawArgs = (rawDeclaration as { args?: unknown }).args;
+    if (
+      rawArgs !== undefined &&
+      (!Array.isArray(rawArgs) ||
+        rawArgs.some((arg) => typeof arg !== 'string'))
+    ) {
+      continue;
+    }
+    const rawEnv = (rawDeclaration as { env?: unknown }).env;
+    if (
+      rawEnv !== undefined &&
+      (rawEnv === null ||
+        typeof rawEnv !== 'object' ||
+        Array.isArray(rawEnv) ||
+        Object.values(rawEnv as Record<string, unknown>).some(
+          (value) => typeof value !== 'string',
+        ))
+    ) {
+      continue;
+    }
+    if (cwd !== undefined && typeof cwd !== 'string') continue;
     let resolvedCommand: string;
     try {
       resolvedCommand = normalizeCommand(command, rootReal);
