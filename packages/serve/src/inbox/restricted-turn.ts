@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { z } from 'zod';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -196,7 +197,7 @@ export function createInboxRestrictedTurns(
         at: Date.now(),
       });
       const result = reply.parse(
-        await connection.extMethod('qwen/control/session/restrictedTurn', {
+        await connection.extMethod(RESTRICTED_TURN_METHOD, {
           sessionId,
           promptId,
           cwd,

@@ -15724,7 +15724,11 @@ describe('CoreToolScheduler telemetry spans', () => {
       new MockEditTool(),
       'noninteractive-1',
       'prompt-noninteractive',
-      { isInteractive: () => false, getInputFormat: () => undefined },
+      {
+        isInteractive: () => false,
+        getInputFormat: () => undefined,
+        getSessionApprovalMode: () => ApprovalMode.DEFAULT,
+      },
       'non_interactive_denied',
     );
     // The only denial a headless front end may answer with an approval-mode

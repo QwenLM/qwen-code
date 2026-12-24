@@ -34,7 +34,10 @@ import {
   applyOutputStyleSelection,
   loadSessionOutputStyles,
 } from '../commands/output-style-utils.js';
-import { formatEffortChangeMessage } from '../commands/effort-utils.js';
+import {
+  formatEffortChangeMessage,
+  getEffortDisplay,
+} from '../commands/effort-utils.js';
 import { buildEffortPicker } from '../components/EffortDialog.js';
 import {
   formatApprovalModeDescription,
@@ -66,7 +69,6 @@ import { C } from './theme.js';
 import {
   getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
-  getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
 
 interface LabeledItem<T> extends DialogListItem<T> {
@@ -610,13 +612,12 @@ export function OpenTuiEffortDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, settings, onClose, notify } = props;
-  const currentEffort = config
-    ? getReasoningEffortForDisplay(config)
-    : undefined;
-  const { items, initialIndex, showEffortNote } = buildEffortPicker(
-    currentEffort,
+  const display = config && getEffortDisplay(config);
+  const { items, initialIndex, noteText } = buildEffortPicker(
+    display?.currentEffort,
     config ? getConfiguredModelReasoning(config) : undefined,
     config ? getThinkingStrengthForConfig(config) : undefined,
+    display?.effortNote,
   );
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
@@ -632,22 +633,16 @@ export function OpenTuiEffortDialog(props: {
     t('(for the current model, within provider limits)'),
     effortContentWidth,
   );
-  const noteText = currentEffort
-    ? t(
-        '{{effort}} is not available for this model — using the model/provider default.',
-        { effort: currentEffort },
-      )
-    : t('No effort configured — using the model/provider default.');
-  const effortFooterText = t('(Use Enter to select, Esc to cancel)');
+  const effortFooterText = items.length
+    ? t('(Use Enter to select, Esc to cancel)')
+    : t('Esc to cancel');
   const tierWindow = regionListWindow(
     regionHeight,
     {
-      fixed: 4 + 1 + (showEffortNote ? 1 : 0) + 1,
+      fixed: 4 + 1 + (noteText ? 1 : 0) + 1,
       measuredRows: effortTitleRows,
       runs: [
-        ...(showEffortNote
-          ? [{ text: noteText, width: effortContentWidth }]
-          : []),
+        ...(noteText ? [{ text: noteText, width: effortContentWidth }] : []),
         { text: effortFooterText, width: effortContentWidth },
       ],
     },
@@ -678,18 +673,20 @@ export function OpenTuiEffortDialog(props: {
         title={t('Reasoning Effort')}
         subtitle={t('(for the current model, within provider limits)')}
       />
-      <LabeledRows
-        list={list}
-        focused
-        maxItemsToShow={tierWindow.maxItemsToShow}
-        showScrollArrows={tierWindow.showScrollArrows}
-      />
-      {showEffortNote ? (
+      {items.length > 0 && (
+        <LabeledRows
+          list={list}
+          focused
+          maxItemsToShow={tierWindow.maxItemsToShow}
+          showScrollArrows={tierWindow.showScrollArrows}
+        />
+      )}
+      {noteText ? (
         <box marginTop={1}>
           <text fg={C.dim}>{noteText}</text>
         </box>
       ) : null}
-      <FooterHint text={t('(Use Enter to select, Esc to cancel)')} />
+      <FooterHint text={effortFooterText} />
     </DialogFrame>
   );
 }
