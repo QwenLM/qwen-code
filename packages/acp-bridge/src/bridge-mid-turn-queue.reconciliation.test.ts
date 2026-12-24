@@ -173,7 +173,6 @@ describe('createAcpSessionBridge — mid-turn message queue (surface and bounds)
           content: [{ type: 'text', text: 'hi' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
 
     const it = iter[Symbol.asyncIterator]();
@@ -339,7 +338,6 @@ describe('createAcpSessionBridge — mid-turn message queue (surface and bounds)
           content: [{ type: 'text', text: 'hello' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
 
     release?.();

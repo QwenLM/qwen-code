@@ -1,9 +1,3 @@
-/**
- * @license
- * Copyright 2026 Qwen Team
- * SPDX-License-Identifier: Apache-2.0
- */
-
 // @vitest-environment jsdom
 
 import { act } from 'react';
@@ -729,6 +723,114 @@ describe('SessionWorkflowInspector Goal Stages', () => {
     expect(
       container.querySelector('[data-testid="workflow-goal-attention"]'),
     ).toBeNull();
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('keeps the Log query and the pinned Graph frame across tab switches', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const stages = [
+      {
+        id: '1',
+        subject: 'Audit repository',
+        description: 'Inspect layout',
+        status: 'completed' as const,
+        blocks: ['2'],
+        blockedBy: [],
+      },
+      {
+        id: '2',
+        subject: 'Ship migration',
+        description: 'Implement updates',
+        status: 'in_progress' as const,
+        blocks: [],
+        blockedBy: ['1'],
+      },
+    ];
+    const adapted = adaptGoalStages(stages, { goalStatus: 'active' });
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionWorkflowInspector
+            todos={adapted.todos}
+            tools={[]}
+            tasks={[]}
+            artifacts={[]}
+            onSelectedTodoIdChange={vi.fn()}
+            onExpandGraph={vi.fn()}
+            onOpenSubagent={vi.fn()}
+            goalContext={{
+              snapshot: {
+                v: 2,
+                activity: 'running',
+                goal: {
+                  goalId: 'goal-tab-state',
+                  revision: 1,
+                  objective: 'Ship the migration',
+                  status: 'active',
+                  evidenceCursor: { recordId: null },
+                  turnCount: 1,
+                  activeTimeMs: 5_000,
+                  createdAt: 1_000,
+                  updatedAt: 2_000,
+                },
+              },
+              stageDetails: adapted.stageDetails,
+              stages,
+              messages: [],
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const clickTab = (tab: string) => {
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="workflow-tab-${tab}"]`,
+          )
+          ?.click();
+      });
+    };
+    const logSearch = () =>
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="workflow-log-search"]',
+      );
+    const timelineReadout = () =>
+      container.querySelector('[data-testid="workflow-timeline-readout"]')
+        ?.textContent;
+
+    clickTab('log');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(logSearch(), 'Ship');
+      logSearch()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(logSearch()!.value).toBe('Ship');
+    clickTab('overview');
+    clickTab('log');
+    expect(logSearch()!.value).toBe('Ship');
+
+    clickTab('graph');
+    expect(timelineReadout()).toContain('Live');
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workflow-timeline-first"]',
+        )
+        ?.click();
+    });
+    expect(timelineReadout()).toContain('1 /');
+    clickTab('overview');
+    clickTab('graph');
+    expect(timelineReadout()).toContain('1 /');
 
     act(() => root.unmount());
     container.remove();
