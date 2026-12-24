@@ -1215,6 +1215,8 @@ export interface ServeSessionAgentsStatus {
   tasks: ServeSessionAgentTaskStatus[];
 }
 
+export type * from './session-team-status.js';
+
 export interface ServeAgentTraceNode {
   agentId: string;
   agentType: string;
