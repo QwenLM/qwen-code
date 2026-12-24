@@ -1008,12 +1008,14 @@ class ChildWorkspaceServiceTest {
     @Test
     void aRunningStepRenewsItsClaim() throws Exception {
         var parent = createSession("project");
+        AtomicLong asked = new AtomicLong();
         AtomicLong claimedUntil = new AtomicLong();
         AtomicLong renewedUntil = new AtomicLong();
         ChildWorkspaceProvider slow = provider(root);
         warmer.provider = new ChildWorkspaceProvider() {
             @Override
             public Path storageRoot(ContextBinding binding) {
+                asked.set(databaseNow());
                 claimedUntil.set(claimUntil(parent));
                 for (int wait = 0; wait < 200 && renewedUntil.get() <= claimedUntil.get(); wait++) {
                     sleep(10);
@@ -1031,7 +1033,9 @@ class ChildWorkspaceServiceTest {
         Row ready = service.prepare(parent.tenantId(), parent.sessionId(), "run-1");
 
         assertThat(ready.state()).isEqualTo(JdbcChildWorkspaceStore.READY);
-        assertThat(renewedUntil.get()).isBetween(claimedUntil.get() + 1,
+        assertThat(renewedUntil.get()).isGreaterThan(claimedUntil.get());
+        // A renewal grants a whole lease again, counted from the time it ran.
+        assertThat(renewedUntil.get()).isBetween(asked.get() + ChildWorkspaceService.LEASE_MS,
                 databaseNow() + ChildWorkspaceService.LEASE_MS);
     }
 

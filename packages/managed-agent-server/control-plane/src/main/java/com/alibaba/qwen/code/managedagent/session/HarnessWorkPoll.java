@@ -75,7 +75,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private static final long DELIVERY_FAILURE_BACKOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(
             TICK_MILLIS * DEMAND_TICKS);
     private static final int MAX_SLOTS = 100;
-    private static final int MAX_REQUESTS = 32;
+    private static final int MAX_REQUESTS = 100;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;

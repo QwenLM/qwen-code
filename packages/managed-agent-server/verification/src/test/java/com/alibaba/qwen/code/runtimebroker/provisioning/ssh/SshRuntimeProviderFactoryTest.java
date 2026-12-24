@@ -97,6 +97,13 @@ class SshRuntimeProviderFactoryTest {
         assertThatThrownBy(() -> factory.validate(settings)).isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void allowsSessionWorktreesInSshOnlyMode() {
+        var settings = settings();
+        settings.getRuntimeBroker().setSessionWorktreesEnabled(true);
+        new SshRuntimeProviderFactory().validate(settings);
+    }
+
     private static ManagedAgentProperties settings() {
         var settings = new ManagedAgentProperties();
         settings.getHarness().setWorkspaceFilesEnabled(true);

@@ -7,7 +7,7 @@
 
 import { BaseAttachment } from './base-attachment.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { applyNameDelta } from '../restore-context-helpers.js';
+import { applyNameDelta, stringArray } from '../restore-context-helpers.js';
 import { sha1 } from '../../utils/paths.js';
 import type {
   AttachmentData,
@@ -123,9 +123,24 @@ export class AgentListingDeltaAttachment extends BaseAttachment {
     super(data);
   }
 
+  static formatLine(name: string, description: string): string {
+    return `- ${name}: ${description}`;
+  }
+
   override restoreAttachmentContext(ctx: AttachmentToolUseContext): void {
-    if (this.isInitial === true) ctx.announcedAgentTypes.clear();
+    const descriptions = (ctx.announcedAgentDescriptions ??= new Map());
+    if (this.isInitial === true) {
+      ctx.announcedAgentTypes.clear();
+      descriptions.clear();
+    }
     applyNameDelta(ctx.announcedAgentTypes, this.addedTypes, this.removedTypes);
+    for (const name of stringArray(this.removedTypes)) descriptions.delete(name);
+    const addedLines = stringArray(this.addedLines);
+    for (const name of stringArray(this.addedTypes)) {
+      const prefix = AgentListingDeltaAttachment.formatLine(name, '');
+      const line = addedLines.find((entry) => entry.startsWith(prefix));
+      if (line !== undefined) descriptions.set(name, line.slice(prefix.length));
+    }
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
@@ -147,7 +162,10 @@ export class AgentListingDeltaAttachment extends BaseAttachment {
       }
     }
     if (this.showConcurrencyNote) {
-      lines.push('Note: Multiple agents can run concurrently.');
+      lines.push(
+        '',
+        'When you launch multiple agents for independent work, send them in a single message with multiple tool uses so they run concurrently.',
+      );
     }
     return [systemReminder(lines.join('\n'))];
   }
