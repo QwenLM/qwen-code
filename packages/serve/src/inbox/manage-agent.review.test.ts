@@ -293,4 +293,272 @@ describe('createInboxManageAgent - review regressions', () => {
     expect(h.apply(preview).applied).toBe(true);
     expect(calls).toBe(2);
   });
+
+  it('merges a partial editedPolicy patch over a create_policy draft', async () => {
+    const h = createApplyHarness();
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-b'] });
+    const created = mined.created.find(
+      (p) => p.kind === 'create_policy' && p.workspaceId === 'ws-b',
+    )!;
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Set observe mode',
+        payload: { proposalId: created.id, editedPolicy: { mode: 'observe' } },
+      },
+      'ws-b',
+    );
+    expect(preview.replayReport).toBeDefined();
+    expect(h.apply(preview).applied).toBe(true);
+    const draft = created.draftPolicy!;
+    const saved = h.state.settings.policies.find((p) => p.id === draft.id)!;
+    expect(saved).toEqual({ ...draft, mode: 'observe' });
+  });
+
+  it('rejects editing an experience deleted while the model was running', async () => {
+    let deletedId = '';
+    const h = createApplyHarness({
+      onModel: () => {
+        if (deletedId) {
+          h.experienceStore.delete(deletedId);
+          deletedId = '';
+        }
+      },
+    });
+    const entry = h.experienceStore.upsert({
+      workspaceId: 'ws-a',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      title: 'CI',
+      guidance: 'Check',
+      evidenceEpisodeIds: ['ep-a-rej-0'],
+      status: 'disabled',
+    });
+    deletedId = entry.id;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'update_experience',
+          summary: 'Edit deleted experience',
+          payload: {
+            id: entry.id,
+            workspaceId: 'ws-a',
+            eventKinds: ['turn_completed'],
+            title: 'Updated',
+            guidance: 'New guidance',
+            evidenceEpisodeIds: ['ep-a-rej-0'],
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(h.experienceStore.list({ workspaceId: 'ws-a' })).toEqual([]);
+    expect(h.agent.pendingCount()).toBe(0);
+    const added = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'update_experience',
+        summary: 'Create experience',
+        payload: {
+          workspaceId: 'ws-a',
+          eventKinds: ['turn_completed'],
+          title: 'New',
+          guidance: 'Guidance',
+          evidenceEpisodeIds: ['ep-a-rej-0'],
+        },
+      },
+      'ws-a',
+    );
+    expect(h.apply(added).applied).toBe(true);
+  });
+
+  it('allows removing pr_attention and its signal filter without widening', async () => {
+    const h = createApplyHarness();
+    const base = makePolicy({
+      id: 'p-both',
+      workspaceIds: ['ws-a'],
+      eventKinds: ['turn_completed', 'pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      allowedActions: ['defer'],
+    });
+    h.state.settings.policies = [structuredClone(base)];
+    h.state.revision++;
+    const withoutSignals = { ...base };
+    delete withoutSignals.prSignals;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Widen filter',
+          payload: {
+            policy: {
+              ...withoutSignals,
+              eventKinds: ['turn_completed', 'pr_attention'],
+            },
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const narrowed = {
+      ...withoutSignals,
+      eventKinds: ['turn_completed'],
+    };
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'upsert_policy',
+        summary: 'Remove pr_attention',
+        payload: { policy: narrowed },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+    const saved = h.state.settings.policies.find((p) => p.id === 'p-both')!;
+    expect(saved.eventKinds).toEqual(['turn_completed']);
+    expect(saved.prSignals).toBeUndefined();
+  });
+
+  it('does not block disable or rollback for PR merge status signals', async () => {
+    for (const signal of ['merged', 'mergeReady'] as const) {
+      const h = createApplyHarness();
+      h.state.visible.add('ws-c');
+      h.state.settings.workspaceIds = ['ws-a', 'ws-b', 'ws-c'];
+      h.state.settings.policies = [];
+      h.state.revision++;
+      for (let i = 0; i < 4; i++) {
+        h.episodeStore.append({
+          id: `ep-c-${i}`,
+          source: 'live',
+          workspaceId: 'ws-c',
+          correlationKey: `corr-c-${i}`,
+          eventKind: 'pr_attention',
+          prSignals: ['failingCi'],
+          sessionOwnership: 'developer',
+          hadActiveWatch: false,
+          proposedAction: 'defer',
+          humanAction: 'accept',
+          outcome: 'completed',
+          summary: `Accepted defer ${i}`,
+          recordedAt: h.state.nowMs - 5_000 + i,
+        });
+      }
+      const mined = await h.proposalService.mine({ workspaceIds: ['ws-c'] });
+      const created = mined.created.find(
+        (p) =>
+          p.kind === 'create_policy' &&
+          p.workspaceId === 'ws-c' &&
+          p.draftPolicy?.eventKinds.includes('pr_attention'),
+      )!;
+      h.proposalService.decide(created.id, {
+        settingsRevision: h.state.revision,
+        choice: 'accept',
+        expectedReplayId: created.replaySummary.id!,
+      });
+      h.state.settings.policies.push(
+        makePolicy({
+          id: `p-${signal}`,
+          workspaceIds: ['ws-c'],
+          eventKinds: ['pr_attention'],
+          prSignals: [signal],
+          instructions: '',
+          mode: 'assist',
+          allowedActions: ['defer', 'dismiss_event'],
+        }),
+      );
+      h.state.revision++;
+      const disable = await h.propose(
+        {
+          kind: 'proposal',
+          operation: 'disable_policy',
+          summary: 'Disable',
+          payload: { policyId: created.draftPolicy!.id },
+        },
+        'ws-c',
+      );
+      expect(disable.operation).toBe('disable_policy');
+      const rollback = await h.propose(
+        {
+          kind: 'proposal',
+          operation: 'rollback_policy',
+          summary: 'Rollback',
+          payload: { proposalId: created.id },
+        },
+        'ws-c',
+      );
+      expect(rollback.operation).toBe('rollback_policy');
+      const rolled = h.proposalService.rollback(created.id, {
+        settingsRevision: h.state.revision,
+      });
+      expect(rolled.proposal.status).toBe('rolled_back');
+      expect(h.state.settings.policies.map((p) => p.id)).toEqual([
+        `p-${signal}`,
+      ]);
+    }
+  });
+
+  it('rejects an edited proposal identical to the current policy without consuming it', async () => {
+    const h = createApplyHarness();
+    h.state.settings.policies = [
+      makePolicy({
+        id: 'pol-existing',
+        workspaceIds: ['ws-a'],
+        eventKinds: ['turn_completed'],
+        instructions: '',
+        mode: 'assist',
+        allowedActions: ['defer'],
+      }),
+    ];
+    h.state.revision++;
+    for (let i = 0; i < 4; i++) {
+      h.episodeStore.append({
+        id: `ep-update-${i}`,
+        source: 'live',
+        workspaceId: 'ws-a',
+        correlationKey: `corr-update-${i}`,
+        eventKind: 'turn_completed',
+        prSignals: [],
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        proposedAction: 'dismiss_event',
+        humanAction: 'accept',
+        outcome: 'completed',
+        summary: `Accepted dismiss ${i}`,
+        recordedAt: h.state.nowMs - 4_000 + i,
+      });
+    }
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const update = mined.created.find(
+      (p) => p.kind === 'update_policy' && p.targetPolicyId === 'pol-existing',
+    )!;
+    expect(update.kind).toBe('update_policy');
+    const mode = await h.propose({
+      kind: 'proposal',
+      operation: 'patch_mode',
+      summary: 'Observe',
+      payload: { mode: 'observe' },
+    });
+    const revision = h.state.revision;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'apply_proposal',
+          summary: 'No-op edit',
+          payload: {
+            proposalId: update.id,
+            editedPolicy: { allowedActions: ['defer'] },
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(h.proposalService.get(update.id).status).toBe('pending');
+    expect(h.state.revision).toBe(revision);
+    expect(h.apply(mode).applied).toBe(true);
+  });
 });

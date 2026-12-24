@@ -153,6 +153,10 @@ function broadensAccess(
   );
 }
 
+const PENDING_PR_SIGNALS = INBOX_AGENT_PR_SIGNALS.filter(
+  (signal) => signal !== 'mergeReady' && signal !== 'merged',
+);
+
 function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
   const scopes: PolicyScope[] = [];
   for (const eventKind of new Set(policy.eventKinds)) {
@@ -160,10 +164,10 @@ function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
       scopes.push({ eventKind, signals: [] });
       continue;
     }
-    for (let mask = 0; mask < 1 << INBOX_AGENT_PR_SIGNALS.length; mask++) {
+    for (let mask = 0; mask < 1 << PENDING_PR_SIGNALS.length; mask++) {
       scopes.push({
         eventKind,
-        signals: INBOX_AGENT_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
+        signals: PENDING_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
       });
     }
   }

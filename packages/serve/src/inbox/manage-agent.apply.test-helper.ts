@@ -57,6 +57,7 @@ export const makePolicy = (
 export function createApplyHarness(options?: {
   proposalTtlMs?: number;
   maxPendingProposals?: number;
+  onModel?: () => void | Promise<void>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-manage-apply-'));
   tempDirs.push(dir);
@@ -176,7 +177,10 @@ export function createApplyHarness(options?: {
     episodeStore,
     experienceStore,
     proposalService,
-    completeModel: async () => reply,
+    completeModel: async () => {
+      await options?.onModel?.();
+      return reply;
+    },
     proposalTtlMs: options?.proposalTtlMs,
     maxPendingProposals: options?.maxPendingProposals,
     now: () => state.nowMs,

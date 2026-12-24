@@ -288,7 +288,8 @@ export function assertDraftPolicyNoEscalation(
       'Tighten policy cannot expand eventKinds',
     );
     deny(
-      t!.prSignals !== undefined &&
+      d.eventKinds.includes('pr_attention') &&
+        t!.prSignals !== undefined &&
         (d.prSignals === undefined ||
           d.prSignals.some((s) => !t!.prSignals!.includes(s))),
       'Tighten policy cannot widen prSignals',
