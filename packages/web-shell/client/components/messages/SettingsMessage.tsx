@@ -770,6 +770,17 @@ export function SettingsMessage({
   );
 
   const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  const highlightTimerRef = useRef<number | undefined>(undefined);
+  const highlightedNodeRef = useRef<HTMLElement | null>(null);
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current?.removeAttribute('data-settings-focused');
+    },
+    [],
+  );
   useEffect(() => {
     if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
       return;
@@ -843,13 +854,17 @@ export function SettingsMessage({
       return null;
     };
 
-    let highlightTimer: number | undefined;
-    let highlightedNode: HTMLElement | null = null;
     const rafId = window.requestAnimationFrame(() => {
       const target = findTarget();
       if (!target) return;
       handledFocusNonceRef.current = nonce;
-      highlightedNode = target;
+      if (highlightedNodeRef.current && highlightedNodeRef.current !== target) {
+        highlightedNodeRef.current.removeAttribute('data-settings-focused');
+      }
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current = target;
       if (typeof target.scrollIntoView === 'function') {
         target.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
@@ -863,15 +878,17 @@ export function SettingsMessage({
         target.focus({ preventScroll: true });
       }
       target.setAttribute('data-settings-focused', 'true');
-      highlightTimer = window.setTimeout(() => {
+      highlightTimerRef.current = window.setTimeout(() => {
         target.removeAttribute('data-settings-focused');
+        if (highlightedNodeRef.current === target) {
+          highlightedNodeRef.current = null;
+        }
+        highlightTimerRef.current = undefined;
       }, 1800);
     });
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      if (highlightTimer !== undefined) window.clearTimeout(highlightTimer);
-      highlightedNode?.removeAttribute('data-settings-focused');
     };
   }, [
     activeCategory,

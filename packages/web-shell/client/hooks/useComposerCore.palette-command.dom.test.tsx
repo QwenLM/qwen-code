@@ -174,6 +174,34 @@ describe('composer palette slash-command entry points', () => {
     expect(core().getText()).toBe('/theme dark keep draft');
   });
 
+  it('excludes restored draft annotations when force-executing a palette slash command', async () => {
+    const { onSubmit, core } = await mount();
+    act(() => {
+      core().setText('/help keep this');
+      core().handle.restoreInputAnnotations?.([
+        {
+          type: 'reference',
+          start: 0,
+          end: 5,
+          text: '/help',
+          reference: { id: 'file:help.ts', kind: 'file', value: 'help.ts' },
+        },
+      ]);
+    });
+
+    act(() => {
+      core().submit({
+        text: '/help',
+        forceSlash: true,
+        preserveDraft: true,
+      });
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const metadata = onSubmit.mock.calls[0][4];
+    expect(metadata).not.toHaveProperty('inputAnnotations');
+  });
+
   it('honors shell mode and draft preservation for an explicit inline-tag submit', async () => {
     const { onSubmit, core } = await mount();
     act(() => core().setShellMode(true));

@@ -122,12 +122,13 @@ describe('SettingsMessage command palette focus', () => {
     const renderPanel = async (opts: {
       focusRequest?: typeof focusRequest;
       chatWidthMode?: '1000' | 'wide';
+      settingsState?: typeof state;
     }) => {
       await act(async () => {
         root.render(
           <I18nProvider language="en">
             <SettingsMessage
-              settingsState={state}
+              settingsState={opts.settingsState ?? state}
               embedded
               initialCategory="Model"
               focusRequest={opts.focusRequest}
@@ -157,9 +158,29 @@ describe('SettingsMessage command palette focus', () => {
       expect(targetRow?.contains(document.activeElement)).toBe(true);
       expect(scrollIntoView).toHaveBeenCalled();
 
-      // Simulate an unrelated rerender (live settings/state tick) while the
-      // pending focusRequest object stays unchanged.
-      await renderPanel({ focusRequest, chatWidthMode: 'wide' });
+      // Simulate a settings update that recomputes focus-effect dependencies
+      // while the pending focusRequest object stays unchanged.
+      const updatedState = makeState(
+        [
+          ...settings,
+          makeSetting({
+            key: 'ui.lateSetting',
+            category: 'UI',
+            label: 'Late setting',
+          }),
+        ],
+        vi.fn(async () => ({
+          key: 'model.reasoningEffort',
+          scope: 'workspace' as const,
+          effective: 'high',
+          requiresRestart: false,
+        })),
+      );
+      await renderPanel({
+        focusRequest,
+        chatWidthMode: 'wide',
+        settingsState: updatedState,
+      });
       const rerenderedRow = container.querySelector<HTMLElement>(
         '[data-settings-focus-id="setting:model.reasoningEffort"]',
       );

@@ -160,13 +160,19 @@ vi.mock('./SessionSearchDialog', () => ({
       session: { sessionId: string };
       workspaceCwd: string;
     }) => void;
-    commandPalette?: { onOpenWorkflows?: () => void };
+    commandPalette?: {
+      onOpenWorkflows?: () => void;
+      selectedWorkspaceCwd?: string | null;
+    };
   }) => (
     <button
       data-testid="session-search-result"
       data-has-workflows={String(
         Boolean(props.commandPalette?.onOpenWorkflows),
       )}
+      data-selected-workspace={
+        props.commandPalette?.selectedWorkspaceCwd ?? 'none'
+      }
       onClick={() =>
         props.onSelect({
           session: { sessionId: 'search-hit' },
@@ -709,6 +715,11 @@ describe('WebShellSidebar session grouping', () => {
         .querySelector('[data-testid="session-search-result"]')
         ?.getAttribute('data-has-workflows'),
     ).toBe('false');
+    expect(
+      document.body
+        .querySelector('[data-testid="session-search-result"]')
+        ?.getAttribute('data-selected-workspace'),
+    ).toBe('/tmp/project');
 
     renderSidebar({
       commandPalette: appPalette,

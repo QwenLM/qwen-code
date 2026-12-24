@@ -86,6 +86,52 @@ describe('App command palette workspace wiring', () => {
     );
   });
 
+  it('keeps primary workspace canonical when switching back from a secondary draft', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/secondary',
+    };
+    mockWorkspace.capabilities = {
+      workspaces: WORKSPACES,
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    await flush();
+
+    expect(testState.latestCommandPalette?.selectedWorkspaceCwd).toBe(
+      '/work/secondary',
+    );
+    await act(async () => {
+      testState.latestCommandPalette?.onSelectWorkspace?.(undefined);
+      await flush();
+    });
+    expect(testState.latestCommandPalette?.selectedWorkspaceCwd).toBe(
+      '/tmp/project',
+    );
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBe('/tmp/project');
+  });
+
+  it('canonicalizes primary workspace from the sidebar callback after a secondary draft', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/secondary',
+    };
+    mockWorkspace.capabilities = {
+      workspaces: WORKSPACES,
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    await flush();
+
+    await act(async () => {
+      testState.latestSidebarOnSelectWorkspace?.(undefined);
+      await Promise.resolve();
+    });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBe('/tmp/project');
+  });
+
   it('passes null when a standalone session has no active workspace context', async () => {
     mockConnection.sessionId = 'standalone-1';
     mockConnection.workspaceCwd = '/tmp/project';
