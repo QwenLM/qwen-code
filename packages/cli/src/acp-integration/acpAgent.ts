@@ -486,6 +486,7 @@ import {
   installManagedSkill,
   setManagedSkillEnabled,
 } from './skill-management.js';
+import { handleSessionTeamStatusExtMethod } from './session-team-status.js';
 import { buildSessionAgentsStatus } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -595,6 +596,16 @@ import {
   IDLE_HOOK_EVENTS,
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
 } from '@qwen-code/acp-bridge/status';
+import {
+  CHILD_NOTIFICATIONS,
+  GENERATED_UI_STATE_GET_METHOD,
+  GENERATED_UI_STATE_SET_METHOD,
+  MCP_APP_METHODS,
+  PERMISSIONS_SET_RULES_METHOD,
+  RESTRICTED_TURN_METHOD,
+  SESSION_LOAD_UPDATES_METHOD,
+  SESSION_SOURCES_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
@@ -819,8 +830,6 @@ const BTW_CHILD_TIMEOUT_MS = 55_000;
 const MCP_OAUTH_START_TIMEOUT_MS = 30_000;
 const SESSION_DRAIN_TIMEOUT_MS = 30_000;
 const SESSION_ID_RE = /^[0-9a-fA-F-]{32,36}$/;
-const GENERATED_UI_STATE_GET_METHOD = 'qwen/session/generated-ui/state/get';
-const GENERATED_UI_STATE_SET_METHOD = 'qwen/session/generated-ui/state/set';
 // Must be less than WORKSPACE_MEMORY_REMEMBER_TIMEOUT_MS (300s) in bridge.ts.
 const WORKSPACE_MEMORY_REMEMBER_CHILD_TIMEOUT_MS = 295_000;
 
@@ -4775,7 +4784,7 @@ class QwenAgent implements Agent {
           for (const session of sessions) {
             if (session.getConfig() !== config) continue;
             void this.connection
-              .extNotification('qwen/notify/session/mcp-changed', {
+              .extNotification(CHILD_NOTIFICATIONS.mcpChanged, {
                 sessionId: session.getId(),
               })
               .catch((error: unknown) => {
@@ -5906,7 +5915,7 @@ class QwenAgent implements Agent {
     const sessionIds = Array.from(this.sessions.keys());
     for (const sid of sessionIds) {
       void this.connection
-        .extNotification('qwen/notify/session/mcp-budget-event', {
+        .extNotification(CHILD_NOTIFICATIONS.mcpBudgetEvent, {
           v: 1,
           sessionId: sid,
           // Tag workspace-scoped events so SDK reducers can branch.
@@ -8246,7 +8255,7 @@ class QwenAgent implements Agent {
             } finally {
               // The status changed even if a refresh failed.
               await this.connection.extNotification(
-                'qwen/notify/session/mcp-changed',
+                CHILD_NOTIFICATIONS.mcpChanged,
                 { sessionId: id },
               );
             }
@@ -10757,14 +10766,7 @@ class QwenAgent implements Agent {
                 },
         };
       }
-      if (
-        [
-          'qwen/session/sources/list',
-          'qwen/session/sources/upsert',
-          'qwen/session/sources/remove',
-          'qwen/session/sources/copy',
-        ].includes(method)
-      ) {
+      if (Object.values<string>(SESSION_SOURCES_METHODS).includes(method)) {
         if (!(error instanceof SessionSourceError)) {
           debugLogger.error('[ACP] Session source ext-method error:', error);
         }
@@ -10833,7 +10835,7 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
-      case 'qwen/control/session/restrictedTurn':
+      case RESTRICTED_TURN_METHOD:
         return toolCeiling.runRestrictedTurn(
           params,
           this.isTrustedManagedParent() ? sessionConfig : undefined,
@@ -11371,6 +11373,13 @@ class QwenAgent implements Agent {
         }
         return (await this.buildSessionAgentsStatus(
           sessionId,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionTeam: {
+        return (await handleSessionTeamStatusExtMethod(
+          params,
+          (id) => this.sessionOrThrow(id),
+          (id) => this.activePromptCalls.has(id),
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgentTrace: {
@@ -12927,11 +12936,10 @@ class QwenAgent implements Agent {
               signal,
               (event: GenerationEvent) =>
                 this.connection
-                  .extNotification('qwen/notify/workspace/generation/event', {
-                    v: 1,
-                    requestId,
-                    event,
-                  })
+                  .extNotification(
+                    CHILD_NOTIFICATIONS.workspaceGenerationEvent,
+                    { v: 1, requestId, event },
+                  )
                   .then(() => undefined),
               options,
             )),
@@ -12980,8 +12988,8 @@ class QwenAgent implements Agent {
         }
         return { requestId, cancelled };
       }
-      case 'qwen/session/mcp-app/call':
-      case 'qwen/session/mcp-app/cancel': {
+      case MCP_APP_METHODS.call:
+      case MCP_APP_METHODS.cancel: {
         if (!this.isTrustedManagedParent()) {
           throw RequestError.invalidParams(
             undefined,
@@ -13000,7 +13008,7 @@ class QwenAgent implements Agent {
           );
         }
         const session = this.sessionOrThrow(sessionId);
-        if (method === 'qwen/session/mcp-app/cancel') {
+        if (method === MCP_APP_METHODS.cancel) {
           session.cancelMcpAppCall(callId);
           return {};
         }
@@ -13055,10 +13063,10 @@ class QwenAgent implements Agent {
           )),
         };
       }
-      case 'qwen/session/sources/list':
-      case 'qwen/session/sources/upsert':
-      case 'qwen/session/sources/remove':
-      case 'qwen/session/sources/copy': {
+      case SESSION_SOURCES_METHODS.list:
+      case SESSION_SOURCES_METHODS.upsert:
+      case SESSION_SOURCES_METHODS.remove:
+      case SESSION_SOURCES_METHODS.copy: {
         if (!this.isTrustedManagedParent()) {
           throw RequestError.invalidParams(
             undefined,
@@ -13076,7 +13084,7 @@ class QwenAgent implements Agent {
         const sourceConfig = session.getConfig();
         const service = sourceConfig.getSessionSourceService();
         if (
-          method === 'qwen/session/sources/copy' &&
+          method === SESSION_SOURCES_METHODS.copy &&
           !service &&
           !sourceConfig.getChatRecordingService()
         ) {
@@ -13087,11 +13095,11 @@ class QwenAgent implements Agent {
             'source_persistence_unavailable',
             'Session sources unavailable',
           );
-        if (method === 'qwen/session/sources/list')
+        if (method === SESSION_SOURCES_METHODS.list)
           return { ...(await service.list()) };
-        if (method === 'qwen/session/sources/upsert')
+        if (method === SESSION_SOURCES_METHODS.upsert)
           return { ...(await service.upsert(params['input'])) };
-        if (method === 'qwen/session/sources/remove') {
+        if (method === SESSION_SOURCES_METHODS.remove) {
           const sourceId = params['sourceId'];
           if (
             typeof sourceId !== 'string' ||
@@ -14545,7 +14553,7 @@ class QwenAgent implements Agent {
           run: async (signal) => {
             const emit = async (event: BtwGenerationEvent) => {
               await this.connection.extNotification(
-                'qwen/notify/session/generation/event',
+                CHILD_NOTIFICATIONS.sessionGenerationEvent,
                 { v: 1, sessionId, requestId, event },
               );
             };
@@ -16040,7 +16048,7 @@ class QwenAgent implements Agent {
           }
         });
       }
-      case 'qwen/session/loadUpdates': {
+      case SESSION_LOAD_UPDATES_METHOD: {
         const sessionId = params['sessionId'] as string;
         if (!sessionId || !SESSION_ID_RE.test(sessionId)) {
           throw RequestError.invalidParams(
@@ -16581,7 +16589,7 @@ class QwenAgent implements Agent {
           unknown
         >;
       }
-      case 'qwen/permissions/setRules': {
+      case PERMISSIONS_SET_RULES_METHOD: {
         const scope = params['scope'];
         const ruleType = params['ruleType'];
         if (scope !== 'user' && scope !== 'workspace') {
@@ -18150,7 +18158,7 @@ class QwenAgent implements Agent {
           // Fire-and-forget. `.catch` suppresses unhandled rejections
           // and logs at debug level for operator visibility.
           void this.connection
-            .extNotification('qwen/notify/session/mcp-budget-event', {
+            .extNotification(CHILD_NOTIFICATIONS.mcpBudgetEvent, {
               v: 1,
               sessionId: acpSessionId,
               ...event,
@@ -18365,7 +18373,7 @@ class QwenAgent implements Agent {
           },
           notify: (revision) =>
             this.connection.extNotification(
-              'qwen/notify/session/sources-changed',
+              CHILD_NOTIFICATIONS.sourcesChanged,
               { sessionId: sourceSessionId, revision },
             ),
         });

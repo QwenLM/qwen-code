@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import type {
   ManagedSessionEvent,
   ManagedSessionJsonValue,
@@ -21,7 +22,6 @@ export interface PendingSessionInput {
   readonly turnId: string;
   readonly source: string;
   readonly sequence: number;
-  readonly contentRef: ManagedSessionJsonValue | undefined;
   /**
    * The earliest instant this input may start a turn (epoch ms), or null /
    * undefined for immediate delivery. The wake pump defers a not-yet-due
@@ -50,7 +50,7 @@ export function unconsumedInputs<
 
 /** The same inputs with what the wake pump needs to run one. */
 export function pendingSessionInputs(
-  events: readonly ManagedSessionEvent[],
+  events: ReadonlyArray<ManagedSessionEvent | ManagedSessionEventOutline>,
 ): PendingSessionInput[] {
   return unconsumedInputs(events).map((event) => {
     const notBefore = event.payload['notBefore'];
@@ -62,8 +62,17 @@ export function pendingSessionInputs(
           ? (event.payload['source'] as string)
           : 'unknown',
       sequence: event.sequence,
-      contentRef: event.payload['contentRef'],
       notBefore: typeof notBefore === 'number' ? notBefore : null,
     };
   });
+}
+
+/** The input's stored body, which the outline does not keep. */
+export function pendingInputContentRef(
+  authority: Pick<LocalManagedSessionAuthority, 'eventsInSequenceRange'>,
+  { sequence }: PendingSessionInput,
+): ManagedSessionJsonValue | undefined {
+  return authority.eventsInSequenceRange(sequence, sequence)[0]?.payload[
+    'contentRef'
+  ];
 }

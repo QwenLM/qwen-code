@@ -1000,7 +1000,7 @@ function ToolbarPopover({
       context={pickerContext}
       overlayRoot={overlayRoot}
       revision={modelPicker}
-      className={styles.modelPickerContent}
+      className={`${styles.modelPickerContent} shrink-0`}
     />
   );
   const positioned = useRef(false);
@@ -1094,7 +1094,7 @@ function ToolbarPopover({
           </Button>
         </div>
       )}
-      {pickerHeader}
+      {mobileSheet && pickerHeader}
       <ModelShortcutRows
         items={visibleItems}
         recentChoices={
@@ -1134,6 +1134,7 @@ function ToolbarPopover({
   const touchSearchField = touchSizing;
   const list = (
     <>
+      {!mobileSheet && pickerHeader}
       <ModelPickerHeaderBar
         searchable={searchable}
         searchInputRef={searchInputRef}
