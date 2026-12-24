@@ -1164,7 +1164,8 @@ test('pool routes by PR bucket with lane offset, fails over on 429/401, and stay
       ['pai-1'],
     );
 
-    // When all upstreams return 429, proxy returns 429 cleanly after trying every slot.
+    // When remaining ready upstreams return 429, proxy returns 429 after trying only
+    // the ready slots (pai-1, pai-2) without re-hitting cooling slots (bailian-1/2).
     failAll = true;
     hits.length = 0;
     const v3 = await fetch(
@@ -1176,7 +1177,25 @@ test('pool routes by PR bucket with lane offset, fails over on 429/401, and stay
       },
     );
     assert.equal(v3.status, 429);
-    assert.equal(hits.length, 4);
+    assert.deepEqual(
+      hits.map((h) => h.label),
+      ['pai-1', 'pai-2'],
+    );
+
+    // Once every slot is cooling, a retry probes only one earliest-thaw slot
+    // (never the 401 slot with the longer 5x cooldown).
+    hits.length = 0;
+    const v4 = await fetch(
+      `http://127.0.0.1:${verifyProxy.port}/chat/completions`,
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer short-run-token' },
+        body: '{"msg":"cooling-probe"}',
+      },
+    );
+    assert.equal(v4.status, 429);
+    assert.equal(hits.length, 1);
+    assert.notEqual(hits[0].label, 'bailian-2');
 
     // Non-self-hosted runners skip selfHostedOnly entries and fall back to default upstream.
     failAll = false;

@@ -11,6 +11,7 @@ const WEB_SHELL_SMOKE_PREFIXES = [
   'packages/web-shell/',
   'packages/web-templates/',
   'packages/acp-bridge/',
+  'packages/acp-protocol/',
   'packages/sdk-typescript/',
   'packages/channels/',
   'packages/serve/',

@@ -211,75 +211,214 @@ describe('matchStageArtifacts', () => {
     expect(matchStageArtifacts(['report.md'], artifacts)).toEqual([]);
   });
 
-  it('matches persisted web preview snapshot artifacts by published artifact ID, publishedUrl, or managedId', () => {
-    const artifacts = [
+  it('matches persisted web preview snapshots across daemon restarts via publishedUrl ID, full URL, managedId, and linked source metadata', () => {
+    const persistedSnapshots = [
       {
-        id: '5fed556e5c7a5e9c-v1',
+        id: '5fed556e5c7a5e9c',
         kind: 'html',
+        storage: 'published',
+        source: 'tool',
         status: 'available',
         title: '工作区概览 overview.md',
-        managedId: 'preview-old',
-        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-old/index.html',
+        managedId: 'preview-11111111-1111-4111-8111-111111111111',
+        url: 'file:///runtime/artifacts/snapshots/11111111-1111-4111-8111-111111111111/index.html',
         metadata: {
           artifactType: 'web_preview_snapshot',
           publishedUrl:
-            'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+            'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+          'qwen.published.sourceArtifactId': 'ws-overview-html',
+          'qwen.published.sourceWorkspacePath': 'reports/overview.html',
         },
-        createdAt: '2026-12-24T03:00:00.000Z',
-        // A later reference-only re-record bumps `updatedAt` without adding a
-        // version, so it must not outrank the newer snapshot.
-        updatedAt: '2026-12-24T03:20:00.000Z',
-      },
-      {
-        id: '5fed556e5c7a5e9c-v2',
-        kind: 'html',
-        status: 'available',
-        title: '工作区概览 overview.md',
-        managedId: 'preview-new',
-        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-new/index.html',
-        metadata: {
-          artifactType: 'web_preview_snapshot',
-          publishedUrl:
-            'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
-        },
-        createdAt: '2026-12-24T03:05:00.000Z',
-        updatedAt: '2026-12-24T03:05:00.000Z',
+        createdAt: '2026-12-24T01:00:00.000Z',
+        updatedAt: '2026-12-24T01:00:00.000Z',
       },
       {
         id: '85c5b462a616593e',
         kind: 'html',
+        storage: 'published',
+        source: 'tool',
         status: 'available',
         title: '后续计划 plan.md',
-        managedId: 'preview-plan',
-        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-plan/index.html',
+        managedId: 'preview-22222222-2222-4222-8222-222222222222',
+        url: 'file:///runtime/artifacts/snapshots/22222222-2222-4222-8222-222222222222/index.html',
         metadata: {
           artifactType: 'web_preview_snapshot',
           publishedUrl:
-            'file:///Users/test/.qwen/artifacts/b05aba10e5191508/index.html',
+            'file:///Users/dev/.qwen/artifacts/b05aba10e5191508/index.html',
         },
-        createdAt: '2026-12-24T03:10:00.000Z',
-        updatedAt: '2026-12-24T03:10:00.000Z',
+        createdAt: '2026-12-24T01:01:00.000Z',
+        updatedAt: '2026-12-24T01:01:00.000Z',
       },
-    ] as DaemonSessionArtifact[];
+    ] as unknown as DaemonSessionArtifact[];
 
-    // Published ID from `artifact` tool output resolves to the latest snapshot version.
+    // Exact opaque hex IDs captured from Artifact tool output survive restart
     expect(
       matchStageArtifacts(
         ['62d6cfcf8ea2a68a', 'b05aba10e5191508'],
-        artifacts,
+        persistedSnapshots,
       ).map((artifact) => artifact.id),
-    ).toEqual(['5fed556e5c7a5e9c-v2', '85c5b462a616593e']);
+    ).toEqual(['5fed556e5c7a5e9c', '85c5b462a616593e']);
 
-    // Full publishedUrl and managedId also resolve directly.
+    // Full publishedUrl, snapshot managedId, sourceArtifactId, and sourceWorkspacePath also resolve
     expect(
       matchStageArtifacts(
         [
-          'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
-          'preview-plan',
+          'file:///Users/dev/.qwen/artifacts/b05aba10e5191508/index.html',
+          'preview-11111111-1111-4111-8111-111111111111',
         ],
-        artifacts,
+        persistedSnapshots,
       ).map((artifact) => artifact.id),
-    ).toEqual(['5fed556e5c7a5e9c-v2', '85c5b462a616593e']);
+    ).toEqual(['85c5b462a616593e', '5fed556e5c7a5e9c']);
+
+    expect(
+      matchStageArtifacts(['ws-overview-html'], persistedSnapshots).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['5fed556e5c7a5e9c']);
+
+    expect(
+      matchStageArtifacts(['reports/overview.html'], persistedSnapshots).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['5fed556e5c7a5e9c']);
+
+    // A recorded basename without its workspace directory still resolves
+    expect(
+      matchStageArtifacts(['overview.html'], persistedSnapshots).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['5fed556e5c7a5e9c']);
+  });
+
+  it('disambiguates republished snapshots of the same publishedUrl by recency without hiding live matches or unrelated collisions', () => {
+    const livePublished = {
+      id: 'live-pub-id',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Overview',
+      managedId: '62d6cfcf8ea2a68a',
+      url: 'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+    } as DaemonSessionArtifact;
+    const snapV1 = {
+      id: 'snap-v1',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Overview',
+      managedId: 'preview-11111111-1111-4111-8111-111111111111',
+      url: 'file:///runtime/artifacts/snapshots/11111111-1111-4111-8111-111111111111/index.html',
+      metadata: {
+        artifactType: 'web_preview_snapshot',
+        publishedUrl:
+          'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+      },
+      createdAt: '2026-12-24T01:00:00.000Z',
+      // Re-referencing an older snapshot bumps updatedAt without making it newer.
+      updatedAt: '2026-12-24T01:10:00.000Z',
+    } as unknown as DaemonSessionArtifact;
+    const snapV2 = {
+      id: 'snap-v2',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Overview',
+      managedId: 'preview-22222222-2222-4222-8222-222222222222',
+      url: 'file:///runtime/artifacts/snapshots/22222222-2222-4222-8222-222222222222/index.html',
+      metadata: {
+        artifactType: 'web_preview_snapshot',
+        publishedUrl:
+          'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+      },
+      createdAt: '2026-12-24T01:05:00.000Z',
+      updatedAt: '2026-12-24T01:05:00.000Z',
+    } as unknown as DaemonSessionArtifact;
+    const unrelatedSameIdDifferentUrl = {
+      id: 'snap-other',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Other Host Overview',
+      managedId: 'preview-33333333-3333-4333-8333-333333333333',
+      url: 'file:///runtime/artifacts/snapshots/33333333-3333-4333-8333-333333333333/index.html',
+      metadata: {
+        artifactType: 'web_preview_snapshot',
+        publishedUrl:
+          'https://other.example.com/artifacts/62d6cfcf8ea2a68a/index.html',
+      },
+      createdAt: '2026-12-24T01:10:00.000Z',
+      updatedAt: '2026-12-24T01:10:00.000Z',
+    } as unknown as DaemonSessionArtifact;
+
+    // Live session with both live published artifact and snapshot resolves without ambiguity
+    expect(
+      matchStageArtifacts(['62d6cfcf8ea2a68a'], [livePublished, snapV1]).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['live-pub-id']);
+
+    // Post-restart with two republished snapshots of the same publishedUrl resolves to the latest snapshot
+    expect(
+      matchStageArtifacts(['62d6cfcf8ea2a68a'], [snapV1, snapV2]).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['snap-v2']);
+    expect(
+      matchStageArtifacts(['62d6cfcf8ea2a68a'], [snapV2, snapV1]).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['snap-v2']);
+
+    // Distinct publishedUrls sharing the same 16-hex segment remain ambiguous and return empty
+    expect(
+      matchStageArtifacts(
+        ['62d6cfcf8ea2a68a'],
+        [snapV1, unrelatedSameIdDifferentUrl],
+      ),
+    ).toEqual([]);
+
+    // Exact full URL must match the exact URL artifact rather than an unrelated artifact sharing the 16-hex managedId
+    const otherHostManaged = {
+      id: 'other-host-managed',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Other Host',
+      managedId: '62d6cfcf8ea2a68a',
+      url: 'https://other.example.com/artifacts/62d6cfcf8ea2a68a/index.html',
+    } as DaemonSessionArtifact;
+    const localUrlOnly = {
+      id: 'local-url-only',
+      kind: 'html',
+      storage: 'published',
+      status: 'available',
+      title: 'Local File',
+      url: 'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+    } as DaemonSessionArtifact;
+    expect(
+      matchStageArtifacts(
+        ['file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html'],
+        [otherHostManaged, localUrlOnly],
+      ).map((artifact) => artifact.id),
+    ).toEqual(['local-url-only']);
+
+    // Untrusted non-published artifact with spoofed web_preview_snapshot metadata is ignored
+    const spoofedClientArtifact = {
+      id: 'spoofed-client',
+      kind: 'html',
+      storage: 'external_url',
+      source: 'client',
+      status: 'available',
+      title: 'Spoofed',
+      metadata: {
+        artifactType: 'web_preview_snapshot',
+        publishedUrl:
+          'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+      },
+    } as unknown as DaemonSessionArtifact;
+    expect(
+      matchStageArtifacts(['62d6cfcf8ea2a68a'], [spoofedClientArtifact]),
+    ).toEqual([]);
   });
 });
 
@@ -356,7 +495,7 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
     { status: 'in_progress' as const },
   ];
 
-  it('returns true when goal revision is unchanged, status is blocked/paused, and no pendingAction remains (including all stages completed)', () => {
+  it('returns true when goal revision is unchanged, status is blocked/paused, stages exist (including all completed), and no pendingAction remains', () => {
     expect(
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: blockedGoal,
@@ -378,9 +517,16 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
         stages: [{ status: 'completed' }, { status: 'completed' }],
       }),
     ).toBe(true);
+    expect(
+      shouldAutoResumeGoalAfterConfirmation({
+        beforeGoal: pausedGoal,
+        afterGoal: { ...pausedGoal },
+        stages: [{ status: 'completed' }, { status: 'completed' }],
+      }),
+    ).toBe(true);
   });
 
-  it('returns false when goal is missing, changed id/revision, already active/complete, or a new pendingAction exists', () => {
+  it('returns false when goal is missing, changed id/revision, already active/complete, stages are empty, or a new pendingAction exists', () => {
     expect(
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: null,
@@ -427,14 +573,7 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: blockedGoal,
         afterGoal: blockedGoal,
-        stages: null,
-      }),
-    ).toBe(false);
-    expect(
-      shouldAutoResumeGoalAfterConfirmation({
-        beforeGoal: blockedGoal,
-        afterGoal: blockedGoal,
-        stages: undefined,
+        stages: [],
       }),
     ).toBe(false);
     expect(

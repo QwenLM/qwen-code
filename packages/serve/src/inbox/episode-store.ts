@@ -1,0 +1,868 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, fstatSync, mkdirSync, readSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import {
+  inboxAgentActionSchema,
+  inboxAgentEventKindSchema,
+  inboxAgentModeSchema,
+  inboxAgentPlaybookSchema,
+  inboxAgentPrSignalSchema,
+  type InboxAgentAction,
+  type InboxAgentEventKind,
+  type InboxAgentLearningSettings,
+  type InboxAgentMode,
+  type InboxAgentPlaybook,
+  type InboxAgentPrSignal,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { z } from 'zod';
+
+export const MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS = 256;
+export const MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH = 4096;
+export const DEFAULT_INBOX_EPISODE_PAGE_LIMIT = 25;
+export const MAX_INBOX_EPISODE_PAGE_LIMIT = 100;
+export const MAX_INBOX_EPISODE_CURSOR_LENGTH = 4096;
+
+const DAY_MS = 86_400_000;
+const MAX_EPISODE_FILE_BYTES = 16 * 1024 * 1024;
+const CURSOR_PREFIX = 'v1:';
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const STRIP_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const STRIP_FORMAT_CHAR_RE = /\p{Cf}/gu;
+const WHITESPACE_RE = /\s+/g;
+const SENSITIVE_SUMMARY_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+];
+
+const opaqueId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
+  );
+
+const correlationKeySchema = z
+  .string()
+  .min(1)
+  .max(MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH)
+  .refine(
+    (value) => value.trim().length > 0 && !HAS_CONTROL_CHAR_RE.test(value),
+  );
+
+export const inboxEpisodeSourceSchema = z.enum(['live', 'backfill']);
+export const inboxEpisodeSessionOwnershipSchema = z.enum([
+  'developer',
+  'agent_private',
+  'none',
+  'ambiguous',
+]);
+export const inboxEpisodeHumanActionSchema = z.enum([
+  'accept',
+  'reject',
+  'redirect',
+  'defer',
+  'cancel',
+  'undo',
+  'manual_archive',
+  'none',
+]);
+export const inboxEpisodeTargetKindSchema = z.enum([
+  'existing_developer',
+  'agent_private',
+  'new_session',
+  'other',
+]);
+export const inboxEpisodeOutcomeSchema = z.enum([
+  'completed',
+  'readonly_diagnosis_ready',
+  'reverted',
+  'escalated',
+  'cancelled',
+  'expired',
+]);
+
+export type InboxEpisodeSource = z.infer<typeof inboxEpisodeSourceSchema>;
+export type InboxEpisodeSessionOwnership = z.infer<
+  typeof inboxEpisodeSessionOwnershipSchema
+>;
+export type InboxEpisodeHumanAction = z.infer<
+  typeof inboxEpisodeHumanActionSchema
+>;
+export type InboxEpisodeTargetKind = z.infer<
+  typeof inboxEpisodeTargetKindSchema
+>;
+export type InboxEpisodeOutcome = z.infer<typeof inboxEpisodeOutcomeSchema>;
+
+export const inboxEpisodeSchema = z.strictObject({
+  id: opaqueId,
+  source: inboxEpisodeSourceSchema,
+  workspaceId: opaqueId,
+  correlationKey: correlationKeySchema,
+  eventKind: inboxAgentEventKindSchema,
+  prSignals: z.array(inboxAgentPrSignalSchema),
+  sessionOwnership: inboxEpisodeSessionOwnershipSchema,
+  hadActiveWatch: z.boolean(),
+  proposedAction: inboxAgentActionSchema.optional(),
+  proposedPlaybook: inboxAgentPlaybookSchema.optional(),
+  proposedMode: inboxAgentModeSchema.optional(),
+  policyIds: z.array(opaqueId),
+  humanAction: inboxEpisodeHumanActionSchema,
+  selectedTargetKind: inboxEpisodeTargetKindSchema.optional(),
+  outcome: inboxEpisodeOutcomeSchema,
+  caseId: opaqueId.optional(),
+  decisionId: opaqueId.optional(),
+  summary: z
+    .string()
+    .max(MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS * 4)
+    .refine(
+      (value) =>
+        !HAS_CONTROL_CHAR_RE.test(value) &&
+        Array.from(value).length <= MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS,
+    ),
+  recordedAt: z.int().nonnegative(),
+});
+
+export type InboxEpisode = z.infer<typeof inboxEpisodeSchema>;
+
+export interface InboxEpisodeInput {
+  id?: string;
+  source: InboxEpisodeSource;
+  workspaceId: string;
+  correlationKey: string;
+  eventKind: InboxAgentEventKind;
+  prSignals?: readonly InboxAgentPrSignal[];
+  sessionOwnership: InboxEpisodeSessionOwnership;
+  hadActiveWatch: boolean;
+  proposedAction?: InboxAgentAction;
+  proposedPlaybook?: InboxAgentPlaybook;
+  proposedMode?: InboxAgentMode;
+  policyIds?: readonly string[];
+  humanAction: InboxEpisodeHumanAction;
+  selectedTargetKind?: InboxEpisodeTargetKind;
+  outcome: InboxEpisodeOutcome;
+  caseId?: string;
+  decisionId?: string;
+  summary: string;
+  recordedAt: number;
+}
+
+const snapshotSchema = z.strictObject({
+  version: z.literal(1),
+  episodes: z.array(inboxEpisodeSchema),
+});
+
+const cursorPayloadSchema = z.tuple([z.int().nonnegative(), opaqueId]);
+
+export class InboxEpisodeError extends Error {
+  constructor(
+    readonly status: 400 | 403 | 503,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'InboxEpisodeError';
+  }
+}
+
+export function resolveInboxEpisodesFilePath(auditFilePath: string): string {
+  if (auditFilePath.endsWith('.audit.json')) {
+    return `${auditFilePath.slice(0, -'.audit.json'.length)}.episodes.json`;
+  }
+  return `${auditFilePath}.episodes.json`;
+}
+
+export function sanitizeInboxEpisodeSummary(raw: string | undefined): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    .replace(STRIP_FORMAT_CHAR_RE, '')
+    .replace(STRIP_CONTROL_CHAR_RE, ' ')
+    .replace(WHITESPACE_RE, ' ')
+    .trim();
+  for (const pattern of SENSITIVE_SUMMARY_PATTERNS) {
+    text = text.replace(pattern, '[REDACTED]');
+  }
+  text = text.replace(WHITESPACE_RE, ' ').trim();
+  const codePoints = Array.from(text);
+  if (codePoints.length <= MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS) {
+    return text;
+  }
+  return `${codePoints
+    .slice(0, MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS - 1)
+    .join('')}…`;
+}
+
+export function computeInboxEpisodeDedupKey(
+  episode: Pick<
+    InboxEpisode,
+    'source' | 'workspaceId' | 'correlationKey' | 'recordedAt'
+  >,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        episode.source,
+        episode.workspaceId,
+        episode.correlationKey,
+        episode.recordedAt,
+      ]),
+    )
+    .digest('hex');
+}
+
+function encodeCursor(
+  episode: Pick<InboxEpisode, 'recordedAt' | 'id'>,
+): string {
+  const encoded = Buffer.from(
+    JSON.stringify([episode.recordedAt, episode.id]),
+    'utf8',
+  ).toString('base64url');
+  return `${CURSOR_PREFIX}${encoded}`;
+}
+
+function decodeCursor(cursor: string): { recordedAt: number; id: string } {
+  if (!cursor.startsWith(CURSOR_PREFIX)) {
+    throw new InboxEpisodeError(400, 'Invalid episode cursor');
+  }
+  const body = cursor.slice(CURSOR_PREFIX.length);
+  if (!body || !/^[A-Za-z0-9_-]+$/.test(body)) {
+    throw new InboxEpisodeError(400, 'Invalid episode cursor');
+  }
+  try {
+    const parsed = cursorPayloadSchema.safeParse(
+      JSON.parse(Buffer.from(body, 'base64url').toString('utf8')),
+    );
+    if (!parsed.success) {
+      throw new InboxEpisodeError(400, 'Invalid episode cursor');
+    }
+    return { recordedAt: parsed.data[0], id: parsed.data[1] };
+  } catch (error) {
+    if (error instanceof InboxEpisodeError) throw error;
+    throw new InboxEpisodeError(400, 'Invalid episode cursor');
+  }
+}
+
+function normalizeEpisode(input: InboxEpisodeInput): InboxEpisode {
+  const prSignals = [...new Set(input.prSignals ?? [])].sort();
+  const policyIds = [...new Set(input.policyIds ?? [])];
+  const candidate: Record<string, unknown> = {
+    id: input.id ?? randomUUID(),
+    source: input.source,
+    workspaceId: input.workspaceId,
+    correlationKey: input.correlationKey,
+    eventKind: input.eventKind,
+    prSignals,
+    sessionOwnership: input.sessionOwnership,
+    hadActiveWatch: input.hadActiveWatch,
+    policyIds,
+    humanAction: input.humanAction,
+    outcome: input.outcome,
+    summary: sanitizeInboxEpisodeSummary(input.summary),
+    recordedAt: input.recordedAt,
+  };
+  if (input.proposedAction !== undefined) {
+    candidate['proposedAction'] = input.proposedAction;
+  }
+  if (input.proposedPlaybook !== undefined) {
+    candidate['proposedPlaybook'] = input.proposedPlaybook;
+  }
+  if (input.proposedMode !== undefined) {
+    candidate['proposedMode'] = input.proposedMode;
+  }
+  if (input.selectedTargetKind !== undefined) {
+    candidate['selectedTargetKind'] = input.selectedTargetKind;
+  }
+  if (input.caseId !== undefined) {
+    candidate['caseId'] = input.caseId;
+  }
+  if (input.decisionId !== undefined) {
+    candidate['decisionId'] = input.decisionId;
+  }
+  const parsed = inboxEpisodeSchema.safeParse(candidate);
+  if (!parsed.success) {
+    throw new InboxEpisodeError(400, 'Invalid inbox episode');
+  }
+  return parsed.data;
+}
+
+function readExistingSnapshot(file: string): InboxEpisode[] {
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(file, { nonBlocking: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw new InboxEpisodeError(503, 'Unsafe or unreadable episode store');
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      stat.size > MAX_EPISODE_FILE_BYTES ||
+      (process.platform !== 'win32' &&
+        (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.()))
+    ) {
+      throw new InboxEpisodeError(503, 'Unsafe inbox episode store');
+    }
+    if (stat.size === 0) {
+      throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
+    }
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = readSync(fd, bytes, offset, stat.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset !== stat.size) {
+      throw new InboxEpisodeError(503, 'Incomplete read of episode store');
+    }
+    const parsed = snapshotSchema.safeParse(JSON.parse(bytes.toString('utf8')));
+    if (!parsed.success) {
+      throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
+    }
+    const seenIds = new Set<string>();
+    const seenDedup = new Set<string>();
+    for (const ep of parsed.data.episodes) {
+      const dedup = computeInboxEpisodeDedupKey(ep);
+      if (seenIds.has(ep.id) || seenDedup.has(dedup)) {
+        throw new InboxEpisodeError(503, 'Duplicate episode in store');
+      }
+      seenIds.add(ep.id);
+      seenDedup.add(dedup);
+    }
+    return parsed.data.episodes;
+  } catch (error) {
+    if (error instanceof InboxEpisodeError) throw error;
+    throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+interface StoredRow {
+  seq: number;
+  dedupKey: string;
+  episode: InboxEpisode;
+}
+
+export interface InboxEpisodeListOptions {
+  workspaceId?: string;
+  eventKind?: InboxAgentEventKind;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface InboxEpisodeListResult {
+  items: InboxEpisode[];
+  nextCursor?: string;
+}
+
+export interface InboxEpisodeAppendBatchResult {
+  addedEpisodes: number;
+  skippedDuplicates: number;
+  episodes: InboxEpisode[];
+}
+
+export interface InboxEpisodeAppendBatchOptions {
+  replaceAttributableIds?: readonly string[];
+}
+
+export interface InboxEpisodeStoreDeps {
+  file: string;
+  visible: (workspaceId: string) => boolean;
+  learning: () => InboxAgentLearningSettings;
+  now?: () => number;
+}
+
+export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
+  const now = deps.now ?? Date.now;
+  let nextSeq = 0;
+  let rows: StoredRow[] = readExistingSnapshot(deps.file).map((episode) => ({
+    seq: nextSeq++,
+    dedupKey: computeInboxEpisodeDedupKey(episode),
+    episode,
+  }));
+
+  function persist(nextRows: StoredRow[]): void {
+    const payload = JSON.stringify({
+      version: 1,
+      episodes: nextRows.map((row) => row.episode),
+    });
+    if (Buffer.byteLength(payload, 'utf8') > MAX_EPISODE_FILE_BYTES) {
+      throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+    }
+    mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(deps.file, payload, {
+      mode: 0o600,
+      forceMode: true,
+      noFollow: true,
+    });
+  }
+
+  function compareEvictionOrder(a: StoredRow, b: StoredRow): number {
+    const byTime = a.episode.recordedAt - b.episode.recordedAt;
+    if (byTime !== 0) return byTime;
+    if (a.episode.source !== b.episode.source) {
+      return a.episode.source === 'backfill' ? -1 : 1;
+    }
+    if (a.episode.source === 'live') return a.seq - b.seq;
+    return a.dedupKey < b.dedupKey ? -1 : a.dedupKey > b.dedupKey ? 1 : 0;
+  }
+
+  function applyRetentionAndCap(
+    candidate: StoredRow[],
+    nowMs: number,
+  ): { kept: StoredRow[]; evicted: number } {
+    const { retentionDays, maxEpisodes } = deps.learning();
+    const cutoff = nowMs - retentionDays * DAY_MS;
+    const withinWindow = candidate.filter(
+      (row) => row.episode.recordedAt >= cutoff,
+    );
+    let kept = withinWindow;
+    if (withinWindow.length > maxEpisodes) {
+      const dropCount = withinWindow.length - maxEpisodes;
+      const oldest = [...withinWindow]
+        .sort(compareEvictionOrder)
+        .slice(0, dropCount);
+      const dropIds = new Set(oldest.map((row) => row.episode.id));
+      kept = withinWindow.filter((row) => !dropIds.has(row.episode.id));
+    }
+    return { kept, evicted: candidate.length - kept.length };
+  }
+
+  function applyFileSizeCap(candidate: StoredRow[]): {
+    kept: StoredRow[];
+    evicted: number;
+  } {
+    if (candidate.length === 0) return { kept: candidate, evicted: 0 };
+    const payload = JSON.stringify({
+      version: 1,
+      episodes: candidate.map((row) => row.episode),
+    });
+    if (Buffer.byteLength(payload, 'utf8') <= MAX_EPISODE_FILE_BYTES) {
+      return { kept: candidate, evicted: 0 };
+    }
+    const ordered = [...candidate].sort(compareEvictionOrder);
+    const rowBytes = new Map<StoredRow, number>();
+    const envelopeBytes =
+      Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
+      Buffer.byteLength(']}', 'utf8');
+    let totalBytes = envelopeBytes + candidate.length - 1;
+    for (const row of candidate) {
+      const bytes = Buffer.byteLength(JSON.stringify(row.episode), 'utf8');
+      if (envelopeBytes + bytes > MAX_EPISODE_FILE_BYTES) {
+        throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+      }
+      rowBytes.set(row, bytes);
+      totalBytes += bytes;
+    }
+    const evictedRows = new Set<StoredRow>();
+    let index = 0;
+    while (totalBytes > MAX_EPISODE_FILE_BYTES && ordered.length - index > 1) {
+      const victim = ordered[index++]!;
+      evictedRows.add(victim);
+      totalBytes -= (rowBytes.get(victim) ?? 0) + 1;
+    }
+    if (totalBytes > MAX_EPISODE_FILE_BYTES) {
+      throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+    }
+    return {
+      kept: candidate.filter((row) => !evictedRows.has(row)),
+      evicted: evictedRows.size,
+    };
+  }
+
+  function appendBatch(
+    inputs: readonly InboxEpisodeInput[],
+    options: InboxEpisodeAppendBatchOptions = {},
+  ): InboxEpisodeAppendBatchResult {
+    const nowMs = now();
+    const replaceIds = new Set(options.replaceAttributableIds ?? []);
+    const { kept: baseRows, evicted: baseEvicted } = applyRetentionAndCap(
+      rows,
+      nowMs,
+    );
+    const dedupKeys = new Set(baseRows.map((row) => row.dedupKey));
+    const existingById = new Map(baseRows.map((row) => [row.episode.id, row]));
+    const nextRows = [...baseRows];
+    const stagedNewIds = new Set<string>();
+    let skippedDuplicates = 0;
+    let seqCursor = nextSeq;
+    let replacedExisting = false;
+    const singleEnvelopeBytes =
+      Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
+      Buffer.byteLength(']}', 'utf8');
+
+    for (const input of inputs) {
+      const normalized = normalizeEpisode(input);
+      if (
+        singleEnvelopeBytes +
+          Buffer.byteLength(JSON.stringify(normalized), 'utf8') >
+        MAX_EPISODE_FILE_BYTES
+      ) {
+        throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+      }
+      const dedupKey = computeInboxEpisodeDedupKey(normalized);
+      if (dedupKeys.has(dedupKey)) {
+        skippedDuplicates++;
+        continue;
+      }
+      const existing = existingById.get(normalized.id);
+      if (existing) {
+        const canReplace =
+          replaceIds.has(normalized.id) &&
+          normalized.caseId !== undefined &&
+          existing.episode.caseId === undefined;
+        if (!canReplace) {
+          skippedDuplicates++;
+          continue;
+        }
+        const index = nextRows.indexOf(existing);
+        if (index >= 0) nextRows.splice(index, 1);
+        dedupKeys.delete(existing.dedupKey);
+        existingById.delete(normalized.id);
+        replacedExisting = true;
+      }
+      const row = {
+        seq: seqCursor++,
+        dedupKey,
+        episode: normalized,
+      };
+      dedupKeys.add(dedupKey);
+      existingById.set(normalized.id, row);
+      stagedNewIds.add(normalized.id);
+      nextRows.push(row);
+    }
+
+    const { kept: afterCapRows } = applyRetentionAndCap(nextRows, nowMs);
+    const { kept: finalRows, evicted: sizeEvicted } =
+      applyFileSizeCap(afterCapRows);
+    const addedRows = finalRows.filter((row) =>
+      stagedNewIds.has(row.episode.id),
+    );
+    const finalIds = new Set(finalRows.map((row) => row.episode.id));
+    const existingEvicted =
+      baseEvicted > 0 ||
+      (replacedExisting &&
+        baseRows.some((row) => !finalIds.has(row.episode.id))) ||
+      (sizeEvicted > 0 &&
+        baseRows.some((row) => !finalIds.has(row.episode.id)));
+    const changed = addedRows.length > 0 || existingEvicted;
+    if (changed) {
+      persist(finalRows);
+      rows = finalRows;
+      nextSeq = seqCursor;
+    }
+    return {
+      addedEpisodes: addedRows.length,
+      skippedDuplicates,
+      episodes: addedRows.map((row) => structuredClone(row.episode)),
+    };
+  }
+
+  return {
+    append(input: InboxEpisodeInput): {
+      added: boolean;
+      episode?: InboxEpisode;
+    } {
+      const result = appendBatch([input]);
+      return {
+        added: result.addedEpisodes === 1,
+        ...(result.episodes[0] ? { episode: result.episodes[0] } : {}),
+      };
+    },
+    appendBatch,
+    prune(): { evictedCount: number } {
+      const { kept, evicted } = applyRetentionAndCap(rows, now());
+      if (evicted > 0) {
+        persist(kept);
+        rows = kept;
+      }
+      return { evictedCount: evicted };
+    },
+    list(options: InboxEpisodeListOptions = {}): InboxEpisodeListResult {
+      const {
+        workspaceId,
+        eventKind,
+        cursor,
+        limit = DEFAULT_INBOX_EPISODE_PAGE_LIMIT,
+      } = options;
+      if (
+        workspaceId !== undefined &&
+        !opaqueId.safeParse(workspaceId).success
+      ) {
+        throw new InboxEpisodeError(400, 'Invalid workspaceId');
+      }
+      if (
+        eventKind !== undefined &&
+        !inboxAgentEventKindSchema.safeParse(eventKind).success
+      ) {
+        throw new InboxEpisodeError(400, 'Invalid eventKind');
+      }
+      if (
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_INBOX_EPISODE_PAGE_LIMIT
+      ) {
+        throw new InboxEpisodeError(400, 'Invalid limit');
+      }
+      if (workspaceId !== undefined && !deps.visible(workspaceId)) {
+        throw new InboxEpisodeError(403, 'Workspace not authorized');
+      }
+      const decodedCursor =
+        cursor !== undefined ? decodeCursor(cursor) : undefined;
+      const { retentionDays } = deps.learning();
+      const cutoff = now() - retentionDays * DAY_MS;
+      const visibleEpisodes = rows
+        .map((row) => row.episode)
+        .filter(
+          (ep) =>
+            ep.recordedAt >= cutoff &&
+            deps.visible(ep.workspaceId) &&
+            (workspaceId === undefined || ep.workspaceId === workspaceId) &&
+            (eventKind === undefined || ep.eventKind === eventKind),
+        )
+        .sort((a, b) =>
+          b.recordedAt !== a.recordedAt
+            ? b.recordedAt - a.recordedAt
+            : a.id < b.id
+              ? 1
+              : a.id > b.id
+                ? -1
+                : 0,
+        );
+      const afterCursor = decodedCursor
+        ? visibleEpisodes.filter(
+            (ep) =>
+              ep.recordedAt < decodedCursor.recordedAt ||
+              (ep.recordedAt === decodedCursor.recordedAt &&
+                ep.id < decodedCursor.id),
+          )
+        : visibleEpisodes;
+      const page = afterCursor.slice(0, limit);
+      const hasMore = afterCursor.length > limit;
+      return {
+        items: page.map((ep) => structuredClone(ep)),
+        ...(hasMore && page.length > 0
+          ? { nextCursor: encodeCursor(page.at(-1)!) }
+          : {}),
+      };
+    },
+    clear(workspaceId?: string): { deletedCount: number } {
+      if (
+        workspaceId !== undefined &&
+        !opaqueId.safeParse(workspaceId).success
+      ) {
+        throw new InboxEpisodeError(400, 'Invalid workspaceId');
+      }
+      const kept =
+        workspaceId === undefined
+          ? []
+          : rows.filter((row) => row.episode.workspaceId !== workspaceId);
+      const deletedCount = rows.length - kept.length;
+      if (deletedCount > 0) {
+        persist(kept);
+        rows = kept;
+      }
+      return { deletedCount };
+    },
+    size(): number {
+      return rows.length;
+    },
+  };
+}
+
+export type InboxEpisodeStore = ReturnType<typeof createInboxEpisodeStore>;
+
+export interface CaseDecisionCaptureEvent {
+  workspaceId: string;
+  correlationKey: string;
+  eventKind: InboxAgentEventKind;
+  prSignals?: readonly InboxAgentPrSignal[];
+  sessionOwnership: InboxEpisodeSessionOwnership;
+  hadActiveWatch: boolean;
+  proposedAction?: InboxAgentAction;
+  proposedPlaybook?: InboxAgentPlaybook;
+  proposedMode?: InboxAgentMode;
+  policyIds?: readonly string[];
+  choice: 'accept' | 'reject' | 'redirect' | 'defer' | 'cancel';
+  selectedTargetKind?: InboxEpisodeTargetKind;
+  caseId: string;
+  decisionId: string;
+  summary: string;
+  recordedAt?: number;
+}
+
+export interface ExecutorActionCaptureEvent {
+  workspaceId: string;
+  correlationKey: string;
+  eventKind: InboxAgentEventKind;
+  prSignals?: readonly InboxAgentPrSignal[];
+  sessionOwnership?: InboxEpisodeSessionOwnership;
+  hadActiveWatch?: boolean;
+  kind: 'undo' | 'manual_archive';
+  proposedAction?: InboxAgentAction;
+  proposedPlaybook?: InboxAgentPlaybook;
+  policyIds?: readonly string[];
+  caseId?: string;
+  decisionId?: string;
+  summary: string;
+  recordedAt?: number;
+}
+
+export interface CaseOutcomeCaptureEvent {
+  workspaceId: string;
+  correlationKey: string;
+  eventKind: InboxAgentEventKind;
+  prSignals?: readonly InboxAgentPrSignal[];
+  sessionOwnership: InboxEpisodeSessionOwnership;
+  hadActiveWatch: boolean;
+  proposedAction?: InboxAgentAction;
+  proposedPlaybook?: InboxAgentPlaybook;
+  proposedMode?: InboxAgentMode;
+  policyIds?: readonly string[];
+  humanAction?: InboxEpisodeHumanAction;
+  selectedTargetKind?: InboxEpisodeTargetKind;
+  outcome: InboxEpisodeOutcome;
+  caseId: string;
+  decisionId?: string;
+  summary: string;
+  recordedAt?: number;
+}
+
+export interface InboxEpisodeRecorderDeps {
+  store: Pick<InboxEpisodeStore, 'append'>;
+  learning: () => InboxAgentLearningSettings;
+  visible: (workspaceId: string) => boolean;
+  now?: () => number;
+  onError?: (error: unknown) => void;
+}
+
+function decisionOutcome(
+  choice: CaseDecisionCaptureEvent['choice'],
+): InboxEpisodeOutcome {
+  switch (choice) {
+    case 'accept':
+      return 'completed';
+    case 'cancel':
+      return 'cancelled';
+    case 'reject':
+    case 'redirect':
+    case 'defer':
+      return 'escalated';
+    default: {
+      const exhaustive: never = choice;
+      return exhaustive;
+    }
+  }
+}
+
+export function createInboxEpisodeRecorder(deps: InboxEpisodeRecorderDeps) {
+  const now = deps.now ?? Date.now;
+
+  function recordLive(
+    input: Omit<InboxEpisodeInput, 'source'>,
+  ): InboxEpisode | undefined {
+    try {
+      if (!deps.learning().enabled) return undefined;
+      if (!deps.visible(input.workspaceId)) return undefined;
+      const result = deps.store.append({
+        ...input,
+        source: 'live',
+      });
+      return result.episode;
+    } catch (error) {
+      deps.onError?.(error);
+      return undefined;
+    }
+  }
+
+  return {
+    recordLive,
+    recordCaseDecision(
+      event: CaseDecisionCaptureEvent,
+    ): InboxEpisode | undefined {
+      return recordLive({
+        workspaceId: event.workspaceId,
+        correlationKey: event.correlationKey,
+        eventKind: event.eventKind,
+        prSignals: event.prSignals,
+        sessionOwnership: event.sessionOwnership,
+        hadActiveWatch: event.hadActiveWatch,
+        proposedAction: event.proposedAction,
+        proposedPlaybook: event.proposedPlaybook,
+        proposedMode: event.proposedMode,
+        policyIds: event.policyIds,
+        humanAction: event.choice,
+        selectedTargetKind: event.selectedTargetKind,
+        outcome: decisionOutcome(event.choice),
+        caseId: event.caseId,
+        decisionId: event.decisionId,
+        summary: event.summary,
+        recordedAt: event.recordedAt ?? now(),
+      });
+    },
+    recordExecutorAction(
+      event: ExecutorActionCaptureEvent,
+    ): InboxEpisode | undefined {
+      return recordLive({
+        workspaceId: event.workspaceId,
+        correlationKey: event.correlationKey,
+        eventKind: event.eventKind,
+        prSignals: event.prSignals,
+        sessionOwnership: event.sessionOwnership ?? 'developer',
+        hadActiveWatch: event.hadActiveWatch ?? false,
+        proposedAction:
+          event.proposedAction ??
+          (event.kind === 'manual_archive' ? 'archive_session' : undefined),
+        proposedPlaybook: event.proposedPlaybook,
+        policyIds: event.policyIds,
+        humanAction: event.kind,
+        outcome: event.kind === 'undo' ? 'reverted' : 'completed',
+        caseId: event.caseId,
+        decisionId: event.decisionId,
+        summary: event.summary,
+        recordedAt: event.recordedAt ?? now(),
+      });
+    },
+    recordCaseOutcome(
+      event: CaseOutcomeCaptureEvent,
+    ): InboxEpisode | undefined {
+      return recordLive({
+        workspaceId: event.workspaceId,
+        correlationKey: event.correlationKey,
+        eventKind: event.eventKind,
+        prSignals: event.prSignals,
+        sessionOwnership: event.sessionOwnership,
+        hadActiveWatch: event.hadActiveWatch,
+        proposedAction: event.proposedAction,
+        proposedPlaybook: event.proposedPlaybook,
+        proposedMode: event.proposedMode,
+        policyIds: event.policyIds,
+        humanAction: event.humanAction ?? 'none',
+        selectedTargetKind: event.selectedTargetKind,
+        outcome: event.outcome,
+        caseId: event.caseId,
+        decisionId: event.decisionId,
+        summary: event.summary,
+        recordedAt: event.recordedAt ?? now(),
+      });
+    },
+  };
+}
+
+export type InboxEpisodeRecorder = ReturnType<
+  typeof createInboxEpisodeRecorder
+>;
