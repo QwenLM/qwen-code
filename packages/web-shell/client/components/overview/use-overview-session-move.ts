@@ -45,7 +45,7 @@ export interface UseOverviewSessionMoveOptions {
   readonly sessionByIdentity: ReadonlyMap<string, DaemonSessionSummary>;
   readonly cardHasLiveWork: (card: SessionCard) => boolean;
   readonly isCurrentCard: (card: SessionCard) => boolean;
-  readonly moveSession: (
+  readonly moveSession?: (
     sessionId: string,
     options: { targetCwd: string; workspaceCwd?: string },
   ) => Promise<DaemonSessionMoveResult>;
@@ -139,6 +139,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         moveSubmitting ||
         batchBusy ||
         !sessionMoveEnabled ||
+        !moveSession ||
         lockedWorkspaceCwd
       ) {
         return;
@@ -167,6 +168,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
       features,
       isMoveCardRunning,
       lockedWorkspaceCwd,
+      moveSession,
       moveSubmitting,
       primaryCwd,
       registeredWorkspaces,
@@ -177,7 +179,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
 
   const submitMove = useCallback(
     async (targetCwd: string) => {
-      if (!moveTarget || moveSubmitting || batchBusy) return;
+      if (!moveTarget || moveSubmitting || batchBusy || !moveSession) return;
       const target = moveTarget;
       setMoveSubmitting(true);
       setMoveError(undefined);

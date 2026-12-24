@@ -1974,7 +1974,10 @@ function SessionOverviewPanelInner({
     sessionByIdentity,
     cardHasLiveWork,
     isCurrentCard,
-    moveSession: workspace.client.moveSession.bind(workspace.client),
+    moveSession:
+      typeof workspace.client.moveSession === 'function'
+        ? workspace.client.moveSession.bind(workspace.client)
+        : undefined,
     refreshWorkspace: sessionCatalogController.refreshWorkspace,
     reloadData,
     setRowSelection,

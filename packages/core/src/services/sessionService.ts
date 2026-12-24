@@ -597,6 +597,8 @@ export type SessionMoveOptions = Omit<
    * entry keep the default worktree refusal and land at the target root.
    */
   relocations?: ReadonlyMap<string, SessionMoveRelocation>;
+  /** Invoked once the group's target transcripts have been published. */
+  onPublished?: () => void;
 };
 
 export interface UnarchiveSessionsResult {
@@ -6007,6 +6009,7 @@ export class SessionService {
       }
       if (shared) {
         replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
+        options.onPublished?.();
         // Moving sidecars onto themselves could unlink them. Only update
         // the cwd markers once the entire group has changed ownership.
         for (const { sessionId } of moves) {
@@ -6069,6 +6072,7 @@ export class SessionService {
           assertCleanupOwned,
           (message) => this.warn(message),
         );
+        options.onPublished?.();
       } catch (error) {
         for (const worktreePath of writtenWorktreeSidecars) {
           try {

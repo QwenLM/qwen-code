@@ -165,7 +165,7 @@ async function runGitWithStdin(
     const child = spawn('git', [...GIT_NO_EXEC_CONFIG, ...args], {
       cwd,
       env: gitEnv(),
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'ignore', 'pipe'],
     });
     let stderr = '';
     child.stderr.setEncoding('utf8');
@@ -309,7 +309,9 @@ async function copyOverlayEntryContained(
     .lstat(dst)
     .then(() => true)
     .catch(() => false);
-  if (exists) return;
+  if (exists) {
+    throw new Error(`Target worktree already contains ${rel}`);
+  }
   const parent = path.dirname(dst);
   let ancestor = parent;
   while (
@@ -325,16 +327,23 @@ async function copyOverlayEntryContained(
   const realAncestor = await fs.promises
     .realpath(ancestor)
     .catch(() => ancestor);
-  if (!isWithinRoot(realAncestor, realTargetTop)) return;
+  if (!isWithinRoot(realAncestor, realTargetTop)) {
+    throw new Error(`Target ancestor for ${rel} escapes the worktree`);
+  }
   await fs.promises.mkdir(parent, { recursive: true });
   const realParent = await fs.promises.realpath(parent).catch(() => parent);
-  if (!isWithinRoot(realParent, realTargetTop)) return;
+  if (!isWithinRoot(realParent, realTargetTop)) {
+    throw new Error(`Target parent for ${rel} escapes the worktree`);
+  }
   const src = path.join(srcTop, rel);
   const stat = await fs.promises.lstat(src);
   if (stat.isSymbolicLink()) {
     await fs.promises.symlink(await fs.promises.readlink(src), dst);
   } else if (stat.isFile()) {
     await fs.promises.copyFile(src, dst);
+    await fs.promises.chmod(dst, stat.mode);
+  } else {
+    throw new Error(`Unsupported untracked entry type for ${rel}`);
   }
 }
 
@@ -438,7 +447,7 @@ async function carryDirtyStateAcrossRepos(
       targetWorktreePath,
       realTargetTop,
       rel,
-    ).catch(() => undefined);
+    );
   }
 }
 
@@ -684,7 +693,7 @@ export async function finalizeWorktreeSessionMoves(params: {
 }): Promise<WorktreeMoveFinalResult> {
   const { staged, rootSessionId, target, onWarning } = params;
   let rootResult: WorktreeMoveFinalResult | undefined;
-  let firstResult: WorktreeMoveFinalResult | undefined;
+  let firstPreservedPath: string | undefined;
   for (const entry of staged) {
     const result = await finalizeWorktreeSessionMove({
       staged: entry.staged,
@@ -692,19 +701,16 @@ export async function finalizeWorktreeSessionMoves(params: {
       target,
       onWarning,
     });
-    firstResult ??= result;
+    firstPreservedPath ??= result.preservedWorktreePath;
     if (entry.sessionId === rootSessionId) rootResult = result;
   }
-  const primary = rootResult ?? firstResult;
-  if (!primary) return {};
+  const preservedPath = rootResult?.preservedWorktreePath ?? firstPreservedPath;
   return {
-    ...(primary.worktree ? { worktree: primary.worktree } : {}),
-    ...(primary.worktreeOutcome
-      ? { worktreeOutcome: primary.worktreeOutcome }
+    ...(rootResult?.worktree ? { worktree: rootResult.worktree } : {}),
+    ...(rootResult?.worktreeOutcome
+      ? { worktreeOutcome: rootResult.worktreeOutcome }
       : {}),
-    ...(primary.preservedWorktreePath
-      ? { preservedWorktreePath: primary.preservedWorktreePath }
-      : {}),
+    ...(preservedPath ? { preservedWorktreePath: preservedPath } : {}),
   };
 }
 
@@ -733,6 +739,17 @@ export async function stageWorktreeSessionMove(params: {
   let createdTargetBranch: string | undefined;
 
   try {
+    const currentBranchInfo =
+      await plan.sourceWtService.getRegisteredWorktreeBranch(
+        plan.sourceWorktreeReal,
+      );
+    if (
+      !currentBranchInfo ||
+      currentBranchInfo.headCommit !== plan.headCommit ||
+      currentBranchInfo.branch !== plan.sourceBranch
+    ) {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
+    }
     if (plan.relation === 'separate_clone') {
       await runGitText(plan.targetRepoTopLevel, [
         'fetch',
@@ -902,10 +919,10 @@ export async function finalizeWorktreeSessionMove(params: {
       );
     }
     if (clean) {
-      const removed = await plan.sourceWtService
+      const removal = await plan.sourceWtService
         .removeWorktree(plan.sourceWorktreeReal)
-        .catch(() => false);
-      if (removed) {
+        .catch((error) => ({ success: false, error: String(error) }));
+      if (removal.success) {
         if (
           plan.sourceBranch &&
           plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
@@ -916,6 +933,9 @@ export async function finalizeWorktreeSessionMove(params: {
         }
         return { worktreeOutcome: 'detached_cleaned_source' };
       }
+      onWarning?.(
+        `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,
+      );
     }
     await fs.promises
       .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
@@ -966,17 +986,14 @@ export async function finalizeWorktreeSessionMove(params: {
     }
   }
 
-  const removedSource = await plan.sourceWtService
+  const removal = await plan.sourceWtService
     .removeWorktree(plan.sourceWorktreeReal)
-    .catch((error) => {
-      onWarning?.(
-        `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,
-      );
-      return false;
-    });
-
-  if (
-    removedSource &&
+    .catch((error) => ({ success: false, error: String(error) }));
+  if (!removal.success) {
+    onWarning?.(
+      `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,
+    );
+  } else if (
     plan.relation === 'separate_clone' &&
     plan.sourceBranch &&
     plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
