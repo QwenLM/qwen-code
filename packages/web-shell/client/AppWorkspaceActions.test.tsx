@@ -3746,29 +3746,46 @@ describe('App session callbacks', () => {
     );
   });
 
-  it.each([true, false])(
+  it.each(['composer', 'sidebar', 'switch', 'removed'])(
     'uses the activated subscription on first send only while its draft is current (%s)',
-    async (keepDraft) => {
+    async (action) => {
       mockConnection.sessionId = undefined;
       mockConnection.currentModel = 'legacy-api-model(openai)';
       mockWorkspace.capabilities = {
         workspaces: [
           { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
-          { id: 'secondary', cwd: '/work/secondary', trusted: true },
+          { id: 'secondary', cwd: '/other', trusted: true },
         ],
       };
-      const props = { initialSelectedWorkspaceCwd: '/work/secondary' };
-      const { rerender } = renderApp({
+      const props = {
+        initialSelectedWorkspaceCwd:
+          action === 'switch' ? '/workspace' : '/other',
+      };
+      const { rerender, container } = renderApp({
         ...props,
         subscriptionDraft: { modelId: 'qwen3.8-max' },
       });
       await flush();
 
-      act(() => {
-        testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await act(async () => {
+        if (action === 'sidebar') {
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="select-other-workspace"]',
+            )!
+            .click();
+        } else {
+          await testState.latestChatEditorProps?.onSelectWorkspace?.('/other');
+        }
       });
       await flush();
-      if (!keepDraft) rerender(props);
+      if (action === 'removed') rerender(props);
+      const keepDraft = action === 'composer' || action === 'sidebar';
+      expect(testState.latestChatEditorProps?.currentModel).toBe(
+        keepDraft
+          ? 'qwen3.8-max(qwen-subscription)'
+          : 'legacy-api-model(openai)',
+      );
       await act(async () => {
         testState.latestChatEditorProps?.onSubmit('first message');
         await vi.waitFor(() => {
@@ -3776,7 +3793,7 @@ describe('App session callbacks', () => {
         });
       });
       expect(mockSessionActions.createSession.mock.calls[0]?.[0]).toMatchObject(
-        { workspaceCwd: '/work/secondary' },
+        { workspaceCwd: '/other' },
       );
       const options = mockSessionActions.createSession.mock.calls[0]?.[0];
       if (keepDraft) {
