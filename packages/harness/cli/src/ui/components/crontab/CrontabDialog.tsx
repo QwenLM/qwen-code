@@ -105,7 +105,7 @@ function formatRelative(ms: number): string {
   if (secs < 60) return `${secs}s`;
   const mins = Math.round(secs / 60);
   if (mins < 60) return `${mins}m`;
-  return `${Math.round(mins / 60)}h ${mins % 60}m`;
+  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
