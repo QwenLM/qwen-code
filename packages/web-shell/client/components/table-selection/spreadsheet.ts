@@ -8,6 +8,7 @@ import type { KeyboardEvent } from 'react';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import type { ArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
+import { selectionRevision } from './selection';
 
 export function matchesTableOwner(
   tab: ArtifactPanelTab | undefined,
@@ -63,6 +64,15 @@ export function delimitedSelection(
         : undefined,
       rowCount: bottom - top + 1,
       columns: Array.from({ length: right - left + 1 }, (_, i) => i + left),
+      dataRevision: selectionRevision([
+        rows,
+        headers,
+        focus,
+        top,
+        bottom,
+        left,
+        right,
+      ]),
       heading: (col: number) => headers[col]!,
       sourceRow: (i: number) => rows[top + i]!.sourceRowIndex + 1,
       value: (i: number, col: number) => rows[top + i]!.cells[col] ?? '',

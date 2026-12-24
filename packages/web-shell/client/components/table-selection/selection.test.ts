@@ -4,7 +4,47 @@ import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag'
 import { selectionMessages } from './messages';
 import { selectionTag, type TableSelection } from './selection';
 import { markdownSelection } from './markdown';
-import { matchesTableOwner } from './spreadsheet';
+import { delimitedSelection, matchesTableOwner } from './spreadsheet';
+
+describe('delimited selection', () => {
+  it('rejects stale row or column anchors after a preview shrinks', () => {
+    const rows = [
+      { sourceRowIndex: 1, cells: ['East', '8', 'ok'] },
+      { sourceRowIndex: 2, cells: ['West', '3', 'ok'] },
+    ];
+    const headers = ['City', 'Sales', 'Flag'];
+    const focus = { row: 1, col: 2, anchor: { row: 0, col: 1 } };
+    expect(
+      delimitedSelection(focus, rows.slice(0, 1), headers, ''),
+    ).toBeUndefined();
+    expect(
+      delimitedSelection(focus, rows, headers.slice(0, 2), ''),
+    ).toBeUndefined();
+    const inBounds = delimitedSelection(focus, rows, headers, '')!;
+    expect(inBounds.sample.columns).toEqual([1, 2]);
+    expect(inBounds.sample.sourceRow(1)).toBe(3);
+    expect(inBounds.sample.value(0, 1)).toBe('8');
+  });
+
+  it('keeps the sample revision stable for unchanged refs and changes it for replacements', () => {
+    const rows = [
+      { sourceRowIndex: 1, cells: ['East', '8'] },
+      { sourceRowIndex: 2, cells: ['West', '3'] },
+    ];
+    const headers = ['City', 'Sales'];
+    const focus = { row: 1, col: 1 };
+    const first = delimitedSelection(focus, rows, headers, '')!.sample;
+    const same = delimitedSelection(focus, rows, headers, '')!.sample;
+    const replaced = delimitedSelection(
+      focus,
+      rows.map((row) => ({ ...row })),
+      headers,
+      '',
+    )!.sample;
+    expect(first.dataRevision).toBe(same.dataRevision);
+    expect(first.dataRevision).not.toBe(replaced.dataRevision);
+  });
+});
 
 describe('table target', () => {
   it('requires both workspace identity and source session, never just a matching path', () => {
@@ -118,6 +158,29 @@ describe('table selection snapshot', () => {
       search: 'X',
     });
     expect(selectionTag(subset, 'en').serialized).not.toContain('Sales');
+  });
+
+  it('keeps the Markdown revision stable for equivalent refs and changes it for replaced rows', () => {
+    const rows = [row('East', '8'), row('West', '3')];
+    const table = { rows, columnCount: 2, headers: row('City', 'Sales').cells };
+    const bounds = { minRow: 0, maxRow: 1 };
+    const first = markdownSelection(table, rows, [0, 1], bounds, '', {}, null)!;
+    const same = markdownSelection(table, rows, [0, 1], bounds, '', {}, null)!;
+    expect(first.dataRevision).toBe(same.dataRevision);
+    const replacedRows = rows.map((item) => ({
+      ...item,
+      cells: item.cells.map((cell) => ({ ...cell })),
+    }));
+    const replaced = markdownSelection(
+      { ...table, rows: replacedRows },
+      replacedRows,
+      [0, 1],
+      bounds,
+      '',
+      {},
+      null,
+    )!;
+    expect(replaced.dataRevision).not.toBe(first.dataRevision);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {

@@ -55,19 +55,31 @@ export function TableChartAction({
   const { language } = useI18n();
   const label = chartMessages[language].chart;
   const trigger = useRef<HTMLButtonElement>(null);
-  const [button, setButton] = useState<HTMLButtonElement | null>(null);
-  const open = !!button && isCurrent();
+  const [chart, setChart] = useState<{
+    button: HTMLButtonElement;
+    selection: TableSelection;
+  } | null>(null);
+  const open = !!chart && isCurrent();
+  const isCurrentRef = useRef(isCurrent);
+  useLayoutEffect(() => {
+    isCurrentRef.current = isCurrent;
+  });
   const register = useInteractionBlocker();
   useEffect(() => {
-    if (button) return register();
-  }, [button, register]);
+    if (open) return register();
+  }, [open, register]);
 
   // A kept-alive tab can hide its trigger without hiding the portaled dialog.
   // Radix itself sets aria-hidden on the background while the dialog is open.
   useLayoutEffect(() => {
+    const button = chart?.button;
     if (!button) return;
+    if (!open) {
+      setChart(null);
+      return;
+    }
     const check = () => {
-      if (hidden(button) || !isCurrent()) setButton(null);
+      if (hidden(button) || !isCurrentRef.current()) setChart(null);
     };
     check();
     const observer = new MutationObserver(check);
@@ -83,12 +95,14 @@ export function TableChartAction({
       });
     }
     return () => observer.disconnect();
-  }, [button, isCurrent, open]);
+  }, [chart, open]);
 
-  const onOpenChange = (open: boolean) => {
+  const onOpenChange = (nextOpen: boolean) => {
     const element = trigger.current;
-    setButton(
-      open && element && isCurrent() && !hidden(element) ? element : null,
+    setChart(
+      nextOpen && element && isCurrent() && !hidden(element)
+        ? { button: element, selection: resolveSelection(element) }
+        : null,
     );
   };
   return (
@@ -125,16 +139,20 @@ export function TableChartAction({
         overlayProps={{ onMouseDown: (event) => event.stopPropagation() }}
       >
         <DialogTitle className="m-0! pe-8 text-base!">{label}</DialogTitle>
-        {open && (
+        {open && chart && (
           <TableChart
-            selection={resolveSelection(button)}
+            selection={chart.selection}
             onAdd={(point) => {
-              if (hidden(button) || !isCurrent() || afterClose.current)
+              if (
+                hidden(chart.button) ||
+                !isCurrentRef.current() ||
+                afterClose.current
+              )
                 return 'unavailable' as const;
               const reveal = onAdd(point);
               if (!reveal) return false;
               afterClose.current = reveal;
-              setButton(null);
+              setChart(null);
               return true;
             }}
           />

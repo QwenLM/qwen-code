@@ -18,7 +18,11 @@ import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { TableChartAction } from '../table-analysis/TableChartAction';
 import { Button } from '../ui/button';
 import { selectionMessages } from './messages';
-import { selectionTag, type TableSelection } from './selection';
+import {
+  selectionRevision,
+  selectionTag,
+  type TableSelection,
+} from './selection';
 
 export interface TableComposer {
   scope: string;
@@ -91,8 +95,7 @@ export function TableSelectionAction({
     const messageRow =
       inlineMessageRow ??
       button.closest<HTMLElement>('[data-message-row-key]')?.dataset
-        .messageRowKey ??
-      selection.messageRow;
+        .messageRowKey;
     return { ...selection, ...file, messageRow };
   };
   const add = (snapshot: TableSelection) => {
@@ -151,6 +154,12 @@ export function TableSelectionAction({
               selection.filters,
               selection.rowCount,
               selection.columns,
+              selection.dataRevision ??
+                selectionRevision([
+                  selection.sourceRow,
+                  selection.heading,
+                  selection.value,
+                ]),
             ])}
             resolveSelection={resolveSelection}
             isCurrent={target.isCurrent}

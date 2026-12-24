@@ -12,7 +12,7 @@ import type {
 } from '../messages/EnhancedMarkdownTable';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
-import type { TableSelection } from './selection';
+import { selectionRevision, type TableSelection } from './selection';
 
 export function markdownSelection(
   table: EnhancedTableData,
@@ -47,6 +47,7 @@ export function markdownSelection(
       : undefined,
     rowCount: bounds ? bounds.maxRow - start + 1 : rows.length,
     columns,
+    dataRevision: selectionRevision([table, rows, bounds]),
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
     value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',

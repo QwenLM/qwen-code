@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
+import { InteractionBlockContext } from '../../interactionBlockContext';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
@@ -79,11 +80,12 @@ afterEach(() => {
 });
 async function render(
   content: ReactNode = <TableSelectionAction selection={selection} />,
+  portalRoot: HTMLElement = portal,
 ) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
-        <WebShellPortalRootContext.Provider value={portal}>
+        <WebShellPortalRootContext.Provider value={portalRoot}>
           <TableComposerProvider value={target}>
             {content}
           </TableComposerProvider>
@@ -93,8 +95,24 @@ async function render(
   );
 }
 async function open() {
+  act(() => trigger()!.focus());
   await act(async () => trigger()!.click());
   expect(dialog()).not.toBeNull();
+}
+async function pressEscape() {
+  await act(async () => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+async function expectFocus(element: Element | null) {
+  await vi.waitFor(() => expect(document.activeElement).toBe(element));
 }
 function choose(select: HTMLSelectElement, value: string) {
   act(() => {
@@ -284,8 +302,9 @@ describe('chart point', () => {
       await render(
         <TableSelectionAction selection={{ ...selection, ...change }} />,
       );
-      expect(details()).toBeNull();
+      expect(dialog()).toBeNull();
       await render();
+      await open();
       expect(add()).toBeNull();
       clickMark(1);
     }
@@ -571,6 +590,67 @@ describe('table chart', () => {
     expect(host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
   });
 
+  it('uses a zero baseline for all-positive values', async () => {
+    await render(
+      <TableChart
+        selection={{
+          source: 'CSV',
+          path: 'positive.csv',
+          columns: [0, 1],
+          rowCount: 2,
+          heading: (c) => ['Label', 'Amount'][c]!,
+          sourceRow: (i) => i + 2,
+          value: (i, c) => (c === 0 ? ['A', 'B'][i]! : ['2', '4'][i]!),
+        }}
+      />,
+    );
+    expect(host.querySelector('svg line[x2="100%"]')!.getAttribute('y1')).toBe(
+      '95%',
+    );
+    const bars = [...host.querySelectorAll('rect')];
+    expect(
+      bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
+    ).toEqual([
+      ['50%', '45%'],
+      ['5%', '90%'],
+    ]);
+  });
+
+  it('discloses column-only omissions even when no rows are omitted', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          rowCount: 2,
+          columns: Array.from({ length: 23 }, (_, i) => i),
+          heading: (c) => `H${c}`,
+          value: (i, c) => String(c + i + 1),
+        }}
+      />,
+    );
+    expect(host.textContent).toContain('First 2 × 20');
+    expect(host.textContent).toContain('Omitted: 0 rows, 3 columns');
+  });
+
+  it('defaults to the numeric column with the most valid values', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          columns: [0, 1],
+          rowCount: 2,
+          heading: (c) => ['Partial', 'Complete'][c]!,
+          sourceRow: (i) => i + 1,
+          value: (i, c) =>
+            c === 0 ? (i === 0 ? '1' : 'missing') : String(i + 2),
+        }}
+      />,
+    );
+    const [, measure] = host.querySelectorAll('select');
+    expect(measure!.value).toBe('1');
+    expect(host.querySelectorAll('svg [data-selection-index]')).toHaveLength(2);
+  });
+
   it('discloses both caps and preview truncation even without a numeric column', async () => {
     await render(
       <TableChart
@@ -654,6 +734,8 @@ describe('table chart', () => {
     act(() => trigger()!.click());
     expect(dialog()).toBeNull();
     current = true;
+    await render();
+    expect(dialog()).toBeNull();
     await open();
     current = false;
     await render();
@@ -685,6 +767,14 @@ describe('table chart', () => {
     });
     expect(dialog()).toBeNull();
     delete host.dataset.paneHidden;
+    await open();
+    await act(async () => {
+      host.setAttribute('inert', '');
+    });
+    expect(dialog()).toBeNull();
+    host.removeAttribute('inert');
+    await render();
+    expect(dialog()).toBeNull();
     await open();
     await act(async () => {
       host.style.display = 'none';
@@ -744,19 +834,205 @@ describe('table chart', () => {
         );
     });
     expect(marks()).toHaveLength(2);
-    await act(async () => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await pressEscape();
     expect(dialog()).toBeNull();
     expect(trigger()).not.toBeNull();
+    await expectFocus(trigger());
     expect(draft).not.toHaveBeenCalled();
+  });
+
+  it('keeps fullscreen open and restores chart trigger focus on Escape', async () => {
+    await render(
+      <MarkdownSourceContext.Provider
+        value={{ path: 'sales.md', version: 'v2' }}
+      >
+        <EnhancedMarkdownTable>
+          <thead>
+            <tr>
+              <th>Team</th>
+              <th>Sales</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>East</td>
+              <td>2</td>
+            </tr>
+            <tr>
+              <td>East</td>
+              <td>1</td>
+            </tr>
+          </tbody>
+        </EnhancedMarkdownTable>
+      </MarkdownSourceContext.Provider>,
+    );
+    act(() =>
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Fullscreen"]')!
+        .click(),
+    );
+    expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
+    const grid = portal.querySelector<HTMLElement>('[aria-description]')!;
+    for (const key of ['Enter', 'ArrowDown', 'ArrowRight']) {
+      act(() => {
+        grid.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            shiftKey: key !== 'Enter',
+            bubbles: true,
+          }),
+        );
+      });
+    }
+    const fullscreenTrigger = portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-table-chart-trigger]',
+    )!;
+    expect(fullscreenTrigger).not.toBeNull();
+    act(() => {
+      fullscreenTrigger.focus();
+      fullscreenTrigger.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-table-chart-dialog]'),
+    ).not.toBeNull();
+    expect(portal.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+    await pressEscape();
+    expect(
+      portal.querySelector('[data-web-shell-table-chart-dialog]'),
+    ).toBeNull();
+    expect(
+      portal.querySelector('button[aria-label="Exit fullscreen"]'),
+    ).not.toBeNull();
+    await expectFocus(fullscreenTrigger);
+  });
+
+  it('registers and releases the interaction blocker while the chart is open', async () => {
+    const release = vi.fn();
+    const register = vi.fn(() => release);
+    await render(
+      <InteractionBlockContext.Provider value={register}>
+        <TableSelectionAction selection={selection} />
+      </InteractionBlockContext.Provider>,
+    );
+    expect(register).not.toHaveBeenCalled();
+    await open();
+    expect(register).toHaveBeenCalledTimes(1);
+    await pressEscape();
+    expect(dialog()).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('samples once on open and keeps its observer across parent rerenders', async () => {
+    const value = vi.fn(selection.value);
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const content = () => (
+      <TableSelectionAction selection={{ ...selection, value }} />
+    );
+    const rerender = async () => {
+      target = { ...target, isCurrent: () => true };
+      await render(content());
+    };
+    await rerender();
+    expect(value).not.toHaveBeenCalled();
+    await open();
+    const sampled = value.mock.calls.length;
+    const observed = observe.mock.calls.length;
+    expect(sampled).toBeGreaterThan(0);
+    await rerender();
+    await rerender();
+    expect(dialog()).not.toBeNull();
+    expect(value).toHaveBeenCalledTimes(sampled);
+    expect(observe).toHaveBeenCalledTimes(observed);
+  });
+
+  it('wraps Tab focus inside a shadow-root portal', async () => {
+    const shadowHost = document.createElement('div');
+    document.body.append(shadowHost);
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const shadowPortal = document.createElement('div');
+    shadowRoot.append(shadowPortal);
+    const originalPortal = portal;
+    portal = shadowPortal;
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+      function (this: HTMLElement) {
+        if (
+          !this.matches('a[href], button, input, select, textarea, [tabindex]')
+        )
+          return [] as unknown as DOMRectList;
+        return [
+          {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            top: 0,
+            right: 1,
+            bottom: 1,
+            left: 0,
+            toJSON: () => ({}),
+          },
+        ] as unknown as DOMRectList;
+      },
+    );
+    try {
+      await render(
+        <TableSelectionAction selection={selection} />,
+        shadowPortal,
+      );
+      await open();
+      const panel = dialog()!;
+      expect(panel.getRootNode()).toBe(shadowRoot);
+      const tabbables = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button, input, select, textarea, [tabindex]',
+        ),
+      ).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled'));
+      const first = tabbables[0]!;
+      const last = tabbables[tabbables.length - 1]!;
+      expect(first).not.toBe(last);
+      act(() => last.focus());
+      expect(shadowRoot.activeElement).toBe(last);
+      const forward = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        last.dispatchEvent(forward);
+      });
+      expect(forward.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(first);
+      const backward = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        first.dispatchEvent(backward);
+      });
+      expect(backward.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(last);
+    } finally {
+      portal = originalPortal;
+      shadowHost.remove();
+    }
+  });
+
+  it('closes when checkVisibility reports the trigger hidden', async () => {
+    await render();
+    const button = trigger()!;
+    let visible = true;
+    Object.defineProperty(button, 'checkVisibility', {
+      configurable: true,
+      value: () => visible,
+    });
+    await open();
+    visible = false;
+    await act(async () => {
+      host.style.opacity = '0.9';
+    });
+    expect(dialog()).toBeNull();
   });
 
   it('drops a range if an in-place preview update removes its anchor', async () => {
@@ -781,6 +1057,65 @@ describe('table chart', () => {
     await render(preview('City,Sales\nEast,8'));
     expect(dialog()).toBeNull();
     expect(trigger()).toBeNull();
+  });
+
+  it('drops a range if an in-place preview update removes its column anchor', async () => {
+    const preview = (data: string) => (
+      <DelimitedTablePreview workspacePath="sales.csv" previewContent={data} />
+    );
+    await render(preview('City,Sales,Extra\nEast,8,3\nWest,3,4'));
+    act(() =>
+      host
+        .querySelector<HTMLElement>('tr[data-index="1"] td[data-col="2"]')!
+        .click(),
+    );
+    act(() => {
+      host
+        .querySelector('tr[data-index="0"] td[data-col="1"]')!
+        .dispatchEvent(
+          new MouseEvent('click', { bubbles: true, shiftKey: true }),
+        );
+    });
+    await open();
+    expect(marks()).toHaveLength(2);
+    await render(preview('City,Sales\nEast,8\nWest,3'));
+    expect(dialog()).toBeNull();
+    expect(trigger()).toBeNull();
+  });
+
+  it('closes an open filtered chart when in-place preview content changes shape-preservingly', async () => {
+    const preview = (data: string) => (
+      <DelimitedTablePreview workspacePath="sales.tsv" previewContent={data} />
+    );
+    await render(
+      preview('City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'),
+    );
+    const input = host.querySelector('input')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'ok');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await open();
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+        .click(),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      preview('City\tSales\tFlag\nEast\t9\tok\nNorth\t1\tprivate\nWest\t4\tok'),
+    );
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-add]'),
+    ).toBeNull();
   });
 
   it('plots sorted filtered TSV records and closes on filter invalidation', async () => {
@@ -815,8 +1150,65 @@ describe('table chart', () => {
       ['0', '4'],
       ['1', '2'],
     ]);
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('button[aria-pressed=false]')!
+        .click(),
+    );
+    expect(dialog()!.querySelectorAll('svg circle')).toHaveLength(2);
+    search('East');
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector<HTMLButtonElement>('button[aria-pressed=true]')!
+        .textContent,
+    ).toBe('Bar');
+    expect(marks()).toEqual([['0', '2']]);
+    search('West');
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(marks()).toEqual([['0', '4']]);
+    await pressEscape();
     search('missing');
     expect(dialog()).toBeNull();
     expect(trigger()).toBeNull();
+  });
+
+  it('remounts when a non-empty filter, sort, filter list, columns or row count changes', async () => {
+    const base: TableSelection = {
+      ...selection,
+      filtered: true,
+      search: 'East',
+    };
+    const content = (patch: Partial<TableSelection>) => (
+      <TableSelectionAction selection={{ ...base, ...patch }} />
+    );
+    await render(content({}));
+    await open();
+    for (const patch of [
+      { search: 'West' },
+      { search: 'West', sort: 'A asc' },
+      { search: 'West', sort: 'A asc', filters: ['A: X'] },
+      {
+        search: 'West',
+        sort: 'A asc',
+        filters: ['A: X'],
+        columns: [0, 1],
+      },
+      {
+        search: 'West',
+        sort: 'A asc',
+        filters: ['A: X'],
+        columns: [0, 1],
+        rowCount: 3,
+      },
+    ] satisfies Partial<TableSelection>[]) {
+      await render(content(patch));
+      expect(dialog()).toBeNull();
+      expect(trigger()).not.toBeNull();
+      await open();
+    }
   });
 });
