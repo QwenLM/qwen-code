@@ -3,12 +3,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, expect, it, vi } from 'vitest';
 import * as model from './conversation-model.js';
 import { planInboxCase, type InboxCasePlanInput } from './case-plan.js';
 import { matchInboxPolicies } from './policy.js';
-
 const dispatch = {
   action: 'dispatch_playbook',
   playbookId: 'investigate_pr_ci',
@@ -101,7 +99,6 @@ function fixture(): InboxCasePlanInput {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
 it.each(['openai', 'anthropic', 'gemini'] as const)(
   'requires normal %s termination even for valid JSON',
   async (protocol) => {
@@ -142,7 +139,6 @@ it.each(['openai', 'anthropic', 'gemini'] as const)(
     expect(fetcher).toHaveBeenCalledTimes(2);
   },
 );
-
 it('does not send knowledge after the runtime changes', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -155,7 +151,6 @@ it('does not send knowledge after the runtime changes', async () => {
   expect(await pending).not.toHaveProperty('decision');
   expect(run).not.toHaveBeenCalled();
 });
-
 it('offers only the intersection and binds the selected option locally', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -179,7 +174,6 @@ it('offers only the intersection and binds the selected option locally', async (
   expect(prompt).toContain('local');
   expect(prompt).not.toMatch(/private|defer|target/);
 });
-
 it('intersects restrictions across events and caps unmatched events at assist', () => {
   const { settings, facts } = fixture();
   settings.policies = [
@@ -205,7 +199,6 @@ it('intersects restrictions across events and caps unmatched events at assist', 
   expect(unmatched?.mode).toBe('off');
   expect(unmatched?.allows(dispatch.action, dispatch.playbookId)).toBe(false);
 });
-
 it('does not call the model for conflicts, missing authority or missing evidence', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -266,7 +259,6 @@ it('does not call the model for conflicts, missing authority or missing evidence
     );
   expect(run).not.toHaveBeenCalled();
 });
-
 it.each([
   'not json',
   JSON.stringify({ ...reply, prompt: 'extra' }),
@@ -288,7 +280,6 @@ it.each([
     policyIds: ['ci'],
   });
 });
-
 it('never promotes observe, unmatched, revoked or failed calls to ready', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')

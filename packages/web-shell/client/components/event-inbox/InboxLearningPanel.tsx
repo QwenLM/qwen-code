@@ -83,6 +83,15 @@ function candidateReplayKey(
   });
 }
 
+function replayImpactsDiffer(
+  before: DaemonInboxReplayReport,
+  after: DaemonInboxReplayReport,
+): boolean {
+  const { id: _beforeId, computedAt: _beforeAt, ...beforeRest } = before;
+  const { id: _afterId, computedAt: _afterAt, ...afterRest } = after;
+  return JSON.stringify(beforeRest) !== JSON.stringify(afterRest);
+}
+
 function buildCandidateSettings(
   settings: DaemonInboxAgentSettings,
   proposal: DaemonInboxPolicyProposal,
@@ -764,30 +773,36 @@ export function InboxLearningPanel({
                               proposal,
                               editedPolicy,
                             );
-                            if (replays[proposal.id]?.key !== replayKey) {
-                              const report = await learning.replayInboxPolicy(
-                                {
-                                  settings: buildCandidateSettings(
-                                    view.settings,
-                                    proposal,
-                                    editedPolicy,
-                                  ),
-                                  workspaceIds: [proposal.workspaceId],
-                                },
-                                signal,
-                              );
-                              if (signal.aborted) return;
-                              setReplays((prev) => ({
-                                ...prev,
-                                [proposal.id]: { key: replayKey, report },
-                              }));
-                              if (report.falsePositiveCount > 0) {
-                                setNotice({
-                                  kind: 'alert',
-                                  text: `${label('falsePositiveWarning')}: ${report.falsePositiveCount}`,
-                                });
-                                return;
-                              }
+                            const report = await learning.replayInboxPolicy(
+                              {
+                                settings: buildCandidateSettings(
+                                  view.settings,
+                                  proposal,
+                                  editedPolicy,
+                                ),
+                                workspaceIds: [proposal.workspaceId],
+                              },
+                              signal,
+                            );
+                            if (signal.aborted) return;
+                            const prior = replays[proposal.id];
+                            const seen =
+                              prior?.key === replayKey
+                                ? prior.report
+                                : undefined;
+                            const changed =
+                              seen === undefined ||
+                              replayImpactsDiffer(seen, report);
+                            setReplays((prev) => ({
+                              ...prev,
+                              [proposal.id]: { key: replayKey, report },
+                            }));
+                            if (changed && report.falsePositiveCount > 0) {
+                              setNotice({
+                                kind: 'alert',
+                                text: `${label('falsePositiveWarning')}: ${report.falsePositiveCount}`,
+                              });
+                              return;
                             }
                             const res = await learning.decideInboxProposal(
                               proposal.id,
@@ -1477,6 +1492,7 @@ export function InboxLearningPanel({
                   );
                   if (signal.aborted) return;
                   setBackfillResult(res);
+                  setReplays({});
                   await loadAll(
                     signal,
                     workspaceFilter,
@@ -1525,6 +1541,7 @@ export function InboxLearningPanel({
                       );
                       if (signal.aborted) return;
                       setConfirmingClear(null);
+                      setReplays({});
                       await loadAll(
                         signal,
                         workspaceFilter,

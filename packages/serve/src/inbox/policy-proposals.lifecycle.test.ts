@@ -95,6 +95,12 @@ function makeSettings(
     ...overrides,
   };
 }
+function expectStatus(run: () => unknown, status: number) {
+  expect(run).toThrowError(expect.objectContaining({ status }));
+}
+function harnessWith(policies: InboxAgentPolicy[]) {
+  return createHarness({ initialSettings: makeSettings({ policies }) });
+}
 function createHarness(options?: {
   initialSettings?: InboxAgentSettings;
   visibleWorkspaces?: string[];
@@ -643,5 +649,86 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(h.service.get(second!.id).status).toBe('superseded');
     expect(h.service.get(first!.id).status).toBe('accepted');
     expect(h.state.settings.policies[0]!.prSignals).toEqual(updatedSignals);
+  });
+  it('tries later tightening levers when narrowing would unlock other policies', async () => {
+    const a = makePolicy({ id: 'a', prSignals: ['failingCi', 'conflict'] });
+    const b = makePolicy({
+      id: 'b',
+      prSignals: ['changesRequested'],
+      allowedActions: ['defer'],
+    });
+    const h = harnessWith([a, b]);
+    h.addEpisodes(2, { ...rejectCi, policyIds: ['a'] });
+    const { created } = await h.service.mine({ workspaceIds: ['ws-a'] });
+    expect(created).toHaveLength(1);
+    expect(created[0]!.kind).toBe('tighten_policy');
+    expect(created[0]!.draftPolicy?.mode).toBe('observe');
+    expect(created[0]!.draftPolicy?.prSignals).toEqual([
+      'failingCi',
+      'conflict',
+    ]);
+  });
+  it('requires re-confirmation when baseline policies change a pending replay', async () => {
+    const p = makePolicy({
+      id: 'p',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      allowedActions: ['defer'],
+    });
+    const q = {
+      ...p,
+      id: 'q',
+      eventKinds: ['turn_completed', 'sub_session_completed'],
+    } as InboxAgentPolicy;
+    const h = harnessWith([p, q]);
+    h.addEpisodes(3, { ...dismissTurn, proposedAction: 'dismiss_event' });
+    h.addEpisodes(
+      1,
+      {
+        ...dismissTurn,
+        proposedAction: 'dismiss_event',
+        humanAction: 'reject',
+      },
+      10_000,
+    );
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('update_policy');
+    expect(proposal!.replaySummary.falsePositiveCount).toBe(0);
+    const updated = h.settingsService.update({
+      revision: h.state.revision,
+      settings: { ...h.state.settings, policies: [p] },
+    });
+    const accept = {
+      choice: 'accept' as const,
+      settingsRevision: updated.revision,
+    };
+    expectStatus(() => h.service.decide(proposal!.id, accept), 409);
+    const refreshed = h.service.get(proposal!.id);
+    expect(refreshed.replaySummary.falsePositiveCount).toBe(1);
+    expect(refreshed.status).toBe('pending');
+    const accepted = h.service.decide(proposal!.id, accept);
+    expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
+    expect(accepted.proposal.replaySummary.agreementRate).toBe(0.75);
+  });
+  it('requires re-confirmation when backfilled evidence changes a pending replay', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, { ...dismissTurn, proposedAction: 'dismiss_event' });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.replaySummary.falsePositiveCount).toBe(0);
+    h.addEpisodes(
+      1,
+      { ...dismissTurn, proposedAction: 'dismiss_event', humanAction: 'undo' },
+      10_000,
+    );
+    const accept = {
+      choice: 'accept' as const,
+      settingsRevision: h.state.revision,
+    };
+    expectStatus(() => h.service.decide(proposal!.id, accept), 409);
+    expect(h.service.get(proposal!.id).replaySummary.falsePositiveCount).toBe(
+      1,
+    );
+    const accepted = h.service.decide(proposal!.id, accept);
+    expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
   });
 });
