@@ -4163,6 +4163,7 @@ it.each([false, true])(
     const receiver = {
       session,
       broker: { ...broker, runtimeSessionId: 'prompt' },
+      workerRestart: { loadPackages: vi.fn() },
       warmed: Promise.resolve(),
       promptId: 'prompt',
       declarations: vi.fn().mockResolvedValue(declarations),

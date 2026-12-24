@@ -33,6 +33,9 @@ export function videoOutputLabel(
   return role === 'video' ? t('Video file') : t('Last frame');
 }
 
+const submissionUnconfirmed =
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.';
+
 // Only translate known local diagnostics. Never interpret arbitrary provider
 // messages as translation keys.
 const videoDiagnostics = new Set([
@@ -50,11 +53,15 @@ const videoDiagnostics = new Set([
   'File saved. Reopen this session to retry artifact registration.',
   'Saved output is missing or has changed.',
   'File saved. Retrying artifact registration.',
-  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.',
+  submissionUnconfirmed,
+  'Media upload failed. No video generation request was sent.',
+  'Video submission timed out.',
+  'Invalid JSON response. Check the Base URL and video protocol.',
 ]);
 
 export function videoDiagnostic(message: string) {
   for (const hint of [
+    submissionUnconfirmed,
     'Reopen this session to resume tracking.',
     'Reopen this session to resume downloading.',
   ]) {

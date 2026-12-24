@@ -3676,7 +3676,7 @@ describe('package scripts', () => {
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],
       [
         '.github/workflows/release-sdk.yml',
-        'release-sdk',
+        'publish',
         'Publish @qwen-code/sdk',
       ],
       [

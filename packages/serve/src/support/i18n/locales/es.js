@@ -7,6 +7,12 @@
 // Traducciones en español para Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
+  'Video submission timed out.':
+    'Se agotó el tiempo de espera del envío del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Respuesta JSON no válida. Comprueba la URL base y el protocolo de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Se agotó la cuota o el saldo del servicio de vídeo. Comprueba los créditos y la facturación.',
   'Reopen this session to resume tracking.':
