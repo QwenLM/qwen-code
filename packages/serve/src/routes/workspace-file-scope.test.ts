@@ -346,6 +346,23 @@ describe('scoped Files REST', () => {
     }
     expect(fs.readFileSync(file).length).toBe(large.length);
     fs.writeFileSync(file, 'ok');
+    const realOpenGrow = fs.promises.open;
+    const growSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (p, flags, mode) => {
+        if (p === file && flags === 'r') fs.appendFileSync(file, large);
+        return realOpenGrow(p, flags, mode);
+      });
+    try {
+      const grew = await save('retry', hash('ok')).expect(409);
+      expect(grew.body.errorKind).toBe('hash_mismatch');
+    } finally {
+      growSpy.mockRestore();
+    }
+    fs.unlinkSync(file);
+    const missing = await save('retry', hash('ok')).expect(404);
+    expect(missing.body.errorKind).toBe('path_not_found');
+    fs.writeFileSync(file, 'ok');
     const realOpen = fs.promises.open;
     const spy = vi
       .spyOn(fs.promises, 'open')

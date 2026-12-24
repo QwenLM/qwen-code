@@ -1533,8 +1533,16 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <PreviewInsertScope
-                tab={tab}
-                workspaceCwd={fileScope?.cwd ?? workspaceCwd}
+                tab={
+                  fileScope && fileScope.id === tab.id
+                    ? { ...tab, workspaceCwd: fileScope.cwd }
+                    : tab
+                }
+                workspaceCwd={
+                  fileScope && fileScope.id === tab.id
+                    ? fileScope.cwd
+                    : workspaceCwd
+                }
                 onInsertContext={onInsertPreviewContext}
               >
                 <WorkspaceFilesPane

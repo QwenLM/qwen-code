@@ -382,7 +382,7 @@ export interface WriteTextAtomicOptions extends WriteTextFileOptions {
   mode: AtomicWriteMode;
   expectedHash?: ContentHash;
   lineEnding?: 'crlf' | 'lf';
-  assertFileScope?: (resolved: string) => void;
+  assertFileScope?: (resolved?: string) => void;
 }
 
 export interface WriteTextAtomicOutcome {
@@ -1466,7 +1466,8 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             this.deps.generationGuard?.assertOpen();
             opts.assertFileScope?.(p);
           };
-          assertGenerationOpen();
+          this.deps.generationGuard?.assertOpen();
+          opts.assertFileScope?.();
           const meta: ReadMeta = this.deps.scoped
             ? {
                 encoding: 'utf-8',
@@ -2721,16 +2722,17 @@ async function readLargeTextWindowFromResolvedFile(
 async function readStableRegularFileBuffer(
   p: string,
   pre: Awaited<ReturnType<typeof fsp.lstat>>,
+  maxBytes: number = MAX_READ_BYTES,
 ): Promise<Buffer> {
   const fh = await fsp.open(p, 'r');
   let opened: Awaited<ReturnType<typeof fh.stat>> | undefined;
   try {
     opened = await fh.stat();
     assertSameFile(pre, opened, p, 'read');
-    if (opened.size > MAX_READ_BYTES) {
+    if (opened.size > maxBytes) {
       throw new FsError(
         'file_too_large',
-        `file of ${opened.size} bytes exceeds read cap of ${MAX_READ_BYTES} bytes`,
+        `file of ${opened.size} bytes exceeds read cap of ${maxBytes} bytes`,
         {
           hint: 'use a finite line limit for large UTF-8 text, or readBytes for explicit byte-windowed access',
         },
@@ -3196,7 +3198,23 @@ async function assertAtomicTargetPrecondition(input: {
         { hint: 're-read the file and retry with the latest hash' },
       );
     }
-    const raw = await readStableRegularFileBuffer(input.target, pre);
+    let raw: Buffer;
+    try {
+      raw = await readStableRegularFileBuffer(
+        input.target,
+        pre,
+        input.scopedTextLimit,
+      );
+    } catch (err) {
+      if (err instanceof FsError && err.kind === 'file_too_large') {
+        throw new FsError(
+          'hash_mismatch',
+          `target file exceeds editable text cap of ${input.scopedTextLimit} bytes`,
+          { hint: 're-read the file and retry with the latest hash' },
+        );
+      }
+      throw err;
+    }
     const actual = hashBuffer(raw);
     if (actual !== input.expectedHash) {
       throw new FsError(
