@@ -252,6 +252,7 @@ describe('no-AK integration CI wiring', () => {
       './generated-ui-acceptance/live-config.test.ts',
       './test-helper.test.ts',
       './chat-transcript-contract.test.ts',
+      './sqlite-tool-evidence.test.ts',
       './skill-hooks-invocation-parity.test.ts',
       './skill-hooks-resume.test.ts',
       './qwen-live-m4-acp-call.test.ts',

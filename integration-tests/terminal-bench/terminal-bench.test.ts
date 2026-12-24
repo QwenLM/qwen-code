@@ -85,7 +85,11 @@ describe('terminal-bench integration', () => {
   });
 
   // Test configuration for different tasks
-  const baseTestTasks = ['hello-world', 'swe-bench-astropy-1'] as const;
+  const baseTestTasks = [
+    'hello-world',
+    'swe-bench-astropy-1',
+    'sqlite-tool-evidence',
+  ] as const;
 
   // Allow CI to select a specific task (or a subset) via env var
   const envTaskId = process.env['TB_TASK_ID'];

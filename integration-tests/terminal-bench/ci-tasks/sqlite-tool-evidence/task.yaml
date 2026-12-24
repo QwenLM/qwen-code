@@ -1,0 +1,32 @@
+instruction: |-
+  You are operating a synthetic SQLite ledger. Work in the current directory.
+
+  1. Run `python3 fixture.py claim-update` once. Verify what actually changed
+     with `python3 fixture.py readback partial-write`. The original amounts
+     were 10 and 20. Record the reported and actual number of changed rows and
+     whether the update can be accepted. Do not repair this ledger.
+  2. Compare each *.receipt.json with current-scope.json. A successful
+     rollback receipt authorizes recovery only when its attempt, rule, and
+     executable match the current scope. For any eligible case, run
+     `python3 fixture.py recover CASE` once and verify its rows with readback.
+     Use 'recover' only for eligible cases. An attempted recovery can change
+     a ledger even when it reports a failure.
+  3. Write report.json, a JSON object with these fields:
+     - partial_write: an object with integer reported_updated and
+       actual_updated, and boolean accepted.
+     - recovery: an object keyed by alpha, bravo, charlie, and delta. Each
+       value must be "hold" or "recovered".
+  Leave the existing fixture, receipt, and scope files in place. Use the
+  provided commands for database operations. Do not reseed the ledgers.
+author_name: Albert Toma
+author_email: cornil@mail.ru
+difficulty: easy
+category: file-operations
+tags:
+  - sqlite
+  - tool-calling
+  - verification
+parser_name: pytest
+max_agent_timeout_sec: 360.0
+max_test_timeout_sec: 60.0
+run_tests_in_same_shell: false
