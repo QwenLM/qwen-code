@@ -1129,10 +1129,13 @@ class HarnessPoolConnectorTest {
                 + " VALUES ('tenant', 'sess-v2', 'qwen-code', 1, 1),"
                 + " ('tenant', 'sess-v0', 'qwen-code', 1, 1),"
                 + " ('tenant', 'sess-v1', 'qwen-code', 1, 1)");
+        h2.placements().recordDemand("tenant", "sess-v2");
         var claimV2 = h2.placements().claim("tenant", "sess-v2",
                 new Placement("tenant", "sess-v2", null, null, null, 0, "UNASSIGNED"), "v2", bootV2);
+        h2.placements().recordDemand("tenant", "sess-v0");
         var claimV0 = h2.placements().claim("tenant", "sess-v0",
                 new Placement("tenant", "sess-v0", null, null, null, 0, "UNASSIGNED"), "v0", bootV0);
+        h2.placements().recordDemand("tenant", "sess-v1");
         var claimV1 = h2.placements().claim("tenant", "sess-v1",
                 new Placement("tenant", "sess-v1", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
 
@@ -1304,6 +1307,7 @@ class HarnessPoolConnectorTest {
         String bootV2 = UUID.randomUUID().toString();
         h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES ('tenant', 'sess-overlap', 'qwen-code', 1, 1)");
+        h2.placements().recordDemand("tenant", "sess-overlap");
         h2.placements().claim("tenant", "sess-overlap",
                 new Placement("tenant", "sess-overlap", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
 
@@ -1440,16 +1444,20 @@ class HarnessPoolConnectorTest {
             h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                     + " VALUES ('tenant', ?, 'qwen-code', 1, 1)", id);
         }
+        h2.placements().recordDemand("tenant", sessLive);
         h2.placements().claim("tenant", sessLive,
                 new Placement("tenant", sessLive, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.placements().recordDemand("tenant", sessReleased);
         h2.placements().claim("tenant", sessReleased,
                 new Placement("tenant", sessReleased, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", sessReleased);
+        h2.placements().recordDemand("tenant", sessClosed);
         h2.placements().claim("tenant", sessClosed,
                 new Placement("tenant", sessClosed, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET status = 'CLOSED'"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", sessClosed);
+        h2.placements().recordDemand("tenant", sessBumped);
         h2.placements().claim("tenant", sessBumped,
                 new Placement("tenant", sessBumped, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET harness_placement_epoch = 2"

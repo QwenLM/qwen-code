@@ -24,6 +24,11 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
+  'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'استجابة JSON غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'نفدت حصة خدمة الفيديو أو الرصيد. تحقّق من رصيدك والفوترة.',
   'Reopen this session to resume tracking.': 'أعد فتح الجلسة لاستئناف التتبّع.',
