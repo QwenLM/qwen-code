@@ -65,8 +65,10 @@ import { cssUrlVar } from '../../utils/cssUrlVar';
 import { workspaceBasename } from '../../utils/workspace';
 import { useMessageSender } from '../../messageSenderContext';
 import {
+  exceedsExpandedPromptLength,
   expandPromptWithReplyQuotes,
   formatReplyQuotePreview,
+  MAX_QUOTED_PROMPT_LENGTH,
   parseReplyQuotesFromMessage,
   type ReplyQuote,
 } from '../../utils/reply-quote';
@@ -583,8 +585,12 @@ export const UserMessage = memo(function UserMessage({
   // The draft lives here so opening the editor always starts from the message
   // as recorded, not from a stale keystroke the user cancelled earlier.
   const [draft, setDraft] = useState(initialEditDraft);
+  const [editError, setEditError] = useState<string | undefined>();
   useEffect(() => {
-    if (editing) setDraft(initialEditDraft);
+    if (editing) {
+      setDraft(initialEditDraft);
+      setEditError(undefined);
+    }
   }, [editing, initialEditDraft]);
   const submitEdit = useCallback(() => {
     const next = draft.trim();
@@ -597,6 +603,19 @@ export const UserMessage = memo(function UserMessage({
     const submitted = hasReplyQuotes
       ? expandPromptWithReplyQuotes(parsedReplyQuotes.quotes, next)
       : next;
+    if (
+      hasReplyQuotes &&
+      exceedsExpandedPromptLength(submitted, MAX_QUOTED_PROMPT_LENGTH)
+    ) {
+      setEditError(
+        t('replyQuote.promptTooLong', {
+          current: submitted.length,
+          max: MAX_QUOTED_PROMPT_LENGTH,
+        }),
+      );
+      return;
+    }
+    setEditError(undefined);
     onEditSubmit?.(submitted);
   }, [
     draft,
@@ -606,6 +625,7 @@ export const UserMessage = memo(function UserMessage({
     onEditSubmit,
     parsedReplyQuotes.quotes,
     submittingEdit,
+    t,
   ]);
   const handleEditKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -1091,12 +1111,24 @@ export const UserMessage = memo(function UserMessage({
                     <textarea
                       className={styles.editInput}
                       value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        if (editError) setEditError(undefined);
+                      }}
                       onKeyDown={handleEditKeyDown}
                       aria-label={t('userMessage.edit')}
                       readOnly={submittingEdit}
                       autoFocus
                     />
+                    {editError && (
+                      <div
+                        className={styles.editError}
+                        role="alert"
+                        data-user-message-edit-error=""
+                      >
+                        {editError}
+                      </div>
+                    )}
                     <div className={styles.editActions}>
                       <button
                         type="button"

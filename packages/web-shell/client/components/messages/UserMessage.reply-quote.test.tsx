@@ -16,6 +16,7 @@ import {
 } from '../../utils/reply-quote';
 import { titleFromPrompt } from '../../utils/sessionTitleFromPrompt';
 import { MessageItem } from '../MessageItem';
+import { SystemMessage } from './SystemMessage';
 import { UserMessage } from './UserMessage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -161,6 +162,67 @@ describe('UserMessage reply quote chips', () => {
     expect(onEditSubmit).toHaveBeenCalledWith(
       expandPromptWithReplyQuotes([quote], 'Updated question'),
     );
+  });
+
+  it('blocks in-place edit resubmit when quotes push the expanded text over the limit', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-edit-long',
+      text: 'Quoted excerpt',
+    })!;
+    const onEditSubmit = vi.fn();
+
+    const el = mount(
+      <UserMessage
+        content={expandPromptWithReplyQuotes([quote], 'Old question')}
+        editing
+        onEditSubmit={onEditSubmit}
+        onEditCancel={vi.fn()}
+      />,
+    );
+
+    const textarea = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(textarea, 'x'.repeat(60_000));
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submitBtn = Array.from(el.querySelectorAll('button')).find(
+      (btn) =>
+        btn.textContent === 'Send' || btn.className.includes('editSubmit'),
+    )!;
+    act(() => submitBtn.click());
+
+    expect(onEditSubmit).not.toHaveBeenCalled();
+    expect(
+      el.querySelector('[data-user-message-edit-error]')?.textContent,
+    ).toContain('too long');
+    expect(textarea.value).toHaveLength(60_000);
+  });
+
+  it('makes quote chips interactive on injected mid-turn user messages', () => {
+    const onLocateReplyQuote = vi.fn();
+    const quote = createReplyQuote({
+      messageId: 'assistant-mid-turn',
+      text: 'Injected quoted excerpt',
+    })!;
+
+    const el = mount(
+      <SystemMessage
+        content={expandPromptWithReplyQuotes([quote], 'Mid-turn follow up')}
+        variant="info"
+        source="mid_turn_message_injected"
+        onLocateReplyQuote={onLocateReplyQuote}
+      />,
+    );
+    const chip = el.querySelector<HTMLButtonElement>(
+      'button[data-user-quote-chip]',
+    );
+    expect(chip).not.toBeNull();
+    act(() => chip!.click());
+    expect(onLocateReplyQuote).toHaveBeenCalledWith(quote);
   });
 
   it('strips quote metadata header in MessageItem plain copy and session auto-title', async () => {

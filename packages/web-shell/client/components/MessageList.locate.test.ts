@@ -141,6 +141,63 @@ describe('findDisplayItemIndex exact identity outranks records', () => {
   });
 });
 
+describe('findDisplayItemIndex persisted-record ownership', () => {
+  const assistant = (
+    id: string,
+    records: string[],
+  ): Extract<Message, { role: 'assistant' }> => ({
+    id,
+    role: 'assistant',
+    sourceRecordIds: records,
+    content: `answer ${id}`,
+  });
+
+  it('finds an assistant row by record after history pagination rewrites its id', () => {
+    const items: DisplayItem[] = [
+      {
+        type: 'message',
+        key: 'msg-a1',
+        message: assistant('history-page-1:a1', ['rec-a1']),
+      },
+    ];
+    expect(findDisplayItemIndex(items, 'a1', undefined, ['rec-a1'])).toBe(0);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a1',
+        records: ['rec-a1'],
+      }),
+    ).toBe(true);
+  });
+
+  it('rejects a reused display id whose record belongs to another reply', () => {
+    const items: DisplayItem[] = [
+      {
+        type: 'message',
+        key: 'msg-new',
+        message: assistant('a1', ['rec-new']),
+      },
+      {
+        type: 'message',
+        key: 'msg-old',
+        message: assistant('history-page-2:a1', ['rec-old']),
+      },
+    ];
+    expect(findDisplayItemIndex(items, 'a1', undefined, ['rec-old'])).toBe(1);
+    expect(
+      displayItemMatchesLocateTarget(items[0]!, {
+        messageId: 'a1',
+        records: ['rec-old'],
+      }),
+    ).toBe(false);
+    expect(
+      displayItemMatchesLocateTarget(items[1]!, {
+        messageId: 'a1',
+        records: ['rec-old'],
+      }),
+    ).toBe(true);
+  });
+});
+
 describe('nested call identity inside parallel agents', () => {
   const nestedAgent = (
     id: string,

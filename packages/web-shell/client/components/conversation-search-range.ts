@@ -121,12 +121,19 @@ function buildRangeFromOffsets(
 
 export function findConversationSearchRange(
   root: HTMLElement,
-  { snippet, matchStart, matchEnd }: ConversationSearchMatch,
+  { snippet, matchStart, matchEnd, matchLength }: ConversationSearchMatch,
 ): Range | undefined {
   const match = snippet.slice(matchStart, matchEnd);
   if (!match) return undefined;
   const doc = root.ownerDocument;
   const { nodes, text } = collectVisibleTextNodes(root);
+  const resolveEnd = (rawStart: number, fallbackEnd: number) =>
+    Math.min(
+      text.length,
+      matchLength !== undefined && matchLength > match.length
+        ? rawStart + matchLength
+        : fallbackEnd,
+    );
 
   const prefix = snippet.slice(0, matchStart).replace(/^…/, '');
   const suffix = snippet.slice(matchEnd).replace(/…$/, '');
@@ -138,7 +145,7 @@ export function findConversationSearchRange(
       doc,
       nodes,
       exactStart,
-      exactStart + match.length,
+      resolveEnd(exactStart, exactStart + match.length),
     );
   }
 
@@ -157,7 +164,12 @@ export function findConversationSearchRange(
     if (hit >= 0) {
       const origStart = collapsed.origStarts[hit]!;
       const origEnd = collapsed.origEnds[hit + collapsedMatch.length - 1]!;
-      return buildRangeFromOffsets(doc, nodes, origStart, origEnd);
+      return buildRangeFromOffsets(
+        doc,
+        nodes,
+        origStart,
+        resolveEnd(origStart, origEnd),
+      );
     }
   }
 
@@ -176,7 +188,12 @@ export function findConversationSearchRange(
     if (hit >= 0) {
       const origStart = compact.origIndices[hit]!;
       const origEnd = compact.origIndices[hit + compactMatch.length - 1]! + 1;
-      return buildRangeFromOffsets(doc, nodes, origStart, origEnd);
+      return buildRangeFromOffsets(
+        doc,
+        nodes,
+        origStart,
+        resolveEnd(origStart, origEnd),
+      );
     }
   }
 

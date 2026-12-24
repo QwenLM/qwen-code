@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
 import { expect, it } from 'vitest';
+import {
+  buildReplyQuoteSearchMatch,
+  createReplyQuote,
+} from '../utils/reply-quote';
 import { extractSelectionQuoteContext } from '../utils/selectionClipboard';
 import { findConversationSearchRange } from './conversation-search-range';
 
@@ -128,4 +132,24 @@ it('extracts renderedText, prefix, and suffix around a DOM Range spanning inline
     matchEnd: (ctx!.prefix ?? '').length + ctx!.renderedText.length,
   });
   expect(located?.toString()).toBe('exponential backoff with jitter');
+});
+
+it('extends a truncated rich-text hint to the full rendered selection length', () => {
+  const root = document.createElement('div');
+  const rendered = Array.from(
+    { length: 40 },
+    (_, index) => `segment${index}`,
+  ).join(' ');
+  root.innerHTML = `<p>Lead <strong>${rendered}</strong> after.</p>`;
+  const quote = createReplyQuote({
+    messageId: 'assistant-rich',
+    text: `**${rendered}**`,
+    matchText: rendered,
+    prefix: 'Lead ',
+    suffix: ' after.',
+  })!;
+  const match = buildReplyQuoteSearchMatch(quote)!;
+  expect(match.matchLength).toBe(rendered.length);
+  const range = findConversationSearchRange(root, match);
+  expect(range?.toString()).toBe(rendered);
 });

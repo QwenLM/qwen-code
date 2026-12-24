@@ -346,6 +346,53 @@ describe('useMessageLocate', () => {
     expect(highlightsRegistry.size).toBe(0);
   });
 
+  it('does not leak the first StrictMode frame when clearFlash runs right after mount', () => {
+    const harness = mountHarness();
+    harness.render({
+      showRow: true,
+      strict: true,
+      flashOnMount: true,
+      virtualItems: [
+        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
+      ],
+    });
+    act(() => {
+      harness.getApi().clearFlash();
+      vi.advanceTimersByTime(50);
+    });
+    expect(harness.getApi().flashTarget).toBeNull();
+    expect(highlightsRegistry.size).toBe(0);
+  });
+
+  it('drops a pending flash when the scroll generation changes before its frame runs', () => {
+    const harness = mountHarness();
+    harness.render({
+      showRow: true,
+      virtualItems: [
+        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
+      ],
+    });
+    act(() => {
+      harness.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: {
+            snippet: 'Second copy of retry backoff with jitter.',
+            matchStart: 'Second copy of '.length,
+            matchEnd: 'Second copy of retry backoff'.length,
+          },
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      harness.scrollGeneration.current = 2;
+      vi.advanceTimersByTime(50);
+    });
+    expect(harness.getApi().flashTarget).toBeNull();
+    expect(highlightsRegistry.size).toBe(0);
+  });
+
   it('cancels a pending flash frame on unmount before the animation frame runs', () => {
     const harness = mountHarness();
     harness.render({

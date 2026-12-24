@@ -28,35 +28,38 @@ Deliver a lightweight, self-contained, single-PR loop inside `packages/web-shell
 - **Self-contained plain-text wire format (no backend schema or global store)**:
   - Each expanded quote is emitted as a leading Markdown blockquote:
     ```markdown
-    > [Quoted reply](qwen-quote://v1/<encodedMessageId>?p=...&s=...&m=...&r=...)
+    > [Quoted reply](qwen-quote://v1/<encodedMessageId>?p=...&s=...&m=...&l=...&r=...)
     > <original quoted lines>
     ```
     Multiple quotes are separated by a blank line, followed by `\n\n` and the user's follow-up text.
-  - The full quoted excerpt stays in the blockquote body (never stuffed into query parameters), keeping the anchor URL short (`<= 2,048` chars), LLM-friendly, and readable in older clients.
+  - The full quoted excerpt stays in the blockquote body (never stuffed into query parameters), keeping the anchor URL short (`<= 2,048` chars), LLM-friendly, and readable in older clients. Rich-text selections whose rendered DOM text differs from Markdown carry a short `m` match hint plus `l` (the full rendered selection length in UTF-16 code units) so locate resolves the start from the hint and highlights the complete selected span.
   - We intentionally avoid a polymorphic `t3-context://` protocol, a global `ComposerContextRecords` state layer, and custom clipboard MIME formats.
 - **Strict decoding & invalid-link rejection**:
-  - Only leading quote blocks at the start of a message are parsed (up to 10 quotes). Any non-leading quote block, ordinary user `>` blockquote, wrong protocol/version (`javascript:`, `https:`, `qwen-quote://v2/`), empty or over-length `messageId`, extra path segment, `#fragment`, malformed percent-encoding, control character, duplicate or unknown query key (strict allowlist: `p`, `s`, `m`, `r`), missing/blank quote body, or missing blank-line separator before trailing text fails parsing and renders verbatim as normal text.
+  - Only leading quote blocks at the start of a message are parsed (up to 10 quotes). Any non-leading quote block, ordinary user `>` blockquote, wrong protocol/version (`javascript:`, `https:`, `qwen-quote://v2/`), empty or over-length `messageId`, extra path segment, `#fragment`, malformed percent-encoding, control character, duplicate or unknown query key (strict allowlist: `p`, `s`, `m`, `l`, `r`), missing/blank quote body, or missing blank-line separator before trailing text fails parsing and renders verbatim as normal text.
 - **Input annotations & downstream surfaces**:
   - When expanding quotes before submit, `inputAnnotations` offsets are shifted by the exact prepended prefix length; when rendering `UserMessage`, offsets are shifted back by the stripped header/quote length so `@file` chips remain aligned.
   - Plain-text copy strips only the `> [Quoted reply](qwen-quote://...)` metadata header line while keeping `> <excerpt>\n\n<follow-up>`.
-  - Session auto-title generation (`sessionTitleFromPrompt`) and queued prompt previews strip leading quote blocks so raw `qwen-quote://` links never leak into sidebar titles or queue rows.
+  - Session auto-title generation (`sessionTitleFromPrompt`), queued prompt previews, and persisted conversation-search snippets strip leading quote blocks so raw `qwen-quote://` links never leak into sidebar titles, queue rows, or history search previews.
+  - Locating a quote validates record ownership when persisted records are present (so a page-rewritten history id resolves by record and a reused display id cannot jump to the wrong reply), and clicking a chip on an injected mid-turn message resolves through the same locate handler.
+  - Editing a sent user message reuses the expanded-prompt length guard before resubmitting; editing a queued prompt checks deduplicated quote capacity before removing the queue row, keeping the row intact when the draft cannot hold every quote (and preserving any excess quote as a plain blockquote fallback during automatic restores).
 - **Locale catalog & transcript bundle budget**:
-  - New interactive quote strings live in a dedicated six-locale module (`reply-quote-messages.ts`, including `ja`) with an empty transcript stub wired in `TRANSCRIPT_STUBS` (`vite.lib.config.ts`), adding zero locale bytes to `/export html`. Static transcript exports render decoded quote chips as non-interactive spans with full-text `title` tooltips; this transcript-visible decoding/rendering brings exported renderer JS to 2,191,757 bytes (about +9 KB), so `MEASURED_DOCUMENT_RUNTIME_BYTES` is deliberately re-tracked with the existing margins.
+  - New interactive quote strings live in a dedicated six-locale module (`reply-quote-messages.ts`, including `ja`) with an empty transcript stub wired in `TRANSCRIPT_STUBS` (`vite.lib.config.ts`), adding zero locale bytes to `/export html`. Static transcript exports render decoded quote chips as non-interactive spans with full-text `title` tooltips; this transcript-visible decoding/rendering plus the latest merged main brings exported renderer JS to 2,192,916 bytes (about +11 KB over the shared-tree baseline, component CSS 2,048,244), so `MEASURED_DOCUMENT_RUNTIME_BYTES` is deliberately re-tracked with the existing margins.
   - Restored prompts (cancelled turns, queued prompt edits/restores, managed pending prompts) decode leading quote blocks back into quote chips and shift restored annotations; timeline labels, rewind previews, conversation search snippets, and turn notifications strip quote protocol headers from previews.
 - **Locate lifecycle & non-resurrection**:
   - `useMessageLocate` tracks and cancels its pending `requestAnimationFrame` on re-trigger, explicit `clearFlash()`, Escape dismissal, and unmount, resumes a pending flash frame after React StrictMode's development effect replay so locate highlights are never dropped in dev, and guards against replaying an already-revealed or dismissed target across virtual-item updates and row remounts.
 
 ## Constraints & Bounds
 
-| Constraint                                                               | Value                                                 |
-| ------------------------------------------------------------------------ | ----------------------------------------------------- |
-| Max quotes per message                                                   | `10`                                                  |
-| Max single quote body                                                    | `8,000` chars (surrogate-safe truncation with `…`)    |
-| Max anchor URL length                                                    | `2,048` chars                                         |
-| Max `messageId` / `recordId` length                                      | `256` chars                                           |
-| Max `prefix` / `suffix` context                                          | `24` chars each                                       |
-| Max `matchText` DOM hint (only when Markdown differs from rendered text) | `160` chars                                           |
-| Default expanded prompt length guard (when quotes are attached)          | `60,000` chars (or caller-supplied `maxPromptLength`) |
+| Constraint                                                               | Value                                              |
+| ------------------------------------------------------------------------ | -------------------------------------------------- |
+| Max quotes per message                                                   | `10`                                               |
+| Max single quote body                                                    | `8,000` chars (surrogate-safe truncation with `…`) |
+| Max anchor URL length                                                    | `2,048` chars                                      |
+| Max `messageId` / `recordId` length                                      | `256` chars                                        |
+| Max `prefix` / `suffix` context                                          | `24` chars each                                    |
+| Max `matchText` DOM hint (only when Markdown differs from rendered text) | `160` chars                                        |
+| Max rendered selection length `matchLength` (`l`)                        | `8,000` chars                                      |
+| Expanded prompt length guard (when quotes are attached)                  | `60,000` chars                                     |
 
 ## Acceptance Criteria
 

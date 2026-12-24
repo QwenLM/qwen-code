@@ -503,6 +503,7 @@ describe('SelectionCopyMenu', () => {
       messageId: 'assistant-42',
       text: '**bold**',
       matchText: 'bold',
+      matchLength: 4,
       prefix: 'Before ',
       suffix: ' text after',
       recordId: 'rec-9',
@@ -563,6 +564,7 @@ describe('SelectionCopyMenu', () => {
       messageId: 'assistant-7',
       text: '**bold text**',
       matchText: 'bold text',
+      matchLength: 9,
       prefix: 'Before ',
       suffix: ' after',
     });

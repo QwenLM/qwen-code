@@ -520,7 +520,6 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
-  maxPromptLength?: number;
   onLocateReplyQuote?: (quote: ReplyQuote) => void;
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
@@ -2081,7 +2080,6 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
-      maxPromptLength,
       onLocateReplyQuote,
       preparePastedImage,
       onImagePreview,
@@ -2301,7 +2299,6 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
-      maxPromptLength,
       preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,

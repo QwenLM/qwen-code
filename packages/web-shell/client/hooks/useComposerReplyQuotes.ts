@@ -63,7 +63,6 @@ export interface BuildSubmittedPromptOptions {
   isShellMode: boolean;
   activeReplyQuotes: readonly ReplyQuote[];
   restoredInputAnnotations: readonly DaemonInputAnnotation[];
-  maxPromptLength: number | undefined;
   buildBasePrompt: (
     text: string,
     tags: readonly WebShellComposerTag[],
@@ -86,7 +85,6 @@ export function buildSubmittedPromptAndAnnotations({
   isShellMode,
   activeReplyQuotes,
   restoredInputAnnotations,
-  maxPromptLength,
   buildBasePrompt,
   emitTooLong,
 }: BuildSubmittedPromptOptions): BuildSubmittedPromptResult {
@@ -98,14 +96,11 @@ export function buildSubmittedPromptAndAnnotations({
       ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
       : basePromptText;
   const quotePrefixLength = promptText.length - basePromptText.length;
-  const effectiveMax =
-    maxPromptLength ??
-    (activeReplyQuotes.length > 0 ? MAX_QUOTED_PROMPT_LENGTH : undefined);
   if (
-    effectiveMax !== undefined &&
-    exceedsExpandedPromptLength(promptText, effectiveMax)
+    activeReplyQuotes.length > 0 &&
+    exceedsExpandedPromptLength(promptText, MAX_QUOTED_PROMPT_LENGTH)
   ) {
-    emitTooLong(promptText.length, effectiveMax);
+    emitTooLong(promptText.length, MAX_QUOTED_PROMPT_LENGTH);
     return { exceeded: true };
   }
 
@@ -155,7 +150,6 @@ export function buildSubmittedPromptAndAnnotations({
 
 interface UseComposerReplyQuotesOptions {
   initialStorageKey: string | undefined;
-  maxPromptLength: number | undefined;
   draftIdentityRef: MutableRefObject<{ storageKey?: string }>;
   disabledRef: MutableRefObject<boolean>;
   shellModeRef: MutableRefObject<boolean>;
@@ -169,7 +163,6 @@ interface UseComposerReplyQuotesOptions {
 
 export function useComposerReplyQuotes({
   initialStorageKey,
-  maxPromptLength,
   draftIdentityRef,
   disabledRef,
   shellModeRef,
@@ -185,8 +178,6 @@ export function useComposerReplyQuotes({
   );
   const replyQuotesRef = useRef<ReplyQuote[]>([]);
   replyQuotesRef.current = replyQuotes;
-  const maxPromptLengthRef = useRef(maxPromptLength);
-  maxPromptLengthRef.current = maxPromptLength;
   const emitNoticeRef = useRef(emitNotice);
   emitNoticeRef.current = emitNotice;
   const tRef = useRef(t);
@@ -353,7 +344,6 @@ export function useComposerReplyQuotes({
         activeReplyQuotes:
           useDraftQuotes && !isShellMode ? replyQuotesRef.current : [],
         restoredInputAnnotations,
-        maxPromptLength: maxPromptLengthRef.current,
         buildBasePrompt,
         emitTooLong: (current, max) =>
           emitNoticeRef.current(
@@ -370,6 +360,8 @@ export function useComposerReplyQuotes({
     [],
   );
 
+  const getReplyQuotes = useCallback(() => replyQuotesRef.current, []);
+
   return useMemo(
     () => ({
       replyQuotes,
@@ -383,6 +375,7 @@ export function useComposerReplyQuotes({
       consumeRestoredAnnotations,
       hasActiveQuotes,
       buildSubmission,
+      getReplyQuotes,
       publicApi: { replyQuotes, addReplyQuote, removeReplyQuote },
     }),
     [
@@ -390,6 +383,7 @@ export function useComposerReplyQuotes({
       buildSubmission,
       clearReplyQuotes,
       consumeRestoredAnnotations,
+      getReplyQuotes,
       hasActiveQuotes,
       prepareRestore,
       removeReplyQuote,

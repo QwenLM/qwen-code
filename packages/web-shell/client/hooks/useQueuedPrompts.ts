@@ -46,7 +46,14 @@ import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
 import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
-import { parseReplyQuotesFromMessage } from '../utils/reply-quote';
+import {
+  canAdoptReplyQuotes,
+  formatReplyQuoteBodyAsBlockquote,
+  isSameReplyQuote,
+  MAX_REPLY_QUOTES_PER_MESSAGE,
+  parseReplyQuotesFromMessage,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -1767,6 +1774,20 @@ export function useQueuedPrompts({
     setQueuedPrompts(next);
   }, []);
 
+  const canRestorePromptQuotes = useCallback(
+    (prompts: readonly QueuedPrompt[]): boolean => {
+      const editor = editorRef.current;
+      if (!editor?.getReplyQuotes) return true;
+      return canAdoptReplyQuotes(
+        editor.getReplyQuotes(),
+        prompts.flatMap(
+          (prompt) => parseReplyQuotesFromMessage(prompt.text).quotes,
+        ),
+      );
+    },
+    [editorRef],
+  );
+
   const restoreQueuedPromptsToEditor = useCallback(
     (
       prompts: readonly QueuedPrompt[],
@@ -1803,12 +1824,44 @@ export function useQueuedPrompts({
           : {
               prompt,
               text: prompt.text,
-              quotes: [],
+              quotes: [] as ReplyQuote[],
               bodyStartOffset: 0,
             };
       });
-      const restoredText = prepared
-        .map((entry) => entry.text)
+      const existingQuotes = editor.getReplyQuotes?.();
+      const claimedQuotes = existingQuotes ? [...existingQuotes] : undefined;
+      const planned = prepared.map((entry) => {
+        if (!claimedQuotes || entry.quotes.length === 0) {
+          return { ...entry, acceptedQuotes: entry.quotes, overflowPrefix: '' };
+        }
+        const acceptedQuotes: ReplyQuote[] = [];
+        const overflowQuotes: ReplyQuote[] = [];
+        for (const quote of entry.quotes) {
+          if (
+            claimedQuotes.some((existing) => isSameReplyQuote(existing, quote))
+          ) {
+            continue;
+          }
+          if (claimedQuotes.length >= MAX_REPLY_QUOTES_PER_MESSAGE) {
+            overflowQuotes.push(quote);
+            continue;
+          }
+          claimedQuotes.push(quote);
+          acceptedQuotes.push(quote);
+        }
+        return {
+          ...entry,
+          acceptedQuotes,
+          overflowPrefix:
+            overflowQuotes.length > 0
+              ? `${overflowQuotes
+                  .map((quote) => formatReplyQuoteBodyAsBlockquote(quote.text))
+                  .join('\n\n')}\n\n`
+              : '',
+        };
+      });
+      const restoredText = planned
+        .map((entry) => `${entry.overflowPrefix}${entry.text}`)
         .filter(Boolean)
         .join('\n');
       const linkPrompt = [...restorable]
@@ -1827,10 +1880,10 @@ export function useQueuedPrompts({
           textWasRestored = true;
         }
       }
-      for (const { quotes } of prepared) {
-        for (const quote of quotes) editor.addReplyQuote?.(quote);
+      for (const { acceptedQuotes } of planned) {
+        for (const quote of acceptedQuotes) editor.addReplyQuote?.(quote);
       }
-      const attachmentEntries = prepared.filter(
+      const attachmentEntries = planned.filter(
         ({ prompt, text, quotes }) =>
           !prompt.text || textWasRestored || (quotes.length > 0 && !text),
       );
@@ -1841,11 +1894,17 @@ export function useQueuedPrompts({
       if (files.length > 0) editor.restoreFiles(files);
       let annotationOffset = 0;
       const inputAnnotations: DaemonInputAnnotation[] = [];
-      for (const { prompt, text, bodyStartOffset } of attachmentEntries) {
-        if (!text) continue;
+      for (const {
+        prompt,
+        text,
+        bodyStartOffset,
+        overflowPrefix,
+      } of attachmentEntries) {
+        if (!text && !overflowPrefix) continue;
+        const prefixShift = overflowPrefix.length;
         for (const annotation of prompt.inputAnnotations ?? []) {
-          const start = annotation.start - bodyStartOffset;
-          const end = annotation.end - bodyStartOffset;
+          const start = annotation.start - bodyStartOffset + prefixShift;
+          const end = annotation.end - bodyStartOffset + prefixShift;
           if (start < 0) continue;
           inputAnnotations.push({
             ...annotation,
@@ -1853,7 +1912,8 @@ export function useQueuedPrompts({
             end: end + annotationOffset,
           });
         }
-        annotationOffset += text.length + 1;
+        annotationOffset += prefixShift + text.length;
+        if (text || overflowPrefix) annotationOffset += 1;
       }
       if (inputAnnotations.length > 0) {
         editor.restoreInputAnnotations?.(inputAnnotations);
@@ -4572,6 +4632,13 @@ export function useQueuedPrompts({
         return;
       }
       if (target.isEditing || target.isRemoving || target.isInserting) return;
+      if (!canRestorePromptQuotes([target])) {
+        const message = t('replyQuote.limitReached', {
+          max: MAX_REPLY_QUOTES_PER_MESSAGE,
+        });
+        reportError(new Error(message), message);
+        return;
+      }
       if (target.midTurnState) {
         const removed = await removeMidTurnPromptForAction(
           target,
@@ -4598,9 +4665,11 @@ export function useQueuedPrompts({
       restoreQueuedPromptsToEditor([target], target.sessionId);
     },
     [
+      canRestorePromptQuotes,
       popQueuedPromptForEdit,
       removeMidTurnPromptForAction,
       removeServerPromptForAction,
+      reportError,
       restoreQueuedPromptsToEditor,
       t,
     ],
@@ -4627,6 +4696,13 @@ export function useQueuedPrompts({
       void editQueuedPrompt(target.id);
       return true;
     }
+    if (!canRestorePromptQuotes([target])) {
+      const message = t('replyQuote.limitReached', {
+        max: MAX_REPLY_QUOTES_PER_MESSAGE,
+      });
+      reportError(new Error(message), message);
+      return true;
+    }
     if (!target.serverPromptId) {
       const popped = popQueuedPromptForEdit(target.id);
       if (!popped) return false;
@@ -4635,6 +4711,7 @@ export function useQueuedPrompts({
     }
     if (target.serverState !== 'queued') return false;
     void (async () => {
+      if (!canRestorePromptQuotes([target])) return;
       const removed = await removeServerPromptForAction(
         target,
         { isEditing: true },
@@ -4648,6 +4725,7 @@ export function useQueuedPrompts({
     });
     return true;
   }, [
+    canRestorePromptQuotes,
     popQueuedPromptForEdit,
     editQueuedPrompt,
     removeServerPromptForAction,

@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  buildReplyQuoteSearchMatch,
+  canAdoptReplyQuotes,
   createReplyQuote,
   encodeReplyQuoteHref,
   exceedsExpandedPromptLength,
@@ -19,6 +21,7 @@ import {
   MAX_REPLY_QUOTE_HREF_LENGTH,
   MAX_REPLY_QUOTE_ID_LENGTH,
   MAX_REPLY_QUOTE_MATCH_HINT_LENGTH,
+  MAX_REPLY_QUOTE_MATCH_LENGTH,
   MAX_REPLY_QUOTE_TEXT_LENGTH,
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuoteHref,
@@ -123,6 +126,63 @@ describe('reply-quote codec and expansion', () => {
     expect(quote!.matchText!.endsWith('…')).toBe(false);
   });
 
+  it('round-trips the full rendered selection length alongside a truncated DOM hint', () => {
+    const rendered = Array.from(
+      { length: 40 },
+      (_, index) => `word${index}`,
+    ).join(' ');
+    const quote = createReplyQuote({
+      messageId: 'assistant-rich',
+      text: `**${rendered}**`,
+      matchText: rendered,
+      prefix: 'Before ',
+      suffix: ' after',
+      recordId: 'rec-rich',
+    })!;
+    expect(quote.matchText).toHaveLength(MAX_REPLY_QUOTE_MATCH_HINT_LENGTH);
+    expect(quote.matchLength).toBe(rendered.length);
+
+    const parsed = parseReplyQuotesFromMessage(
+      expandPromptWithReplyQuotes([quote], 'Ask about this'),
+    );
+    expect(parsed.quotes).toEqual([quote]);
+    const match = buildReplyQuoteSearchMatch(parsed.quotes[0]!)!;
+    expect(match.matchLength).toBe(rendered.length);
+    expect(match.matchEnd - match.matchStart).toBe(
+      MAX_REPLY_QUOTE_MATCH_HINT_LENGTH,
+    );
+
+    const multiline = createReplyQuote({
+      messageId: 'assistant-multiline',
+      text: '**alpha**\n\n**beta**',
+      matchText: 'alpha\n\nbeta',
+    })!;
+    expect(multiline.matchLength).toBe('alpha\n\nbeta'.length);
+  });
+
+  it('checks quote capacity using deduplicated quote identity', () => {
+    const existing = Array.from(
+      { length: MAX_REPLY_QUOTES_PER_MESSAGE },
+      (_, index) =>
+        createReplyQuote({ messageId: `m-${index}`, text: `Quote ${index}` })!,
+    );
+    expect(canAdoptReplyQuotes(existing, [existing[0]!])).toBe(true);
+    expect(
+      canAdoptReplyQuotes(existing, [
+        createReplyQuote({ messageId: 'm-new', text: 'New quote' })!,
+      ]),
+    ).toBe(false);
+    expect(
+      canAdoptReplyQuotes(existing.slice(0, -1), [
+        existing[0]!,
+        createReplyQuote({
+          messageId: 'm-new',
+          text: 'New quote',
+        })!,
+      ]),
+    ).toBe(true);
+  });
+
   it('drops optional query parameters when encoded href would exceed the max length', () => {
     const longId = '中'.repeat(200);
     const quote = createReplyQuote({
@@ -163,6 +223,11 @@ describe('reply-quote codec and expansion', () => {
       `qwen-quote://v1/msg-1?p=${'a'.repeat(MAX_REPLY_QUOTE_CONTEXT_LENGTH + 1)}`,
       `qwen-quote://v1/msg-1?s=${'a'.repeat(MAX_REPLY_QUOTE_CONTEXT_LENGTH + 1)}`,
       `qwen-quote://v1/msg-1?m=${'a'.repeat(MAX_REPLY_QUOTE_MATCH_HINT_LENGTH + 1)}`,
+      'qwen-quote://v1/msg-1?m=abc&l=0',
+      'qwen-quote://v1/msg-1?m=abc&l=abc',
+      'qwen-quote://v1/msg-1?m=abc&l=2',
+      `qwen-quote://v1/msg-1?m=abc&l=${MAX_REPLY_QUOTE_MATCH_LENGTH + 1}`,
+      'qwen-quote://v1/msg-1?l=12',
       `qwen-quote://v1/msg-1?r=${'a'.repeat(MAX_REPLY_QUOTE_ID_LENGTH + 1)}`,
       `qwen-quote://v1/msg-1?m=${'a'.repeat(MAX_REPLY_QUOTE_HREF_LENGTH)}`,
     ];

@@ -866,6 +866,7 @@ export interface EditorHandle extends WebShellComposerApi {
     inputAnnotations: readonly DaemonInputAnnotation[],
   ): void;
   addReplyQuote?(quote: ReplyQuote): void;
+  getReplyQuotes?(): readonly ReplyQuote[];
 }
 
 // ---- Compartments (shared) ----
@@ -1142,7 +1143,6 @@ export interface UseComposerCoreOptions {
   onComposerTagClick?: ComposerTagClickHandler;
   onFileTagClick?: ComposerTagClickHandler;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
-  maxPromptLength?: number;
   preparePastedImage?: PreparePastedImage;
   /**
    * Invoked when the user selects the @ panel's "Upload file" item, with the
@@ -1665,7 +1665,6 @@ export function useComposerCore(
     onComposerTagClick,
     onFileTagClick,
     onImageIngestionNotice,
-    maxPromptLength,
     preparePastedImage,
     onFileUploadRequest,
     workspaceUploadBusy = false,
@@ -2540,7 +2539,6 @@ export function useComposerCore(
   const focusQuoteRef = useRef(() => {});
   const quoteState = composerReplyQuotes.useComposerReplyQuotes({
     initialStorageKey: composerDraftStorageKey,
-    maxPromptLength,
     draftIdentityRef,
     disabledRef,
     shellModeRef,
@@ -7459,6 +7457,7 @@ export function useComposerCore(
       saveCurrentDraftToHistory,
       addTags,
       addReplyQuote: quoteState.addReplyQuote,
+      getReplyQuotes: quoteState.getReplyQuotes,
       removeTag: removeTopTag,
       insertText,
       retryLast,
@@ -7485,6 +7484,7 @@ export function useComposerCore(
     hasInput,
     insertText,
     quoteState.addReplyQuote,
+    quoteState.getReplyQuotes,
     removeTopTag,
     restoreImages,
     restoreFiles,

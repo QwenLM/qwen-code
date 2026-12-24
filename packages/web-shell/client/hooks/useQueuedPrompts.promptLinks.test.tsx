@@ -119,6 +119,7 @@ function createHarness() {
     getText: vi.fn(() => ''),
     setText: vi.fn(),
     addReplyQuote: vi.fn(),
+    getReplyQuotes: vi.fn(() => []),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreInputAnnotations: vi.fn(),
@@ -420,6 +421,61 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       });
       expect(harness.editor.setText).toHaveBeenCalledWith('Follow up queued');
       expect(harness.editor.addReplyQuote).toHaveBeenCalledWith(quote);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('keeps a quoted queued prompt when the draft already holds the quote capacity', async () => {
+    const harness = createHarness();
+    const draftQuotes = Array.from(
+      { length: 10 },
+      (_, index) =>
+        createReplyQuote({
+          messageId: `assistant-draft-${index}`,
+          text: `Draft quote ${index}`,
+        })!,
+    );
+    const newQuote = createReplyQuote({
+      messageId: 'assistant-queued-full',
+      text: 'Queued quote beyond capacity',
+    })!;
+    const rawPrompt = expandPromptWithReplyQuotes(
+      [newQuote],
+      'Queued follow up',
+    );
+    harness.editor.getReplyQuotes.mockReturnValue(draftQuotes);
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness.result().enqueuePrompt(rawPrompt);
+        await Promise.resolve();
+      });
+      const row = harness.result().queuedPrompts[0];
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.result().queuedPrompts).toHaveLength(1);
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+      expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
+      expect(harness.reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.stringContaining('Up to 10'),
+      );
+
+      harness.editor.getReplyQuotes.mockReturnValue(draftQuotes.slice(0, 9));
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.result().queuedPrompts).toHaveLength(0);
+      expect(harness.editor.setText).toHaveBeenCalledWith('Queued follow up');
+      expect(harness.editor.addReplyQuote).toHaveBeenCalledWith(newQuote);
     } finally {
       await harness.dispose();
     }

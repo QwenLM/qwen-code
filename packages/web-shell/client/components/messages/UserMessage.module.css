@@ -369,6 +369,14 @@
   outline-offset: -1px;
 }
 
+.editError {
+  color: var(--destructive, var(--vscode-errorForeground, #c42b1c));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
 .editActions {
   display: flex;
   justify-content: flex-end;

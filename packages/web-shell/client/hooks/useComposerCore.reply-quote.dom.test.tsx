@@ -75,7 +75,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
   function mountCore(
     options: {
       sessionId?: string;
-      maxPromptLength?: number;
       touch?: boolean;
       onSubmit?: ReturnType<typeof vi.fn>;
       onNotice?: ReturnType<typeof vi.fn>;
@@ -86,19 +85,12 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     const onNotice = options.onNotice ?? vi.fn();
     let latest!: UseComposerCoreReturn;
 
-    function Harness({
-      sessionId,
-      maxPromptLength,
-    }: {
-      sessionId: string;
-      maxPromptLength?: number;
-    }) {
+    function Harness({ sessionId }: { sessionId: string }) {
       latest = useComposerCore({
         sessionId,
         commands: [],
         onSubmit,
         onImageIngestionNotice: onNotice,
-        maxPromptLength,
       });
       return options.touch ? (
         <textarea
@@ -118,10 +110,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       act(() => {
         root!.render(
           <I18nProvider language="en">
-            <Harness
-              sessionId={sessionId}
-              maxPromptLength={options.maxPromptLength}
-            />
+            <Harness sessionId={sessionId} />
           </I18nProvider>,
         );
       });
@@ -180,32 +169,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       submittedText.indexOf('Check @src/foo.ts'),
     );
     expect(h.getLatest().replyQuotes).toEqual([]);
-  });
-
-  it('enforces length limit on the expanded prompt text and preserves draft when exceeded', () => {
-    const quote = createReplyQuote({
-      messageId: 'a-long',
-      text: 'x'.repeat(200),
-    })!;
-    const h = mountCore({ touch: true, maxPromptLength: 220 });
-
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-      h.getLatest().handle.setText('Short question');
-    });
-
-    // Unexpanded user text is only 14 chars, but expanded prompt exceeds 220 chars.
-    act(() => {
-      h.getLatest().handle.submit();
-    });
-
-    expect(h.onSubmit).not.toHaveBeenCalled();
-    expect(h.onNotice).toHaveBeenCalledWith(
-      'error',
-      expect.stringContaining('/220'),
-    );
-    expect(h.getLatest().replyQuotes).toEqual([quote]);
-    expect(h.getLatest().mobileComposer?.value).toBe('Short question');
   });
 
   it('enforces the default MAX_QUOTED_PROMPT_LENGTH cap when quotes are attached', () => {

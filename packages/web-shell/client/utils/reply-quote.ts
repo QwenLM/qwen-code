@@ -12,12 +12,14 @@ export const MAX_REPLY_QUOTE_HREF_LENGTH = 2_048;
 export const MAX_REPLY_QUOTE_ID_LENGTH = 256;
 export const MAX_REPLY_QUOTE_CONTEXT_LENGTH = 24;
 export const MAX_REPLY_QUOTE_MATCH_HINT_LENGTH = 160;
+export const MAX_REPLY_QUOTE_MATCH_LENGTH = 8_000;
 export const MAX_QUOTED_PROMPT_LENGTH = 60_000;
 
 export interface ReplyQuote {
   messageId: string;
   text: string;
   matchText?: string;
+  matchLength?: number;
   prefix?: string;
   suffix?: string;
   recordId?: string;
@@ -35,6 +37,7 @@ export interface ReplyQuoteInput {
 export interface ParsedReplyQuoteHref {
   messageId: string;
   matchText?: string;
+  matchLength?: number;
   prefix?: string;
   suffix?: string;
   recordId?: string;
@@ -54,7 +57,8 @@ const DISALLOWED_HREF_CHAR_RE = /[\s#()<>]/;
 const HEADER_LINE_RE =
   /^> \[Quoted reply\]\((qwen-quote:\/\/v1\/[^\s()<>]+)\)$/;
 
-const ALLOWED_QUERY_KEYS = new Set(['p', 's', 'm', 'r']);
+const ALLOWED_QUERY_KEYS = new Set(['p', 's', 'm', 'l', 'r']);
+const MATCH_LENGTH_RE = /^[1-9]\d*$/;
 
 function sanitizeUnpairedSurrogates(value: string): string {
   let result = '';
@@ -132,20 +136,29 @@ function normalizeComparableWhitespace(value: string): string {
 function normalizeMatchHint(
   matchText: string | undefined,
   quoteText: string,
-): string | undefined {
-  if (!matchText) return undefined;
-  const cleaned = sanitizeUnpairedSurrogates(matchText)
+): { matchText?: string; matchLength?: number } {
+  if (!matchText) return {};
+  const sanitizedRaw = sanitizeUnpairedSurrogates(matchText);
+  const cleaned = sanitizedRaw
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned) return undefined;
-  if (cleaned === normalizeComparableWhitespace(quoteText)) return undefined;
+  if (!cleaned) return {};
+  if (cleaned === normalizeComparableWhitespace(quoteText)) return {};
   // Never append an ellipsis here: matchText is used for DOM substring lookup.
   const clipped = sliceHeadSurrogateSafe(
     cleaned,
     MAX_REPLY_QUOTE_MATCH_HINT_LENGTH,
   ).trim();
-  return clipped || undefined;
+  if (!clipped) return {};
+  const rawLength = sanitizedRaw.trim().length;
+  return {
+    matchText: clipped,
+    matchLength: Math.min(
+      MAX_REPLY_QUOTE_MATCH_LENGTH,
+      Math.max(clipped.length, rawLength),
+    ),
+  };
 }
 
 function encodeQuoteUriComponent(value: string): string {
@@ -164,7 +177,7 @@ export function createReplyQuote(input: ReplyQuoteInput): ReplyQuote | null {
     normalizedText,
     MAX_REPLY_QUOTE_TEXT_LENGTH,
   );
-  const matchText = normalizeMatchHint(input.matchText, text);
+  const { matchText, matchLength } = normalizeMatchHint(input.matchText, text);
   const prefix = normalizeInlineContext(
     input.prefix,
     MAX_REPLY_QUOTE_CONTEXT_LENGTH,
@@ -181,6 +194,7 @@ export function createReplyQuote(input: ReplyQuoteInput): ReplyQuote | null {
     messageId,
     text,
     ...(matchText ? { matchText } : {}),
+    ...(matchLength ? { matchLength } : {}),
     ...(prefix ? { prefix } : {}),
     ...(suffix ? { suffix } : {}),
     ...(recordId ? { recordId } : {}),
@@ -192,10 +206,24 @@ export function isSameReplyQuote(a: ReplyQuote, b: ReplyQuote): boolean {
     a.messageId === b.messageId &&
     a.text === b.text &&
     (a.matchText ?? '') === (b.matchText ?? '') &&
+    a.matchLength === b.matchLength &&
     (a.prefix ?? '') === (b.prefix ?? '') &&
     (a.suffix ?? '') === (b.suffix ?? '') &&
     (a.recordId ?? '') === (b.recordId ?? '')
   );
+}
+
+export function canAdoptReplyQuotes(
+  existing: readonly ReplyQuote[],
+  incoming: readonly ReplyQuote[],
+): boolean {
+  const accepted = [...existing];
+  for (const quote of incoming) {
+    if (accepted.some((current) => isSameReplyQuote(current, quote))) continue;
+    if (accepted.length >= MAX_REPLY_QUOTES_PER_MESSAGE) return false;
+    accepted.push(quote);
+  }
+  return true;
 }
 
 export function encodeReplyQuoteHref(quote: ReplyQuote): string {
@@ -204,6 +232,9 @@ export function encodeReplyQuoteHref(quote: ReplyQuote): string {
   if (quote.prefix) entries.push(['p', quote.prefix]);
   if (quote.suffix) entries.push(['s', quote.suffix]);
   if (quote.matchText) entries.push(['m', quote.matchText]);
+  if (quote.matchText && quote.matchLength) {
+    entries.push(['l', String(quote.matchLength)]);
+  }
   if (quote.recordId) entries.push(['r', quote.recordId]);
 
   const build = (list: ReadonlyArray<[string, string]>): string => {
@@ -221,7 +252,9 @@ export function encodeReplyQuoteHref(quote: ReplyQuote): string {
   const dropOrder = ['m', 's', 'p', 'r'];
   let remaining = entries;
   for (const key of dropOrder) {
-    remaining = remaining.filter(([k]) => k !== key);
+    remaining = remaining.filter(
+      ([k]) => k !== key && !(key === 'm' && k === 'l'),
+    );
     href = build(remaining);
     if (href.length <= MAX_REPLY_QUOTE_HREF_LENGTH) return href;
   }
@@ -266,6 +299,7 @@ export function parseReplyQuoteHref(href: string): ParsedReplyQuoteHref | null {
   let prefix: string | undefined;
   let suffix: string | undefined;
   let matchText: string | undefined;
+  let matchLength: number | undefined;
   let recordId: string | undefined;
 
   if (rawQuery !== undefined) {
@@ -315,6 +349,16 @@ export function parseReplyQuoteHref(href: string): ParsedReplyQuoteHref | null {
           return null;
         }
         matchText = decodedValue;
+      } else if (key === 'l') {
+        if (!MATCH_LENGTH_RE.test(decodedValue)) return null;
+        const parsedLength = Number(decodedValue);
+        if (
+          !Number.isSafeInteger(parsedLength) ||
+          parsedLength > MAX_REPLY_QUOTE_MATCH_LENGTH
+        ) {
+          return null;
+        }
+        matchLength = parsedLength;
       } else if (key === 'r') {
         const normalizedRecord = normalizeId(decodedValue);
         if (!normalizedRecord || normalizedRecord !== decodedValue) return null;
@@ -323,20 +367,31 @@ export function parseReplyQuoteHref(href: string): ParsedReplyQuoteHref | null {
     }
   }
 
+  if (matchLength !== undefined) {
+    if (!matchText || matchLength < matchText.length) return null;
+  }
+
   return {
     messageId,
     ...(matchText ? { matchText } : {}),
+    ...(matchLength !== undefined ? { matchLength } : {}),
     ...(prefix ? { prefix } : {}),
     ...(suffix ? { suffix } : {}),
     ...(recordId ? { recordId } : {}),
   };
 }
 
+export function formatReplyQuoteBodyAsBlockquote(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+    .join('\n');
+}
+
 export function formatReplyQuoteBlock(quote: ReplyQuote): string {
   const header = `> [${REPLY_QUOTE_LINK_LABEL}](${encodeReplyQuoteHref(quote)})`;
-  const lines = quote.text.replace(/\r\n?/g, '\n').split('\n');
-  const bodyLines = lines.map((line) => (line.length > 0 ? `> ${line}` : '>'));
-  return [header, ...bodyLines].join('\n');
+  return [header, formatReplyQuoteBodyAsBlockquote(quote.text)].join('\n');
 }
 
 export function expandPromptWithReplyQuotes(
@@ -455,6 +510,9 @@ export function parseReplyQuotesFromMessage(
       messageId: hrefMeta.messageId,
       text: rawQuoteText,
       ...(hrefMeta.matchText ? { matchText: hrefMeta.matchText } : {}),
+      ...(hrefMeta.matchLength !== undefined
+        ? { matchLength: hrefMeta.matchLength }
+        : {}),
       ...(hrefMeta.prefix ? { prefix: hrefMeta.prefix } : {}),
       ...(hrefMeta.suffix ? { suffix: hrefMeta.suffix } : {}),
       ...(hrefMeta.recordId ? { recordId: hrefMeta.recordId } : {}),
@@ -487,11 +545,7 @@ export function formatMessageWithReplyQuotesForPlainCopy(
   const parsed = parseReplyQuotesFromMessage(content);
   if (parsed.quotes.length === 0) return content;
   const plainBlocks = parsed.quotes.map((quote) =>
-    quote.text
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .map((line) => (line.length > 0 ? `> ${line}` : '>'))
-      .join('\n'),
+    formatReplyQuoteBodyAsBlockquote(quote.text),
   );
   const joined = plainBlocks.join('\n\n');
   return parsed.body ? `${joined}\n\n${parsed.body}` : joined;
@@ -515,6 +569,7 @@ export interface ReplyQuoteSearchMatch {
   snippet: string;
   matchStart: number;
   matchEnd: number;
+  matchLength?: number;
 }
 
 export function buildReplyQuoteSearchMatch(
@@ -524,9 +579,14 @@ export function buildReplyQuoteSearchMatch(
   if (!match) return undefined;
   const prefix = quote.prefix ?? '';
   const suffix = quote.suffix ?? '';
+  const matchLength =
+    quote.matchText && quote.matchLength && quote.matchLength > match.length
+      ? quote.matchLength
+      : undefined;
   return {
     snippet: `${prefix}${match}${suffix}`,
     matchStart: prefix.length,
     matchEnd: prefix.length + match.length,
+    ...(matchLength ? { matchLength } : {}),
   };
 }
