@@ -91,7 +91,7 @@ class ManagedLocalH2MigrationTest {
                         .load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(12);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(
                         jdbc.queryForList(
@@ -99,7 +99,7 @@ class ManagedLocalH2MigrationTest {
                                         + " WHERE success = TRUE AND version IS NOT NULL"
                                         + " ORDER BY installed_rank",
                                 String.class))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
         assertThat(
                         jdbc.queryForMap(
                                 "SELECT reasoning_effort, is_model_config_reasoning FROM ma_session"
@@ -511,7 +511,7 @@ class ManagedLocalH2MigrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 4, 11})
+    @ValueSource(ints = {1, 4, 11, 12})
     void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
@@ -523,29 +523,36 @@ class ManagedLocalH2MigrationTest {
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(12);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(13);
         assertThat(new JdbcTemplate(reopened).queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");
     }
 
     @Test
-    void upgradesRealFileBackedH2CatalogFromV11CreatesStatusTablesAndIndexes(
+    void upgradesRealFileBackedH2CatalogFromV12CreatesStatusTablesAndIndexes(
             @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
-        DataSource v11Source = fileH2DataSource(dataDir);
-        Flyway.configure().dataSource(v11Source).locations(ManagedSchema.FLYWAY_LOCATION)
-                .target("11").load().migrate();
-        seedHistoricalLocalData(v11Source);
-        JdbcTemplate v11Jdbc = new JdbcTemplate(v11Source);
-        assertThat(v11Jdbc.queryForList(
+        DataSource v12Source = fileH2DataSource(dataDir);
+        Flyway.configure().dataSource(v12Source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target("12").load().migrate();
+        seedHistoricalLocalData(v12Source);
+        JdbcTemplate v12Jdbc = new JdbcTemplate(v12Source);
+        assertThat(v12Jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
                         + " ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
-        assertThat(v11Jdbc.queryForObject(
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+        v12Jdbc.update(
+                "INSERT INTO ma_runtime_session (scope_id, runtime_session_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, harness_session_id, turn_kind, binding_id,"
+                        + " runtime_generation, session_state, record_version, last_active_at)"
+                        + " VALUES ('scope-v12', 'runtime-v12', 'local', 'ws-v1', 1, '/workspace',"
+                        + " 'digest', 'session', 'harness', 'bootstrap', 'binding', 1, 'READY', 0, 1)");
+        assertThat(v12Jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
                         + " WHERE LOWER(TABLE_NAME) = 'ma_tenant_quota'",
                 Integer.class)).isZero();
@@ -555,11 +562,18 @@ class ManagedLocalH2MigrationTest {
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(12);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(jdbc.queryForObject(
+                "SELECT session_state FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'",
+                String.class)).isEqualTo("READY");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'"
+                        + " AND mount_claim_hash IS NULL",
+                Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "SELECT display_name FROM ma_workspace WHERE workspace_id = 'ws-v1'",
                 String.class)).isEqualTo("Local Dogfood Workspace");

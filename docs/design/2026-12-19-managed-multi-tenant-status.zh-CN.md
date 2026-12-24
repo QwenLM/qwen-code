@@ -127,9 +127,9 @@
 - `POST /api/agent/web-shell/v1/runtime-nodes/query`
 - `GET /v1/agent-channels`（及 `/deliveries`）
 
-### 持久化 Schema 增量（V12 增量迁移）
+### 持久化 Schema 增量（V13 增量迁移）
 
-已发布的 `V1__managed_schema.sql` 至 `V11__compat_workspace_instruction_files.sql` 保持字节不变（冻结的 V1 校验值不变）。新增 `V12__managed_ops_status.sql` 迁移创建五张有界表、配套索引，并扩展 `ManagedSchemaContract.TABLES`（不修改 V1 基线表契约）；既有 V11 H2/MySQL 库可通过 Flyway 平滑升级并保留历史数据，全新库直接以 V12 基线初始化。
+已发布的 `V1__managed_schema.sql` 至 `V12__runtime_mount_leases.sql` 保持字节不变（冻结的 V1 校验值不变）。新增 `V13__managed_ops_status.sql` 迁移创建五张有界表、配套索引，并扩展 `ManagedSchemaContract.TABLES`（不修改 V1 基线表契约）；既有 V12 H2/MySQL 库可通过 Flyway 平滑升级并保留历史数据，全新库直接以 V13 基线初始化。
 
 1. **`ma_tenant_quota`**：租户级配额上限（`tenant_id`、`max_active_sessions`、`max_concurrent_turns`、`max_workspaces`、`max_storage_bytes`、`gmt_create`、`gmt_modified`），无显式租户行时采用服务端默认值。
 2. **`ma_usage_rollup_hourly`**：按 `(tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key, owner_actor_key)` 预聚合的小时用量与延迟账本，记录 `model_display_name`、`requests_total`、`requests_success`、`requests_error`、`prompt_tokens`、`output_tokens`、`cached_tokens`、`cache_known_prompt_tokens`、`cache_known_requests`、`total_ttft_ms`、`ttft_count`、`total_generation_ms`、`generation_count`、`throughput_output_tokens`、`throughput_ttft_ms`、`throughput_generation_ms`、`backoff_retries`、`failures_429`、`failures_5xx`、`failures_timeout`、`failures_other`、`runtime_provision_ms_sum`、`runtime_provision_count`、`claim_wait_ms_sum`、`claim_wait_count`。`owner_actor_key` 为空表示共享工作区用量，仅自己可见的会话按所有者 actor key 单独落行；用量、性能与异步负载读取统一过滤 `(owner_actor_key = '' OR owner_actor_key = actor)`，其他用户的私密会话不会计入共享聚合。由原生模型统计快照落盘时增量更新，使 `status/usage/query` 与 `status/performance/query` 永不扫描 `ma_message` 或 `ma_session_journal_tx`。
