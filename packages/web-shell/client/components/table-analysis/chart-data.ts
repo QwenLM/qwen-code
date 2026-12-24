@@ -26,6 +26,25 @@ export function chartNumber(raw: string): number | null {
   return printed === normalized ? value : null;
 }
 
+export type ChartSample = ReturnType<typeof chartSample>;
+
+export function sameSample(a: ChartSample, b: ChartSample) {
+  return (
+    a === b ||
+    (a.rows.length === b.rows.length &&
+      a.columns.length === b.columns.length &&
+      a.rows.every((row, i) => row === b.rows[i]) &&
+      a.columns.every((c, i) => {
+        const next = b.columns[i]!;
+        return (
+          c.index === next.index &&
+          c.name === next.name &&
+          c.cells.every((cell, j) => cell === next.cells[j])
+        );
+      }))
+  );
+}
+
 export function chartSample(selection: TableSelection) {
   const rows = Array.from(
     { length: Math.min(100, selection.rowCount) },
@@ -38,6 +57,8 @@ export function chartSample(selection: TableSelection) {
     const name = selection.heading(index);
     return {
       index,
+      letter,
+      name,
       label: name && name !== letter ? `${letter} · ${name}` : letter,
       cells,
       numbers,
