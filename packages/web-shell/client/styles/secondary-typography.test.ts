@@ -696,11 +696,18 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     expect(chip.get('min-height')).toBeDefined();
     expect(chip.get('height')).toBe('auto');
 
+    const usageBar = getRuleDecls(
+      '../components/ComposerUsageStats.module.css',
+      '.bar',
+    )[0]!;
+    expect(usageBar.get('font-size')).toContain('--web-shell-text-xs');
+    expect(usageBar.get('font-size')).toContain('--web-shell-font-scale');
     const usageReading = getRuleDecls(
       '../components/ComposerUsageStats.module.css',
       '.reading',
     )[0]!;
     expect(usageReading.get('line-height')).not.toMatch(/px$/);
+    expect(usageReading.get('font-size')).toBeUndefined();
 
     // DialogPrimitives .tools-status-badge & EnvironmentPanel .agentTag
     const toolsBadge = getRuleDecls(

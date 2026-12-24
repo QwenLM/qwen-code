@@ -249,6 +249,12 @@ for (const language of ['ru', 'ar']) {
       ...statsFor(scenario.sessionId, scenario.workspaceCwd, 987_530_000),
       promptCount: 123456,
     };
+    if (language === 'ar') {
+      const model = stats.models['qwen3.8-max'];
+      model.tokens.cached = Math.round(model.tokens.prompt * 0.9999);
+      model.generation!.totalOutputSpeedTokens =
+        model.generation!.totalOutputSpeedDurationMs;
+    }
     await page.route('**/session/*/stats', (route) =>
       route.fulfill({ json: stats }),
     );
@@ -277,6 +283,23 @@ for (const language of ['ru', 'ar']) {
         [width, font],
       );
       expect((await button.innerText()).startsWith('#')).toBe(compact);
+      expect(
+        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+    }
+    if (language === 'ar') {
+      await bar.evaluate((el) => {
+        el.style.width = '432px';
+        el.style.fontSize = '12px';
+      });
+      expect(await button.innerText()).not.toContain('%');
+      expect(
+        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      await bar.evaluate((el) => {
+        el.style.width = '480px';
+      });
+      expect(await button.innerText()).toContain('%');
       expect(
         await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
       ).toBe(true);

@@ -269,7 +269,7 @@ export function ComposerUsageStats({
       </button>
       {speedTooltip && (
         <span id={speedDescriptionId} className={styles.srOnly}>
-          {speedTooltip}
+          {[tokenDetail, speedTooltip].filter(Boolean).join(' ')}
         </span>
       )}
     </div>

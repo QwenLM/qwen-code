@@ -6,6 +6,7 @@
   min-width: 0;
   margin: -4px 0 8px;
   flex-shrink: 0;
+  /* @container em thresholds below resolve against this font-size. */
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
@@ -85,7 +86,7 @@
   }
 }
 
-@container (width < 36em) {
+@container (width < 40em) {
   .cache {
     display: none;
   }
