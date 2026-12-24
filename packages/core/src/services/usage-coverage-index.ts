@@ -29,7 +29,8 @@ const TRANSCRIPT_HEADER_PREFETCH_BYTES = 64 * 1024;
 const MAX_SYNC_INCREMENTAL_BYTES = 1024 * 1024;
 const MAX_SCAN_CATCHUP_ROUNDS = 2;
 const HEAD_ANCHOR_BYTES = 128;
-const TAIL_ANCHOR_BYTES = 256;
+const LAST_LINE_HEAD_BYTES = 128;
+const TAIL_ANCHOR_BYTES = 128;
 // Linux coarse kernel timestamps can leave mtime/ctime unchanged across an
 // immediate same-size rewrite; verify anchors while the file mtime is fresh.
 const RACY_MTIME_GUARD_MS = 2_000;
@@ -108,6 +109,8 @@ interface CoverageCacheEntry {
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
+  lastLineHeadOffset: number;
+  lastLineHeadBytes: Buffer;
   epoch: number;
   committed: Map<string, SessionCoverage>;
   trailing: CoverageRecord[];
@@ -128,6 +131,8 @@ interface ParsedRangeResult {
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
+  lastLineHeadOffset: number;
+  lastLineHeadBytes: Buffer;
   trailing: CoverageRecord[];
 }
 
@@ -486,6 +491,10 @@ class CoverageChunkParser {
   private carryByteLength = 0;
   private lineDecoder: StringDecoder | undefined;
   private readonly lineFragments: string[] = [];
+  private lastLineHeadOffset = 0;
+  private lastLineHeadBytes: Buffer = Buffer.alloc(0);
+  private currentLineHeadOffset: number | undefined;
+  private currentLineHead: Buffer = Buffer.alloc(0);
 
   constructor(
     private readonly fileKey: string,
@@ -494,6 +503,8 @@ class CoverageChunkParser {
     private readonly trustedEpoch: number,
     initialHeadAnchorBytes?: Buffer,
     initialTailAnchorBytes?: Buffer,
+    initialLastLineHeadOffset?: number,
+    initialLastLineHeadBytes?: Buffer,
   ) {
     this.headAnchor =
       initialHeadAnchorBytes && initialHeadAnchorBytes.length > 0
@@ -502,6 +513,11 @@ class CoverageChunkParser {
     this.rollingAnchor =
       initialTailAnchorBytes && initialTailAnchorBytes.length > 0
         ? Buffer.from(initialTailAnchorBytes)
+        : Buffer.alloc(0);
+    this.lastLineHeadOffset = initialLastLineHeadOffset ?? 0;
+    this.lastLineHeadBytes =
+      initialLastLineHeadBytes && initialLastLineHeadBytes.length > 0
+        ? Buffer.from(initialLastLineHeadBytes)
         : Buffer.alloc(0);
     this.pendingHeadAnchor = this.headAnchor;
     this.pendingRollingAnchor = this.rollingAnchor;
@@ -514,6 +530,8 @@ class CoverageChunkParser {
       const nl = chunk.indexOf(0x0a, lineStart);
       if (nl === -1) {
         const rest = chunk.subarray(lineStart);
+        this.beginOrContinueLineHead(this.completeEndBytes);
+        this.appendLineHead(rest);
         this.pendingHeadAnchor = appendHeadAnchor(this.pendingHeadAnchor, rest);
         this.pendingRollingAnchor = appendRollingAnchor(
           this.pendingRollingAnchor,
@@ -528,6 +546,8 @@ class CoverageChunkParser {
 
       const segmentWithNl = chunk.subarray(lineStart, nl + 1);
       const lineOffset = this.completeEndBytes;
+      this.beginOrContinueLineHead(lineOffset);
+      this.appendLineHead(segmentWithNl);
       if (this.carryByteLength > 0) {
         this.pendingHeadAnchor = appendHeadAnchor(
           this.pendingHeadAnchor,
@@ -554,6 +574,7 @@ class CoverageChunkParser {
         const rawLine = this.lineFragments.join('');
         this.lineFragments.length = 0;
         this.foldLine(rawLine, lineOffset, lineByteLength);
+        this.commitCurrentLineHead(lineOffset);
       } else {
         this.headAnchor = appendHeadAnchor(this.headAnchor, segmentWithNl);
         this.rollingAnchor = appendRollingAnchor(
@@ -568,6 +589,7 @@ class CoverageChunkParser {
           lineOffset,
           segmentWithNl.length,
         );
+        this.commitCurrentLineHead(lineOffset);
       }
       lineStart = nl + 1;
     }
@@ -604,16 +626,55 @@ class CoverageChunkParser {
         }
       }
     }
+    const hasTrailingBytes = this.carryByteLength > 0;
+    const lastLineHeadOffset =
+      hasTrailingBytes && this.currentLineHeadOffset !== undefined
+        ? this.currentLineHeadOffset
+        : this.lastLineHeadOffset;
+    const lastLineHeadBytes =
+      hasTrailingBytes && this.currentLineHeadOffset !== undefined
+        ? this.currentLineHead
+        : this.lastLineHeadBytes;
+    const endBytes = this.completeEndBytes + this.carryByteLength;
+    const endAnchorBytes = hasTrailingBytes
+      ? this.pendingRollingAnchor
+      : this.rollingAnchor;
+    const headAnchorBytes = hasTrailingBytes
+      ? this.pendingHeadAnchor
+      : this.headAnchor;
     return {
       completeEndBytes: this.completeEndBytes,
-      headAnchorBytes: this.headAnchor,
-      tailAnchorOffset: Math.max(
-        0,
-        this.completeEndBytes - this.rollingAnchor.length,
-      ),
-      tailAnchorBytes: this.rollingAnchor,
+      headAnchorBytes,
+      tailAnchorOffset: Math.max(0, endBytes - endAnchorBytes.length),
+      tailAnchorBytes: endAnchorBytes,
+      lastLineHeadOffset,
+      lastLineHeadBytes,
       trailing,
     };
+  }
+
+  private beginOrContinueLineHead(offset: number): void {
+    if (this.currentLineHeadOffset === undefined) {
+      this.currentLineHeadOffset = offset;
+      this.currentLineHead = Buffer.alloc(0);
+    }
+  }
+
+  private appendLineHead(bytes: Buffer): void {
+    if (this.currentLineHead.length >= LAST_LINE_HEAD_BYTES) return;
+    const remaining = LAST_LINE_HEAD_BYTES - this.currentLineHead.length;
+    const take = bytes.subarray(0, Math.min(bytes.length, remaining));
+    this.currentLineHead =
+      this.currentLineHead.length === 0
+        ? Buffer.from(take)
+        : Buffer.concat([this.currentLineHead, take]);
+  }
+
+  private commitCurrentLineHead(offset: number): void {
+    this.lastLineHeadOffset = offset;
+    this.lastLineHeadBytes = this.currentLineHead;
+    this.currentLineHeadOffset = undefined;
+    this.currentLineHead = Buffer.alloc(0);
   }
 
   private foldLine(
@@ -662,6 +723,8 @@ async function verifyHandleAnchorsAsync(
   expectedHeadAnchorBytes: Buffer,
   expectedTailAnchorOffset: number,
   expectedTailAnchorBytes: Buffer,
+  expectedLastLineHeadOffset: number,
+  expectedLastLineHeadBytes: Buffer,
 ): Promise<boolean> {
   if (expectedHeadAnchorBytes.length > 0) {
     const head = await readExactHandleRangeAsync(
@@ -678,6 +741,16 @@ async function verifyHandleAnchorsAsync(
       expectedTailAnchorBytes.length,
     );
     if (!tail || !tail.equals(expectedTailAnchorBytes)) return false;
+  }
+  if (expectedLastLineHeadBytes.length > 0) {
+    const lastLineHead = await readExactHandleRangeAsync(
+      handle,
+      expectedLastLineHeadOffset,
+      expectedLastLineHeadBytes.length,
+    );
+    if (!lastLineHead || !lastLineHead.equals(expectedLastLineHeadBytes)) {
+      return false;
+    }
   }
   return true;
 }
@@ -702,6 +775,8 @@ function verifyFdAnchorsSync(
   expectedHeadAnchorBytes: Buffer,
   expectedTailAnchorOffset: number,
   expectedTailAnchorBytes: Buffer,
+  expectedLastLineHeadOffset: number,
+  expectedLastLineHeadBytes: Buffer,
 ): boolean {
   if (expectedHeadAnchorBytes.length > 0) {
     const head = readExactFdRangeSync(fd, 0, expectedHeadAnchorBytes.length);
@@ -715,6 +790,16 @@ function verifyFdAnchorsSync(
     );
     if (!tail || !tail.equals(expectedTailAnchorBytes)) return false;
   }
+  if (expectedLastLineHeadBytes.length > 0) {
+    const lastLineHead = readExactFdRangeSync(
+      fd,
+      expectedLastLineHeadOffset,
+      expectedLastLineHeadBytes.length,
+    );
+    if (!lastLineHead || !lastLineHead.equals(expectedLastLineHeadBytes)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -727,6 +812,8 @@ async function parseHandleByteRangeAsync(options: {
   trustedEpoch: number;
   initialHeadAnchorBytes?: Buffer;
   initialTailAnchorBytes?: Buffer;
+  initialLastLineHeadOffset?: number;
+  initialLastLineHeadBytes?: Buffer;
 }): Promise<{ outcome: ParsedRangeResult; truncated: boolean }> {
   const {
     handle,
@@ -737,6 +824,8 @@ async function parseHandleByteRangeAsync(options: {
     trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
+    initialLastLineHeadOffset,
+    initialLastLineHeadBytes,
   } = options;
   const parser = new CoverageChunkParser(
     fileKey,
@@ -745,6 +834,8 @@ async function parseHandleByteRangeAsync(options: {
     trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
+    initialLastLineHeadOffset,
+    initialLastLineHeadBytes,
   );
   if (targetSize <= startByte) {
     return { outcome: parser.finish(), truncated: false };
@@ -772,6 +863,8 @@ function parseFdByteRangeSync(options: {
   trustedEpoch: number;
   initialHeadAnchorBytes?: Buffer;
   initialTailAnchorBytes?: Buffer;
+  initialLastLineHeadOffset?: number;
+  initialLastLineHeadBytes?: Buffer;
 }): { outcome: ParsedRangeResult; truncated: boolean } {
   const {
     fd,
@@ -782,6 +875,8 @@ function parseFdByteRangeSync(options: {
     trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
+    initialLastLineHeadOffset,
+    initialLastLineHeadBytes,
   } = options;
   const parser = new CoverageChunkParser(
     fileKey,
@@ -790,6 +885,8 @@ function parseFdByteRangeSync(options: {
     trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
+    initialLastLineHeadOffset,
+    initialLastLineHeadBytes,
   );
   if (targetSize <= startByte) {
     return { outcome: parser.finish(), truncated: false };
@@ -854,6 +951,8 @@ function applyIncrementalUpdateToCache(
   expectedEntry.headAnchorBytes = outcome.headAnchorBytes;
   expectedEntry.tailAnchorOffset = outcome.tailAnchorOffset;
   expectedEntry.tailAnchorBytes = outcome.tailAnchorBytes;
+  expectedEntry.lastLineHeadOffset = outcome.lastLineHeadOffset;
+  expectedEntry.lastLineHeadBytes = outcome.lastLineHeadBytes;
   expectedEntry.epoch = epoch;
   expectedEntry.trailing = outcome.trailing;
   expectedEntry.snapshotStamp = signature;
@@ -888,6 +987,8 @@ function storeFullCacheEntry(
     headAnchorBytes: outcome.headAnchorBytes,
     tailAnchorOffset: outcome.tailAnchorOffset,
     tailAnchorBytes: outcome.tailAnchorBytes,
+    lastLineHeadOffset: outcome.lastLineHeadOffset,
+    lastLineHeadBytes: outcome.lastLineHeadBytes,
     epoch,
     committed,
     trailing: outcome.trailing,
@@ -1045,6 +1146,8 @@ async function settleAppendedGrowthAsync(options: {
       trustedEpoch: parsedEpoch,
       initialHeadAnchorBytes: outcome.headAnchorBytes,
       initialTailAnchorBytes: outcome.tailAnchorBytes,
+      initialLastLineHeadOffset: outcome.lastLineHeadOffset,
+      initialLastLineHeadBytes: outcome.lastLineHeadBytes,
     });
     if (next.truncated) return null;
     outcome = next.outcome;
@@ -1079,6 +1182,8 @@ async function loadCoverageViewAsyncUncoalesced(
             cached.headAnchorBytes,
             cached.tailAnchorOffset,
             cached.tailAnchorBytes,
+            cached.lastLineHeadOffset,
+            cached.lastLineHeadBytes,
           )));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
@@ -1095,6 +1200,8 @@ async function loadCoverageViewAsyncUncoalesced(
         cached.headAnchorBytes,
         cached.tailAnchorOffset,
         cached.tailAnchorBytes,
+        cached.lastLineHeadOffset,
+        cached.lastLineHeadBytes,
       ))
     ) {
       const deltaCommitted = new Map<string, SessionCoverage>();
@@ -1107,6 +1214,8 @@ async function loadCoverageViewAsyncUncoalesced(
         trustedEpoch: cached.epoch + 1,
         initialHeadAnchorBytes: cached.headAnchorBytes,
         initialTailAnchorBytes: cached.tailAnchorBytes,
+        initialLastLineHeadOffset: cached.lastLineHeadOffset,
+        initialLastLineHeadBytes: cached.lastLineHeadBytes,
       });
       if (parsed.truncated) {
         if (generation === cacheGeneration) coverageCache.delete(key);
@@ -1266,6 +1375,8 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
             cached.headAnchorBytes,
             cached.tailAnchorOffset,
             cached.tailAnchorBytes,
+            cached.lastLineHeadOffset,
+            cached.lastLineHeadBytes,
           ));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
@@ -1284,6 +1395,8 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           cached.headAnchorBytes,
           cached.tailAnchorOffset,
           cached.tailAnchorBytes,
+          cached.lastLineHeadOffset,
+          cached.lastLineHeadBytes,
         )
       ) {
         const deltaCommitted = new Map<string, SessionCoverage>();
@@ -1296,6 +1409,8 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           trustedEpoch: cached.epoch + 1,
           initialHeadAnchorBytes: cached.headAnchorBytes,
           initialTailAnchorBytes: cached.tailAnchorBytes,
+          initialLastLineHeadOffset: cached.lastLineHeadOffset,
+          initialLastLineHeadBytes: cached.lastLineHeadBytes,
         });
         if (
           parsed.truncated ||
@@ -1328,6 +1443,9 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
 
     if (cached && coverageCache.get(key) === cached) {
       coverageCache.delete(key);
+    }
+    if (targetSize > MAX_SYNC_INCREMENTAL_BYTES) {
+      return null;
     }
     const committed = new Map<string, SessionCoverage>();
     const parsed = parseFdByteRangeSync({
@@ -1668,6 +1786,8 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
           cached.headAnchorBytes,
           cached.tailAnchorOffset,
           cached.tailAnchorBytes,
+          cached.lastLineHeadOffset,
+          cached.lastLineHeadBytes,
         )
       ) {
         coverageCache.delete(key);
@@ -1683,6 +1803,8 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
         trustedEpoch: cached.epoch + 1,
         initialHeadAnchorBytes: cached.headAnchorBytes,
         initialTailAnchorBytes: cached.tailAnchorBytes,
+        initialLastLineHeadOffset: cached.lastLineHeadOffset,
+        initialLastLineHeadBytes: cached.lastLineHeadBytes,
       });
       if (
         parsed.truncated ||
@@ -1738,4 +1860,68 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
       }
     }
   }
+}
+
+function estimateRetainedBytes(value: unknown, depth = 0): number {
+  if (value === null || value === undefined) return 8;
+  if (Buffer.isBuffer(value)) return value.length + 16;
+  if (typeof value === 'string') return value.length * 2 + 16;
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return 8;
+  }
+  if (depth >= 8) return 0;
+  if (Array.isArray(value)) {
+    let total = 24;
+    for (const item of value) total += estimateRetainedBytes(item, depth + 1);
+    return total;
+  }
+  if (value instanceof Map) {
+    let total = 32;
+    for (const [key, item] of value) {
+      total +=
+        estimateRetainedBytes(key, depth + 1) +
+        estimateRetainedBytes(item, depth + 1);
+    }
+    return total;
+  }
+  if (typeof value === 'object') {
+    let total = 16;
+    for (const [key, item] of Object.entries(value)) {
+      total += key.length * 2 + estimateRetainedBytes(item, depth + 1);
+    }
+    return total;
+  }
+  return 0;
+}
+
+export function getUsageCoverageIndexStatsForTesting(): {
+  cachedPaths: number;
+  sessionKeys: number;
+  windows: number;
+  trailingRecords: number;
+  estimatedRetainedBytes: number;
+} {
+  let sessionKeys = 0;
+  let windows = 0;
+  let trailingRecords = 0;
+  let estimatedRetainedBytes = 0;
+  for (const entry of coverageCache.values()) {
+    estimatedRetainedBytes += estimateRetainedBytes(entry);
+    sessionKeys += entry.committed.size;
+    trailingRecords += entry.trailing.length;
+    for (const state of entry.committed.values()) {
+      windows += state.windows.length;
+    }
+  }
+  return {
+    cachedPaths: coverageCache.size,
+    sessionKeys,
+    windows,
+    trailingRecords,
+    estimatedRetainedBytes,
+  };
 }

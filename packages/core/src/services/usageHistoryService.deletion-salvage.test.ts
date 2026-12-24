@@ -20,6 +20,7 @@ import {
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
+  getUsageCoverageIndexStatsForTesting,
   hasAuthoritativeLegacyCoverage,
   isUsageCoveredSync,
 } from './usage-coverage-index.js';
@@ -625,7 +626,12 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     // anchors (well under 1 MiB total, vs >1,000 MiB before).
     expect(syncBytesRead).toBeLessThan(1024 * 1024);
     // Coverage index must not retain full records across 100 batch operations.
-    expect(heapAfter - heapBefore).toBeLessThan(128 * 1024 * 1024);
+    const coverageStats = getUsageCoverageIndexStatsForTesting();
+    expect(coverageStats.cachedPaths).toBeGreaterThan(0);
+    expect(coverageStats.cachedPaths).toBeLessThanOrEqual(16);
+    expect(coverageStats.sessionKeys).toBeGreaterThan(0);
+    expect(coverageStats.estimatedRetainedBytes).toBeLessThan(2 * 1024 * 1024);
+    expect(heapAfter - heapBefore).toBeLessThan(24 * 1024 * 1024);
 
     // Every one of the 100 newly salvaged sessions was written exactly once.
     readFileSyncSpy.mockRestore();
@@ -1227,6 +1233,82 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     const hugeAppend = hugeLines.join('\n') + '\n';
     expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
     fs.appendFileSync(usagePath, hugeAppend);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('bounds sync commit when an append storm discards the async cold cache', async () => {
+    const project = '/salvage/storm';
+    const sessionId = 'sess-storm';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 222,
+    });
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `storm-pad-${i}`);
+    const ledgerLines = Array.from({ length: 60 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `storm-seed-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, ledgerLines.join('\n') + '\n');
+    expect(fs.statSync(usagePath).size).toBeGreaterThan(1024 * 1024);
+    const stormLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'storm-external',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n';
+
+    const origOpen = fs.promises.open;
+    let appends = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (appends < 120) {
+            appends++;
+            fs.appendFileSync(usagePath, stormLine);
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(appends).toBeGreaterThan(6);
 
     let syncBytesRead = 0;
     const origReadSync = fs.readSync;

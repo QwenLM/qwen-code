@@ -167,7 +167,7 @@ describe('usage-coverage-index', () => {
 
   it('incrementally reads only appended tail bytes without full-file reads', async () => {
     const file = path.join(tmpDir, 'usage_record.jsonl');
-    const padIds = Array.from({ length: 1_500 }, (_, i) => `exec-${i}-padding`);
+    const padIds = Array.from({ length: 1_000 }, (_, i) => `exec-${i}-padding`);
     const lines = Array.from({ length: 40 }, (_, i) =>
       makeRecordLine({
         sessionId: `seed-${i}`,
@@ -179,7 +179,8 @@ describe('usage-coverage-index', () => {
     );
     fs.writeFileSync(file, lines.join('\n') + '\n');
     const initialSize = fs.statSync(file).size;
-    expect(initialSize).toBeGreaterThan(1_000_000);
+    expect(initialSize).toBeGreaterThan(500_000);
+    expect(initialSize).toBeLessThan(1024 * 1024);
 
     // Cold async load builds the index.
     expect(
@@ -219,7 +220,7 @@ describe('usage-coverage-index', () => {
       }),
     ).toBe(true);
     expect(readFileSyncSpy).not.toHaveBeenCalled();
-    // Only head anchor (128B) + tail anchor (256B) + appended line (~200B).
+    // Only head/tail/last-line anchors (384B) + appended line (~200B).
     expect(syncBytesRead).toBeLessThan(4_096);
 
     // Age mtime past racy window so a subsequent unchanged sync check does 0 reads.
@@ -364,14 +365,33 @@ describe('usage-coverage-index', () => {
   it('handles missing trailing newline, glued }{ records, corrupt lines, and >64KiB UTF-8 lines', async () => {
     const file = path.join(tmpDir, 'usage_record.jsonl');
 
-    // Construct a >64KiB line whose multi-byte UTF-8 character straddles the 65,536-byte boundary.
-    const prefix = '{"version":1,"pad":"';
-    const fillerLen = 65_535 - Buffer.byteLength(prefix);
+    // Place a multi-byte sessionId character so its first byte is at offset
+    // 65,535 and the remaining bytes cross the 65,536-byte chunk boundary.
+    const precedingLines =
+      ['{corrupt-json', 'null', '42', '[1,2,3]'].join('\n') + '\n';
+    const wideHead = '{"version":1,"pad":"';
+    const wideSessionKey = '","sessionId":"';
+    const wideSessionId = '中文边界测试';
+    const wideTail =
+      '","project":"/proj/中文","runScoped":true,"startTime":10,"timestamp":20}';
+    const fillerLen =
+      65_535 -
+      Buffer.byteLength(precedingLines) -
+      Buffer.byteLength(wideHead) -
+      Buffer.byteLength(wideSessionKey);
+    expect(fillerLen).toBeGreaterThan(0);
     const straddlingLine =
-      prefix +
+      wideHead +
       'a'.repeat(fillerLen) +
-      '中文边界测试' +
-      '","sessionId":"wide-utf8","project":"/proj/中文","runScoped":true,"startTime":10,"timestamp":20}';
+      wideSessionKey +
+      wideSessionId +
+      wideTail;
+    const multibyteStart =
+      Buffer.byteLength(precedingLines) +
+      Buffer.byteLength(wideHead) +
+      fillerLen +
+      Buffer.byteLength(wideSessionKey);
+    expect(multibyteStart).toBe(65_535);
     expect(Buffer.byteLength(straddlingLine)).toBeGreaterThan(65_536);
 
     const gluedLine =
@@ -408,7 +428,7 @@ describe('usage-coverage-index', () => {
 
     expect(
       await isUsageCoveredAsync(file, {
-        sessionId: 'wide-utf8',
+        sessionId: wideSessionId,
         project: '/proj/中文',
         startTime: 10,
         timestamp: 20,
@@ -661,6 +681,194 @@ describe('usage-coverage-index', () => {
     expect(
       await hasAuthoritativeLegacyCoverage(file, 'extra-sess', '/proj/a'),
     ).toBe(true);
+  });
+
+  it('rejects same-stamp rewrite of a trailing record without a newline', async () => {
+    const exercise = async (useAsync: boolean, fileName: string) => {
+      resetUsageCoverageIndexForTesting();
+      const file = path.join(tmpDir, fileName);
+      const headLine =
+        makeRecordLine({
+          sessionId: 'head-sess',
+          project: '/proj/a',
+          startTime: 10,
+          timestamp: 20,
+        }) + '\n';
+      const oldLine = makeRecordLine({
+        sessionId: 'old-B',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      });
+      const newLine = makeRecordLine({
+        sessionId: 'new-C',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      });
+      expect(Buffer.byteLength(oldLine)).toBe(Buffer.byteLength(newLine));
+      fs.writeFileSync(file, headLine + oldLine);
+      const oldTarget = {
+        sessionId: 'old-B',
+        project: '/proj/a',
+        startTime: 100,
+        timestamp: 200,
+      };
+      const newTarget = {
+        sessionId: 'new-C',
+        project: '/proj/a',
+        startTime: 100,
+        timestamp: 200,
+      };
+      if (useAsync) {
+        expect(await isUsageCoveredAsync(file, oldTarget)).toBe(true);
+      } else {
+        expect(isUsageCoveredSync(file, oldTarget)).toBe(true);
+      }
+      const oldStat = fs.statSync(file, { bigint: true });
+      fs.writeFileSync(file, headLine + newLine);
+      if (useAsync) {
+        const origOpen = fs.promises.open;
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (p, ...args) => {
+          const handle = await origOpen.call(fs.promises, p, ...args);
+          if (path.resolve(String(p)) === path.resolve(file)) {
+            handle.stat = (async () =>
+              oldStat) as unknown as typeof handle.stat;
+          }
+          return handle;
+        });
+        try {
+          expect(await isUsageCoveredAsync(file, oldTarget)).toBe(false);
+          expect(await isUsageCoveredAsync(file, newTarget)).toBe(true);
+        } finally {
+          vi.restoreAllMocks();
+        }
+      } else {
+        vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+        try {
+          expect(isUsageCoveredSync(file, oldTarget)).toBe(false);
+          expect(isUsageCoveredSync(file, newTarget)).toBe(true);
+        } finally {
+          vi.restoreAllMocks();
+        }
+      }
+    };
+    await exercise(false, 'trailing-sync.jsonl');
+    await exercise(true, 'trailing-async.jsonl');
+  });
+
+  it('rejects same-stamp rewrite of a long trailing record whose changed sessionId is near EOF', () => {
+    const file = path.join(tmpDir, 'long-tail-no-newline.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        startTime: 10,
+        timestamp: 20,
+      }) + '\n';
+    const pad = 'p'.repeat(200);
+    const longOld = JSON.stringify({
+      version: 1,
+      pad,
+      sessionId: 'old-tail-X',
+      project: '/proj/a',
+      runScoped: true,
+      startTime: 100,
+      timestamp: 200,
+    });
+    const longNew = JSON.stringify({
+      version: 1,
+      pad,
+      sessionId: 'new-tail-X',
+      project: '/proj/a',
+      runScoped: true,
+      startTime: 100,
+      timestamp: 200,
+    });
+    expect(Buffer.byteLength(longOld)).toBe(Buffer.byteLength(longNew));
+    const sessionOffset = longOld.indexOf('old-tail-X');
+    expect(sessionOffset).toBeGreaterThan(128);
+    expect(longOld.length - (sessionOffset + 'old-tail-X'.length)).toBeLessThan(
+      128,
+    );
+    fs.writeFileSync(file, headLine + longOld);
+    const oldTarget = {
+      sessionId: 'old-tail-X',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    const newTarget = {
+      sessionId: 'new-tail-X',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    expect(isUsageCoveredSync(file, oldTarget)).toBe(true);
+    const oldStat = fs.statSync(file, { bigint: true });
+    fs.writeFileSync(file, headLine + longNew);
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+    try {
+      expect(isUsageCoveredSync(file, oldTarget)).toBe(false);
+      expect(isUsageCoveredSync(file, newTarget)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('rejects same-stamp rewrite of the final long newline-terminated record', () => {
+    const file = path.join(tmpDir, 'long-tail-newline.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        startTime: 10,
+        timestamp: 20,
+      }) + '\n';
+    const padIds = Array.from({ length: 60 }, (_, i) => `long-pad-${i}`);
+    const longOld = makeRecordLine({
+      sessionId: 'old-long-B',
+      project: '/proj/a',
+      runScoped: true,
+      startTime: 100,
+      timestamp: 200,
+      requestExecutionIds: padIds,
+    });
+    const longNew = makeRecordLine({
+      sessionId: 'new-long-C',
+      project: '/proj/a',
+      runScoped: true,
+      startTime: 100,
+      timestamp: 200,
+      requestExecutionIds: padIds,
+    });
+    expect(Buffer.byteLength(longOld)).toBe(Buffer.byteLength(longNew));
+    expect(Buffer.byteLength(longOld)).toBeGreaterThan(376);
+    fs.writeFileSync(file, headLine + longOld + '\n');
+    const oldTarget = {
+      sessionId: 'old-long-B',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    const newTarget = {
+      sessionId: 'new-long-C',
+      project: '/proj/a',
+      startTime: 100,
+      timestamp: 200,
+    };
+    expect(isUsageCoveredSync(file, oldTarget)).toBe(true);
+    const oldStat = fs.statSync(file, { bigint: true });
+    fs.writeFileSync(file, headLine + longNew + '\n');
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+    try {
+      expect(isUsageCoveredSync(file, oldTarget)).toBe(false);
+      expect(isUsageCoveredSync(file, newTarget)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('rejects a stale window when the rewritten source keeps sessionId/project but shortens bounds', async () => {
