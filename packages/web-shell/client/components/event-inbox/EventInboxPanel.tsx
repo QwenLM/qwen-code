@@ -548,8 +548,8 @@ export function EventInboxPanel({
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(
     undefined,
   );
-  const selectedEventIdRef = useRef<string | undefined>(selectedEventId);
-  selectedEventIdRef.current = selectedEventId;
+  const selectionRevisionRef = useRef(0);
+  const suppressSelectionRevisionRef = useRef(false);
   // Keep a snapshot of the selected event so auto-resolution never yanks an
   // active ChatPane away while the user is reading or typing in it.
   const [selectedSnapshot, setSelectedSnapshot] = useState<
@@ -559,6 +559,9 @@ export function EventInboxPanel({
   const [sideLiveSession, setSideLiveSession] =
     useState<SidePaneLiveSessionReport | null>(null);
   const [undoToast, setUndoToast] = useState<InboxUndoToastEntry | null>(null);
+  const [narrowToastBottomPx, setNarrowToastBottomPx] = useState<number | null>(
+    null,
+  );
   const undoSeqRef = useRef(0);
   const dismissUndoToast = useCallback((id?: number) => {
     setUndoToast((current) =>
@@ -706,6 +709,9 @@ export function EventInboxPanel({
 
   const selectEventById = useCallback(
     (eventId: string | undefined) => {
+      if (!suppressSelectionRevisionRef.current) {
+        selectionRevisionRef.current += 1;
+      }
       setActionError(null);
       setSelectedEventId(eventId);
       if (!eventId) {
@@ -753,9 +759,14 @@ export function EventInboxPanel({
         advanceSelected,
       );
       if (advanced) {
-        selectEventById(nextSelectionId);
+        suppressSelectionRevisionRef.current = true;
+        try {
+          selectEventById(nextSelectionId);
+        } finally {
+          suppressSelectionRevisionRef.current = false;
+        }
       }
-      const afterSelectedId = advanced ? nextSelectionId : previousSelectedId;
+      const afterSelectionRevision = selectionRevisionRef.current;
       const message =
         ackedIds.length === 1
           ? t('eventInbox.undoToast.ackedSingle')
@@ -765,7 +776,7 @@ export function EventInboxPanel({
         if (
           previousSelectedId &&
           restored.includes(previousSelectedId) &&
-          selectedEventIdRef.current === afterSelectedId
+          selectionRevisionRef.current === afterSelectionRevision
         ) {
           selectEventById(previousSelectedId);
         }
@@ -1098,6 +1109,51 @@ export function EventInboxPanel({
     restoreOverlayFocus.current?.focus?.();
     restoreOverlayFocus.current = null;
   }, [showSideOverlay]);
+
+  useLayoutEffect(() => {
+    if (!showSideOverlay || !selectedItem || !undoToast) {
+      setNarrowToastBottomPx(null);
+      return;
+    }
+    const overlay = narrowOverlayRef.current;
+    if (!overlay) return;
+    const measure = () => {
+      const surface = overlay.querySelector('[data-testid="chat-surface"]');
+      const footer = surface?.lastElementChild;
+      if (!(footer instanceof HTMLElement)) {
+        setNarrowToastBottomPx(null);
+        return;
+      }
+      const overlayRect = overlay.getBoundingClientRect();
+      const footerRect = footer.getBoundingClientRect();
+      if (
+        footerRect.height <= 0 ||
+        footerRect.top <= overlayRect.top ||
+        footerRect.top >= overlayRect.bottom
+      ) {
+        setNarrowToastBottomPx(null);
+        return;
+      }
+      setNarrowToastBottomPx(
+        Math.max(14, Math.round(overlayRect.bottom - footerRect.top + 8)),
+      );
+    };
+    measure();
+    const surface = overlay.querySelector('[data-testid="chat-surface"]');
+    const footer = surface?.lastElementChild;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => measure())
+        : null;
+    if (surface) resizeObserver?.observe(surface);
+    if (footer instanceof HTMLElement) resizeObserver?.observe(footer);
+    resizeObserver?.observe(overlay);
+    window.addEventListener('resize', measure);
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [selectedEventId, selectedItem, showSideOverlay, undoToast]);
 
   return (
     <div
@@ -1671,6 +1727,13 @@ export function EventInboxPanel({
             />
           )}
         </div>
+        {!showSideOverlay ? (
+          <InboxUndoToast
+            entry={undoToast}
+            enabled={!showingAgent}
+            onDismiss={dismissUndoToast}
+          />
+        ) : null}
       </div>
 
       {batch.dialog}
@@ -1801,14 +1864,18 @@ export function EventInboxPanel({
             onLiveSessionChange={setSideLiveSession}
             onTerminalArchived={handleTerminalArchived}
           />
+          <InboxUndoToast
+            entry={undoToast}
+            enabled={!showingAgent}
+            onDismiss={dismissUndoToast}
+            regionStyle={
+              narrowToastBottomPx !== null
+                ? { bottom: narrowToastBottomPx }
+                : undefined
+            }
+          />
         </div>
       ) : null}
-
-      <InboxUndoToast
-        entry={undoToast}
-        enabled={!showingAgent}
-        onDismiss={dismissUndoToast}
-      />
     </div>
   );
 }

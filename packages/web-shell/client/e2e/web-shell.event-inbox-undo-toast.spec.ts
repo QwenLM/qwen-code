@@ -1,0 +1,284 @@
+import { expect, test } from './utils/test';
+import type { Locator, Page } from '@playwright/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const workspaceCwd = '/tmp/event-inbox-undo-e2e/project';
+
+function createScenario() {
+  return createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'idle-session',
+    displayName: 'Baseline chat',
+    sessions: [
+      {
+        sessionId: 'approval-session',
+        displayName: 'Approve deployment',
+        isWaitingForPermission: true,
+        hasActivePrompt: true,
+        workspaceCwd,
+        clientCount: 1,
+        updatedAt: '2026-12-14T10:05:00.000Z',
+        branch: { name: 'feat/deploy-guard', baseBranch: 'main' },
+      },
+      {
+        sessionId: 'error-session',
+        displayName: 'Fix flaky parser',
+        hasTurnError: true,
+        hasActivePrompt: false,
+        workspaceCwd,
+        clientCount: 1,
+        updatedAt: '2026-12-14T10:04:00.000Z',
+        branch: { name: 'fix/parser-edge', baseBranch: 'main' },
+      },
+      {
+        sessionId: 'pr-failing-session',
+        displayName: 'PR #20433 CI triage',
+        hasActivePrompt: false,
+        workspaceCwd,
+        clientCount: 1,
+        updatedAt: '2026-12-14T10:03:00.000Z',
+        branch: { name: 'feat/pr-triage', baseBranch: 'main' },
+        prs: [
+          {
+            number: 20433,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20433',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-14T10:03:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 2,
+            },
+          },
+        ],
+      },
+      {
+        sessionId: 'idle-session',
+        displayName: 'Baseline chat',
+        hasActivePrompt: false,
+        workspaceCwd,
+        clientCount: 1,
+        updatedAt: '2026-12-14T10:00:00.000Z',
+        branch: { name: 'main', baseBranch: 'main' },
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'session_archive',
+        'workspace_session_metadata',
+      ],
+    },
+  });
+}
+
+async function centerPoint(locator: Locator) {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  return {
+    x: box!.x + box!.width / 2,
+    y: box!.y + box!.height / 2,
+    box: box!,
+  };
+}
+
+async function expectElementAtPoint(page: Page, locator: Locator) {
+  const { x, y } = await centerPoint(locator);
+  const hits = await locator.evaluate(
+    (target, point) => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      return Boolean(hit && (target === hit || target.contains(hit)));
+    },
+    { x, y },
+  );
+  expect(hits).toBe(true);
+  return { x, y };
+}
+
+function overlaps(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+) {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+const fixCard = (page: Page) =>
+  page
+    .locator('[data-testid="event-inbox-card"]')
+    .filter({ hasText: 'Fix flaky parser' });
+
+test('undo toast stays clickable with composer controls across wide and narrow layouts @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await installMockDaemon(page, createScenario(), {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route('**/daemon/inbox/agent', (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto('/event-inbox?lang=en');
+  await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
+  await expect(page.getByTestId('event-inbox-workbench')).toHaveAttribute(
+    'data-layout',
+    'wide',
+  );
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(3);
+
+  await fixCard(page).click();
+  const sidePane = page.getByTestId('event-inbox-side-pane');
+  await expect(sidePane).toBeVisible();
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'Fix flaky parser',
+  );
+  const modelButton = page.locator('[data-web-shell-model-button]').first();
+  const addButton = page.getByTestId('composer-add-menu-trigger').first();
+  await expect(modelButton).toBeVisible();
+  await expect(addButton).toBeVisible();
+
+  // Wide: Done & Next anchors the toast to the list column, clear of the side composer.
+  await page.getByTestId('event-inbox-done-and-next').click();
+  const undoToast = page.getByTestId('event-inbox-undo-toast');
+  await expect(undoToast).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(2);
+  const leftBox = await page.getByTestId('event-inbox-list-pane').boundingBox();
+  const rightBox = await page
+    .getByTestId('event-inbox-right-column')
+    .boundingBox();
+  const toastBox = await undoToast.boundingBox();
+  expect(leftBox).not.toBeNull();
+  expect(rightBox).not.toBeNull();
+  expect(toastBox).not.toBeNull();
+  expect(toastBox!.x).toBeGreaterThanOrEqual(leftBox!.x - 1);
+  expect(toastBox!.x + toastBox!.width).toBeLessThanOrEqual(
+    leftBox!.x + leftBox!.width + 1,
+  );
+  expect(toastBox!.x + toastBox!.width).toBeLessThanOrEqual(rightBox!.x + 1);
+
+  const modelBox = await centerPoint(modelButton);
+  const addBox = await centerPoint(addButton);
+  expect(overlaps(toastBox!, modelBox.box)).toBe(false);
+  expect(overlaps(toastBox!, addBox.box)).toBe(false);
+
+  const modelPoint = await expectElementAtPoint(page, modelButton);
+  await page.mouse.click(modelPoint.x, modelPoint.y);
+  const modelPicker = page.locator('[data-web-shell-model-picker]').first();
+  await expect(modelPicker).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modelPicker).toBeHidden();
+
+  const addPoint = await expectElementAtPoint(page, addButton);
+  await page.mouse.click(addPoint.x, addPoint.y);
+  const addMenu = page
+    .locator('[data-slot="dropdown-menu-content"][data-state="open"]')
+    .first();
+  await expect(addMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(addMenu).toBeHidden();
+  // Let the closed dropdown release pointer-events before hit-testing the toast.
+  await page.waitForTimeout(150);
+
+  await expect(undoToast).toBeVisible();
+  const undoPoint = await expectElementAtPoint(
+    page,
+    page.getByTestId('event-inbox-undo'),
+  );
+  await page.mouse.click(undoPoint.x, undoPoint.y);
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(3);
+  await expect(undoToast).toBeHidden();
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'Fix flaky parser',
+  );
+
+  // Narrow: resizing opens the side-pane overlay; the toast reserves space above the composer.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('event-inbox-workbench')).toHaveAttribute(
+    'data-layout',
+    'narrow',
+  );
+  const narrowOverlay = page.getByTestId('event-inbox-narrow-overlay');
+  await expect(narrowOverlay).toBeVisible();
+  await expect(sidePane).toBeVisible();
+  await expect(modelButton).toBeVisible();
+  await expect(addButton).toBeVisible();
+
+  await page.getByTestId('event-inbox-done-and-next').click();
+  await expect(undoToast).toBeVisible();
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(2);
+  const overlayBox = await narrowOverlay.boundingBox();
+  const narrowToastBox = await undoToast.boundingBox();
+  const footerBox = await page.evaluate(() => {
+    const surface = document.querySelector(
+      '[data-testid="event-inbox-narrow-overlay"] [data-testid="chat-surface"]',
+    );
+    const footer = surface?.lastElementChild;
+    if (!(footer instanceof HTMLElement)) return null;
+    const rect = footer.getBoundingClientRect();
+    return {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  expect(overlayBox).not.toBeNull();
+  expect(narrowToastBox).not.toBeNull();
+  expect(footerBox).not.toBeNull();
+  expect(narrowToastBox!.y + narrowToastBox!.height).toBeLessThanOrEqual(
+    footerBox!.y + 1,
+  );
+  expect(narrowToastBox!.x).toBeGreaterThanOrEqual(0);
+  expect(narrowToastBox!.x + narrowToastBox!.width).toBeLessThanOrEqual(390);
+  expect(
+    overlaps(
+      narrowToastBox!,
+      await centerPoint(modelButton).then((p) => p.box),
+    ),
+  ).toBe(false);
+  expect(
+    overlaps(narrowToastBox!, await centerPoint(addButton).then((p) => p.box)),
+  ).toBe(false);
+
+  const narrowModelPoint = await expectElementAtPoint(page, modelButton);
+  await page.mouse.click(narrowModelPoint.x, narrowModelPoint.y);
+  const narrowModelSheet = page
+    .locator('[data-web-shell-model-picker], [data-web-shell-model-sheet]')
+    .first();
+  await expect(narrowModelSheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(narrowModelSheet).toBeHidden();
+
+  const narrowAddPoint = await expectElementAtPoint(page, addButton);
+  await page.mouse.click(narrowAddPoint.x, narrowAddPoint.y);
+  const narrowAddMenu = page
+    .locator(
+      '[data-web-shell-mobile-add-menu], [data-slot="dropdown-menu-content"][data-state="open"]',
+    )
+    .first();
+  await expect(narrowAddMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(narrowAddMenu).toBeHidden();
+  // Let the closed menu release pointer-events before hit-testing the toast.
+  await page.waitForTimeout(150);
+
+  await expect(undoToast).toBeVisible();
+  const narrowUndoPoint = await expectElementAtPoint(
+    page,
+    page.getByTestId('event-inbox-undo'),
+  );
+  await page.mouse.click(narrowUndoPoint.x, narrowUndoPoint.y);
+  await expect(page.getByTestId('event-inbox-card')).toHaveCount(3);
+  await expect(undoToast).toBeHidden();
+  await expect(page.getByTestId('event-inbox-side-title')).toContainText(
+    'Fix flaky parser',
+  );
+});

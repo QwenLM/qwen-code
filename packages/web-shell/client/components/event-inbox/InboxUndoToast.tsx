@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Undo2Icon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
@@ -27,6 +27,7 @@ export interface InboxUndoToastProps {
   entry: InboxUndoToastEntry | null;
   enabled?: boolean;
   onDismiss: (id: number) => void;
+  regionStyle?: CSSProperties;
 }
 
 function isUndoBlockedByTarget(
@@ -40,6 +41,7 @@ export function InboxUndoToast({
   entry,
   enabled = true,
   onDismiss,
+  regionStyle,
 }: InboxUndoToastProps) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
@@ -68,7 +70,9 @@ export function InboxUndoToast({
       if (event.repeat || event.isComposing || event.altKey || event.shiftKey) {
         return;
       }
-      const isZ = event.key.toLowerCase() === 'z' || event.code === 'KeyZ';
+      const key = event.key.toLowerCase();
+      const isLatinLetter = key.length === 1 && key >= 'a' && key <= 'z';
+      const isZ = isLatinLetter ? key === 'z' : event.code === 'KeyZ';
       if (!isZ) return;
       const target = event.composedPath()[0] ?? event.target;
       if (isUndoBlockedByTarget(target, portalRoot)) return;
@@ -83,7 +87,7 @@ export function InboxUndoToast({
   if (!entry || !enabled) return null;
 
   return (
-    <div className={styles.undoToastRegion}>
+    <div className={styles.undoToastRegion} style={regionStyle}>
       <div
         className={styles.undoToast}
         role="status"

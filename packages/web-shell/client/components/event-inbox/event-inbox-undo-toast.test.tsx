@@ -6,12 +6,15 @@
  */
 
 import * as React from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import {
   afterEach,
@@ -380,6 +383,162 @@ describe('EventInboxPanel unified undo toast', () => {
     fireEvent.click(screen.getByTestId('event-inbox-tab-inbox'));
     expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
   });
+
+  it('restores selection only when the user has not navigated after the action', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00.000Z'));
+    mocks.scopedSessions = [
+      makeSummary({
+        sessionId: 'sess-1',
+        displayName: 'First Error',
+        updatedAt: '2026-12-22T09:50:00.000Z',
+      }),
+      makeSummary({
+        sessionId: 'sess-2',
+        displayName: 'Second Error',
+        updatedAt: '2026-12-22T09:40:00.000Z',
+      }),
+      makeSummary({
+        sessionId: 'sess-3',
+        displayName: 'Third Error',
+        updatedAt: '2026-12-22T09:30:00.000Z',
+      }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    fireEvent.click(screen.getByTestId('event-inbox-done-and-next'));
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Second Error',
+    );
+    const thirdCard = screen
+      .getAllByTestId('event-inbox-card')
+      .find((el) => el.textContent?.includes('Third Error'));
+    expect(thirdCard).toBeTruthy();
+    fireEvent.click(thirdCard!);
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Third Error',
+    );
+
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(3);
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Third Error',
+    );
+    expect(readInboxAckMap()).toEqual({});
+  });
+
+  it('does not restore selection when the user leaves and returns to the same card', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00.000Z'));
+    mocks.scopedSessions = [
+      makeSummary({
+        sessionId: 'sess-1',
+        displayName: 'First Error',
+        updatedAt: '2026-12-22T09:50:00.000Z',
+      }),
+      makeSummary({
+        sessionId: 'sess-2',
+        displayName: 'Second Error',
+        updatedAt: '2026-12-22T09:40:00.000Z',
+      }),
+      makeSummary({
+        sessionId: 'sess-3',
+        displayName: 'Third Error',
+        updatedAt: '2026-12-22T09:30:00.000Z',
+      }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getAllByTestId('event-inbox-card')[0]!);
+    fireEvent.click(screen.getByTestId('event-inbox-done-and-next'));
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Second Error',
+    );
+
+    const findCard = (label: string) =>
+      screen
+        .getAllByTestId('event-inbox-card')
+        .find((el) => el.textContent?.includes(label));
+    fireEvent.click(findCard('Third Error')!);
+    fireEvent.click(findCard('Second Error')!);
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Second Error',
+    );
+
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(3);
+    expect(screen.getByTestId('event-inbox-side-title').textContent).toContain(
+      'Second Error',
+    );
+  });
+
+  it('dismisses an active undo toast when clearing resolved acknowledgements', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00.000Z'));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-clear', displayName: 'Clear Me' }),
+    ];
+
+    renderPanel();
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-tab-resolved'));
+    fireEvent.click(screen.getByTestId('event-inbox-clear'));
+    expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
+    expect(readInboxAckMap()).toEqual({});
+  });
+
+  it('hides the undo toast while the embedded Inbox Agent view is open', async () => {
+    let resolveAgent!: (value: { models: []; messages: [] }) => void;
+    const agentPromise = new Promise<{ models: []; messages: [] }>(
+      (resolve) => {
+        resolveAgent = resolve;
+      },
+    );
+    mockClient.getInboxAgent.mockReturnValue(agentPromise);
+    mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'assist' });
+    mockClient.getInboxAgentSettings.mockResolvedValue({
+      settings: { mode: 'assist' },
+    });
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    mocks.scopedSessions = [
+      makeSummary({ sessionId: 'sess-agent', displayName: 'Agent Card' }),
+    ];
+
+    renderPanel();
+    await waitFor(
+      () => expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1),
+      { timeout: 3000 },
+    );
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+
+    await act(async () => {
+      resolveAgent({ models: [], messages: [] });
+      await agentPromise;
+    });
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole('region', { name: 'Inbox Agent' }) ??
+            screen.queryByRole('button', { name: 'Inbox Agent' }),
+        ).toBeTruthy(),
+      { timeout: 3000 },
+    );
+    if (!screen.queryByRole('region', { name: 'Inbox Agent' })) {
+      fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    }
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole('region', { name: 'Inbox Agent' }),
+        ).toBeTruthy(),
+      { timeout: 3000 },
+    );
+    expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
+  });
 });
 
 describe('InboxUndoToast keyboard guards', () => {
@@ -461,5 +620,87 @@ describe('InboxUndoToast keyboard guards', () => {
       overlay.remove();
       portalHost.remove();
     }
+  });
+
+  it('prefers the logical key over the physical code on alternate layouts', () => {
+    const onUndo = vi.fn();
+    const onDismiss = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast
+          entry={{ id: 3, message: 'Marked done', onUndo }}
+          onDismiss={onDismiss}
+        />
+      </I18nProvider>,
+    );
+
+    // QWERTZ: the key labeled Y reports key='y' with physical code='KeyZ'.
+    fireEvent.keyDown(window, { key: 'y', code: 'KeyZ', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'y', code: 'KeyZ' });
+    expect(onUndo).not.toHaveBeenCalled();
+    expect(screen.getByTestId('event-inbox-undo-toast')).toBeTruthy();
+
+    // QWERTZ: the key labeled Z reports key='z' with physical code='KeyY'.
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyY' });
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores modified, repeated, or composing Z keydowns', () => {
+    const onUndo = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast
+          entry={{ id: 4, message: 'Marked done', onUndo }}
+          onDismiss={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', altKey: true });
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', repeat: true });
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', isComposing: true });
+    expect(onUndo).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes status semantics and accessible action names', () => {
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast
+          entry={{ id: 5, message: 'Marked done', onUndo: vi.fn() }}
+          onDismiss={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const toast = screen.getByTestId('event-inbox-undo-toast');
+    expect(toast.getAttribute('role')).toBe('status');
+    expect(toast.getAttribute('aria-live')).toBe('polite');
+    const undo = screen.getByTestId('event-inbox-undo');
+    expect(undo.textContent).toContain('Undo');
+    expect(undo.getAttribute('title')).toBe('Undo (Z)');
+    expect(
+      screen.getByTestId('event-inbox-undo-dismiss').getAttribute('aria-label'),
+    ).toBe('Dismiss notice');
+  });
+});
+
+describe('EventInboxPanel module CSS', () => {
+  it('anchors the list column and keeps coarse-pointer undo toast targets at 44px', () => {
+    const css = readFileSync(
+      resolve(
+        process.cwd(),
+        'client/components/event-inbox/EventInboxPanel.module.css',
+      ),
+      'utf8',
+    );
+    expect(css).toMatch(/\.leftColumn\s*\{[^}]*position:\s*relative/);
+    const coarse = css.slice(css.indexOf('@media (pointer: coarse)'));
+    expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-height:\s*44px/);
+    expect(coarse).toMatch(/\.undoToast button\s*\{[^}]*min-width:\s*44px/);
   });
 });
