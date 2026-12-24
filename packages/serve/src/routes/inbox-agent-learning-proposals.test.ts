@@ -25,6 +25,7 @@ import {
 } from '../inbox/agent-settings.js';
 import { createInboxEpisodeStore } from '../inbox/episode-store.js';
 import { createInboxExperienceStore } from '../inbox/experience-store.js';
+import { replayInboxPolicies } from '../inbox/policy-replay.js';
 import {
   createInboxPolicyProposalService,
   resolveInboxProposalsFilePath,
@@ -176,13 +177,13 @@ async function startServer(
   tagListener(server, { kind: 'primary' });
   await once(server, 'listening');
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { baseUrl, state, experienceStore, service };
+  return { baseUrl, state, episodeStore, experienceStore, service };
 }
 describe('registerInboxAgentLearningProposalRoutes', () => {
   it('passes real SDK learningValidators end-to-end across mine, list, snooze, accept, and rollback', async ({
     onTestFinished,
   }) => {
-    const { baseUrl, state, experienceStore } =
+    const { baseUrl, state, episodeStore, experienceStore } =
       await startServer(onTestFinished);
     const client = new DaemonClient({ baseUrl, token: 'primary-secret' });
     const learning = createInboxLearningClient(client);
@@ -196,13 +197,11 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     const expProp = mined.created.find(
       (p) => p.kind === 'experience_candidate',
     )!;
-    // Filter by workspaceId and status via SDK
     const listedA = await learning.listInboxProposals({
       workspaceId: 'ws-a',
       status: 'pending',
     });
     expect(listedA.items).toEqual([policyProp]);
-    // Snooze then advance clock to wake
     const snoozed = await learning.decideInboxProposal(policyProp.id, {
       settingsRevision: state.revision,
       choice: 'snooze',
@@ -217,10 +216,19 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     expect(wokenList.items).toHaveLength(1);
     // Accept policy proposal validated by SDK learningValidators().decideResult(id)
     const editedPolicy = { ...policyProp.draftPolicy!, name: 'Edited dismiss' };
+    const editedReplay = replayInboxPolicies({
+      baselineSettings: state.settings,
+      candidateSettings: { ...state.settings, policies: [editedPolicy] },
+      episodes: episodeStore.list({ workspaceId: 'ws-a', limit: 100 }).items,
+      authorizedWorkspaceIds: ['ws-a'],
+      workspaceIds: ['ws-a'],
+      now: state.nowMs,
+    });
     const accepted = await learning.decideInboxProposal(policyProp.id, {
       settingsRevision: state.revision,
       choice: 'accept',
       editedPolicy,
+      expectedReplayId: editedReplay.id,
     });
     expect(accepted.proposal.status).toBe('accepted');
     expect(accepted.proposal.draftPolicy).toEqual(editedPolicy);
@@ -230,6 +238,7 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     const acceptedExp = await learning.decideInboxProposal(expProp.id, {
       settingsRevision: accepted.settingsView!.revision,
       choice: 'accept',
+      expectedReplayId: expProp.replaySummary.id!,
     });
     expect(acceptedExp.proposal.status).toBe('accepted');
     expect(acceptedExp.settingsView).toBeUndefined();
@@ -338,6 +347,7 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         body: {
           settingsRevision: state.revision,
           choice: 'accept',
+          expectedReplayId: prop.replaySummary.id!,
           editedPolicy: {
             ...prop.draftPolicy,
             allowedActions: ['dispatch_playbook'],
@@ -360,7 +370,11 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     expect(state.settings.policies).toEqual([]);
     // 409 stale revision
     const rConflict = await req('POST', `${base}/${prop.id}/decide`, {
-      body: { settingsRevision: state.revision - 1, choice: 'accept' },
+      body: {
+        settingsRevision: state.revision - 1,
+        choice: 'accept',
+        expectedReplayId: prop.replaySummary.id!,
+      },
     });
     expect(rConflict.status).toBe(409);
     // 404 unknown proposal

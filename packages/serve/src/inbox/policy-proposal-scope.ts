@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isDeepStrictEqual } from 'node:util';
 import {
   INBOX_AGENT_MODES,
   INBOX_AGENT_PR_SIGNALS,
@@ -156,24 +155,6 @@ function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
     }
   }
   return scopes;
-}
-
-export function replaySummaryImpactsDiffer(
-  before: unknown,
-  after: unknown,
-): boolean {
-  const strip = (value: unknown) => {
-    const {
-      id: _id,
-      computedAt: _computedAt,
-      ...rest
-    } = value as {
-      id?: string;
-      computedAt?: number;
-    };
-    return rest;
-  };
-  return !isDeepStrictEqual(strip(before), strip(after));
 }
 
 export function hasEffectiveAccessEscalation(

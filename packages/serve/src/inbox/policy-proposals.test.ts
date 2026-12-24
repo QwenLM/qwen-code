@@ -34,6 +34,7 @@ import {
   type InboxEpisodeInput,
 } from './episode-store.js';
 import { createInboxExperienceStore } from './experience-store.js';
+import { replayInboxPolicies } from './policy-replay.js';
 import {
   InboxProposalError,
   assertDraftPolicyNoEscalation,
@@ -670,10 +671,28 @@ describe('Edited acceptance replay', () => {
         'dismiss_event' as const,
       ],
     };
+    const editedReplay = replayInboxPolicies({
+      baselineSettings: h.state.settings,
+      candidateSettings: { ...h.state.settings, policies: [editedPolicy] },
+      episodes: h.episodeStore.list({ workspaceId: 'ws-a', limit: 100 }).items,
+      authorizedWorkspaceIds: ['ws-a'],
+      workspaceIds: ['ws-a'],
+      now: h.state.nowMs,
+    });
+    expect(() =>
+      h.service.decide(proposal!.id, {
+        choice: 'accept',
+        settingsRevision: h.state.revision,
+        editedPolicy,
+        expectedReplayId: proposal!.replaySummary.id!,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.service.get(proposal!.id).status).toBe('pending');
     const accepted = h.service.decide(proposal!.id, {
       choice: 'accept',
       settingsRevision: h.state.revision,
       editedPolicy,
+      expectedReplayId: editedReplay.id,
     });
     expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
     expect(accepted.proposal.replaySummary.agreementRate).toBe(0);
@@ -732,6 +751,7 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         settingsRevision: h.state.revision,
         choice: 'accept',
         editedPolicy: { ...grant, id: 'learned', ...edit },
+        expectedReplayId: proposal!.replaySummary.id!,
       });
     for (const edit of edits) {
       expect(() => accept(edit)).toThrowError(

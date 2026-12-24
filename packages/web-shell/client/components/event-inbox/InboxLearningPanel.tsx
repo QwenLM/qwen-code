@@ -809,6 +809,7 @@ export function InboxLearningPanel({
                               {
                                 settingsRevision: view.revision,
                                 choice: 'accept',
+                                expectedReplayId: report.id,
                                 editedPolicy,
                               },
                               signal,
@@ -906,6 +907,7 @@ export function InboxLearningPanel({
                               {
                                 settingsRevision: view.revision,
                                 choice: 'accept',
+                                expectedReplayId: proposal.replaySummary.id!,
                               },
                               signal,
                             );

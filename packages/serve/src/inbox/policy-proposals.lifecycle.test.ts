@@ -24,6 +24,7 @@ import {
   type InboxEpisodeInput,
 } from './episode-store.js';
 import { createInboxExperienceStore } from './experience-store.js';
+import { replayInboxPolicies } from './policy-replay.js';
 import {
   assertDraftPolicyNoEscalation,
   createInboxPolicyProposalService,
@@ -163,7 +164,7 @@ function createHarness(options?: {
       },
     };
   const file = resolveInboxProposalsFilePath(join(dir, 'agent.audit.json'));
-  const service = createInboxPolicyProposalService({
+  const rawService = createInboxPolicyProposalService({
     file,
     isWorkspaceVisible: isVisible,
     episodeStore,
@@ -172,6 +173,40 @@ function createHarness(options?: {
     polishRationale: options?.polishRationale,
     now: () => state.nowMs,
   });
+  const service: typeof rawService = {
+    ...rawService,
+    decide(id, request) {
+      const raw = request as {
+        choice?: unknown;
+        editedPolicy?: InboxAgentPolicy;
+        expectedReplayId?: string;
+      } | null;
+      if (raw?.choice !== 'accept' || raw.expectedReplayId !== undefined)
+        return rawService.decide(id, request);
+      const existing = rawService.get(id);
+      const candidate = raw.editedPolicy ?? existing.draftPolicy!;
+      const policies =
+        existing.kind === 'create_policy'
+          ? [...state.settings.policies, candidate]
+          : state.settings.policies.map((p) =>
+              p.id === existing.targetPolicyId ? candidate : p,
+            );
+      const reportId = raw.editedPolicy
+        ? replayInboxPolicies({
+            baselineSettings: state.settings,
+            candidateSettings: { ...state.settings, policies },
+            episodes: episodeStore.list({
+              workspaceId: existing.workspaceId,
+              limit: 100,
+            }).items,
+            authorizedWorkspaceIds: [existing.workspaceId],
+            workspaceIds: [existing.workspaceId],
+            now: state.nowMs,
+          }).id
+        : existing.replaySummary.id!;
+      return rawService.decide(id, { ...raw!, expectedReplayId: reportId });
+    },
+  };
   function addEpisodes(
     count: number,
     template: EpisodeTemplate,
@@ -680,15 +715,20 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       { ...dismissTurn, proposedAction: 'dismiss_event', humanAction: 'undo' },
       10_000,
     );
-    const accept = {
+    const staleAccept = {
       choice: 'accept' as const,
       settingsRevision: h.state.revision,
+      expectedReplayId: proposal!.replaySummary.id!,
     };
-    expectStatus(() => h.service.decide(proposal!.id, accept), 409);
+    expectStatus(() => h.service.decide(proposal!.id, staleAccept), 409);
     expect(h.service.get(proposal!.id).replaySummary.falsePositiveCount).toBe(
       1,
     );
-    const accepted = h.service.decide(proposal!.id, accept);
+    expectStatus(() => h.service.decide(proposal!.id, staleAccept), 409);
+    const accepted = h.service.decide(proposal!.id, {
+      ...staleAccept,
+      expectedReplayId: h.service.get(proposal!.id).replaySummary.id!,
+    });
     expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
   });
 });
