@@ -58,7 +58,6 @@ class HostedExternalWorkerRestartIT {
     private static final String TOKEN = "external-restart-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
     private static final String WORKSPACE = "workspace";
-    private static final int WORKER_PORT = 43190;
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -72,6 +71,7 @@ class HostedExternalWorkerRestartIT {
     private Path evidence;
     private String node;
     private int port;
+    private int workerPort;
     private int boots;
     private int workerBoots;
     private HttpServer model;
@@ -126,6 +126,8 @@ class HostedExternalWorkerRestartIT {
         assertThat(cli).isRegularFile();
         temporary = temporary.toRealPath();
         mount = temporary.resolve("mount");
+        // The default port lies in the ephemeral range, where an outgoing connection can hold it.
+        workerPort = reservePort();
         evidence = temporary.resolve("processes.jsonl");
         Files.createDirectory(temporary.resolve("decoy"));
         var ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
@@ -227,7 +229,7 @@ class HostedExternalWorkerRestartIT {
                 response.put("handle", json.convertValue(request.path("handle"), Map.class));
             } else if (worker != null && worker.isAlive()) {
                 response.put("state", "RUNNING");
-                response.put("endpoint", "http://127.0.0.1:" + WORKER_PORT);
+                response.put("endpoint", "http://127.0.0.1:" + workerPort);
                 response.put("storage", Map.of("continuity", "confirms", "mountRoot", mount.toString(), "storageRef",
                         DigestUtils.sha256Hex("{\"physicalKey\":\"" + tenant
                                 + "\",\"providerId\":\"external\",\"registrationRevision\":1}")));
@@ -248,7 +250,8 @@ class HostedExternalWorkerRestartIT {
 
     private void startWorker() throws IOException {
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "managed-runtime-worker", "--container-boot",
-                temporary.resolve("worker/boot.json").toString()).directory(temporary.resolve("worker").toFile())
+                temporary.resolve("worker/boot.json").toString(), "--port", Integer.toString(workerPort))
+                .directory(temporary.resolve("worker").toFile())
                 .redirectError(temporary.resolve("worker-" + ++workerBoots + ".log").toFile());
         var env = builder.environment();
         env.clear();
