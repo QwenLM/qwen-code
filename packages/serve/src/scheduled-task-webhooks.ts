@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import type { Request } from 'express';
 import {
   getCronFilePath,
-  readCronTasks,
+  parseCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { SCHEDULED_TASK_RUN_INSTRUCTION } from './support/runtime/scheduled-task-run.js';
@@ -202,14 +202,18 @@ async function withFileLock<T>(
   return withKeyedLock(fileWriteChains, filePath, fn);
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
+async function readCronTasksIfPresent(
+  workspaceCwd: string,
+): Promise<ReturnType<typeof parseCronTasks> | null> {
+  const filePath = getCronFilePath(workspaceCwd);
+  let raw: string;
   try {
-    await fs.access(filePath);
-    return true;
+    raw = await fs.readFile(filePath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
+  return parseCronTasks(raw, filePath);
 }
 
 export async function withScheduledTaskWebhookTaskLock<T>(
@@ -514,16 +518,16 @@ async function writePrivateJsonAtomic(
   }
 }
 
-async function readWebhooksFile(
+async function readWebhooksFileIfPresent(
   workspaceCwd: string,
-): Promise<StoredScheduledTaskWebhook[]> {
+): Promise<StoredScheduledTaskWebhook[] | null> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   let raw: string;
   try {
     raw = await fs.readFile(filePath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return [];
+      return null;
     }
     throw new ScheduledTaskWebhookStoreError(
       'webhook_store_unreadable',
@@ -551,6 +555,12 @@ async function readWebhooksFile(
     );
   }
   return parsed['webhooks'];
+}
+
+async function readWebhooksFile(
+  workspaceCwd: string,
+): Promise<StoredScheduledTaskWebhook[]> {
+  return (await readWebhooksFileIfPresent(workspaceCwd)) ?? [];
 }
 
 async function readDeliveriesFile(
@@ -842,9 +852,8 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   try {
     await withFileLock(configPath, async () => {
-      if (!(await fileExists(configPath))) return;
-      const records = await readWebhooksFile(workspaceCwd);
-      if (!(await fileExists(configPath))) return;
+      const records = await readWebhooksFileIfPresent(workspaceCwd);
+      if (records === null) return;
       const validKeys = new Set(
         records.map((record) => webhookDeliveryStorageKey(record)),
       );
@@ -872,15 +881,13 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
 export async function reconcileScheduledTaskWebhooks(
   workspaceCwd: string,
 ): Promise<void> {
-  const cronFilePath = getCronFilePath(workspaceCwd);
   let tasks;
   try {
-    if (!(await fileExists(cronFilePath))) return;
-    tasks = await readCronTasks(workspaceCwd);
-    if (!(await fileExists(cronFilePath))) return;
+    tasks = await readCronTasksIfPresent(workspaceCwd);
   } catch {
     return;
   }
+  if (tasks === null) return;
   const liveOwners = new Set(
     tasks.map((task) =>
       webhookOwnerStorageKey(task.id, task.sessionId ?? null),
@@ -902,10 +909,8 @@ export async function reconcileScheduledTaskWebhooks(
         workspaceCwd,
         orphan.taskId,
         async () => {
-          const lockCronFilePath = getCronFilePath(workspaceCwd);
-          if (!(await fileExists(lockCronFilePath))) return;
-          const freshTasks = await readCronTasks(workspaceCwd);
-          if (!(await fileExists(lockCronFilePath))) return;
+          const freshTasks = await readCronTasksIfPresent(workspaceCwd);
+          if (freshTasks === null) return;
           const ownerKey = webhookOwnerStorageKey(
             orphan.taskId,
             orphan.sessionId,
