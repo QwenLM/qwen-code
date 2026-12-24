@@ -9,9 +9,10 @@ public interface SessionMessageRelayStore {
             + " OR (l.transport_state NOT IN ('done', 'orphaned', 'unknown')"
             + " AND l.attempt_count < " + MAX_ATTEMPTS + "))";
 
+    /** {@code rootSessionId} names the sender's Session tree, itself for a root. */
     public record PendingMessage(String tenantId, String senderSessionId,
-            String messageId, String domain, String deliveryState,
-            String recordResourceId) {
+            String rootSessionId, String messageId, String domain,
+            String deliveryState, String recordResourceId) {
     }
 
     public record MessageRow(String tenantId, String senderSessionId,
@@ -50,6 +51,9 @@ public interface SessionMessageRelayStore {
 
     public MessageRow claim(String tenantId, String senderSessionId,
             String messageId, String owner, long leaseMillis, long now);
+
+    /** Keeps a running step's claim alive; false once the row was taken over or settled. */
+    public boolean renew(MessageRow row, String owner, long leaseMillis);
 
     public MessageRow find(String tenantId, String senderSessionId, String messageId);
 

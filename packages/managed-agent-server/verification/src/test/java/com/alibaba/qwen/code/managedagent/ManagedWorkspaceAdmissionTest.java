@@ -3003,7 +3003,7 @@ class ManagedWorkspaceAdmissionTest {
         ManagedAgentStore gated = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper,
                 Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         HarnessCoordinator noopCoordinator = new HarnessCoordinator(null,
-                null, null, null, null, Clock.systemUTC(),
+                null, null, null, Clock.systemUTC(),
                 new ManagedAgentProperties()) {
             @Override
             public void dispatch(String tenantId, String sessionId,

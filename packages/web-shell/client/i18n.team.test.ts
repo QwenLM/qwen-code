@@ -1,0 +1,36 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { getTranslator } from './i18n';
+import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
+import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages';
+
+describe('agent team panel i18n catalog parity', () => {
+  it('localizes every team.* key across all shipped Web Shell locales', () => {
+    const keys = Object.keys(TEAM_PANEL_MESSAGES_EN);
+    expect(keys.length).toBeGreaterThan(20);
+    const vars = {
+      completed: 2,
+      total: 4,
+      count: 3,
+      ids: '#1, #2',
+      time: 'just now',
+    };
+    for (const key of keys) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});

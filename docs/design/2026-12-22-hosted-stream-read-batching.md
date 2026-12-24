@@ -2,7 +2,7 @@
 
 [English](2026-12-22-hosted-stream-read-batching.md) | [简体中文](2026-12-22-hosted-stream-read-batching.zh-CN.md)
 
-Status: phase 1 (§4) is implemented with this design, 2026-12-22. Phase 2 (§5) is proposed and ships separately. Current-state claims describe `main` at `1febe7a310`. This is the design for #22043.
+Status: implemented, 2026-12-22. Phase 1 (§4) and phase 2 (§5) ship separately. Current-state claims describe `main` at `1febe7a310`. This is the design for #22043.
 
 ## 1. Problem and current state
 
@@ -61,9 +61,15 @@ Reading and processing chunks is about 78% of the extra cost, about 55 µs per c
 
 The wrapper is installed in `buildSessionAwareFetch`, which the OpenAI-compatible, DashScope, OpenAI Responses and Anthropic generators share.
 
-## 5. Phase 2: merging decoded text (proposed)
+## 5. Phase 2: merging decoded text
 
-After batching, one read still yields several provider chunks, and each passes through the chat loop. Phase 2 joins consecutive plain-text responses that are already decoded, after the converter and without waiting for more. In the prototype it saved nothing at medium load and about 15% near saturation, where phase 1 alone saves less. It is a separate change so that each effect can be measured.
+After batching, one read still yields several provider chunks, and each passes alone through logging, the chat loop and the Turn. `mergeDecodedText` joins consecutive responses that carry only text, or only thoughts, when they are already decoded. It runs after the converter, under the same host policy, in the OpenAI-compatible and Anthropic generators.
+
+- **No waiting.** It joins what is ready within the current event-loop turn. Text is never held for more to arrive.
+- **What is joined.** One candidate with one part that has text and nothing else. Usage, a finish reason, a tool call or its preparation, a signature and any other field pass through as the same object. The joined response is a copy, because a generator may keep what it has yielded.
+- **Leaving early.** Knowing that nothing more is ready takes a read that stays open while the consumer works. A consumer that stops in the middle must not wait for the provider, so leaving aborts the request and does not wait for the read to end. This is why the merge sits in the generators, which own the request, and not in the shared logging layer.
+- **Not covered.** OpenAI Responses parts carry message metadata, and Gemini is out of scope.
+- **Chunk boundaries.** The chat loop drops the filler `(empty content)` after a tool result only when it is a whole chunk. If a provider sends it with more text in one read, it is now joined and shown. We accept this, because the filler comes from Gemini.
 
 ## 6. Failure semantics
 
@@ -77,16 +83,18 @@ After batching, one read still yields several provider chunks, and each passes t
 ## 7. Compatibility and rollout
 
 - Text after the opening can reach the publication buffer up to 200 ms later. This includes the first visible text after a long thought, because the wrapper does not know what the bytes mean.
+- On Anthropic streams the last event of each batch waits for one more batch. The SDK version in use decodes the last frame of a read only when the next read arrives. Before batching, that event waited for the next chunk.
 - No protocol, schema or stored format changes. Rollback is a revert.
 
 ## 8. Validation plan and acceptance criteria
 
 - Unit tests cover the opening reads, the shared wakes, a pause, the end, a failure with a tail, a split character, the size limit, cancellation, and responses that are not event streams.
+- For merging, unit tests cover joining, not waiting, thoughts next to text, every kind of response that must pass through, a failure after text, and a consumer that leaves while the provider is silent.
 - A Hosted Turn sets the policy. A Config without it does not wrap the response.
 - In the local benchmark, 200-chunk Turns use less main-thread CPU than on `main` in the same run, Turn duration does not grow, and every final text equals what the provider sent.
 - Cloud: repeat the long-stream steps of #20962 with the order of the builds reversed. At 50 Turns/s the database is also near its limits, so lower Harness CPU may not raise throughput.
 
-### Local results, 2026-12-22
+### Local results of phase 1, 2026-12-22
 
 One bundle with batching switched per run, 200 chunks over 10 s, two runs in opposite order, means of two:
 
@@ -99,3 +107,17 @@ One bundle with batching switched per run, 200 chunks over 10 s, two runs in opp
 | 550     | Publication gap p99      |   506 ms |           633 ms |              510 ms |
 
 First text and Turn duration did not change with the grid, and every final text was correct. CPU per Turn is lower at 550 streams because more chunks already share a wake-up there, which also leaves less to save.
+
+### Local results of phase 2, 2026-12-22
+
+The same setup with batching always on and merging switched per run. Every run used both orders. Means of 8 measurements per column at 167 streams and 12 at 550, across the prototype and the final code:
+
+| Streams | Measure                  | Merging off |     Merging on |
+| ------- | ------------------------ | ----------: | -------------: |
+| 167     | Main-thread CPU per Turn |     19.1 ms |        19.2 ms |
+| 167     | Event-loop delay p99     |       10 ms |          10 ms |
+| 550     | Main-thread CPU per Turn |     14.0 ms | 12.5 ms (−11%) |
+| 550     | Event-loop delay p99     |       46 ms |          32 ms |
+| 550     | Publication gap p99      |      583 ms |         527 ms |
+
+The three sets at 550 streams saved 13%, 14% and 6%, the last with the final code, so the size of the gain is uncertain. At 167 streams there is none. About 144 of the 200 chunks were joined at both loads. The machine was busier than for phase 1, so compare the columns and not the two tables. Every final text was correct.

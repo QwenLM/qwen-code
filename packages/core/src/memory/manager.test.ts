@@ -2186,11 +2186,13 @@ describe('MemoryManager', () => {
       vi.restoreAllMocks();
     });
 
-    it('runs every turn while the experiment is off', async () => {
+    it('batches one ordinary turn after a no-op by default', async () => {
       const mgr = new MemoryManager();
       await turn(mgr, 2);
-      await turn(mgr, 4);
+      expect((await turn(mgr, 4)).skippedReason).toBe('cadence');
+      await turn(mgr, 6);
       expect(runAutoMemoryExtract).toHaveBeenCalledTimes(2);
+      expect(mgr.pendingExtractTurns('sess')).toBe(0);
     });
 
     it('skips up to N turns after a run that read memory and saved nothing', async () => {

@@ -16,6 +16,7 @@ import {
   daemonLinkGrantsPath,
   readDaemonLinkGrants,
   revokeDaemonLinkGrant,
+  sessionTransferGrantsPath,
 } from './daemon-link-grants.js';
 
 vi.mock('./support/utils/stdioHelpers.js', () => ({
@@ -60,6 +61,22 @@ describe('daemon link grants', () => {
       expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
     }
     expect(await readDaemonLinkGrants(filePath)).toEqual([grant]);
+  });
+
+  it('keeps grants for transfers and sub-sessions independent on the same daemon', async () => {
+    const transfers = sessionTransferGrantsPath(daemon);
+    const linked = await createDaemonLinkGrant(filePath, 'peer');
+    const scoped = await createDaemonLinkGrant(transfers, 'peer', [
+      '0123456789abcdef',
+    ]);
+    const subSessions = createDaemonLinkGrantAuthenticator(() => filePath);
+    const receiver = createDaemonLinkGrantAuthenticator(() => transfers);
+    expect(await subSessions.authenticate(scoped.secret)).toBeUndefined();
+    expect(await receiver.authenticate(linked.secret)).toBeUndefined();
+    expect(await receiver.authenticate(scoped.secret)).toEqual(scoped.grant);
+    await revokeDaemonLinkGrant(transfers, 'peer');
+    expect(receiver.currentGrant(scoped.grant)).toBeUndefined();
+    expect(subSessions.currentGrant(linked.grant)).toEqual(linked.grant);
   });
 
   it('stores a workspace id or its canonical path at issuance', async () => {
