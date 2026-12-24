@@ -16,7 +16,7 @@ import {
 
 interface PolicyScope {
   eventKind: InboxAgentEventKind;
-  prSignal?: InboxAgentPrSignal;
+  signals: readonly InboxAgentPrSignal[];
 }
 
 interface EffectiveAccess {
@@ -40,16 +40,17 @@ function matchesScope(
   )
     return false;
   if (scope.eventKind !== 'pr_attention') return true;
-  if (scope.prSignal === undefined) return policy.prSignals === undefined;
+  if (!scope.signals.length) return policy.prSignals === undefined;
   return (
-    policy.prSignals === undefined || policy.prSignals.includes(scope.prSignal)
+    policy.prSignals === undefined ||
+    scope.signals.some((signal) => policy.prSignals?.includes(signal))
   );
 }
 
 function effectiveAccess(
   settings: InboxAgentSettings,
   policies: readonly InboxAgentPolicy[],
-  scope: PolicyScope,
+  capAssist: boolean,
 ): EffectiveAccess {
   if (policies.length === 0) {
     return {
@@ -64,13 +65,9 @@ function effectiveAccess(
       .map((value) => value.trim())
       .filter(Boolean),
   );
-  const cap =
-    scope.eventKind === 'pr_attention' && scope.prSignal === undefined
-      ? modeRank('assist')
-      : Number.POSITIVE_INFINITY;
   const mode = Math.min(
     modeRank(settings.mode),
-    cap,
+    capAssist ? modeRank('assist') : Number.POSITIVE_INFINITY,
     ...policies.map((policy) => modeRank(policy.mode)),
   );
   const intersect = (pick: (policy: InboxAgentPolicy) => readonly string[]) => {
@@ -95,6 +92,42 @@ function effectiveAccess(
   };
 }
 
+function scopeAccess(
+  settings: InboxAgentSettings,
+  policies: readonly InboxAgentPolicy[],
+  workspaceId: string,
+  scope: PolicyScope,
+): EffectiveAccess {
+  const matched = policies.filter((policy) =>
+    matchesScope(policy, workspaceId, scope),
+  );
+  if (!matched.length) return effectiveAccess(settings, [], false);
+  const uncovered =
+    scope.eventKind === 'pr_attention' &&
+    (!scope.signals.length ||
+      scope.signals.some(
+        (signal) =>
+          !matched.some(
+            (policy) =>
+              policy.prSignals === undefined ||
+              policy.prSignals.includes(signal),
+          ),
+      ));
+  return effectiveAccess(settings, matched, uncovered);
+}
+
+function resolvesConflict(
+  before: EffectiveAccess,
+  after: EffectiveAccess,
+): boolean {
+  return (
+    before.conflicted &&
+    !after.conflicted &&
+    after.mode > modeRank('off') &&
+    after.actions.size > 0
+  );
+}
+
 function broadensAccess(
   before: EffectiveAccess,
   after: EffectiveAccess,
@@ -103,11 +136,25 @@ function broadensAccess(
     after.mode > before.mode ||
     [...after.actions].some((action) => !before.actions.has(action)) ||
     [...after.playbooks].some((playbook) => !before.playbooks.has(playbook)) ||
-    (before.conflicted &&
-      !after.conflicted &&
-      after.mode > modeRank('off') &&
-      after.actions.size > 0)
+    resolvesConflict(before, after)
   );
+}
+
+function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
+  const scopes: PolicyScope[] = [];
+  for (const eventKind of new Set(policy.eventKinds)) {
+    if (eventKind !== 'pr_attention') {
+      scopes.push({ eventKind, signals: [] });
+      continue;
+    }
+    for (let mask = 0; mask < 1 << INBOX_AGENT_PR_SIGNALS.length; mask++) {
+      scopes.push({
+        eventKind,
+        signals: INBOX_AGENT_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
+      });
+    }
+  }
+  return scopes;
 }
 
 export function hasEffectiveAccessEscalation(
@@ -118,47 +165,26 @@ export function hasEffectiveAccessEscalation(
   draftPolicy: InboxAgentPolicy,
 ): boolean {
   if (!targetPolicy.enabled) return false;
-  const scopes: PolicyScope[] = [];
-  for (const eventKind of new Set(targetPolicy.eventKinds)) {
-    if (eventKind !== 'pr_attention') {
-      scopes.push({ eventKind });
-    } else if (targetPolicy.prSignals === undefined) {
-      scopes.push({ eventKind });
-      for (const prSignal of INBOX_AGENT_PR_SIGNALS)
-        scopes.push({ eventKind, prSignal });
-    } else {
-      for (const prSignal of new Set(targetPolicy.prSignals))
-        scopes.push({ eventKind, prSignal });
-    }
-  }
-  return scopes.some((scope) => {
+  const others = currentSettings.policies.filter(
+    (policy) => policy.id !== targetPolicy.id,
+  );
+  return targetScopes(targetPolicy).some((scope) => {
     if (!matchesScope(targetPolicy, workspaceId, scope)) return false;
-    const others = currentSettings.policies.filter(
-      (policy) =>
-        policy.id !== targetPolicy.id &&
-        matchesScope(policy, workspaceId, scope),
-    );
-    const before = effectiveAccess(
+    const before = scopeAccess(
       currentSettings,
       [targetPolicy, ...others],
+      workspaceId,
       scope,
     );
-    if (!matchesScope(draftPolicy, workspaceId, scope)) {
-      return broadensAccess(
-        before,
-        effectiveAccess(currentSettings, others, scope),
-      );
-    }
-    const after = effectiveAccess(
+    const draftMatches = matchesScope(draftPolicy, workspaceId, scope);
+    const after = scopeAccess(
       currentSettings,
-      [draftPolicy, ...others],
+      draftMatches ? [draftPolicy, ...others] : others,
+      workspaceId,
       scope,
     );
-    return kind === 'tighten_policy'
+    return kind === 'tighten_policy' || !draftMatches
       ? broadensAccess(before, after)
-      : before.conflicted &&
-          !after.conflicted &&
-          after.mode > modeRank('off') &&
-          after.actions.size > 0;
+      : resolvesConflict(before, after);
   });
 }

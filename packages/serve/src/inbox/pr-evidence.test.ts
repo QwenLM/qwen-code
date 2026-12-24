@@ -150,6 +150,19 @@ printf '%s\\n' "$@" >> calls
     ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
     mode: 'automatic' as const,
     workspaceIds: [workspaceId],
+    policies: [
+      {
+        id: 'p-default',
+        name: 'Default',
+        enabled: true,
+        workspaceIds: [workspaceId],
+        eventKinds: ['pr_attention' as const],
+        instructions: '',
+        mode: 'assist' as const,
+        allowedActions: ['escalate_human' as const, 'defer' as const],
+        allowedPlaybooks: [],
+      },
+    ],
   };
   const service = {
     current: () => ({

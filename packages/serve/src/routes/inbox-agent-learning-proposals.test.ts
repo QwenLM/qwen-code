@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -36,16 +35,13 @@ import {
   INBOX_AGENT_LEARNING_PROPOSALS_ROUTE_BASE,
   registerInboxAgentLearningProposalRoutes,
 } from './inbox-agent-learning-proposals.js';
-
 const base = INBOX_AGENT_LEARNING_PROPOSALS_ROUTE_BASE;
 const tempDirs: string[] = [];
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 async function startServer(
   onTestFinished: (fn: () => Promise<void> | void) => void,
 ) {
@@ -70,25 +66,21 @@ async function startServer(
       },
     } as InboxAgentSettings,
   };
-
   const isVisible = (ws: string) => {
     if (state.offline) throw new Error('internal disk path /secret/leak');
     return state.visible.has(ws);
   };
-
   const episodeStore = createInboxEpisodeStore({
     file: join(dir, 'inbox.episodes.json'),
     visible: isVisible,
     learning: () => state.settings.learning!,
     now: () => state.nowMs,
   });
-
   const experienceStore = createInboxExperienceStore({
     file: join(dir, 'inbox.experience.json'),
     isWorkspaceAuthorized: isVisible,
     now: () => state.nowMs,
   });
-
   const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
     {
       current(): SettingsView {
@@ -123,7 +115,6 @@ async function startServer(
         });
       },
     };
-
   // Seed episodes for ws-a positive pattern and ws-b unmatched corrections.
   for (let i = 0; i < 3; i++) {
     episodeStore.append({
@@ -157,7 +148,6 @@ async function startServer(
       recordedAt: state.nowMs - 20_000 + i * 1_000,
     });
   }
-
   const service = createInboxPolicyProposalService({
     file: resolveInboxProposalsFilePath(join(dir, 'inbox.audit.json')),
     isWorkspaceVisible: isVisible,
@@ -166,7 +156,6 @@ async function startServer(
     experienceStore,
     now: () => state.nowMs,
   });
-
   const app = express();
   app.use(express.json());
   registerInboxAgentLearningProposalRoutes(app, {
@@ -180,18 +169,15 @@ async function startServer(
     },
     service,
   });
-
   const server = app.listen(0, '127.0.0.1');
   onTestFinished(
     () => new Promise<void>((resolve) => server.close(() => resolve())),
   );
   tagListener(server, { kind: 'primary' });
   await once(server, 'listening');
-
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { baseUrl, state, experienceStore, service };
 }
-
 describe('registerInboxAgentLearningProposalRoutes', () => {
   it('passes real SDK learningValidators end-to-end across mine, list, snooze, accept, and rollback', async ({
     onTestFinished,
@@ -200,27 +186,22 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
       await startServer(onTestFinished);
     const client = new DaemonClient({ baseUrl, token: 'primary-secret' });
     const learning = createInboxLearningClient(client);
-
     // Initial empty list validated by SDK learningValidators().proposalList
     expect(await learning.listInboxProposals()).toEqual({ items: [] });
-
     // Mine proposals validated by SDK learningValidators().mineProposalsResult
     const mined = await learning.mineInboxProposals();
     expect(mined.created).toHaveLength(2);
     expect(mined.skippedExisting).toBe(0);
-
     const policyProp = mined.created.find((p) => p.kind === 'create_policy')!;
     const expProp = mined.created.find(
       (p) => p.kind === 'experience_candidate',
     )!;
-
     // Filter by workspaceId and status via SDK
     const listedA = await learning.listInboxProposals({
       workspaceId: 'ws-a',
       status: 'pending',
     });
     expect(listedA.items).toEqual([policyProp]);
-
     // Snooze then advance clock to wake
     const snoozed = await learning.decideInboxProposal(policyProp.id, {
       settingsRevision: state.revision,
@@ -228,14 +209,12 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
       snoozeDays: 2,
     });
     expect(snoozed.proposal.status).toBe('snoozed');
-
     state.nowMs += 2 * 86_400_000;
     const wokenList = await learning.listInboxProposals({
       workspaceId: 'ws-a',
       status: 'pending',
     });
     expect(wokenList.items).toHaveLength(1);
-
     // Accept policy proposal validated by SDK learningValidators().decideResult(id)
     const editedPolicy = { ...policyProp.draftPolicy!, name: 'Edited dismiss' };
     const accepted = await learning.decideInboxProposal(policyProp.id, {
@@ -247,7 +226,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     expect(accepted.proposal.draftPolicy).toEqual(editedPolicy);
     expect(accepted.proposal.previousPolicy).toBeNull();
     expect(accepted.settingsView?.settings.policies).toHaveLength(1);
-
     // Accept experience proposal validated by SDK learningValidators().decideResult(id)
     const acceptedExp = await learning.decideInboxProposal(expProp.id, {
       settingsRevision: accepted.settingsView!.revision,
@@ -256,14 +234,12 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     expect(acceptedExp.proposal.status).toBe('accepted');
     expect(acceptedExp.settingsView).toBeUndefined();
     expect(experienceStore.list({ workspaceId: 'ws-b' })).toHaveLength(1);
-
     // Rollback policy proposal validated by SDK learningValidators().rollbackResult(id)
     const rolled = await learning.rollbackInboxProposal(policyProp.id, {
       settingsRevision: accepted.settingsView!.revision,
     });
     expect(rolled.proposal.status).toBe('rolled_back');
     expect(rolled.settingsView.settings.policies).toEqual([]);
-
     const next = await learning.mineInboxProposals({ workspaceIds: ['ws-a'] });
     const dismissed = await learning.decideInboxProposal(next.created[0]!.id, {
       settingsRevision: rolled.settingsView.revision,
@@ -272,7 +248,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
     expect(dismissed.proposal.status).toBe('dismissed');
     expect(dismissed.settingsView).toBeUndefined();
   });
-
   it('enforces Cache-Control: no-store, strictGate, primary credential, 400/403/404/409, and sanitized 503', async ({
     onTestFinished,
   }) => {
@@ -301,7 +276,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
           ? { body: JSON.stringify(options.body) }
           : {}),
       });
-
     // 401 strictGate + 403 wrong credential across all 4 routes, all with no-store
     for (const [method, path, body] of [
       ['GET', base, undefined],
@@ -316,12 +290,10 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
       const r401 = await req(method, path, { body, strict: false });
       expect(r401.status).toBe(401);
       expect(r401.headers.get('cache-control')).toBe('no-store');
-
       const r403 = await req(method, path, { body, token: 'wrong-token' });
       expect(r403.status).toBe(403);
       expect(r403.headers.get('cache-control')).toBe('no-store');
     }
-
     // 400 strict validation
     for (const query of [
       'unknown=1',
@@ -355,7 +327,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         })
       ).status,
     ).toBe(400);
-
     // Mine once, then verify 403 escalation, 409 stale revision, 404 visibility isolation, and sanitized 503
     const mineRes = await req('POST', `${base}/mine`, { body: {} });
     expect(mineRes.status).toBe(200);
@@ -387,13 +358,11 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
       expect(rEscalation.headers.get('cache-control')).toBe('no-store');
     }
     expect(state.settings.policies).toEqual([]);
-
     // 409 stale revision
     const rConflict = await req('POST', `${base}/${prop.id}/decide`, {
       body: { settingsRevision: state.revision - 1, choice: 'accept' },
     });
     expect(rConflict.status).toBe(409);
-
     // 404 unknown proposal
     expect(
       (
@@ -402,13 +371,11 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         })
       ).status,
     ).toBe(404);
-
     const diagnosisResponse = await dispatch([diagnosis]);
     expect(diagnosisResponse.status).toBe(
       registered.includes(diagnosis) ? 200 : 400,
     );
     expect(diagnosisResponse.headers.get('cache-control')).toBe('no-store');
-
     // Revoke ws-a -> 403 on workspace filter, 404 on decide
     state.visible.delete('ws-a');
     expect((await req('GET', `${base}?workspaceId=ws-a`)).status).toBe(403);
@@ -419,7 +386,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         })
       ).status,
     ).toBe(404);
-
     // Sanitized 503 on dependency failure (must not leak internal paths)
     state.offline = true;
     const r503 = await req('GET', base);
