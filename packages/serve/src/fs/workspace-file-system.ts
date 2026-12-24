@@ -640,7 +640,20 @@ export function createWorkspaceFileSystemFactory(
     },
     forRequest,
     forFileScope(cwd) {
-      const root = { path: cwd, ignore: getWorkspaces()[0]!.ignore };
+      const root = {
+        path: cwd,
+        ignore:
+          deps.ignore ??
+          loadIgnoreRules({
+            projectRoot: cwd,
+            useGitignore: true,
+            useQwenignore: true,
+            ...(deps.customIgnoreFiles !== undefined
+              ? { customIgnoreFiles: deps.customIgnoreFiles }
+              : {}),
+            ignoreDirs: [],
+          }),
+      };
       return {
         assertCanWrite: this.assertCanWrite,
         forRequest: (ctx) => forRequest(ctx, root),
@@ -1135,6 +1148,14 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         // `resolve()` separately. Treating each child as
         // implicitly-resolved here would be a brand-cast bypass.
         const childAbs = path.join(p as string, d.name);
+        if (
+          this.deps.scoped &&
+          path
+            .relative(this.deps.primaryWorkspace, childAbs)
+            .split(path.sep)
+            .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
+        )
+          continue;
         const kind = kindFromStatLike(d);
         const verdict = this.ignoreVerdict(
           childAbs as ResolvedPath,

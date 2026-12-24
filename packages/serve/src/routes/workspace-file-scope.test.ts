@@ -160,11 +160,24 @@ describe('scoped Files REST', () => {
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
   it('lists, previews, reads raw bytes and replaces only the owned checkout', async () => {
-    const { read, save, file, primary, query } = h;
-    fs.writeFileSync(path.join(query.cwd, 'only-here'), '');
-    expect((await read('list', '.').expect(200)).body.entries).toContainEqual(
-      expect.objectContaining({ name: 'only-here' }),
+    const { read, save, file, primary, query, workspaceCwd } = h;
+    fs.writeFileSync(
+      path.join(workspaceCwd, '.gitignore'),
+      'should-show.log\n',
     );
+    fs.writeFileSync(path.join(query.cwd, '.gitignore'), 'secret.log\n');
+    fs.writeFileSync(path.join(query.cwd, 'secret.log'), '');
+    fs.writeFileSync(path.join(query.cwd, 'should-show.log'), '');
+    fs.writeFileSync(path.join(query.cwd, 'only-here'), '');
+    const listed = (await read('list', '.').expect(200)).body.entries as Array<{
+      name: string;
+    }>;
+    const names = listed.map((entry) => entry.name);
+    expect(names).toContain('only-here');
+    expect(names).toContain('should-show.log');
+    expect(names).not.toContain('secret.log');
+    expect(names).not.toContain('.git');
+    expect(names).not.toContain('.qwen-session');
     expect((await read('stat').expect(200)).body.sizeBytes).toBe(
       Buffer.byteLength(original),
     );
