@@ -375,4 +375,45 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expandPromptWithReplyQuotes([quote], 'Explain this'),
     );
   });
+
+  it('decodes leading quotes and shifts restored annotations when setText restores an expanded prompt', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-restore-quote' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-restore',
+      text: 'Restored quoted reply',
+    })!;
+    const body = 'Inspect @src/restore.ts now';
+    const expanded = expandPromptWithReplyQuotes([quote], body);
+    const start = expanded.indexOf('@src/restore.ts');
+    const annotation = {
+      start,
+      end: start + '@src/restore.ts'.length,
+      text: '@src/restore.ts',
+      reference: {
+        kind: 'file' as const,
+        id: 'file:src/restore.ts',
+        label: 'restore.ts',
+        value: 'src/restore.ts',
+      },
+    };
+
+    act(() => {
+      h.getLatest().handle.setText(expanded);
+      h.getLatest().handle.restoreInputAnnotations?.([annotation]);
+    });
+    expect(h.getLatest().mobileComposer?.value).toBe(body);
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
+
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText, , , , metadata] = h.onSubmit.mock.calls[0]!;
+    expect(submittedText).toBe(expanded);
+    expect(metadata?.inputAnnotations).toHaveLength(1);
+    const restoredAnnotation = metadata!.inputAnnotations![0]!;
+    expect(
+      submittedText.slice(restoredAnnotation.start, restoredAnnotation.end),
+    ).toBe('@src/restore.ts');
+  });
 });

@@ -9,3 +9,4 @@ export const REPLY_QUOTE_MESSAGES_ZH = {};
 export const REPLY_QUOTE_MESSAGES_ZH_TW = {};
 export const REPLY_QUOTE_MESSAGES_RU = {};
 export const REPLY_QUOTE_MESSAGES_AR = {};
+export const REPLY_QUOTE_MESSAGES_JA = {};

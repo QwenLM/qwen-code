@@ -23,6 +23,7 @@ import {
   isSameReplyQuote,
   MAX_QUOTED_PROMPT_LENGTH,
   MAX_REPLY_QUOTES_PER_MESSAGE,
+  parseReplyQuotesFromMessage,
   type ReplyQuote,
 } from '../utils/reply-quote';
 
@@ -245,6 +246,59 @@ export function useComposerReplyQuotes({
     [setReplyQuotes],
   );
 
+  const restoreReplyQuotes = useCallback(
+    (quotes: readonly ReplyQuote[]) => {
+      if (quotes.length === 0) return;
+      setReplyQuotes((current) => {
+        const next = [...current];
+        for (const quote of quotes) {
+          if (next.length >= MAX_REPLY_QUOTES_PER_MESSAGE) break;
+          if (!next.some((existing) => isSameReplyQuote(existing, quote))) {
+            next.push(quote);
+          }
+        }
+        return next;
+      });
+    },
+    [setReplyQuotes],
+  );
+
+  const restoredPromptQuoteOffsetRef = useRef(0);
+  const prepareRestore = useCallback(
+    (text: string, allowQuotes: boolean): string => {
+      if (!allowQuotes || !text.startsWith('> [')) {
+        restoredPromptQuoteOffsetRef.current = 0;
+        return text;
+      }
+      const parsed = parseReplyQuotesFromMessage(text);
+      if (parsed.quotes.length === 0) {
+        restoredPromptQuoteOffsetRef.current = 0;
+        return text;
+      }
+      restoreReplyQuotes(parsed.quotes);
+      restoredPromptQuoteOffsetRef.current = parsed.bodyStartOffset;
+      return parsed.body;
+    },
+    [restoreReplyQuotes],
+  );
+  const consumeRestoredAnnotations = useCallback(
+    <T extends { start: number; end: number }>(
+      annotations: readonly T[],
+    ): T[] => {
+      const offset = restoredPromptQuoteOffsetRef.current;
+      restoredPromptQuoteOffsetRef.current = 0;
+      if (offset <= 0) return annotations as T[];
+      return annotations
+        .filter((annotation) => annotation.start >= offset)
+        .map((annotation) => ({
+          ...annotation,
+          start: annotation.start - offset,
+          end: annotation.end - offset,
+        }));
+    },
+    [],
+  );
+
   const clearReplyQuotes = useCallback(
     (primaryKey?: string, secondaryKey?: string) => {
       saveReplyQuoteDraft(primaryKey, EMPTY_QUOTES);
@@ -255,7 +309,7 @@ export function useComposerReplyQuotes({
     [setReplyQuotes],
   );
 
-  const handleSessionSwitch = useCallback(
+  const switchReplyQuotes = useCallback(
     (
       previousKey: string | undefined,
       nextKey: string | undefined,
@@ -310,7 +364,7 @@ export function useComposerReplyQuotes({
     [],
   );
 
-  const hasActiveQuotesForSubmit = useCallback(
+  const hasActiveQuotes = useCallback(
     (isShellMode: boolean, useDraftQuotes: boolean) =>
       useDraftQuotes && !isShellMode && replyQuotesRef.current.length > 0,
     [],
@@ -324,8 +378,10 @@ export function useComposerReplyQuotes({
       addReplyQuote,
       removeReplyQuote,
       clearReplyQuotes,
-      handleSessionSwitch,
-      hasActiveQuotesForSubmit,
+      switchReplyQuotes,
+      prepareRestore,
+      consumeRestoredAnnotations,
+      hasActiveQuotes,
       buildSubmission,
       publicApi: { replyQuotes, addReplyQuote, removeReplyQuote },
     }),
@@ -333,11 +389,13 @@ export function useComposerReplyQuotes({
       addReplyQuote,
       buildSubmission,
       clearReplyQuotes,
-      handleSessionSwitch,
-      hasActiveQuotesForSubmit,
+      consumeRestoredAnnotations,
+      hasActiveQuotes,
+      prepareRestore,
       removeReplyQuote,
       replaceReplyQuotes,
       replyQuotes,
+      switchReplyQuotes,
     ],
   );
 }

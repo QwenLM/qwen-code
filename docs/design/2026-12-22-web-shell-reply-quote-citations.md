@@ -41,7 +41,8 @@ Deliver a lightweight, self-contained, single-PR loop inside `packages/web-shell
   - Plain-text copy strips only the `> [Quoted reply](qwen-quote://...)` metadata header line while keeping `> <excerpt>\n\n<follow-up>`.
   - Session auto-title generation (`sessionTitleFromPrompt`) and queued prompt previews strip leading quote blocks so raw `qwen-quote://` links never leak into sidebar titles or queue rows.
 - **Locale catalog & transcript bundle budget**:
-  - New interactive quote strings live in a dedicated five-locale module (`reply-quote-messages.ts`) with an empty transcript stub wired in `TRANSCRIPT_STUBS` (`vite.lib.config.ts`), adding zero locale bytes to `/export html`. Static transcript exports render decoded quote chips as non-interactive spans with full-text `title` tooltips.
+  - New interactive quote strings live in a dedicated six-locale module (`reply-quote-messages.ts`, including `ja`) with an empty transcript stub wired in `TRANSCRIPT_STUBS` (`vite.lib.config.ts`), adding zero locale bytes to `/export html`. Static transcript exports render decoded quote chips as non-interactive spans with full-text `title` tooltips; this transcript-visible decoding/rendering adds 7,666 bytes to exported renderer JS (2,182,267 → 2,189,933), so `MEASURED_DOCUMENT_RUNTIME_BYTES` is deliberately re-tracked with the existing margins.
+  - Restored prompts (cancelled turns, queued prompt edits/restores, managed pending prompts) decode leading quote blocks back into quote chips and shift restored annotations; timeline labels, rewind previews, conversation search snippets, and turn notifications strip quote protocol headers from previews.
 - **Locate lifecycle & non-resurrection**:
   - `useMessageLocate` tracks and cancels its pending `requestAnimationFrame` on re-trigger, explicit `clearFlash()`, Escape dismissal, and unmount, and guards against replaying an already-revealed or dismissed target across virtual-item updates and row remounts.
 

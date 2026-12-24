@@ -46,6 +46,7 @@ import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
 import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import { parseReplyQuotesFromMessage } from '../utils/reply-quote';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -1790,8 +1791,24 @@ export function useQueuedPrompts({
       );
       if (restorable.length === 0) return false;
       const currentText = editor.getText();
-      const restoredText = restorable
-        .map((prompt) => prompt.text)
+      const prepared = restorable.map((prompt) => {
+        const parsed = parseReplyQuotesFromMessage(prompt.text);
+        return parsed.quotes.length > 0
+          ? {
+              prompt,
+              text: parsed.body,
+              quotes: parsed.quotes,
+              bodyStartOffset: parsed.bodyStartOffset,
+            }
+          : {
+              prompt,
+              text: prompt.text,
+              quotes: [],
+              bodyStartOffset: 0,
+            };
+      });
+      const restoredText = prepared
+        .map((entry) => entry.text)
         .filter(Boolean)
         .join('\n');
       const linkPrompt = [...restorable]
@@ -1810,25 +1827,33 @@ export function useQueuedPrompts({
           textWasRestored = true;
         }
       }
-      const attachmentPrompts = restorable.filter(
-        (prompt) => !prompt.text || textWasRestored,
+      for (const { quotes } of prepared) {
+        for (const quote of quotes) editor.addReplyQuote?.(quote);
+      }
+      const attachmentEntries = prepared.filter(
+        ({ prompt, text, quotes }) =>
+          !prompt.text || textWasRestored || (quotes.length > 0 && !text),
       );
+      const attachmentPrompts = attachmentEntries.map(({ prompt }) => prompt);
       const images = attachmentPrompts.flatMap((prompt) => prompt.images ?? []);
       if (images.length > 0) editor.restoreImages(images);
       const files = attachmentPrompts.flatMap((prompt) => prompt.files ?? []);
       if (files.length > 0) editor.restoreFiles(files);
       let annotationOffset = 0;
       const inputAnnotations: DaemonInputAnnotation[] = [];
-      for (const prompt of attachmentPrompts) {
-        if (!prompt.text) continue;
+      for (const { prompt, text, bodyStartOffset } of attachmentEntries) {
+        if (!text) continue;
         for (const annotation of prompt.inputAnnotations ?? []) {
+          const start = annotation.start - bodyStartOffset;
+          const end = annotation.end - bodyStartOffset;
+          if (start < 0) continue;
           inputAnnotations.push({
             ...annotation,
-            start: annotation.start + annotationOffset,
-            end: annotation.end + annotationOffset,
+            start: start + annotationOffset,
+            end: end + annotationOffset,
           });
         }
-        annotationOffset += prompt.text.length + 1;
+        annotationOffset += text.length + 1;
       }
       if (inputAnnotations.length > 0) {
         editor.restoreInputAnnotations?.(inputAnnotations);

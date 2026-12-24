@@ -83,7 +83,10 @@ import {
   splitStandaloneToolGroups,
 } from './messages/compactToolGroups';
 import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
-import type { ReplyQuote } from '../utils/reply-quote';
+import {
+  stripReplyQuotesForPreview,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
@@ -947,7 +950,7 @@ function timelineLabelForTurn(
 ): string {
   const raw =
     message.role === 'user'
-      ? message.content
+      ? stripReplyQuotesForPreview(message.content)
       : message.role === 'user_shell'
         ? message.command
         : '';

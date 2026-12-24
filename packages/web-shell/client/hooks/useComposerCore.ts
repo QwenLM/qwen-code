@@ -2530,11 +2530,9 @@ export function useComposerCore(
     markDraftEdited: markComposerDraftEdited,
     t,
   });
-  const {
-    replyQuotesRef,
-    clearReplyQuotes,
-    handleSessionSwitch: switchReplyQuotes,
-  } = quoteState;
+  const { replyQuotesRef, clearReplyQuotes, switchReplyQuotes } = quoteState;
+  const quoteStateRef = useRef(quoteState);
+  quoteStateRef.current = quoteState;
   const previousAttachmentsEnabledRef = useRef({
     enabled: attachmentsEnabled,
     key: composerDraftStorageKey,
@@ -4300,10 +4298,7 @@ export function useComposerCore(
       !rawText &&
       tags.length === 0 &&
       inlineTags.length === 0 &&
-      !quoteState.hasActiveQuotesForSubmit(
-        isShellMode,
-        textOverride === undefined,
-      ) &&
+      !quoteState.hasActiveQuotes(isShellMode, textOverride === undefined) &&
       images.length === 0 &&
       files.length === 0
     ) {
@@ -6509,7 +6504,9 @@ export function useComposerCore(
   }, [saveDraftToHistory]);
 
   const setText = useCallback(
-    (text: string, options?: ComposerTextReplacementOptions) => {
+    (rawText: string, options?: ComposerTextReplacementOptions) => {
+      const q = quoteStateRef.current;
+      const text = q.prepareRestore(rawText, !shellModeRef.current);
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -7305,13 +7302,15 @@ export function useComposerCore(
   );
   const restoreInputAnnotations = useCallback(
     (inputAnnotations: readonly DaemonInputAnnotation[]) => {
+      const incoming =
+        quoteStateRef.current.consumeRestoredAnnotations(inputAnnotations);
       const restored = new Map(
         restoredInputAnnotationsRef.current.map((annotation) => [
           `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`,
           annotation,
         ]),
       );
-      for (const annotation of inputAnnotations) {
+      for (const annotation of incoming) {
         restored.set(
           `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`,
           annotation,

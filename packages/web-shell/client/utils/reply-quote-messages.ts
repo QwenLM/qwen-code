@@ -70,3 +70,16 @@ export const REPLY_QUOTE_MESSAGES_AR: Record<string, MessageEntry> = {
   'replyQuote.sourceUnavailable':
     'الرسالة المقتبسة غير موجودة في المحادثة المحملة.',
 };
+
+export const REPLY_QUOTE_MESSAGES_JA: Record<string, MessageEntry> = {
+  'replyQuote.action': '引用',
+  'replyQuote.jumpToSource': (v) =>
+    v?.preview ? `引用元の返信へ移動: ${v.preview}` : '引用元の返信へ移動',
+  'replyQuote.remove': '引用を削除',
+  'replyQuote.limitReached': (v) =>
+    `1 つのメッセージに最大 ${v?.max ?? 10} 件の引用を追加できます。`,
+  'replyQuote.promptTooLong': (v) =>
+    `引用付きのメッセージが長すぎます（${v?.current ?? ''}/${v?.max ?? ''} 文字）。引用を削除するか、メッセージを短くしてください。`,
+  'replyQuote.sourceUnavailable':
+    '引用元のメッセージは読み込まれている履歴にありません。',
+};

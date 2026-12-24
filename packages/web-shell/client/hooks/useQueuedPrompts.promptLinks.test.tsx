@@ -14,6 +14,10 @@ import {
 } from './useQueuedPrompts';
 import type { DaemonStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { getTranslator } from '../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../utils/reply-quote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -114,6 +118,7 @@ function createHarness() {
   const stableEditor = {
     getText: vi.fn(() => ''),
     setText: vi.fn(),
+    addReplyQuote: vi.fn(),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreInputAnnotations: vi.fn(),
@@ -386,6 +391,35 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         fillToken: expect.stringMatching(/^prompt-link-fill-/),
         sessionId: 'session-a',
       });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('restores quoted queued prompts as body text plus compact quote chips', async () => {
+    const harness = createHarness();
+    const quote = createReplyQuote({
+      messageId: 'assistant-queued',
+      text: 'Queued quoted reply',
+    })!;
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Follow up queued');
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness.result().enqueuePrompt(rawPrompt);
+        await Promise.resolve();
+      });
+      const row = harness.result().queuedPrompts[0];
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.editor.setText).toHaveBeenCalledWith('Follow up queued');
+      expect(harness.editor.addReplyQuote).toHaveBeenCalledWith(quote);
     } finally {
       await harness.dispose();
     }

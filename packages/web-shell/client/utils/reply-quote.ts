@@ -56,6 +56,27 @@ const HEADER_LINE_RE =
 
 const ALLOWED_QUERY_KEYS = new Set(['p', 's', 'm', 'r']);
 
+function sanitizeUnpairedSurrogates(value: string): string {
+  let result = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += value[i]! + value[i + 1]!;
+        i++;
+      } else {
+        result += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      result += '\uFFFD';
+    } else {
+      result += value[i]!;
+    }
+  }
+  return result;
+}
+
 function sliceHeadSurrogateSafe(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
   const sliced = value.slice(0, maxLength);
@@ -80,7 +101,7 @@ function normalizeInlineContext(
   edge: 'head' | 'tail',
 ): string | undefined {
   if (!value) return undefined;
-  const cleaned = value
+  const cleaned = sanitizeUnpairedSurrogates(value)
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(/\s+/g, ' ');
   if (!cleaned.trim()) return undefined;
@@ -93,7 +114,7 @@ function normalizeInlineContext(
 
 function normalizeId(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const trimmed = value.trim();
+  const trimmed = sanitizeUnpairedSurrogates(value).trim();
   if (
     !trimmed ||
     trimmed.length > MAX_REPLY_QUOTE_ID_LENGTH ||
@@ -113,7 +134,7 @@ function normalizeMatchHint(
   quoteText: string,
 ): string | undefined {
   if (!matchText) return undefined;
-  const cleaned = matchText
+  const cleaned = sanitizeUnpairedSurrogates(matchText)
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -128,8 +149,9 @@ function normalizeMatchHint(
 }
 
 function encodeQuoteUriComponent(value: string): string {
-  return encodeURIComponent(value).replace(/[()]/g, (ch) =>
-    ch === '(' ? '%28' : '%29',
+  return encodeURIComponent(sanitizeUnpairedSurrogates(value)).replace(
+    /[()]/g,
+    (ch) => (ch === '(' ? '%28' : '%29'),
   );
 }
 
@@ -473,6 +495,13 @@ export function formatMessageWithReplyQuotesForPlainCopy(
   );
   const joined = plainBlocks.join('\n\n');
   return parsed.body ? `${joined}\n\n${parsed.body}` : joined;
+}
+
+export function stripReplyQuotesForPreview(content: string): string {
+  const parsed = parseReplyQuotesFromMessage(content);
+  if (parsed.quotes.length === 0) return content;
+  if (parsed.body.trim()) return parsed.body;
+  return formatReplyQuotePreview(parsed.quotes[0]!.text, 80);
 }
 
 export function exceedsExpandedPromptLength(

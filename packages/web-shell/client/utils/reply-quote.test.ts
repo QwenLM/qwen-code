@@ -23,6 +23,7 @@ import {
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuoteHref,
   parseReplyQuotesFromMessage,
+  stripReplyQuotesForPreview,
 } from './reply-quote';
 
 describe('reply-quote codec and expansion', () => {
@@ -232,6 +233,10 @@ describe('reply-quote codec and expansion', () => {
       '> Line 1\n>\n> Line 2\n\nPlease clarify.',
     );
     expect(formatReplyQuotePreview('  hello \n\t world  ', 8)).toBe('hello w…');
+    expect(stripReplyQuotesForPreview(expanded)).toBe('Please clarify.');
+    expect(
+      stripReplyQuotesForPreview(expandPromptWithReplyQuotes([q1], '')),
+    ).toBe('Line 1 Line 2');
 
     expect(
       exceedsExpandedPromptLength(expanded, MAX_QUOTED_PROMPT_LENGTH),
@@ -239,5 +244,25 @@ describe('reply-quote codec and expansion', () => {
     expect(exceedsExpandedPromptLength(expanded, expanded.length - 1)).toBe(
       true,
     );
+  });
+
+  it('sanitizes unpaired UTF-16 surrogates in URL fields instead of throwing', () => {
+    const quote = createReplyQuote({
+      messageId: 'm-\uD83D',
+      text: 'quoted body',
+      matchText: '\uD83D hint',
+      prefix: '\uD83D',
+      suffix: '\uDE00',
+      recordId: 'r-\uDE00',
+    });
+    expect(quote).not.toBeNull();
+    expect(() => encodeReplyQuoteHref(quote!)).not.toThrow();
+
+    const expanded = expandPromptWithReplyQuotes([quote!], 'follow up');
+    const parsed = parseReplyQuotesFromMessage(expanded);
+    expect(parsed.quotes).toHaveLength(1);
+    expect(parsed.quotes[0]?.messageId).toBe('m-\uFFFD');
+    expect(parsed.quotes[0]?.recordId).toBe('r-\uFFFD');
+    expect(parsed.body).toBe('follow up');
   });
 });
