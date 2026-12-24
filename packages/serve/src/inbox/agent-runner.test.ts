@@ -253,6 +253,139 @@ it('baselines only on enable and coalesces related versions without idle calls',
     expect(statSync(options.file).mode & 0o777).toBe(0o600);
 });
 
+it.each([
+  ['seen', false, false],
+  ['baseline', false, false],
+  ['seen', true, false],
+  ['baseline', true, false],
+  ['seen', false, true],
+  ['baseline', false, true],
+  ['seen', true, true],
+  ['baseline', true, true],
+] as const)(
+  'keeps a newer PR version pending across partial admission and an old snapshot restart (%s, question=%s, delayed=%s)',
+  async (origin, question, delayed) => {
+    const settings: ReturnType<InboxRunnerOptions['settings']> = {
+      revision: 1,
+      mode: 'automatic',
+      workspaceIds: ['a'],
+      limits: {
+        maxConcurrentDecisions: 2,
+        maxConcurrentTasks: 2,
+        maxTasksPerWorkspace: 1,
+        maxModelCallsPerHour: 60,
+        maxNewSessionsPerDay: 10,
+        maxAttemptsPerCase: 2,
+      },
+    };
+    const a = event('A');
+    const b = event('B');
+    const c = question
+      ? {
+          ...event('C', 'question'),
+          kind: 'permission_requested',
+        }
+      : event('C', 'review');
+    let events: InboxEvent[] = origin === 'baseline' ? [a] : [];
+    const fingerprints = new Map<string, string>();
+    if (origin === 'baseline') fingerprints.set('pr', 'fp-a');
+    const inbox = {
+      current: () => events,
+      subscribe: (listener: () => void) => {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      },
+      fingerprint: (id: string) => fingerprints.get(id),
+      restored: false,
+      durable: () => true,
+    };
+    let notify: (() => void) | undefined;
+    let acceptImpl: (
+      batch: readonly InboxEvent[],
+    ) => boolean | readonly InboxEvent[] = () => true;
+    const accept = vi.fn<InboxRunnerOptions['accept']>((batch) =>
+      acceptImpl(batch),
+    );
+    const options: InboxRunnerOptions = {
+      file: join(root, 'runner.json'),
+      inbox,
+      settings: () => settings,
+      trusted: () => true,
+      accept,
+      work: () => [],
+      decide: vi.fn<InboxRunnerOptions['decide']>(async () => {}),
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    };
+    const read = () =>
+      JSON.parse(readFileSync(options.file, 'utf8')) as {
+        baseline: string[];
+        seen: string[];
+        pending: InboxEvent[];
+        missing?: string[];
+      };
+    const start = () => {
+      runner = startInboxAgentRunner(options);
+    };
+    start();
+    if (origin === 'seen') {
+      events = [a];
+      notify?.();
+      expect(accept.mock.calls.at(-1)?.[0].map((e) => e.version)).toEqual([
+        'A',
+      ]);
+      expect(read().seen).toEqual([JSON.stringify(['pr', 'A'])]);
+    } else {
+      expect(read().baseline).toEqual([JSON.stringify(['pr', 'A'])]);
+      expect(accept).not.toHaveBeenCalled();
+    }
+
+    fingerprints.set('pr', 'fp-b');
+    if (delayed) {
+      events = [b];
+      acceptImpl = () => [];
+      notify?.();
+      expect(accept.mock.calls.at(-1)?.[0].map((e) => e.version)).toEqual([
+        'B',
+      ]);
+    }
+    events = [b, c];
+    acceptImpl = (batch) => batch.filter((e) => e.version === c.version);
+    notify?.();
+    const partial = read();
+    expect(partial.pending.map((e) => e.version)).toEqual(['B']);
+    expect(partial.seen).toEqual(
+      expect.arrayContaining([
+        JSON.stringify(['pr', 'A']),
+        JSON.stringify([c.id, 'C']),
+      ]),
+    );
+    expect(partial.missing ?? []).not.toContain(JSON.stringify(['pr', 'B']));
+    await runner.stop();
+
+    inbox.restored = true;
+    fingerprints.set('pr', 'fp-a');
+    events = [a];
+    acceptImpl = () => [];
+    start();
+    expect(accept.mock.calls.at(-1)?.[0].map((e) => e.version)).toEqual(['B']);
+    const waiting = read();
+    expect(waiting.pending.map((e) => e.version)).toEqual(['B']);
+    expect(waiting.missing ?? []).not.toContain(JSON.stringify(['pr', 'B']));
+    expect(waiting.seen).toContain(JSON.stringify(['pr', 'A']));
+    await runner.stop();
+
+    inbox.restored = true;
+    fingerprints.set('pr', 'fp-b');
+    events = [b];
+    acceptImpl = (batch) => batch;
+    start();
+    expect(read().pending).toEqual([]);
+    expect(read().missing ?? []).not.toContain(JSON.stringify(['pr', 'B']));
+  },
+);
+
 it('replays unacknowledged evidence after replacement and restart', async () => {
   const { options, start, emit } = fixture();
   start();
@@ -451,7 +584,14 @@ it('aborts execution before admission but leaves recovered turns alone', async (
       ),
   );
   start();
+  const budget = options.execute.mock.calls[0][3];
+  expect(budget()).toBe(true);
+  rows.set('3', row('3', 'running'));
+  expect(budget()).toBe(false);
+  rows.delete('3');
+  expect(budget()).toBe(true);
   settings.workspaceIds = ['b'];
+  expect(budget()).toBe(false);
   runner.refresh();
   await vi.advanceTimersByTimeAsync(0);
   expect(options.execute).toHaveBeenCalledTimes(1);
@@ -776,4 +916,81 @@ it('recovers seen fingerprints after a cold restart without a snapshot', async (
   await vi.advanceTimersByTimeAsync(6000);
   expect(accept).toHaveBeenCalledTimes(1);
   await inbox.stop();
+});
+
+it('persists a pending recovery before a failing startup recoverRef', () => {
+  const file = join(root, 'runner.json');
+  const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
+  let events: InboxEvent[] = [];
+  let notify: (() => void) | undefined;
+  const options = (
+    restored: boolean,
+    recoverRef?: InboxRunnerOptions['recoverRef'],
+  ): InboxRunnerOptions => {
+    const accept = vi.fn<InboxRunnerOptions['accept']>(() => true);
+    return {
+      file,
+      inbox: {
+        current: () => events,
+        subscribe(listener) {
+          notify = listener;
+          return () => {
+            notify = undefined;
+          };
+        },
+        fingerprint,
+        refs: () => events,
+        restored,
+      },
+      settings: () => ({
+        revision: 1,
+        mode: 'automatic',
+        workspaceIds: ['a'],
+        limits: {
+          maxConcurrentDecisions: 2,
+          maxConcurrentTasks: 2,
+          maxTasksPerWorkspace: 1,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+      }),
+      trusted: () => true,
+      recoverRef,
+      accept,
+      work: () => [],
+      decide: vi.fn<InboxRunnerOptions['decide']>(async () => {}),
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    };
+  };
+  runner = startInboxAgentRunner(options(false));
+  events = [event('v1')];
+  notify?.();
+  expect(JSON.parse(readFileSync(file, 'utf8')).seen).toContain(
+    JSON.stringify(['pr', 'v1']),
+  );
+  runner.stop();
+
+  events = [event('v2')];
+  const failed = vi.fn<NonNullable<InboxRunnerOptions['recoverRef']>>(() => {
+    throw new Error('write failed');
+  });
+  runner = startInboxAgentRunner(options(false, failed));
+  expect(failed).toHaveBeenCalled();
+  const afterFailure = JSON.parse(readFileSync(file, 'utf8'));
+  expect(afterFailure.recovering).toEqual(['pr']);
+  expect(afterFailure.seen).toContain(JSON.stringify(['pr', 'v1']));
+  runner.stop();
+
+  const recovered = vi.fn<NonNullable<InboxRunnerOptions['recoverRef']>>();
+  const third = options(true, recovered);
+  runner = startInboxAgentRunner(third);
+  expect(recovered).toHaveBeenCalledWith(
+    { id: 'pr', version: 'v1' },
+    { id: 'pr', version: 'v2' },
+  );
+  expect(third.accept).not.toHaveBeenCalled();
+  const afterRestart = JSON.parse(readFileSync(file, 'utf8'));
+  expect(afterRestart.seen).toContain(JSON.stringify(['pr', 'v2']));
+  expect(afterRestart.recovering).toEqual([]);
 });

@@ -885,9 +885,11 @@ describe('Managed Hook model activation', () => {
           throw new Error('provider failed');
         }),
       ).rejects.toThrow('provider failed');
+      const range = vi.spyOn(session.authority, 'eventsInSequenceRange');
       await expect(
         scope.evaluate(evaluation, async () => result),
       ).rejects.toThrow('already exists');
+      expect(range).not.toHaveBeenCalled();
     });
     expect(
       session.authority.lastEventOfKind('model.attempt')?.payload['state'],

@@ -103,27 +103,27 @@ remain closed to execution; startup does not re-register or repair them.
 
 ## Maven modules and Java packages
 
-| Module                                   | Responsibility                                                                                              | Internal dependencies                          |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules                         | None                                           |
-| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration                     | `contracts`                                    |
-| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination                         | `contracts`                                    |
-| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                                             | `contracts`                                    |
-| `runtime-http`                           | Shared Runtime HTTP transport                                                                               | `contracts`                                    |
-| `runtime-host`                           | Native identity, bounded host processes and private state files                                             | `contracts`                                    |
-| `runtime-local`                          | Local process provider and factory                                                                          | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-external`                       | External scratch/workspace providers and factory                                                            | `contracts`, `runtime-http`                    |
-| `runtime-ssh`                            | SSH provider, connection manager and factory                                                                | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-static`                         | Pre-attested static Runtime provider and factory                                                            | `contracts`                                    |
-| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                                         | `contracts`, `runtime-http`, `runtime-host`    |
-| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                                       | Shared modules; optional runtime provider JARs |
-| `server-local`                           | Slim executable packaging for `qwen serve --managed` (omits RocketMQ, OSS, remote providers); not published | `server`, `runtime-local`                      |
-| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                                         | `server`                                       |
-| `verification`                           | Unit, integration, architecture and packaging tests; not published                                          | All production modules                         |
+| Module                                   | Responsibility                                                                                                      | Internal dependencies                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules                                 | None                                           |
+| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration                             | `contracts`                                    |
+| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination                                 | `contracts`                                    |
+| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                                                     | `contracts`                                    |
+| `runtime-http`                           | Shared Runtime HTTP transport                                                                                       | `contracts`                                    |
+| `runtime-host`                           | Native identity, bounded host processes and private state files                                                     | `contracts`                                    |
+| `runtime-local`                          | Local process provider and factory                                                                                  | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-external`                       | External scratch/workspace providers and factory                                                                    | `contracts`, `runtime-http`                    |
+| `runtime-ssh`                            | SSH provider, connection manager and factory                                                                        | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-static`                         | Pre-attested static Runtime provider and factory                                                                    | `contracts`                                    |
+| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                                                 | `contracts`, `runtime-http`, `runtime-host`    |
+| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                                               | Shared modules; optional runtime provider JARs |
+| `server-local`                           | Slim executable packaging for `qwen serve --managed` (omits RocketMQ, OSS, SSH and static providers); not published | `server`, `runtime-local`, `runtime-external`  |
+| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                                                 | `server`                                       |
+| `verification`                           | Unit, integration, architecture and packaging tests; not published                                                  | All production modules                         |
 
 The parent coordinate is `com.alibaba:qwen-managed-agent-parent`. All modules share its version; the server keeps `com.alibaba:qwen-managed-agent-server`. Each production Java package belongs to one module. Orchestration and persistence collaborate through contracts; provider implementations share the narrow HTTP and host-I/O modules. The server compiles without any backend implementation classes. Backend modules do not depend on each other; routing stays in `runtime-broker`. SQL helpers sharing a connection remain in `managedagent.persistence` or `runtimebroker.persistence`. The Broker service lives in `runtimebroker.service`; physical clients and providers live in their owning adapter or provider modules. Maintenance applications retain their separate component scan.
 
-`server` creates the default full-featured cloud executable JAR under `server/target/` (alongside its ordinary library JAR), and `server-local` packages the slim local-mode executable JAR (`qwen-managed-agent-server-local-<version>-exec.jar`) under `server-local/target/` for `qwen serve --managed`. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
+`server` creates the default full-featured cloud executable JAR under `server/target/` (alongside its ordinary library JAR), and `server-local` packages the slim local-mode executable JAR (`qwen-managed-agent-server-local-<version>-exec.jar`) under `server-local/target/` for `qwen serve --managed`. The slim local artifact retains `runtime-local` and `runtime-external` so the opt-in external-workspace companion provider can initialize, while omitting SSH and static providers. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
 
 ```bash
 mvn -pl server -am -DskipTests install
@@ -519,12 +519,18 @@ changes affect only Sessions created afterwards. The Harness must advertise
 
 - **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
   (read grant). Replace it with `POST` (operator grant) and
-  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
-  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
-  was never set is imported once from the Workspace root on the first Session.
-  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
-- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
-  `workspace:materialize-external` and syncs later changes through
+  `{ "expectedRevision": n, "text": "..." }` (overrides every directory), or
+  re-read the repository files with
+  `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that was
+  never set is imported once from the Workspace on the first Session, walking
+  nested `QWEN.md` and `AGENTS.md` files (bounded at 64 files, 512 KiB total,
+  and 30 s) so each Session pins the files along the path from the Workspace
+  root to its logical working directory (`QWEN.md` root-to-leaf, then
+  `AGENTS.md` root-to-leaf). `LOCAL` and `SSH_LOCAL` storage only: other
+  storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` (whose
+  `name` may be a workspace-relative path such as `packages/payments/QWEN.md`)
+  to `workspace:materialize-external` and syncs later changes through
   `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
 - **User layer.** Each actor reads and writes their own text through
   `/v1/agents/me/instructions`. It applies to every Session the actor owns,
@@ -533,11 +539,11 @@ changes affect only Sessions created afterwards. The Harness must advertise
   tenant default applies; the operator sets it through
   `/internal/managed-workspaces/v1/default-user-instructions`.
 
-Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
-repository `QWEN.md` no longer changes running or new Sessions until it is
-re-imported or synced. Existing development databases must be recreated after
-this V1 schema baseline change. See the
-[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
+Each pinned layer is capped at 64 KiB (with fair truncation across nested
+Workspace files), and writes use `expectedRevision`. Editing a repository
+`QWEN.md` no longer changes running or new Sessions until it is re-imported or
+synced. See the [base design](../../docs/design/2026-12-10-hosted-managed-instructions.md)
+and [hierarchical design](../../docs/design/2026-12-23-hosted-hierarchical-instructions.md).
 
 ## Public Session lifecycle
 
@@ -1583,8 +1589,7 @@ seconds except for `runtime-broker.retention.max-age`,
 which binds as days, and the millisecond-bound settings below.
 Millisecond-bound settings — `auth.allowed-drift` (so
 a stale `300000` keeps meaning five minutes instead of widening the
-signature-replay window to ~83 hours), the sub-second `events.batch-interval`
-and `events.materialize-interval`,
+signature-replay window to ~83 hours), the sub-second `events.materialize-interval`,
 `runtime-broker.child-workspace-git-timeout`, `runtime-broker.retention.scan-delay`,
 `runtime-broker.mcp-parking.idle-duration`, `runtime-broker.mcp-parking.scan-delay`,
 `automation.scan-delay`,
@@ -2285,10 +2290,16 @@ generation:
 
 ```bash
 npm run test:e2e:managed-harness-restart-failover
+npm run test:e2e:managed-harness-restart-before-first-attempt
 npm run test:e2e:managed-harness-restart-inflight-failover
 npm run test:e2e:managed-harness-restart-continuation-failover
 npm run test:e2e:managed-harness-restart-model-round-failover
 ```
+
+The before-first-attempt arm kills the replacement Harness as well, after it
+accepted the second Turn and before it asked the model anything. The third
+Harness must start that Turn from its accepted input: one Turn, one admission
+and one model request, which holds the prompt once.
 
 The model-round arm creates a Session with no Workspace, publishes a prefix
 from its first model round, and kills the Harness twice. Each replacement must

@@ -411,4 +411,34 @@ describe('GoalStatusStrip', () => {
     expect(hasVisibleGoal(null)).toBe(false);
     expect(hasVisibleGoal(undefined)).toBe(false);
   });
+
+  it('opens stage progress when onOpenStages is wired and hides it otherwise', () => {
+    render('active');
+    expect(
+      container.querySelector('[data-testid="goal-open-stages"]'),
+    ).toBeNull();
+
+    const onOpenStages = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GoalStatusStrip
+            snapshot={snapshot('active')}
+            onEdit={vi.fn()}
+            onPause={vi.fn()}
+            onResume={vi.fn()}
+            onClear={vi.fn()}
+            onOpenStages={onOpenStages}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-open-stages"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenStages).toHaveBeenCalledOnce();
+  });
 });

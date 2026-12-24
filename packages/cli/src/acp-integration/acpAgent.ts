@@ -433,6 +433,7 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
+import * as toolCeiling from './session/tool-ceiling.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
@@ -660,7 +661,6 @@ import {
   SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND,
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   isValidTrustedModelPrompt,
   type ClientMcpOverWsRuntimeConfig,
   type BridgeConversationDirectoryExpectation,
@@ -7848,6 +7848,13 @@ class QwenAgent implements Agent {
   }
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
+    return this.runPrompt(params);
+  }
+
+  private async runPrompt(
+    params: PromptRequest,
+    restricted?: toolCeiling.RestrictedTurnCapture,
+  ): Promise<PromptResponse> {
     if (this.workspaceChangeInFlight > 0) {
       throw new RequestError(
         -32000,
@@ -7860,6 +7867,7 @@ class QwenAgent implements Agent {
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
+    toolCeiling.validateToolCeiling(params);
     const sanitizedParams = { ...params, sessionId };
     const meta =
       params._meta && typeof params._meta === 'object'
@@ -8035,6 +8043,16 @@ class QwenAgent implements Agent {
     }
     calls.add(call);
     try {
+      if (restricted) {
+        return await session.prompt(
+          sanitizedParams,
+          undefined,
+          call.controller.signal,
+          undefined,
+          undefined,
+          restricted,
+        );
+      }
       const execute = () =>
         session.prompt(
           sanitizedParams,
@@ -10666,7 +10684,6 @@ class QwenAgent implements Agent {
     return (
       method === PROMPT_CANCEL_METHOD ||
       method === MID_TURN_SEND_NOW_METHOD ||
-      method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD ||
       method === SKIP_RETRY_DELAY_EXT_METHOD ||
       method.startsWith('qwen/control/session/') ||
       method.startsWith('qwen/status/session/') ||
@@ -10816,6 +10833,15 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
+      case 'qwen/control/session/restrictedTurn':
+        return toolCeiling.runRestrictedTurn(
+          params,
+          this.isTrustedManagedParent() ? sessionConfig : undefined,
+          (id) =>
+            !this.activePromptCalls.has(id) &&
+            this.sessions.get(id)?.isIdle() === true,
+          (request, capture) => this.runPrompt(request, capture),
+        );
       case TURN_SKILL_LEASE_METHOD: {
         const key = params['key'];
         if (
@@ -10991,32 +11017,6 @@ class QwenAgent implements Agent {
         }
         this.sessions.get(sessionId)?.sendMidTurnInputNow();
         return {};
-      }
-      case TODO_STOP_GUARD_QUEUE_RELEASE_METHOD: {
-        const sessionId = params['sessionId'];
-        const promptId = params['promptId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        if (typeof promptId !== 'string' || promptId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing promptId',
-          );
-        }
-        const session = this.sessions.get(sessionId);
-        if (!session) {
-          throw RequestError.invalidParams(
-            undefined,
-            `Session not found for id: ${sessionId}`,
-          );
-        }
-        return {
-          released: session.releaseTodoStopGuardQueuedPromptWait(promptId),
-        };
       }
       case 'qwen/providers/list': {
         return {
@@ -14026,7 +14026,6 @@ class QwenAgent implements Agent {
             validateTrust();
           }
 
-          session.hardSuspendTodoStopGuard();
           await waitForSessionDrain(
             session.waitForActiveTurnsToSettle(),
             SESSION_DRAIN_TIMEOUT_MS,
@@ -14233,12 +14232,7 @@ class QwenAgent implements Agent {
           throw err;
         }
         const current = config.getApprovalMode();
-        if (current === 'plan') {
-          if (previous !== 'plan') {
-            session.clearActiveTodoPlanRevision();
-          }
-          session.clearTodoStopGuardTrust();
-        } else if (previous === 'plan') {
+        if ((current === 'plan') !== (previous === 'plan')) {
           session.clearActiveTodoPlanRevision();
         }
         return {
@@ -14369,27 +14363,12 @@ class QwenAgent implements Agent {
                 err,
               );
             }
-            const writtenPath =
-              session.getConfig().getOutputLanguageFilePath() ??
-              getOutputLanguageFilePath();
             const allSessions = [...this.sessions.values()];
             const results = await Promise.allSettled(
               allSessions.map(async (s) => {
                 const cfg = s.getConfig();
-                let sessionPath: string | undefined;
-                try {
-                  sessionPath = cfg.getOutputLanguageFilePath();
-                  if (sessionPath && sessionPath !== writtenPath) {
-                    updateOutputLanguageFile(settingValue, sessionPath);
-                  }
-                  if (!sessionPath) {
-                    writeOutputLanguageAndRegisterPath(settingValue, cfg);
-                  }
-                } catch (err) {
-                  debugLogger.warn(
-                    `Failed to write output-language.md for session ${s.getId()} (path=${sessionPath ?? 'global-default'}):`,
-                    err,
-                  );
+                if (!cfg.getOutputLanguageFilePath()) {
+                  cfg.setOutputLanguageFilePath(getOutputLanguageFilePath());
                 }
                 await cfg.refreshHierarchicalMemory();
                 await cfg.getLlmClient()?.refreshSystemInstruction();
@@ -14435,8 +14414,10 @@ class QwenAgent implements Agent {
           );
         }
 
+        const outputOnly =
+          params['scope'] === 'workspace' && params['outputOnly'] === true;
         try {
-          await setLanguageAsync(language);
+          if (!outputOnly) await setLanguageAsync(language);
         } catch (err) {
           debugLogger.warn('setLanguageAsync failed:', err);
           throw new RequestError(
@@ -14463,6 +14444,18 @@ class QwenAgent implements Agent {
           const results = await Promise.allSettled(
             allSessions.map(async (s) => {
               const cfg = s.getConfig();
+              if (outputOnly) {
+                if (cfg.getBareMode() || cfg.isSafeMode()) return;
+                const projectFile = path.join(
+                  cfg.storage.getQwenDir(),
+                  'output-language.md',
+                );
+                cfg.setOutputLanguageFilePath(
+                  (await fs.stat(projectFile).catch(() => undefined))?.isFile()
+                    ? projectFile
+                    : getOutputLanguageFilePath(),
+                );
+              }
               await cfg.refreshHierarchicalMemory();
               await cfg.getLlmClient()?.refreshSystemInstruction();
             }),
@@ -14994,8 +14987,7 @@ class QwenAgent implements Agent {
             .some((task) => task.taskId === taskId && task.canRetry)
         )
           return { retried: false };
-        await manager.retryDownload(taskId);
-        return { retried: true };
+        return { retried: await manager.retryDownload(taskId) };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
@@ -17083,10 +17075,10 @@ class QwenAgent implements Agent {
               if (reloadedSessionMode !== previousMode) {
                 try {
                   config.setApprovalMode(reloadedSessionMode);
-                  if (reloadedSessionMode === 'plan') {
-                    session.clearActiveTodoPlanRevision();
-                    session.clearTodoStopGuardTrust();
-                  } else if (previousMode === 'plan') {
+                  if (
+                    reloadedSessionMode === 'plan' ||
+                    previousMode === 'plan'
+                  ) {
                     session.clearActiveTodoPlanRevision();
                   }
                   this.sessionApprovalModeConverged.set(
@@ -18445,13 +18437,14 @@ class QwenAgent implements Agent {
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
     }
+    const resolved = generation
+      ? resolveReasoningForModel(config, generation)
+      : undefined;
     if (
       selection === REASONING_EFFORT_NONE ||
       (generation &&
-        getDeepSeekReasoningState(
-          generation,
-          resolveReasoningForModel(config, generation),
-        ))
+        (resolved?.profile === 'deepseek-anthropic' ||
+          getDeepSeekReasoningState(generation, resolved)))
     ) {
       applyReasoningSelection(config, selection);
     }
