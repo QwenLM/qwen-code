@@ -91,6 +91,22 @@ describe('DaemonClient conditional close', () => {
     },
   );
 
+  it.each(['true', 'false', 1, null])(
+    'rejects non-boolean requireIdle %s before any request',
+    async (value) => {
+      const { fetch, calls } = recordingFetch(
+        () => new Response(null, { status: 204 }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await expect(
+        client.closeSession('s-1', undefined, {
+          requireIdle: value as unknown as boolean,
+        }),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(calls).toEqual([]);
+    },
+  );
+
   it('refuses requireIdle before DELETE when capabilities cannot be read', async () => {
     const { fetch, calls } = recordingFetch(() =>
       jsonResponse(500, { error: 'offline' }),

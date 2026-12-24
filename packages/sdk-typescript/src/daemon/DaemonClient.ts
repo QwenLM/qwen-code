@@ -8468,7 +8468,14 @@ export class DaemonClient {
     clientId?: string,
     options?: { requireIdle?: boolean },
   ): Promise<void> {
-    const requireIdle = options?.requireIdle === true;
+    const requestedRequireIdle: unknown = options?.requireIdle;
+    if (
+      requestedRequireIdle !== undefined &&
+      typeof requestedRequireIdle !== 'boolean'
+    ) {
+      throw new TypeError('`requireIdle` must be a boolean');
+    }
+    const requireIdle = requestedRequireIdle === true;
     if (requireIdle) {
       const caps = await this.capabilities();
       if (caps.sessionCloseRequireIdle !== true) {
