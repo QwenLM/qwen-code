@@ -74,6 +74,7 @@ const schema = z.object({
   title: z.string(),
   exportedAt: z.string(),
   transcript: content,
+  artifactsIncomplete: z.boolean().optional(),
   artifactMode: z.enum(['complete', 'partial', 'excluded']),
   artifacts: z.array(artifact).max(maxSessionBundleArtifacts),
 });

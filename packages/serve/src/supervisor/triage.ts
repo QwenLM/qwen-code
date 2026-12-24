@@ -33,6 +33,7 @@ interface Options {
   config: InboxModelConfig;
   modelServiceId: string;
   signal: AbortSignal;
+  available: () => boolean;
 }
 
 const batchSize = 6;
@@ -213,6 +214,7 @@ export function createSupervisorTriage({
     config,
     modelServiceId,
     signal,
+    available,
   }: Options): Promise<SupervisorResult[]> {
     const results = sessions.map<SupervisorResult>(
       ({ workspaceId, sessionId, version, state }) => ({
@@ -281,7 +283,8 @@ export function createSupervisorTriage({
         jobs.length &&
         active < 2 &&
         !signal.aborted &&
-        !limited
+        !limited &&
+        available()
       ) {
         const batch = jobs.splice(0, batchSize);
         active++;

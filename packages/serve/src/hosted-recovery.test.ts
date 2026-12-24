@@ -31,6 +31,7 @@ import {
 import {
   createHostedModelRequest,
   findHostedModelRequest,
+  HostedMessageIndex,
   findHostedCommittedModelOutput,
   publishHostedModelRequest,
 } from './hosted-model-recovery.js';
@@ -799,7 +800,7 @@ it.each(['current', 'earlier'])(
           contents: [structuredClone(first), changed, added, { ...last }],
         },
       };
-      let request = createHostedModelRequest(
+      const request = createHostedModelRequest(
         f.session,
         f.promptId,
         original,
@@ -817,15 +818,12 @@ it.each(['current', 'earlier'])(
             .contents,
         ).toEqual([0, changed, added, 2]);
       } else {
-        request = {
-          ...request,
-          requestDigest: createHash('sha256')
-            .update(JSON.stringify(original))
-            .digest('hex'),
-        };
+        const requestDigest = createHash('sha256')
+          .update(JSON.stringify(original))
+          .digest('hex');
         ref = await f.session.resources.publish(
           'hosted-model-request',
-          Buffer.from(JSON.stringify(request)),
+          Buffer.from(JSON.stringify({ ...request, requestDigest })),
         );
       }
       await new ManagedHookActivationController(f.session).runTurn(
@@ -842,6 +840,118 @@ it.each(['current', 'earlier'])(
     }
   },
 );
+
+it('saves history made of committed messages as their IDs', async () => {
+  const f = await fixture();
+  const call = (id: string) => ({
+    functionCall: { id, name: 'read', args: {} },
+  });
+  const result = (id: string) => ({
+    functionResponse: { id, name: 'read', response: { output: id } },
+  });
+  const messages = new HostedMessageIndex();
+  const say = async (type: 'user' | 'assistant', ...parts: Part[]) => {
+    const role = type === 'user' ? 'user' : 'model';
+    const record: ChatRecord = {
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: f.session.authority.sessionHeader.sessionKey.sessionId,
+      timestamp: new Date().toISOString(),
+      type,
+      cwd: '/fixture',
+      version: 'test',
+      message: { role, parts },
+    };
+    await f.session.sink.write(record);
+    messages.add(record);
+    return record;
+  };
+  const asked = await say('user', { text: 'look' });
+  const called = await say('assistant', call('a'), call('b'));
+  const [a, b] = [
+    await say('user', result('a')),
+    await say('user', result('b')),
+  ];
+  const guided = await say('user', { text: 'and hurry' });
+  const signed = (thoughtSignature: string) => ({
+    text: '',
+    thought: true,
+    thoughtSignature,
+  });
+  const thought = await say('assistant', signed('1'), call('c'));
+  const thoughtAgain = await say('assistant', signed('2'), { text: 'done' });
+  const cleared = { role: 'user', parts: [result('a'), { text: 'cleared' }] };
+  const edited = (await say('assistant', { text: 'draft' })).message!;
+  edited.parts![0]!.thoughtSignature = 'added after the write';
+  const echoed = { role: 'model', parts: [{ text: 'look' }] };
+  const history = [
+    asked.message!,
+    // The chat marks live parts with symbols, which are never saved.
+    {
+      role: 'model',
+      parts: [{ ...call('a'), [Symbol('mark')]: true }, call('b')],
+    },
+    // Parallel results and a queued message join one entry.
+    { role: 'user', parts: [result('a'), result('b'), { text: 'and hurry' }] },
+    thought.message!,
+    thoughtAgain.message!,
+    cleared,
+    echoed,
+    edited,
+  ];
+  const request = createHostedModelRequest(
+    f.session,
+    f.promptId,
+    {
+      ...prepared,
+      history,
+      request: { ...prepared.request, contents: history },
+    },
+    0,
+    false,
+    undefined,
+    { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+  );
+  const publish = vi.spyOn(f.session.resources, 'publish');
+  await new ManagedHookActivationController(f.session).runTurn(
+    f.promptId,
+    async (scope) => {
+      await scope.beginMainAttempt(
+        'fixture',
+        await publishHostedModelRequest(f.session, request, messages),
+      );
+    },
+  );
+  const saved = publish.mock.calls.find(
+    ([kind]) => kind === 'hosted-model-request',
+  )![1];
+  expect(JSON.parse(saved.toString()).prepared.history).toEqual([
+    [asked.uuid],
+    [called.uuid],
+    [a.uuid, b.uuid, guided.uuid],
+    [thought.uuid],
+    [thoughtAgain.uuid],
+    cleared,
+    echoed,
+    edited,
+  ]);
+  await f.session.close();
+  const replacement = await f.reopen();
+  try {
+    expect(await findHostedModelRequest(replacement, f.promptId)).toEqual(
+      JSON.parse(JSON.stringify(request)),
+    );
+    const project = replacement.sink.project.bind(replacement.sink);
+    vi.spyOn(replacement.sink, 'project').mockImplementation(async () =>
+      (await project()).filter(({ uuid }) => uuid !== b.uuid),
+    );
+    await expect(
+      findHostedModelRequest(replacement, f.promptId),
+    ).rejects.toThrow('missing message');
+  } finally {
+    await replacement.close();
+  }
+});
 
 it('restores a screenshot-sized model request from a cold session owner', async () => {
   const f = await fixture();
@@ -868,6 +978,8 @@ it('restores a screenshot-sized model request from a cold session owner', async 
     async (scope) => {
       const ref = await publishHostedModelRequest(f.session, request);
       expect(ref?.byteLength).toBeGreaterThan(8 * 1024 * 1024);
+      // Saving the image twice would take over 18 MiB.
+      expect(ref?.byteLength).toBeLessThan(12 * 1024 * 1024);
       await scope.beginMainAttempt('fixture', ref);
     },
   );

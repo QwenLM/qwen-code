@@ -6,7 +6,11 @@
 
 import { newHandleId, sha256Hex } from './crypto-utils.js';
 import { GatewayError, isGatewayError } from './errors.js';
-import { requireStrictOrigin } from './http-utils.js';
+import {
+  clampWorkerErrorStatus,
+  isValidWorkerSuccessStatus,
+  requireStrictOrigin,
+} from './http-utils.js';
 import { translateBootForWorker } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { GatewayStore } from './store.js';
@@ -362,9 +366,9 @@ export class ExternalProviderService {
       }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 503,
+        clampWorkerErrorStatus(reply.status, 503),
         reply.errorCode ?? 'personal_worker_provision_failed',
         'Personal worker failed to start local runtime worker.',
       );
@@ -591,7 +595,7 @@ export class ExternalProviderService {
       };
     }
 
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       return {
         protocolVersion: 1,
         handle: publicHandle,
