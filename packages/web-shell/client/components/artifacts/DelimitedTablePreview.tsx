@@ -32,7 +32,10 @@ import {
 } from '../../utils/clipboard';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { useTableSelectionScope } from '../table-selection/TableSelectionAction';
-import { delimitedSelection, moveCell } from '../table-selection/spreadsheet';
+import {
+  delimitedSelection,
+  nextSpreadsheetCell,
+} from '../table-selection/spreadsheet';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { readWorkspaceFileAsBlob, workspaceFileName } from './artifactUtils';
@@ -111,6 +114,11 @@ export default function DelimitedTablePreview({
     col: number;
     anchor?: { row: number; col: number };
   }>();
+  const pendingFocusRef = useRef<{
+    row: number;
+    col: number;
+    scope?: string;
+  } | null>(null);
   const [tableCopied, setTableCopied] = useState(false);
 
   const onLoadErrorRef = useRef(onLoadError);
@@ -326,6 +334,7 @@ export default function DelimitedTablePreview({
     setFirstRowHeader(true);
     setSearchQuery('');
     setSortState(undefined);
+    pendingFocusRef.current = null;
     setSelectedCoord(undefined);
     resetWidths();
     setTableCopied(false);
@@ -371,9 +380,26 @@ export default function DelimitedTablePreview({
       .catch(warnClipboardWriteFailure);
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
+  const selectionScopeRef = useRef(scope);
   useLayoutEffect(() => {
-    setSelectedCoord(undefined);
-  }, [visibleRows, scope]);
+    const scopeChanged = selectionScopeRef.current !== scope;
+    selectionScopeRef.current = scope;
+    setSelectedCoord((current) => {
+      if (!current) return current;
+      if (
+        scopeChanged ||
+        current.anchor ||
+        current.col >= (parsed?.columnCount ?? 0)
+      ) {
+        return undefined;
+      }
+      const row = visibleRows.findIndex(
+        (candidate) => candidate.sourceRowIndex === current.sourceRowIndex,
+      );
+      if (row < 0) return undefined;
+      return row === current.row ? current : { ...current, row };
+    });
+  }, [parsed, visibleRows, scope]);
   const select = (row: number, col: number, extend: boolean) => {
     const anchor =
       extend && selectedCoord
@@ -385,7 +411,10 @@ export default function DelimitedTablePreview({
     setSelectedCoord({
       row,
       col,
-      anchor,
+      anchor:
+        anchor && (anchor.row !== row || anchor.col !== col)
+          ? anchor
+          : undefined,
       sourceRowIndex: visibleRows[row]!.sourceRowIndex,
     });
   };
@@ -432,6 +461,53 @@ export default function DelimitedTablePreview({
       (vr) =>
         visibleRows[vr.index]?.sourceRowIndex === selectedCoord.sourceRowIndex,
     );
+  const firstMountedRow = virtualRows[0]?.index ?? 0;
+  const lastMountedRow = (virtualRows.at(-1)?.index ?? -1) + 1;
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    if (pending.scope !== scope) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const cell = scroller.querySelector<HTMLTableCellElement>(
+      `tbody tr[data-index="${pending.row}"] td[data-col="${pending.col}"]`,
+    );
+    if (!cell) return;
+    pendingFocusRef.current = null;
+    cell.focus({ preventScroll: true });
+    const cellRect = cell.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const header =
+      scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
+    const gutter =
+      cell.parentElement?.querySelector('th')?.getBoundingClientRect().width ??
+      0;
+    const visibleLeft = viewport.left + scroller.clientLeft + gutter;
+    const visibleRight =
+      viewport.left + scroller.clientLeft + scroller.clientWidth;
+    if (
+      cellRect.left < visibleLeft ||
+      cellRect.width > visibleRight - visibleLeft
+    ) {
+      scroller.scrollLeft += cellRect.left - visibleLeft;
+    } else if (cellRect.right > visibleRight) {
+      scroller.scrollLeft += cellRect.right - visibleRight;
+    }
+    const visibleTop = viewport.top + scroller.clientTop + header;
+    const visibleBottom =
+      viewport.top + scroller.clientTop + scroller.clientHeight;
+    if (
+      cellRect.top < visibleTop ||
+      cellRect.height > visibleBottom - visibleTop
+    ) {
+      scroller.scrollTop += cellRect.top - visibleTop;
+    } else if (cellRect.bottom > visibleBottom) {
+      scroller.scrollTop += cellRect.bottom - visibleBottom;
+    }
+  }, [firstMountedRow, lastMountedRow, scope, selectedCoord]);
 
   const fileLabel = workspaceFileName(workspacePath) ?? workspacePath;
   const maxRowNumber = Math.max(parsed?.rows.length ?? 1, 1);
@@ -839,22 +915,43 @@ export default function DelimitedTablePreview({
                               }
                               data-selected={isSelected ? 'true' : undefined}
                               title={cellText || undefined}
-                              onClick={(event) =>
-                                select(virtualRow.index, col, event.shiftKey)
-                              }
+                              onClick={(event) => {
+                                pendingFocusRef.current = null;
+                                select(virtualRow.index, col, event.shiftKey);
+                              }}
                               onKeyDown={(event) => {
-                                const next = moveCell(
-                                  event,
-                                  virtualRow.index,
-                                  col,
-                                );
+                                const next =
+                                  event.altKey || event.metaKey || event.ctrlKey
+                                    ? undefined
+                                    : nextSpreadsheetCell(
+                                        event.key,
+                                        virtualRow.index,
+                                        col,
+                                        visibleRows.length,
+                                        columnWidths.length,
+                                        [],
+                                      );
                                 if (next) {
+                                  event.preventDefault();
+                                  pendingFocusRef.current = {
+                                    ...next,
+                                    scope,
+                                  };
                                   select(next.row, next.col, event.shiftKey);
+                                  if (
+                                    typeof scrollRef.current?.scrollTo ===
+                                    'function'
+                                  ) {
+                                    virtualizer.scrollToIndex(next.row, {
+                                      align: 'auto',
+                                    });
+                                  }
                                 } else if (
                                   event.key === 'Enter' ||
                                   event.key === ' '
                                 ) {
                                   event.preventDefault();
+                                  pendingFocusRef.current = null;
                                   select(virtualRow.index, col, event.shiftKey);
                                 } else if (
                                   event.key === 'Escape' &&
@@ -862,6 +959,7 @@ export default function DelimitedTablePreview({
                                 ) {
                                   event.preventDefault();
                                   event.stopPropagation();
+                                  pendingFocusRef.current = null;
                                   setSelectedCoord(undefined);
                                 }
                               }}

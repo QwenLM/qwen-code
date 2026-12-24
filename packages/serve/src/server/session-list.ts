@@ -68,7 +68,10 @@ import {
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  readCatalogSnapshot,
+  type CachedCatalogSnapshot,
+} from './session-list-snapshot.js';
 import type {
   SessionArchiveState,
   SessionGroupPresetColor,
@@ -232,14 +235,6 @@ interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
 }
 
-interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
-  snapshotRef: PersistedSessionListSnapshot;
-  cacheScope: PersistedSessionListScope;
-  persistedVersions?: { contentVersion: number; sidecarVersion: number };
-  revalidateWorktree: boolean;
-  isWatcherHealthy: () => boolean;
-}
-
 const persistedOrganizedBaselines: PersistedBaselineStore<OrganizedCursorKey> =
   new WeakMap();
 const persistedMetadataBaselines: PersistedBaselineStore<LiveSessionCursorKey> =
@@ -336,7 +331,6 @@ async function runBaselineSelection<TKey>(params: {
   });
   return { ...selected, liveAuthoritative };
 }
-
 const persistedSidecarLoads = new WeakMap<
   Readonly<BridgeSessionSummary>,
   PersistedSidecarLoad
@@ -414,6 +408,7 @@ export interface WorkspaceSessionInfoResult {
 }
 
 export interface ListWorkspaceSessionsReadOptions {
+  includeSession?: (sessionId: string) => Promise<boolean>;
   /** Merge live bridge state into persisted summaries. */
   mergeLive?: boolean;
   /** Explicitly control whether prompt-time reads may persist sidecars. */
@@ -453,6 +448,7 @@ export interface ListWorkspaceSessionsReadOptions {
 }
 
 interface ResolvedListWorkspaceSessionsReadOptions {
+  includeSession?: ListWorkspaceSessionsReadOptions['includeSession'];
   referenceSearch?: ListWorkspaceSessionsReadOptions['referenceSearch'];
   mergeLive?: boolean;
   allowSidecarWrite?: boolean;
@@ -573,7 +569,7 @@ export async function hasActivePersistedSessionsCached(
       'active',
       runtimeBaseDir,
       'default',
-      options.signal,
+      options,
     );
     return persisted.sessions.length > 0;
   });
@@ -1526,7 +1522,7 @@ async function enrichSingleRowSidecars(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
-  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  sharedGetRuntimeRoots?: (() => Promise<readonly string[]>) | null,
   sidecarMask?: number,
   observedMaskOut?: { mask: number },
 ): Promise<BridgeSessionSummary> {
@@ -1535,9 +1531,10 @@ async function enrichSingleRowSidecars(
     sidecarMask === undefined ||
     (sidecarMask & CATALOG_SIDECAR_BIT_LEDGER) !== 0;
   const checkWorktree =
-    session.worktree !== undefined ||
-    sidecarMask === undefined ||
-    (sidecarMask & CATALOG_SIDECAR_BIT_WORKTREE) !== 0;
+    sharedGetRuntimeRoots !== null &&
+    (session.worktree !== undefined ||
+      sidecarMask === undefined ||
+      (sidecarMask & CATALOG_SIDECAR_BIT_WORKTREE) !== 0);
   const checkPr =
     sidecarMask === undefined || (sidecarMask & CATALOG_SIDECAR_BIT_PR) !== 0;
   const checkArtifacts =
@@ -1590,7 +1587,7 @@ async function enrichSingleRowSidecars(
       tasks.push(enrich(rows, service, archiveState, signal, markBit(bit)));
     }
   }
-  if (worktreeRows) {
+  if (worktreeRows && sharedGetRuntimeRoots !== null) {
     tasks.push(
       enrichWorktreeSidecars(
         worktreeRows,
@@ -1651,12 +1648,14 @@ async function enrichPersistedSummariesSidecars(
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
-  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  sharedGetRuntimeRoots?: (() => Promise<readonly string[]>) | null,
 ): Promise<void> {
   const entries = [...bySessionId.entries()];
   if (entries.length === 0) return;
   const getRuntimeRoots =
-    sharedGetRuntimeRoots ?? createRuntimeRootsLoader(service);
+    sharedGetRuntimeRoots === undefined
+      ? createRuntimeRootsLoader(service)
+      : sharedGetRuntimeRoots;
   await runWithConcurrency(
     entries,
     PAGE_SIDECAR_CONCURRENCY,
@@ -1857,7 +1856,7 @@ async function enrichCatalogPage(
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
   isWatcherHealthy: () => boolean,
-  isSessionRetirementFenced?: (sessionId: string) => boolean,
+  bridge: AcpSessionBridge | undefined,
   verifiedPersistedSidecars?: ReadonlyMap<string, PersistedRowSidecarSnapshot>,
   onPersistedSidecarsObserved?: (
     rows: ReadonlyMap<string, PersistedRowSidecarSnapshot>,
@@ -1878,8 +1877,12 @@ async function enrichCatalogPage(
   for (const { sessionId } of page) {
     const stored = persistedById.get(sessionId);
     if (!stored) continue;
-    const fenced = Boolean(isSessionRetirementFenced?.(sessionId));
-    const verified = verifiedPersistedSidecars?.get(sessionId);
+    const fenced = Boolean(
+      bridge && isBridgeSessionRetirementFenced(bridge, sessionId),
+    );
+    const verified = bridge
+      ? verifiedPersistedSidecars?.get(sessionId)
+      : undefined;
     if (
       verified !== undefined &&
       Boolean(verified.worktreeRestoreFenced) === fenced
@@ -1898,6 +1901,20 @@ async function enrichCatalogPage(
       persistedTargets,
       PAGE_SIDECAR_CONCURRENCY,
       async ({ sessionId, stored, fenced }) => {
+        if (!bridge) {
+          detailsById.set(
+            sessionId,
+            await enrichSingleRowSidecars(
+              stored,
+              service,
+              archiveState,
+              signal,
+              undefined,
+              null,
+            ),
+          );
+          return;
+        }
         const enriched = clonePersistedSummary(
           await readPersistedSidecars(
             stored,
@@ -1906,7 +1923,7 @@ async function enrichCatalogPage(
             signal,
             revalidateWorktree,
             isWatcherHealthy,
-            isSessionRetirementFenced,
+            (id) => isBridgeSessionRetirementFenced(bridge, id),
             getRuntimeRoots,
           ),
         );
@@ -2559,10 +2576,7 @@ async function listAllPersistedSummaries(
   archiveState: SessionArchiveState,
   runtimeBaseDir: string,
   queryKind: 'organized' | 'metadata' | 'default',
-  signal?: AbortSignal,
-  onCatalogVersionsObserved?: (
-    versions: { contentVersion: number; sidecarVersion: number } | undefined,
-  ) => void,
+  readOptions: ListWorkspaceSessionsReadOptions,
 ): Promise<CachedCatalogSnapshot> {
   const scope: PersistedSessionListScope = {
     runtimeBaseDir,
@@ -2579,7 +2593,7 @@ async function listAllPersistedSummaries(
         loadSignal,
       ),
     {
-      signal,
+      signal: readOptions.signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
       trustHealthyWatcher: true,
       refreshFiles: (filenames, current, refreshSignal) =>
@@ -2593,96 +2607,13 @@ async function listAllPersistedSummaries(
         ),
     },
   );
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.cache_status',
-    lookup.status,
-  );
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.archive_state',
-    archiveState,
-  );
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.query_kind',
+  return readCatalogSnapshot(
+    persistedSessionListCache,
+    scope,
+    lookup,
     queryKind,
+    readOptions,
   );
-  if (lookup.cacheAgeMs !== undefined) {
-    addDaemonRequestAttribute(
-      'qwen-code.daemon.session_list.cache_age_ms',
-      lookup.cacheAgeMs,
-    );
-  }
-
-  const snapshot = await lookup.promise;
-  signal?.throwIfAborted();
-  const snapshotContentVersion = snapshot.truncated
-    ? undefined
-    : persistedSessionListCache.getSnapshotContentVersion(snapshot);
-  const currentVersions =
-    snapshotContentVersion !== undefined
-      ? persistedSessionListCache.getCurrentVersions(scope)
-      : undefined;
-  const matchedVersions =
-    snapshotContentVersion !== undefined &&
-    currentVersions !== undefined &&
-    currentVersions.contentVersion === snapshotContentVersion
-      ? currentVersions
-      : undefined;
-  if (onCatalogVersionsObserved !== undefined) {
-    onCatalogVersionsObserved(
-      matchedVersions !== undefined
-        ? {
-            contentVersion: snapshotContentVersion!,
-            sidecarVersion: matchedVersions.sidecarVersion,
-          }
-        : undefined,
-    );
-  }
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.persisted_sessions',
-    snapshot.sessions.length,
-  );
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.scan_pages',
-    snapshot.scanPages,
-  );
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.truncated',
-    snapshot.truncated,
-  );
-  if (lookup.status !== 'cache_hit') {
-    addDaemonRequestAttribute(
-      'qwen-code.daemon.session_list.scan_duration_ms',
-      snapshot.scanDurationMs,
-    );
-    addDaemonRequestAttribute(
-      'qwen-code.daemon.session_list.catalog_read_fallbacks',
-      snapshot.catalogReadFallbacks ?? 0,
-    );
-  }
-  const isWatcherHealthy = (): boolean => {
-    if (snapshotContentVersion === undefined) return false;
-    const liveVersions = persistedSessionListCache.getCurrentVersions(scope);
-    return (
-      liveVersions !== undefined &&
-      liveVersions.contentVersion === snapshotContentVersion &&
-      liveVersions.hasHealthyWatcher
-    );
-  };
-  return {
-    ...snapshot,
-    snapshotRef: snapshot,
-    cacheScope: scope,
-    ...(matchedVersions !== undefined
-      ? {
-          persistedVersions: {
-            contentVersion: snapshotContentVersion!,
-            sidecarVersion: matchedVersions.sidecarVersion,
-          },
-        }
-      : {}),
-    revalidateWorktree: lookup.status === 'cache_hit',
-    isWatcherHealthy,
-  };
 }
 
 const cachedSummaryActivityTimes = new WeakMap<
@@ -2988,7 +2919,7 @@ function collectLiveAuthoritativeTimelines(
 }
 
 async function listOrganizedWorkspaceSessionsForResponse(
-  bridge: AcpSessionBridge,
+  bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
   options: ListWorkspaceSessionsOptions,
   pageSize: number,
@@ -3048,8 +2979,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     archiveState,
     readOptions.runtimeBaseDir,
     'organized',
-    readOptions.signal,
-    readOptions.onCatalogVersionsObserved,
+    readOptions,
   );
   readOptions.signal?.throwIfAborted();
   const persistedById: ReadonlyMap<
@@ -3061,7 +2991,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
   const liveSessionIds = new Set<string>();
   const liveRows: BridgeSessionSummary[] = [];
   const liveOverrides = new Map<string, BridgeSessionSummary>();
-  if (readOptions.mergeLive !== false && archiveState !== 'archived') {
+  if (
+    bridge &&
+    readOptions.mergeLive !== false &&
+    archiveState !== 'archived'
+  ) {
     try {
       const liveSessions = bridge.listWorkspaceSessions(workspaceCwd);
       readOptions.onLiveSessionsObserved?.(liveSessions);
@@ -3252,7 +3186,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
       readOptions.signal,
       persisted.revalidateWorktree,
       persisted.isWatcherHealthy,
-      (id) => isBridgeSessionRetirementFenced(bridge, id),
+      bridge,
       resolveVerifiedSidecarsForCatalog(
         persisted,
         readOptions.verifiedPersistedSidecarsCandidate,
@@ -3448,7 +3382,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     readOptions.signal,
     persisted.revalidateWorktree,
     persisted.isWatcherHealthy,
-    (id) => isBridgeSessionRetirementFenced(bridge, id),
+    bridge,
     resolveVerifiedSidecarsForCatalog(
       persisted,
       readOptions.verifiedPersistedSidecarsCandidate,
@@ -3484,7 +3418,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
  * silently short of matches.
  */
 async function listWorkspaceSessionsByMetadataForResponse(
-  bridge: AcpSessionBridge,
+  bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
   options: ListWorkspaceSessionsOptions,
   pageSize: number,
@@ -3503,8 +3437,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     archiveState,
     readOptions.runtimeBaseDir,
     'metadata',
-    readOptions.signal,
-    readOptions.onCatalogVersionsObserved,
+    readOptions,
   );
   readOptions.signal?.throwIfAborted();
   const canonicalizeStandaloneIds =
@@ -3526,7 +3459,11 @@ async function listWorkspaceSessionsByMetadataForResponse(
     const liveRows: BridgeSessionSummary[] = [];
     const liveOverrides = new Map<string, BridgeSessionSummary>();
     let liveMergeFailed = false;
-    if (readOptions.mergeLive !== false && archiveState !== 'archived') {
+    if (
+      bridge &&
+      readOptions.mergeLive !== false &&
+      archiveState !== 'archived'
+    ) {
       try {
         const liveSessions = bridge.listWorkspaceSessions(workspaceCwd);
         readOptions.onLiveSessionsObserved?.(liveSessions);
@@ -3657,7 +3594,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
       readOptions.signal,
       persisted.revalidateWorktree,
       persisted.isWatcherHealthy,
-      (id) => isBridgeSessionRetirementFenced(bridge, id),
+      bridge,
       resolveVerifiedSidecarsForCatalog(
         persisted,
         readOptions.verifiedPersistedSidecarsCandidate,
@@ -3713,7 +3650,11 @@ async function listWorkspaceSessionsByMetadataForResponse(
   const liveRows: BridgeSessionSummary[] = [];
 
   let liveMergeFailed = false;
-  if (readOptions.mergeLive !== false && archiveState !== 'archived') {
+  if (
+    bridge &&
+    readOptions.mergeLive !== false &&
+    archiveState !== 'archived'
+  ) {
     try {
       const liveSessions = bridge.listWorkspaceSessions(workspaceCwd);
       readOptions.onLiveSessionsObserved?.(liveSessions);
@@ -3908,7 +3849,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     readOptions.signal,
     persisted.revalidateWorktree,
     persisted.isWatcherHealthy,
-    (id) => isBridgeSessionRetirementFenced(bridge, id),
+    bridge,
     resolveVerifiedSidecarsForCatalog(
       persisted,
       readOptions.verifiedPersistedSidecarsCandidate,
@@ -3957,7 +3898,7 @@ function waitForQuestionTime(
 }
 
 export async function listWorkspaceSessionsForResponse(
-  bridge: AcpSessionBridge,
+  bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
   options?: ListWorkspaceSessionsOptions,
   readOptions: ListWorkspaceSessionsReadOptions = {},
@@ -3973,6 +3914,7 @@ export async function listWorkspaceSessionsForResponse(
     () =>
       listWorkspaceSessionsForResponseInRuntime(bridge, workspaceCwd, options, {
         referenceSearch: readOptions.referenceSearch,
+        includeSession: readOptions.includeSession,
         ...(readOptions.mergeLive !== undefined
           ? { mergeLive: readOptions.mergeLive }
           : {}),
@@ -4068,6 +4010,7 @@ export async function listWorkspaceSessionsForResponse(
     );
   }
   if (
+    bridge &&
     archiveState === 'active' &&
     readOptions.mergeLive !== false &&
     !result.liveMergeFailed
@@ -4398,7 +4341,7 @@ async function enrichPromptTimes(
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(
-  bridge: AcpSessionBridge,
+  bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
   options: ListWorkspaceSessionsOptions | undefined,
   readOptions: ResolvedListWorkspaceSessionsReadOptions,
@@ -4481,8 +4424,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     archiveState,
     readOptions.runtimeBaseDir,
     'default',
-    readOptions.signal,
-    readOptions.onCatalogVersionsObserved,
+    readOptions,
   );
   readOptions.signal?.throwIfAborted();
 
@@ -4523,7 +4465,11 @@ async function listWorkspaceSessionsForResponseInRuntime(
       }
     }
 
-    if (archiveState === 'archived' || readOptions.mergeLive === false) {
+    if (
+      !bridge ||
+      archiveState === 'archived' ||
+      readOptions.mergeLive === false
+    ) {
       await enrichCatalogPage(
         pageRows,
         persistedById,
@@ -4533,7 +4479,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
         readOptions.signal,
         cachedCatalog.revalidateWorktree,
         cachedCatalog.isWatcherHealthy,
-        (id) => isBridgeSessionRetirementFenced(bridge, id),
+        bridge,
         resolveVerifiedSidecarsForCatalog(
           cachedCatalog,
           readOptions.verifiedPersistedSidecarsCandidate,
@@ -4579,7 +4525,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       readOptions.signal,
       cachedCatalog.revalidateWorktree,
       cachedCatalog.isWatcherHealthy,
-      (id) => isBridgeSessionRetirementFenced(bridge, id),
+      bridge,
       resolveVerifiedSidecarsForCatalog(
         cachedCatalog,
         readOptions.verifiedPersistedSidecarsCandidate,
@@ -4607,6 +4553,9 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const persisted = await sessionService.listSessions({
     cursor: persistedCursor,
     size: pageSize,
+    ...(readOptions.includeSession
+      ? { includeSession: readOptions.includeSession }
+      : {}),
     archiveState,
     forCatalog: true,
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
@@ -4633,11 +4582,16 @@ async function listWorkspaceSessionsForResponseInRuntime(
     sessionService,
     archiveState,
     readOptions.signal,
-    (id) => isBridgeSessionRetirementFenced(bridge, id),
+    bridge && ((id) => isBridgeSessionRetirementFenced(bridge, id)),
+    bridge ? undefined : null,
   );
   readOptions.signal?.throwIfAborted();
 
-  if (archiveState === 'archived' || readOptions.mergeLive === false) {
+  if (
+    !bridge ||
+    archiveState === 'archived' ||
+    readOptions.mergeLive === false
+  ) {
     const sessions = [...bySessionId.values()];
     const nextCursor =
       persisted.nextCursor != null ? String(persisted.nextCursor) : undefined;
@@ -4874,7 +4828,7 @@ export async function searchWorkspaceSessionsForResponse(
         'active',
         readOptions.signal,
         readOptions.isSessionRetirementFenced,
-        getRuntimeRoots,
+        readOptions.mergeLive === false ? null : getRuntimeRoots,
       );
       readOptions.signal?.throwIfAborted();
       await enrichRecencyTimes(
@@ -4902,6 +4856,12 @@ export async function searchWorkspaceSessionsForResponse(
       });
     };
     const search = await sessionService.searchSessionContent(query, {
+      ...(readOptions.includeSession
+        ? {
+            includeSession: async (id: string, name: string) =>
+              name === id + '.jsonl' && readOptions.includeSession!(id),
+          }
+        : {}),
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }
         : {}),

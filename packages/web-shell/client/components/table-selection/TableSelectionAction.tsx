@@ -15,8 +15,9 @@ import { MessageSquarePlusIcon } from 'lucide-react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
-import { TableChartAction } from '../table-analysis/TableChartAction';
+import { TableChartAction, hidden } from '../table-analysis/TableChartAction';
 import { Button } from '../ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
   selectionRevision,
@@ -124,24 +125,36 @@ export function TableSelectionAction({
       else requestAnimationFrame(focus);
     };
   };
+  const button = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
+      data-table-add=""
+      aria-label={label}
+      onClick={({ currentTarget }) => {
+        if (hidden(currentTarget)) return;
+        const reveal = add(resolveSelection(currentTarget));
+        if (reveal) reveal();
+        else setBlocked(true);
+      }}
+      onBlur={() => setBlocked(false)}
+    >
+      <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
+      <span>{label}</span>
+    </Button>
+  );
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
-        onClick={({ currentTarget }) => {
-          if (currentTarget.closest('[hidden], [inert]')) return;
-          const reveal = add(resolveSelection(currentTarget));
-          if (reveal) reveal();
-          else setBlocked(true);
-        }}
-        onBlur={() => setBlocked(false)}
-      >
-        <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
-        {label}
-      </Button>
+      {selection.source === 'Markdown' ? (
+        <Tooltip>
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipContent side="top">{label}</TooltipContent>
+        </Tooltip>
+      ) : (
+        button
+      )}
       {selection.source !== 'XLSX' &&
         (selection.filtered ||
           (selection.rowCount > 1 && selection.columns.length > 1)) && (

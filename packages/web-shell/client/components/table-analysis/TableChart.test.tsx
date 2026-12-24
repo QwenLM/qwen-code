@@ -9,8 +9,9 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
-import { TableAnalysisPanel } from './TableAnalysisPanel';
 import { useTableAnalysis } from '../../hooks/use-table-analysis';
+import { TooltipProvider } from '../ui/tooltip';
+import { TableAnalysisPanel } from './TableAnalysisPanel';
 import {
   MarkdownSourceContext,
   TableComposerProvider,
@@ -88,9 +89,11 @@ async function render(
     root.render(
       <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <TableComposerProvider value={target}>
-            {content}
-          </TableComposerProvider>
+          <TooltipProvider>
+            <TableComposerProvider value={target}>
+              {content}
+            </TableComposerProvider>
+          </TooltipProvider>
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
     ),
