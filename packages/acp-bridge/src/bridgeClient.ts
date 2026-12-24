@@ -43,12 +43,19 @@ import {
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
 } from './utils/same-host-staging.js';
+import { describeStatKind } from './utils/describe-stat-kind.js';
 import { GOAL_QUOTA_ERROR_CODE, publishGoalQuotaError } from './goal-quota.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
 // so a rename can't silently break the protocol.
 import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
+import {
+  CHILD_NOTIFICATIONS,
+  MOD_LOG_NOTIFICATION,
+  PUBLISH_VIDEO_ARTIFACT_METHOD,
+  START_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import {
   parseBackgroundNotificationTurn,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -709,23 +716,6 @@ const EARLY_EVENT_TTL_MS = 60_000;
 export const KNOWN_APPROVAL_MODES: ReadonlySet<string> = new Set(
   APPROVAL_MODES,
 );
-
-/**
- * Human-readable label for a `fs.Stats` object's kind, used in the
- * `readTextFile` "not a regular file" rejection message (BX8YO).
- * Sockets, pipes, char-devices etc. all report `size: 0` but stream
- * unbounded data; the operator wants to know which one they hit so
- * the path-mistake is obvious.
- */
-function describeStatKind(stats: import('node:fs').Stats): string {
-  if (stats.isDirectory()) return 'directory';
-  if (stats.isSymbolicLink()) return 'symlink';
-  if (stats.isCharacterDevice()) return 'character device';
-  if (stats.isBlockDevice()) return 'block device';
-  if (stats.isFIFO()) return 'named pipe (FIFO)';
-  if (stats.isSocket()) return 'socket';
-  return 'non-regular file';
-}
 
 /**
  * Extract the line range `[startLine, endLine)` (0-based) from a string
@@ -1824,7 +1814,7 @@ export class BridgeClient implements Client {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (method === '_qwencode/publish_video_artifact') {
+    if (method === PUBLISH_VIDEO_ARTIFACT_METHOD) {
       const sessionId = params['sessionId'];
       const turnId = params['turnId'];
       if (
@@ -1848,7 +1838,7 @@ export class BridgeClient implements Client {
     if (method === WORKFLOW_ANCESTOR_TRUST_METHOD) {
       return this.handleWorkflowAncestorTrust(params);
     }
-    if (method === '_qwencode/start_turn') {
+    if (method === START_TURN_METHOD) {
       const sessionId = params['sessionId'];
       const turn = parseBackgroundNotificationTurn(params);
       const afterPromptId = params['afterPromptId'];
@@ -3362,7 +3352,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/mcp-changed') {
+    if (method === CHILD_NOTIFICATIONS.mcpChanged) {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string' || !this.ownsSession(sessionId)) return;
       const entry = this.resolveEntry(sessionId);
@@ -3373,7 +3363,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/sources-changed') {
+    if (method === CHILD_NOTIFICATIONS.sourcesChanged) {
       const sessionId = params['sessionId'];
       const revision = params['revision'];
       if (
@@ -3416,7 +3406,7 @@ export class BridgeClient implements Client {
       }
       return;
     }
-    if (method === '_qwencode/start_turn') {
+    if (method === START_TURN_METHOD) {
       const sessionId = params['sessionId'];
       if (
         typeof sessionId !== 'string' ||
@@ -3444,7 +3434,7 @@ export class BridgeClient implements Client {
       this.onGoalTurnStart?.(sessionId);
       return;
     }
-    if (method === '_qwencode/end_turn') {
+    if (method === CHILD_NOTIFICATIONS.endTurn) {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string' || sessionId.length === 0) return;
       const entry = this.resolveEntry(sessionId);
@@ -3516,7 +3506,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/generation/event') {
+    if (method === CHILD_NOTIFICATIONS.sessionGenerationEvent) {
       const sessionId = params['sessionId'];
       const requestId = params['requestId'];
       const event = params['event'];
@@ -3581,7 +3571,7 @@ export class BridgeClient implements Client {
       }
       return;
     }
-    if (method === 'qwen/notify/workspace/generation/event') {
+    if (method === CHILD_NOTIFICATIONS.workspaceGenerationEvent) {
       const requestId = params['requestId'];
       const event = params['event'];
       if (
@@ -3637,15 +3627,15 @@ export class BridgeClient implements Client {
       }
       return;
     }
-    if (method === 'qwen/notify/session/model-update') {
+    if (method === CHILD_NOTIFICATIONS.modelUpdate) {
       this.handleInSessionModelUpdate(params);
       return;
     }
-    if (method === 'qwen/notify/session/mode-update') {
+    if (method === CHILD_NOTIFICATIONS.modeUpdate) {
       this.handleInSessionModeUpdate(params);
       return;
     }
-    if (method === 'qwen/notify/session/recency') {
+    if (method === CHILD_NOTIFICATIONS.recency) {
       const sessionId = params['sessionId'];
       const timestamp = params['timestamp'];
       if (
@@ -3662,7 +3652,7 @@ export class BridgeClient implements Client {
       this.onSessionCatalogChanged?.();
       return;
     }
-    if (method === 'qwen/notify/session/last-user-prompt') {
+    if (method === CHILD_NOTIFICATIONS.lastUserPrompt) {
       const sessionId = params['sessionId'];
       const timestamp = params['timestamp'];
       if (
@@ -3683,7 +3673,7 @@ export class BridgeClient implements Client {
       }
       return;
     }
-    if (method === 'qwen/notify/session/title-update') {
+    if (method === CHILD_NOTIFICATIONS.titleUpdate) {
       // Child-side title updates (auto-generated titles land in the child's
       // chat recording — the bridge never sees the write) are rebroadcast as
       // the canonical `session_metadata_updated` envelope, the same event
@@ -3738,7 +3728,7 @@ export class BridgeClient implements Client {
       }
       return;
     }
-    if (method === 'qwen/notify/session/pr-binding') {
+    if (method === CHILD_NOTIFICATIONS.prBinding) {
       // The child persists the PR sidecar itself (the daemon never sees the
       // write); this notification only carries the catalog-clock mark so
       // version-watching clients refetch the catalog that now includes the
@@ -3815,7 +3805,7 @@ export class BridgeClient implements Client {
       this.onSessionCatalogChanged?.();
       return;
     }
-    if (method === 'qwen/notify/session/goal-changed') {
+    if (method === CHILD_NOTIFICATIONS.goalChanged) {
       // The child persists the goal sidecar itself; this notification is a
       // pure catalog-clock mark so version-watching clients refetch the
       // marker — the same propagation pr-binding uses. No projection values
@@ -3833,7 +3823,7 @@ export class BridgeClient implements Client {
       this.onSessionCatalogChanged?.();
       return;
     }
-    if (method === 'qwen/notify/session/recording-degraded') {
+    if (method === CHILD_NOTIFICATIONS.recordingDegraded) {
       const sessionId = params['sessionId'];
       if (
         params['v'] !== 1 ||
@@ -3860,7 +3850,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/mod-log') {
+    if (method === MOD_LOG_NOTIFICATION) {
       const { sessionId, plugin, text } = params;
       if (
         typeof sessionId !== 'string' ||
@@ -3876,7 +3866,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/prompt-suggestion') {
+    if (method === CHILD_NOTIFICATIONS.promptSuggestion) {
       const sessionId = params['sessionId'];
       const suggestion = params['suggestion'];
       const promptId = params['promptId'];
@@ -3925,7 +3915,7 @@ export class BridgeClient implements Client {
       });
       return;
     }
-    if (method === 'qwen/notify/session/terminal-sequence') {
+    if (method === CHILD_NOTIFICATIONS.terminalSequence) {
       const sessionId = params['sessionId'];
       if (typeof sessionId !== 'string') return;
       const { v: _v, sessionId: _sid, ...rest } = params;
@@ -3934,11 +3924,11 @@ export class BridgeClient implements Client {
       this.publishExtNotification(sessionId, 'terminal_sequence', rest, true);
       return;
     }
-    if (method === 'qwen/notify/session/artifact-event') {
+    if (method === CHILD_NOTIFICATIONS.artifactEvent) {
       await this.handleArtifactEvent(params);
       return;
     }
-    if (method !== 'qwen/notify/session/mcp-budget-event') return;
+    if (method !== CHILD_NOTIFICATIONS.mcpBudgetEvent) return;
     const sessionId = params['sessionId'];
     if (typeof sessionId !== 'string') return;
     const kind = params['kind'];

@@ -42,7 +42,7 @@
 7194 managed-agent-loop.yml
 2750 managed-schema-reset-recheck.yml
 2166 managed-schema-reset-signal.yml
-65666 main-ci-failure-issue.yml
+70652 main-ci-failure-issue.yml
 18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
 1558 nightly-platform-health.yml
@@ -55,7 +55,7 @@
 369 qwen-autofix-pr.yml
 469091 qwen-autofix.yml
 81512 qwen-ci-flaky-rerun.yml
-349950 qwen-code-pr-review.yml
+355748 qwen-code-pr-review.yml
 107075 qwen-fleet-shepherd.yml
 22680 qwen-issue-followup-bot.yml
 11687 qwen-pr-safety-precheck.yml
