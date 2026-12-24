@@ -16,6 +16,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../ui/dialog';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../ui/tooltip';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 import { TableChart } from './TableChart';
@@ -97,19 +103,27 @@ export function TableChartAction({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>
-        <Button
-          ref={trigger}
-          data-web-shell-table-chart-trigger=""
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
-        >
-          <ChartColumnIcon aria-hidden="true" className="size-3.5" />
-          {label}
-        </Button>
-      </DialogTrigger>
+      <TooltipProvider delayDuration={300}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DialogTrigger asChild>
+              <Button
+                ref={trigger}
+                data-web-shell-table-chart-trigger=""
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
+                aria-label={label}
+              >
+                <ChartColumnIcon aria-hidden="true" className="size-3.5" />
+                <span>{label}</span>
+              </Button>
+            </DialogTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="top">{label}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       <DialogContent
         data-web-shell-table-chart-dialog=""
         className="grid-cols-1 gap-2 sm:max-w-2xl"
