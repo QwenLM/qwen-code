@@ -54,6 +54,7 @@ import {
   userText,
 } from '../test-utils/model-fixtures.js';
 import type { LlmChat } from '../core/llm-chat.js';
+import { todoWorkChainContext } from '../utils/promptIdContext.js';
 
 type ExecuteContext = { get: (key: string) => unknown };
 
@@ -2785,6 +2786,7 @@ describe('BackgroundAgentResumeService', () => {
     );
     register(agentId, 'Isolated result', {
       status: 'running',
+      todoWorkChainId: 'scheduled',
       workspacePinned: true,
       outputFile,
       metaPath,
@@ -2797,10 +2799,17 @@ describe('BackgroundAgentResumeService', () => {
       }),
     });
 
+    const chains: Array<string | undefined> = [];
+    registry.setNotificationCallback((_display, _model, meta) => {
+      chains.push(meta.todoWorkChainId);
+    });
     await expect(
-      service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      todoWorkChainContext.run('user', () =>
+        service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      ),
     ).resolves.toMatchObject({ workspacePinned: false });
     await waitForStatus(agentId, 'completed');
+    expect(chains).toEqual(['user']);
 
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledOnce();
     expect(registry.continueResidentAgent(agentId, 'again')).toBe('fallback');
@@ -2894,7 +2903,7 @@ describe('BackgroundAgentResumeService', () => {
     const recentActivities = makeActivities();
     const { metaPath } = seedCompleted('session-revive-setup-fails', agentId, {
       meta: { sessionWorkflow: true, stats, recentActivities },
-      entry: { stats, recentActivities },
+      entry: { stats, recentActivities, todoWorkChainId: 'scheduled' },
       stats,
     });
     const original = registry.get(agentId);
@@ -2930,6 +2939,7 @@ describe('BackgroundAgentResumeService', () => {
 
     const restored = registry.get(agentId);
     expect(restored?.status).toBe('completed');
+    expect(restored?.todoWorkChainId).toBe('scheduled');
     expect(restored?.result).toBe('All done');
     expect(restored?.notified).toBe(true);
     expect(restoredStates.at(-1)).toEqual({
