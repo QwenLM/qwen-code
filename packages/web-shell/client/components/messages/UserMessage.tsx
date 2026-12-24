@@ -153,7 +153,7 @@ function parseScheduledTaskRunContent(
   const trigger = lines[4]!.slice('Trigger: '.length);
   if (trigger !== 'scheduled' && trigger !== 'manual') return null;
   const schedule = lines[2]!.slice('Schedule: '.length);
-  const zone = / \(timezone: ([\w+./-]+)\)$/.exec(schedule);
+  const zone = / \(timezone: ([\w+./:-]+)\)$/.exec(schedule);
   return {
     name: lines[0]!.slice('Scheduled task: '.length),
     id: lines[1]!.slice('Task ID: '.length),

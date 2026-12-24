@@ -36,6 +36,20 @@ describe('UserMessage scheduled task time zones', () => {
     );
   });
 
+  it.each(['+00:00', '+08:00', '-03:30', '+05:45', 'Europe/Paris'])(
+    'preserves the schedule and its recorded timezone %s',
+    (zone) => {
+      const { container } = render(
+        <I18nProvider language="en">
+          <UserMessage content={runMessage('09', zone)} source="cron" />
+        </I18nProvider>,
+      );
+      expect(container.querySelector('code')?.textContent).toBe(
+        `Daily at 09:00 (Schedule timezone ${zone})`,
+      );
+    },
+  );
+
   it.each([
     ['Asia/Shanghai', '09', '2026/8/26 17:00:00'],
     ['UTC', '09', '2026/8/26 09:00:00'],
