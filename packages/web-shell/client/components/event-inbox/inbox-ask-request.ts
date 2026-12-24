@@ -22,8 +22,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function isInboxAnalysisBusyError(error: unknown): boolean {
   if (!isRecord(error) || error['status'] !== 429) return false;
   const body = error['body'];
-  if (isRecord(body) && body['error'] === 'Inbox analysis in progress') {
-    return true;
+  if (isRecord(body) && 'error' in body) {
+    return body['error'] === 'Inbox analysis in progress';
   }
   return (
     typeof error['message'] === 'string' &&

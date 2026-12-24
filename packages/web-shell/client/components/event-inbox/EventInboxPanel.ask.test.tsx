@@ -19,6 +19,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { INBOX_BUSY_RETRY_DELAYS_MS } from './inbox-ask-request';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
@@ -234,6 +235,7 @@ describe('EventInboxPanel Ask AI integration', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('replaces an earlier manual plan with the Ask AI analysis and model without executing actions', async () => {
@@ -611,6 +613,7 @@ describe('EventInboxPanel Ask AI integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
     const manualSignal = mockClient.analyzeInbox.mock
       .calls[0]?.[1] as AbortSignal;
+    vi.useFakeTimers();
     fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
     fireEvent.change(screen.getByTestId('inbox-ask-input'), {
       target: { value: 'Latest drawer question' },
@@ -618,16 +621,30 @@ describe('EventInboxPanel Ask AI integration', () => {
     fireEvent.click(screen.getByTestId('inbox-ask-submit'));
 
     expect(manualSignal.aborted).toBe(true);
-    await waitFor(
-      () =>
-        expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
-          'Drawer retried answer',
-        ),
-      { timeout: 1000 },
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INBOX_BUSY_RETRY_DELAYS_MS[0]);
+    });
+    expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
+      'Drawer retried answer',
     );
     expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(3);
     expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      manual.resolve(
+        makeAnalysis({
+          answer: 'Late manual answer',
+          actions: [action('act-late-manual')],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
+      'Drawer retried answer',
+    );
+    expect(screen.queryByTestId('inbox-agent-approve-run')).toBeNull();
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(3);
   });
 
   it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {

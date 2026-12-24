@@ -37,7 +37,7 @@ describe('inbox-ask-request', () => {
     ).toBe(true);
     expect(
       isInboxAnalysisBusyError(
-        Object.assign(new Error('rate limited'), {
+        Object.assign(new Error('Inbox analysis in progress'), {
           status: 429,
           body: { error: 'rate limited' },
         }),
@@ -121,6 +121,35 @@ describe('inbox-ask-request', () => {
         { canRetry: () => false },
       ),
     ).rejects.toBe(error);
+    expect(analyzeInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries non-busy errors zero times and preserves the original rejection', async () => {
+    const error = new Error('network down');
+    const analyzeInbox = vi.fn().mockRejectedValue(error);
+    await expect(
+      analyzeInboxWithBusyRetry(
+        { analyzeInbox },
+        { modelServiceId: 'model-a', question: 'fail' },
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(error);
+    expect(analyzeInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when aborted before a busy rejection settles', async () => {
+    const deferred = Promise.withResolvers<DaemonInboxAnalysis>();
+    const controller = new AbortController();
+    const analyzeInbox = vi.fn().mockReturnValue(deferred.promise);
+    const pending = analyzeInboxWithBusyRetry(
+      { analyzeInbox },
+      { modelServiceId: 'model-a', question: 'abort first' },
+      controller.signal,
+    );
+    const rejection = pending.catch((caught: unknown) => caught);
+    controller.abort();
+    deferred.reject(busyError());
+    expect(await rejection).toBeInstanceOf(Error);
     expect(analyzeInbox).toHaveBeenCalledTimes(1);
   });
 });

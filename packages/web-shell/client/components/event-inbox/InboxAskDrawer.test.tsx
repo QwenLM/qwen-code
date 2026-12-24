@@ -25,6 +25,7 @@ import {
 import { InboxAskDrawer } from './InboxAskDrawer';
 import styles from './InboxAskDrawer.module.css';
 import { buildInboxAskPrompt } from './inbox-ask-context';
+import { INBOX_BUSY_RETRY_DELAYS_MS } from './inbox-ask-request';
 import {
   makeAnalysis,
   makeClient,
@@ -67,6 +68,7 @@ vi.mock('./event-inbox-messages', async (importOriginal) => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const inboxBusyError = () =>
@@ -573,6 +575,7 @@ describe('InboxAskDrawer', () => {
   });
 
   it('retries the latest question when the cancelled request still holds the daemon busy', async () => {
+    vi.useFakeTimers();
     const first = Promise.withResolvers<DaemonInboxAnalysis>();
     const seen: string[] = [];
     const signals: AbortSignal[] = [];
@@ -601,17 +604,30 @@ describe('InboxAskDrawer', () => {
     fireEvent.click(screen.getByTestId('inbox-ask-submit'));
 
     expect(signals[0]?.aborted).toBe(true);
-    await waitFor(
-      () => expect(screen.getByText('Latest retried answer')).toBeTruthy(),
-      { timeout: 1000 },
-    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(seen).toHaveLength(2);
+    expect(screen.getByTestId('inbox-ask-loading')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INBOX_BUSY_RETRY_DELAYS_MS[0]);
+    });
     expect(seen).toHaveLength(3);
+    expect(screen.getByText('Latest retried answer')).toBeTruthy();
     expect(seen[1]).toContain('Latest question');
     expect(seen[2]).toBe(seen[1]);
     expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      first.resolve(makeAnalysis({ answer: 'Stale first answer' }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Latest retried answer')).toBeTruthy();
+    expect(screen.queryByText('Stale first answer')).toBeNull();
   });
 
   it('cancels a busy retry wait when the drawer stops', async () => {
+    vi.useFakeTimers();
     const client = makeClient({
       analyzeInbox: vi
         .fn()
@@ -624,12 +640,15 @@ describe('InboxAskDrawer', () => {
       target: { value: 'Stop during backoff' },
     });
     fireEvent.click(screen.getByTestId('inbox-ask-submit'));
-    await waitFor(() => expect(client.analyzeInbox).toHaveBeenCalledTimes(1));
     await act(async () => {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
     });
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('inbox-ask-loading')).toBeTruthy();
     fireEvent.click(screen.getByTestId('inbox-ask-stop'));
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(client.analyzeInbox).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Late retry answer')).toBeNull();
     expect(screen.queryByTestId('inbox-ask-loading')).toBeNull();
