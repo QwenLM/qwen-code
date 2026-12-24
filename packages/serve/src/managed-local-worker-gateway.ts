@@ -918,12 +918,39 @@ export function resolveManagedLocalWorkerGatewayConfig(
   };
 }
 
+export function assertWorkerGatewaySpawnPortsAvailable(
+  config: Pick<
+    ManagedLocalWorkerGatewaySpawnConfig,
+    'publicPort' | 'providerPort' | 'proxyPort'
+  >,
+  reservedPorts: ReadonlyMap<number, string>,
+): void {
+  for (const [label, port] of [
+    ['publicPort', config.publicPort],
+    ['providerPort', config.providerPort],
+    ['proxyPort', config.proxyPort],
+  ] as const) {
+    const conflict = reservedPorts.get(port);
+    if (conflict) {
+      throw new Error(
+        `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
+      );
+    }
+  }
+}
+
 export function buildManagedLocalWorkerGatewaySpawnEnv(
   config: ManagedLocalWorkerGatewaySpawnConfig,
   baseEnv: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
+  const sanitizedBaseEnv = Object.fromEntries(
+    Object.entries(baseEnv).filter(
+      ([name]) =>
+        !name.replace(/[.-]/g, '_').toUpperCase().startsWith('WORKER_GATEWAY_'),
+    ),
+  );
   return {
-    ...baseEnv,
+    ...sanitizedBaseEnv,
     WORKER_GATEWAY_PROVIDER_TOKEN: config.providerToken,
     WORKER_GATEWAY_PROVIDER_ID: config.providerId,
     WORKER_GATEWAY_DB_PATH: config.dbPath,
