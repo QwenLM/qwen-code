@@ -686,3 +686,102 @@ it('propagates collaboration recovery failures and retries after the lock clears
     'sr_lock_running',
   ]);
 });
+
+it('adopts preserved runs missing from the first startup scan after a roster read retry', async () => {
+  let locked = true;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_scan_retry_queued',
+        agentId: remote.id,
+        status: 'queued',
+        triggerRecordIds: ['rec-rq'],
+        chainDepth: 0,
+        createdAt: 1,
+        attempts: 0,
+      },
+      {
+        id: 'sr_scan_retry_running',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-rr'],
+        chainDepth: 0,
+        createdAt: 2,
+        startedAt: 3,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'LS',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 1,
+        },
+      },
+    );
+  });
+  const lockError = Object.assign(
+    new Error('Lock file is already being held'),
+    {
+      code: 'ELOCKED',
+    },
+  );
+  const { orchestrator } = harness({
+    readAgents: async () => {
+      if (locked) throw lockError;
+      return [remote];
+    },
+    collaborationEnabled: () => true,
+  });
+  await expect(orchestrator.ready()).rejects.toThrow('Lock file');
+  const disk = await readSessionAgents(projectRoot, SESSION);
+  expect(
+    disk.runs.find((run) => run.id === 'sr_scan_retry_queued')?.status,
+  ).toBe('queued');
+  expect(
+    disk.runs.find((run) => run.id === 'sr_scan_retry_running'),
+  ).toMatchObject({
+    status: 'running',
+    lease: { leaseId: 'LS', attempt: 1 },
+  });
+
+  locked = false;
+  await orchestrator.ready();
+  expect(
+    (await orchestrator.liveRuns()).map((run) => run.runId).sort(),
+  ).toEqual(['sr_scan_retry_queued', 'sr_scan_retry_running']);
+  expect(
+    orchestrator.renewLease('h1', 'sr_scan_retry_running', 1, 'LS').ok,
+  ).toBe(true);
+});
+
+it('adopts a late session file with its roster instead of orphaning remote runs', async () => {
+  const { orchestrator } = harness({
+    readAgents: async () => [remote],
+    collaborationEnabled: () => true,
+  });
+  await orchestrator.ready();
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_late_remote',
+      agentId: remote.id,
+      status: 'queued',
+      triggerRecordIds: ['rec-late'],
+      chainDepth: 0,
+      createdAt: 1,
+      attempts: 0,
+    });
+  });
+  await expect(orchestrator.retry(SESSION, 'sr_missing')).rejects.toThrow(
+    'No such run.',
+  );
+  const frames = await orchestrator.snapshot(SESSION);
+  expect(
+    frames.find((frame) => frame.runId === 'sr_late_remote'),
+  ).toMatchObject({
+    status: 'queued',
+    executionMode: 'managed-host',
+  });
+  expect((await orchestrator.liveRuns()).map((run) => run.runId)).toEqual([
+    'sr_late_remote',
+  ]);
+});

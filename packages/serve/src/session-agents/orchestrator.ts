@@ -1900,10 +1900,17 @@ export class SessionAgentOrchestrator {
         const recovered = this.startupStates.get(sessionId);
         if (recovered) return recovered;
         const file = await readSessionAgents(this.workspaceCwd, sessionId);
+        let collaboration = this.collaborationEnabled();
+        const roster = collaboration
+          ? await this.readAgents(this.workspaceCwd)
+          : undefined;
+        if (collaboration && !this.collaborationEnabled()) {
+          collaboration = false;
+        }
         return this.adopt(
           file,
-          undefined,
-          this.collaborationEnabled() ? 'all' : 'builtin',
+          collaboration ? roster : undefined,
+          collaboration ? 'all' : 'builtin',
         );
       });
       this.sessions.set(sessionId, state);
@@ -2063,10 +2070,36 @@ export class SessionAgentOrchestrator {
           this.restorePendingWakes(state, roster);
           if (this.settleEngagements(state, true)) changed.add(state);
         }
+        let recoveredAll = true;
+        const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
+        for (const sessionId of ids) {
+          if (this.states.has(sessionId)) continue;
+          let file: SessionAgentsFile;
+          try {
+            file = await readSessionAgents(this.workspaceCwd, sessionId);
+          } catch (error) {
+            writeStderrLine(
+              `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+            );
+            continue;
+          }
+          if (!this.hasRunsToAdopt(file)) continue;
+          if (!this.collaborationEnabled()) {
+            recoveredAll = false;
+            break;
+          }
+          const state = this.adopt(file, roster, 'all');
+          this.startupStates.set(sessionId, state);
+          if (!this.sessions.has(sessionId)) {
+            this.sessions.set(sessionId, Promise.resolve(state));
+          }
+          changed.add(state);
+        }
         for (const state of changed) {
           await this.persist(state).catch(() => {});
         }
-        this.collaborationRecovered = true;
+        this.collaborationRecovered =
+          recoveredAll && this.collaborationEnabled();
       })()
         .catch((error) => {
           writeStderrLine(
@@ -2197,14 +2230,7 @@ export class SessionAgentOrchestrator {
       // Nothing to adopt: no live run, no remote run cancelled while its
       // Host ran it (whose Host must still be told), and no finished run
       // whose record is pending (offered for retry).
-      if (
-        file.runs.every(
-          (run) =>
-            isTerminalSessionAgentRunStatus(run.status) &&
-            !(run.status === 'cancelled' && run.lease) &&
-            run.recorded !== false,
-        )
-      ) {
+      if (!this.hasRunsToAdopt(file)) {
         continue;
       }
       // The scope and roster must come from the same switch state: if
@@ -2227,6 +2253,15 @@ export class SessionAgentOrchestrator {
       }
     }
     this.collaborationRecovered = collaboration && this.collaborationEnabled();
+  }
+
+  private hasRunsToAdopt(file: SessionAgentsFile): boolean {
+    return file.runs.some(
+      (run) =>
+        !isTerminalSessionAgentRunStatus(run.status) ||
+        (run.status === 'cancelled' && run.lease !== undefined) ||
+        run.recorded === false,
+    );
   }
 
   private newLive(
