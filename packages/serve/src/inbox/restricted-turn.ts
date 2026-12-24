@@ -11,6 +11,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
@@ -114,6 +115,38 @@ export function createInboxRestrictedTurns(
       if (row?.terminal === 'completed' && row.turnId?.trim())
         return { ...row, turnId: row.turnId, terminal: row.terminal };
       return undefined;
+    },
+    assertLedgerTurnIds(
+      sessionId: string,
+      completedTurns: ReadonlyMap<string, string>,
+    ) {
+      let names: string[];
+      try {
+        checkDirectory();
+        names = readdirSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      for (const name of names) {
+        const path = join(dir, name);
+        const file = lstatSync(path);
+        check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
+        let row: z.infer<typeof record>;
+        try {
+          row = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+        } catch {
+          throw new Error('Restricted turn unavailable');
+        }
+        if (row.sessionId !== sessionId) continue;
+        if (row.terminal === undefined && row.turnId === undefined) continue;
+        check(
+          row.terminal === 'completed' &&
+            typeof row.turnId === 'string' &&
+            row.turnId.length > 0 &&
+            completedTurns.get(row.turnId) === row.promptId,
+        );
+      }
     },
     async run(
       input: z.infer<typeof intent>,

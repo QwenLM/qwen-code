@@ -156,6 +156,8 @@ export function InboxScheduler({
   attention,
   wakeContext,
   onRefreshSessions,
+  onSelectedCaseChange,
+  onViewContextChange,
   onDetailOpenChange,
   closeDetailRef,
 }: {
@@ -164,6 +166,8 @@ export function InboxScheduler({
   attention?: ReactNode;
   wakeContext?: CaseWakeContext;
   onRefreshSessions?: () => void;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -353,6 +357,21 @@ export function InboxScheduler({
   useEffect(() => {
     if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
   }, [tab, notice]);
+
+  useEffect(() => {
+    onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
+  }, [open, tab, detail, onSelectedCaseChange]);
+
+  useEffect(
+    () => () => {
+      onSelectedCaseChange?.(undefined);
+    },
+    [onSelectedCaseChange],
+  );
+
+  useEffect(() => {
+    onViewContextChange?.(bucket, groups.length);
+  }, [bucket, groups.length, onViewContextChange]);
 
   useLayoutEffect(() => {
     const isOpen = open && tab === 'cases' && Boolean(detail);
