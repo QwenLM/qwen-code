@@ -2,7 +2,7 @@
 
 [English](2026-12-22-managed-tenant-claim-rotation.md) | [简体中文](2026-12-22-managed-tenant-claim-rotation.zh-CN.md)
 
-状态：提议，并在同一变更中实现，2026-12-22。已在本地测量（§6）；SDK Java 全量待完成。现状描述以 `main` 的 `222b3a85c0` 为准。本文是 #21906 第二步，只涉及冷认领。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的认领步骤（§4 第 4 步），不改变该设计及其修订中关于预留、新鲜度和围栏的规则。
+状态：提议，并在同一变更中实现，2026-12-22。已在本地（§6）和[云端](https://github.com/QwenLM/qwen-code/issues/21906#issuecomment-7972809537)测量。现状描述以 `main` 的 `222b3a85c0` 为准。本文是 #21906 第二步，只涉及冷认领。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的认领步骤（§4 第 4 步），不改变该设计及其修订中关于预留、新鲜度和围栏的规则。
 
 ## 1. 问题与现状
 
@@ -150,7 +150,7 @@ A 提交 150 个 Session，然后 B 和 C 各发送 10 个请求，合计 0.8/s�
 - 总完成速率下降不超过 5%。已满足：见 §6。
 - 小租户的提交量不超过其在资源池中应得的份额时，等待首次认领最多 10 s。已满足：单副本最多 6.4 s，双副本最多 4.3 s。这条标准是在测量之后替换"首字 10 s 以内"的。首字还取决于 Harness 的繁忙程度，它没有达到那个上限。
 - 副本竞争和 Harness 丢失都不会让一个 Turn 运行两次。已在 §6 和 §8 中满足。
-- SDK Java 全量通过。待完成。
+- SDK Java 全量通过。已满足：测试全部通过，有两个任务只在上传产物时失败。
 
 ### 未决问题
 

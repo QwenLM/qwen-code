@@ -6331,7 +6331,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     connection.status,
     historyPageSize,
     subagentTranscriptMode,
-    transcriptHistoryState,
+    transcriptHistoryState.hasMore,
   ]);
   useEffect(() => {
     if (promptStatus !== 'idle') return;
@@ -6600,6 +6600,23 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       } finally {
         sessionOpenScheduler.endCoreTranscript(activeSession);
         tryLiveJournalRepairRef.current?.();
+      }
+      // Overlap the next raw request with rendering the page just accepted.
+      // The effect above handles initial load, reconnect and capacity recovery.
+      if (
+        sessionRef.current === activeSession &&
+        transcriptHistoryRef.current === history &&
+        paginationGenerationRef.current === fetchPaginationGeneration &&
+        connectionRef.current.status === 'connected' &&
+        connectionRef.current.sessionId === activeSession.sessionId
+      ) {
+        prefetchHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+        );
       }
     },
     [addNotice, dismissNotice, maxBlocks, sessionOpenScheduler, store],

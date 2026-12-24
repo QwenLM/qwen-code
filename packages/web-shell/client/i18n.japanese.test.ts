@@ -23,6 +23,16 @@ describe('Japanese Web Shell language tags', () => {
     expect(languageDirection('ja')).toBe('ltr');
   });
 
+  it('localizes workspace interruptions in restart recovery', () => {
+    const t = getTranslator('ja');
+    expect(t('restartRecovery.workspaceRemoved')).toBe(
+      'ワークスペースが削除されました',
+    );
+    expect(t('restartRecovery.trustReconfigured')).toBe(
+      'ワークスペースの信頼設定が変更されました',
+    );
+  });
+
   it('localizes settings schema labels', () => {
     const t = getTranslator('ja');
     expect(t('settings.category.General')).toBe('一般');

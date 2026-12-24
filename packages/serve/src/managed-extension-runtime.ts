@@ -278,7 +278,13 @@ export class ManagedExtensionRuntime {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    if (current.operationId === operationId && !current.pendingOperationId)
+    // The state file outlives the process: a restarted Runtime has the
+    // operation prepared on disk until it is activated in memory again.
+    if (
+      current.operationId === operationId &&
+      !current.pendingOperationId &&
+      this.active.has(sessionId)
+    )
       return current;
     const prepared =
       this.prepared.get(this.preparedKey(sessionId, operationId)) ??

@@ -7404,7 +7404,7 @@ export function WebShellSidebar({
               })
             : '';
         const hasArchivedCardMeta = Boolean(
-          prBadge || goalMarker || scheduledTaskMarker || gitIcon,
+          hasPrBadge || goalMarker || scheduledTaskMarker || gitIcon,
         );
         return withDetails(
           <div

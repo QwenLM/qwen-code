@@ -106,6 +106,7 @@ const sampleReplayReport = {
   estimatedHumanDelta: -3,
   estimatedCallsSaved: 1,
   modeShiftCounts: {
+    toOff: 0,
     toObserve: 2,
     toAssist: 1,
     toAutomatic: 0,

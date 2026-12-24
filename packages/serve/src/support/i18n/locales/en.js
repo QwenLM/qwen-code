@@ -8,6 +8,11 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Media upload failed. No video generation request was sent.',
+  'Video submission timed out.': 'Video submission timed out.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Invalid JSON response. Check the Base URL and video protocol.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Video service quota or balance exhausted. Check your credits and billing.',
   'Reopen this session to resume tracking.':

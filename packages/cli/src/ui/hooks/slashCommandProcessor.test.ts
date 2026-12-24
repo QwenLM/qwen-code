@@ -1068,6 +1068,20 @@ describe('useSlashCommandProcessor', () => {
       expect(mockAddItem).not.toHaveBeenCalled();
     });
 
+    it('should let a slash followed by whitespace fall through to the model', async () => {
+      const result = setupProcessorHook();
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      let actionResult;
+      await act(async () => {
+        actionResult =
+          await result.current.handleSlashCommand('/ 前后别有空格了');
+      });
+
+      expect(actionResult).toBe(false);
+      expect(mockAddItem).not.toHaveBeenCalled();
+    });
+
     it('should display help for a parent command invoked without a subcommand', async () => {
       const parentCommand: SlashCommand = {
         name: 'parent',
