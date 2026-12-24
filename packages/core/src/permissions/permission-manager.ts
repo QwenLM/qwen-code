@@ -27,11 +27,8 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
-import {
-  classifyShellCommandSafetyInDirectory,
-  isShellCommandReadOnlyAST,
-  isShellCommandReadOnlyASTInDirectory,
-} from '../utils/shellAstParser.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
+import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
   normalizeMonitorCommand,
@@ -325,7 +322,14 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
-  constructor(private readonly config: PermissionManagerConfig) {}
+  /**
+   * @param canRead Whether a shell command that no rule matches may read this
+   * path without approval. By default it may read none.
+   */
+  constructor(
+    private readonly config: PermissionManagerConfig,
+    private readonly canRead: (filePath: string) => boolean = () => false,
+  ) {}
 
   /**
    * Initialise from the config's permission parameters.
@@ -1182,7 +1186,7 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for read-only, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
@@ -1190,10 +1194,9 @@ export class PermissionManager {
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      const isReadOnly = cwd
-        ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
-        : await isShellCommandReadOnlyAST(command);
-      if (isReadOnly) {
+      if (
+        await isUnpromptedShellRead(command, cwd ?? process.cwd(), this.canRead)
+      ) {
         return 'allow';
       }
     } catch (e) {

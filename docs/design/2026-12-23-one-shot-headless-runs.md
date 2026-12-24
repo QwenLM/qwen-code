@@ -136,9 +136,10 @@ A command runs without approval when it passes three checks. Otherwise the resul
 
 **2. Its options are known.** This applies to commands that have an option which names a file or makes a directory walk follow links.
 
-- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value and whether that value is text or a file.
+- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value, whether that value can be a word of its own, and whether it is text or a file. After `git diff -U`, for example, the next word is a file, not the value.
 - An option that is not in the table asks. Leaving one out costs a prompt, never a missed read, so the tables need not be complete. A `git` subcommand without a table asks.
 - A value may be attached (`-k2`, `-S'text'`, `--include=*.ts`). A text value is not a path. A file value (`-f`, `--exclude-from`) is checked as a path.
+- Some programs accept no options after their first operand and open those words as files (`sed` on macOS, `awk`). From there on, a value that is a word of its own is therefore checked as a path too (`sed p a -e ../x`).
 - Several short options in one word ask if one of them takes a value (`-nf../x`, `-nB3`).
 - Options that read a list of file names from a file (`--files0-from`), or follow links while walking (`grep -R`, `rg -L`, `du -L`), are left out of the tables on purpose. `ls` and `find` need no table, only a refusal of `ls -L`, `find -L`, `-follow` and `-files0-from`.
 
@@ -148,8 +149,9 @@ A command runs without approval when it passes three checks. Otherwise the resul
 - Links are followed first, in the order in which the operating system does it.
 - For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`, `*/../x`) ask.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
-- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target.
-- What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
+- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. For a target such as `link/..` that is both the directory without the link, where bash goes first, and the one behind it, where bash goes if the first does not exist. While `CDPATH` is set, a `cd` to a plain name asks.
+- What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `$"..."`, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
+- The words are read as bash reads them. Under cmd and PowerShell, a command asks if it contains a character that they read differently, such as `\`, `%`, `,` or `'`.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
@@ -157,13 +159,13 @@ A matching Shell allow rule still covers whatever its command reads, as today. I
 
 ### Who uses the checks
 
-| Consumer                                                                | Check 1 | Checks 2 and 3 |
-| ----------------------------------------------------------------------- | ------- | -------------- |
-| Shell and Monitor: default permission, and the parts listed in a prompt | yes     | yes            |
-| Permission manager: commands or parts that no rule matches              | yes     | yes            |
-| Plan mode, Auto's review of allowed commands                            | yes     | no             |
-| Memory agents (a command that fails is denied)                          | yes     | no             |
-| Speculative follow-ups, restart of hosted Monitors, artifact reminder   | yes     | no             |
+| Consumer                                                                                        | Check 1 | Checks 2 and 3 |
+| ----------------------------------------------------------------------------------------------- | ------- | -------------- |
+| Shell and Monitor: default permission, and the parts listed in a prompt                         | yes     | yes            |
+| Permission manager: commands or parts that no rule matches, also in `!{...}` of custom commands | yes     | yes            |
+| Plan mode, Auto's review of allowed commands                                                    | yes     | no             |
+| Memory agents (a command that fails is denied)                                                  | yes     | no             |
+| Speculative follow-ups, restart of hosted Monitors, artifact reminder                           | yes     | no             |
 
 Consumers without checks 2 and 3 keep their own policies. Check 1 lives in the shared classifier. Checks 2 and 3 are one function in a new module under `packages/core/src/permissions/`.
 
@@ -234,7 +236,7 @@ These rules apply to one-shot runs once the model has been set up. Errors before
 These are known and accepted. A review finding against the checks counts when a command outside this list runs without approval and reads an outside file.
 
 - What an approved or allowed command reads, including scripts that open files themselves.
-- A wildcard that matches a link inside the workspace which leads outside (`cat *`).
+- A wildcard that matches a link inside the workspace which leads outside (`cat *`), or a file whose name the program takes for an option.
 - Git history and `:(top)` paths of the whole repository when the workspace is one of its subdirectories.
 - Programs started by the repository's own Git settings. Today's check looks for `diff.external` and `core.fsmonitor` only; a `textconv` filter in `.git/config` runs on `git show` and `git log -p`. Cloning does not bring such settings along. This exists today in interactive sessions, and unattended runs will now share it wherever the folder counts as trusted, which is everywhere by default.
 - File names and attributes, as opposed to contents, that a listing shows for `..` or for a link's target.

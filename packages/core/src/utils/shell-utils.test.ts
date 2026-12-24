@@ -371,13 +371,16 @@ describe('checkCommandPermissions', () => {
         ask?: string[];
         deny?: string[];
       }) => {
-        const pm = new PermissionManager({
-          getPermissionsAllow: () => opts.allow,
-          getPermissionsAsk: () => opts.ask,
-          getPermissionsDeny: () => opts.deny,
-          getCwd: () => '/repo',
-          getProjectRoot: () => '/repo',
-        });
+        const pm = new PermissionManager(
+          {
+            getPermissionsAllow: () => opts.allow,
+            getPermissionsAsk: () => opts.ask,
+            getPermissionsDeny: () => opts.deny,
+            getCwd: () => '/repo',
+            getProjectRoot: () => '/repo',
+          },
+          () => true,
+        );
         pm.initialize();
         return {
           ...config,

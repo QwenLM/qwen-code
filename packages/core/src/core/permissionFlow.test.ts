@@ -22,7 +22,9 @@ import {
 } from './permissionFlow.js';
 import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { MonitorTool } from '../tools/monitor.js';
 import { ShellToolInvocation } from '../tools/shell.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { applySkillAllowedTools } from '../tools/skill-utils.js';
 
 // The comment fast path is Bash-only, so pin the shell type the way
@@ -48,6 +50,19 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getSessionApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
+
+/** Only `root` can be read without approval. */
+const readableIn = (root: string): Partial<Config> => ({
+  getTargetDir: () => root,
+  getWorkspaceContext: () => createMockWorkspaceContext(root),
+  getPlansDir: () => '/state/plans',
+  storage: {
+    getUserSkillsDirs: () => [],
+    getProjectTempDir: () => '/state/tmp',
+    getProjectDir: () => '/state/project',
+    getWorkflowRunsDir: () => '/state/workflows',
+  } as unknown as Config['storage'],
+});
 
 describe('getToolApprovalMode', () => {
   it.each([
@@ -344,6 +359,7 @@ describe('evaluatePermissionFlow', () => {
 
     const config = mockConfig({
       getPermissionManager: vi.fn().mockReturnValue(pm),
+      ...readableIn('/test'),
     });
     const result = await evaluatePermissionFlow(
       config,
@@ -652,6 +668,70 @@ describe('tools that run only when allowed outright', () => {
     expect(await usable(ToolNames.WEB_FETCH)).toBe(true);
   });
 });
+
+describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
+  'reads outside the workspace in %s',
+  (toolName) => {
+    const decide = async (
+      command: string,
+      allow: string[] = [],
+      permissionsAllowOnly: string[] = [],
+    ) => {
+      const config = mockConfig({
+        ...readableIn('/test'),
+        getProjectRoot: () => '/test',
+        getCwd: () => '/test',
+        getPermissionsAllow: () => allow,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        permissionsAllowOnly,
+      });
+      const pm = createSessionPermissionManager(config);
+      pm.initialize();
+      vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+      const invocation =
+        toolName === ToolNames.SHELL
+          ? new ShellToolInvocation(config, { command, is_background: false })
+          : new MonitorTool(config).build({ command });
+      const flow = await evaluatePermissionFlow(config, invocation, toolName, {
+        command,
+      });
+      return flow.finalPermission;
+    };
+    const rule = (specifier: string) =>
+      `${toolName === ToolNames.SHELL ? 'Shell' : 'Monitor'}(${specifier})`;
+
+    it('asks, and runs reads inside the workspace', async () => {
+      expect(await decide('cat notes.txt')).toBe('allow');
+      expect(await decide('cat ../secret.txt')).toBe('ask');
+      expect(await decide('cat /other/secret.txt')).toBe('ask');
+    });
+
+    it('lets a rule for the command cover what it reads', async () => {
+      const allow = [rule('cat *')];
+      expect(await decide('cat ../secret.txt', allow)).toBe('allow');
+      expect(await decide('cat ../secret.txt | wc -l', allow)).toBe('allow');
+      expect(await decide('cat a.txt && head ../b.txt', allow)).toBe('ask');
+      expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
+    });
+
+    it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
+      'checks the parts next to an allowed command (%#)',
+      async ({ allowOnly }) => {
+        const allow = [rule('npm test')];
+        const beside = (command: string) =>
+          decide(`npm test && ${command}`, allow, allowOnly);
+        expect(await beside('cat notes.txt')).toBe('allow');
+        expect(await beside('cat ../secret.txt')).toBe('ask');
+      },
+    );
+
+    it('does not take a Read rule for permission to run a command', async () => {
+      const allow = ['Read(//other/**)'];
+      expect(await decide('cat /other/notes.txt', allow)).toBe('ask');
+    });
+  },
+);
 
 describe('unattended shell file permissions', () => {
   const restricted = [

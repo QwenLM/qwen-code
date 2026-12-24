@@ -162,7 +162,8 @@ commands without backgrounding instead.
   instructions.
 - **Permissions:** `monitor` has its own permission boundary and permission
   rules, such as `Monitor(git status)`. Read-only commands are automatically
-  allowed; commands that modify state require user approval; commands containing
+  allowed if they stay inside the workspace; commands that modify state or read
+  elsewhere require user approval; commands containing
   command substitution (`$(...)`, backticks, `<(...)`, or `>(...)`) are rejected
   outright. The `tools.core` and `tools.exclude` settings for
   `run_shell_command` do not apply to `monitor`.

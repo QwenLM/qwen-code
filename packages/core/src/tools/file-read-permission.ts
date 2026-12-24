@@ -12,6 +12,14 @@ import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
 
+/** Whether `read_file` may read a path without approval. */
+export function canReadWithoutApproval(
+  config: Config,
+): (filePath: string) => boolean {
+  return (filePath) =>
+    getFileReadDefaultPermission(config, filePath) === 'allow';
+}
+
 export function getFileReadDefaultPermission(
   config: Config,
   requestedPath: string,
