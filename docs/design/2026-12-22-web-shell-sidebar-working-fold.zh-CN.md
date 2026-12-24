@@ -77,7 +77,7 @@
 - **显示选项开关**：在桌面端 `SessionSortMenu`（`DropdownMenuCheckboxItem`）与移动端 `SessionSortSheet`（`menuitemcheckbox`）的「显示选项」中提供 `Fold working sessions` / `折叠运行中会话` 开关；持久化键为 `web-shell:session-fold-working`（默认 `false`），点击「恢复默认」时同步复位为 `false`。
 - **折叠态跨刷新持久化**：在 `collapsedSessionSections.ts` 中以 `qwen.web-shell.sidebar.expanded-working-sections` 记录**已展开**的 scope ID 集合（`readWorkingSectionExpanded` / `writeWorkingSectionExpanded`）。Working 折叠区默认**收起**，用户主动展开的分区跨刷新保持展开，不同工作区/视图互不覆盖。
 - **严格单行紧凑折叠头**：复用 `.sessionGroupHeader` 视觉语言（桌面端单行 32px；手机抽屉与粗指针端 `min-height: var(--sidebar-touch-target)` 40px 单行触摸目标）。仅包含 8px 柔和状态圆点、短标题（`Working` / `运行中`）、内联计数（`· N`）与展开箭头——无副标题、无常驻大徽章、无旋转动画噪音、无卡片边框。
-- **i18n 与导出包体积保护**：在 `working-fold-messages.ts` 补齐 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）共 2 个文案 key（`sidebar.foldWorking`、`sidebar.workingSection`），并配空 `working-fold-messages.transcript-stub.ts` 注册至 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS`。
+- **i18n 与导出包体积保护**：在 `working-fold-messages.ts` 补齐 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`）共 2 个文案 key（`sidebar.foldWorking`、`sidebar.workingSection`），并配空 `working-fold-messages.transcript-stub.ts` 注册至 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS`。
 
 ## 验收标准
 
@@ -91,6 +91,6 @@
    - 搜索过滤激活时强制展开且不污染持久化状态；
    - Stack 元数据跨折叠区完整保留；
    - 移动端与粗指针 CSS 契约（`min-height: var(--sidebar-touch-target)` 与单行截断）；
-   - 5 语言 i18n 完备性与空 transcript stub 校验；
+   - 6 语言 i18n 完备性与空 transcript stub 校验；
    - `sidebar-core` 及 `chat-core` / `managed-host` 零 daemon 边界测试持续通过。
 3. 受影响包构建、`build:managed-host`、typecheck、lint、format 检查与全部相关单测通过。

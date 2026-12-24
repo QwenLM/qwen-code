@@ -539,4 +539,32 @@ describe('WebShellSidebar working fold integration', () => {
       container.querySelectorAll('[data-testid="activity-row"]'),
     ).toHaveLength(2);
   });
+
+  it('does not show the empty-state notice when every primary workspace session is working', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    active.sessions = [
+      makeSession('worker-a', {
+        displayName: 'Worker alpha',
+        hasActivePrompt: true,
+      }),
+      makeSession('worker-b', {
+        displayName: 'Worker beta',
+        hasRunningBackgroundTasks: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+
+    expect(container.textContent).not.toContain('No sessions');
+    expect(
+      container.querySelector('[data-web-shell-working-fold] button')
+        ?.textContent,
+    ).toBe('Working· 2');
+    expect(
+      container
+        .querySelector('[data-web-shell-working-fold]')
+        ?.getAttribute('data-expanded'),
+    ).toBe('false');
+  });
 });

@@ -5,6 +5,7 @@
  */
 
 export const WORKING_FOLD_MESSAGES_EN = {} as const;
+export const WORKING_FOLD_MESSAGES_JA = {} as const;
 export const WORKING_FOLD_MESSAGES_ZH = {} as const;
 export const WORKING_FOLD_MESSAGES_ZH_TW = {} as const;
 export const WORKING_FOLD_MESSAGES_RU = {} as const;

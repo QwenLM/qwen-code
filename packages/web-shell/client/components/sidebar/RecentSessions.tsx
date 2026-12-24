@@ -952,18 +952,37 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
+        const entriesByKey = new Map<string, RecentSessionEntry>();
+        for (const entry of allEntries) {
+          entriesByKey.set(
+            JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
+            entry,
+          );
+        }
         const nextChildrenByKey = new Map<string, DaemonSessionSummary[]>();
         for (const entry of allEntries) {
-          const parentId = entry.session.parentSessionId;
+          let parentId = entry.session.parentSessionId;
           if (!parentId) continue;
-          const parentKey = JSON.stringify([entry.workspaceCwd, parentId]);
-          const list = nextChildrenByKey.get(parentKey) ?? [];
-          list.push(
-            entry.workspaceCwd === undefined
+          const scope = entry.workspaceCwd;
+          const descendant =
+            scope === undefined
               ? entry.session
-              : { ...entry.session, workspaceCwd: entry.workspaceCwd },
-          );
-          nextChildrenByKey.set(parentKey, list);
+              : { ...entry.session, workspaceCwd: scope };
+          const seen = new Set<string>([
+            JSON.stringify([scope, entry.session.sessionId]),
+          ]);
+          let cursor = entry;
+          while (parentId) {
+            const parentKey = JSON.stringify([scope, parentId]);
+            const parentEntry = entriesByKey.get(parentKey);
+            if (!parentEntry || seen.has(parentKey)) break;
+            seen.add(parentKey);
+            const list = nextChildrenByKey.get(parentKey) ?? [];
+            list.push(descendant);
+            nextChildrenByKey.set(parentKey, list);
+            cursor = parentEntry;
+            parentId = cursor.session.parentSessionId;
+          }
         }
         setFamilyChildrenByKey(nextChildrenByKey);
         setAmbiguousScopes(collectAmbiguousScopes(allEntries));

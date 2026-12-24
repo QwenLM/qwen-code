@@ -193,26 +193,40 @@ export function useSidebarWorkingFold({
       isCurrentSession: (
         session: DaemonSessionSummary,
         workspaceCwd?: string,
-      ) =>
-        workspaceCwd === undefined
-          ? standaloneActiveSessionId !== null &&
+      ) => {
+        if (workspaceCwd === undefined || session.sourceType === 'standalone') {
+          return (
+            standaloneActiveSessionId !== null &&
             standaloneActiveSessionId === session.sessionId
-          : isCurrentSession({ ...session, workspaceCwd }),
+          );
+        }
+        return isCurrentSession({ ...session, workspaceCwd });
+      },
       isSessionUnread: (
         session: DaemonSessionSummary,
         workspaceCwd?: string,
-      ) =>
-        workspaceCwd === undefined
-          ? false
-          : isSessionUnread({ ...session, workspaceCwd }),
+      ) => {
+        if (workspaceCwd === undefined || session.sourceType === 'standalone') {
+          return false;
+        }
+        return isSessionUnread({ ...session, workspaceCwd });
+      },
       isEditingSession: (
         session: DaemonSessionSummary,
         workspaceCwd?: string,
-      ) =>
-        workspaceCwd !== undefined &&
-        editingSessionIdentity !== null &&
-        getIdentityForSession({ ...session, workspaceCwd }) ===
-          editingSessionIdentity,
+      ) => {
+        if (
+          workspaceCwd === undefined ||
+          session.sourceType === 'standalone' ||
+          editingSessionIdentity === null
+        ) {
+          return false;
+        }
+        return (
+          getIdentityForSession({ ...session, workspaceCwd }) ===
+          editingSessionIdentity
+        );
+      },
     }),
     [
       editingSessionIdentity,

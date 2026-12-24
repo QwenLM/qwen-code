@@ -9,6 +9,11 @@ export const WORKING_FOLD_MESSAGES_EN = {
   'sidebar.workingSection': 'Working',
 } as const;
 
+export const WORKING_FOLD_MESSAGES_JA = {
+  'sidebar.foldWorking': '実行中のセッションを折りたたむ',
+  'sidebar.workingSection': '実行中',
+} as const;
+
 export const WORKING_FOLD_MESSAGES_ZH = {
   'sidebar.foldWorking': '折叠运行中会话',
   'sidebar.workingSection': '运行中',

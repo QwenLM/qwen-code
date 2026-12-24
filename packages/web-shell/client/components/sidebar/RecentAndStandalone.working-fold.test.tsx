@@ -245,4 +245,130 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     await flushSidebar();
     expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
   });
+
+  it('keeps a Recent parent active when a transitive grandchild requires approval', async () => {
+    writeWorkspaceExpanded('recent-sessions', true);
+    const sessions: DaemonSessionSummary[] = [
+      makeSession('root-running', {
+        hasActivePrompt: true,
+        updatedAt: '2026-12-22T05:00:00.000Z',
+      }),
+      makeSession('child-idle', {
+        parentSessionId: 'root-running',
+        updatedAt: '2026-12-22T04:00:00.000Z',
+      }),
+      makeSession('grandchild-approval', {
+        parentSessionId: 'child-idle',
+        isWaitingForPermission: true,
+        updatedAt: '2026-12-22T03:00:00.000Z',
+      }),
+    ];
+    const client = {
+      listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+      listStandaloneSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+    } as unknown as DaemonClient;
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
+    ];
+
+    await act(async () => {
+      root.render(
+        <I18nProvider locale="en">
+          <RecentSessions
+            client={client}
+            workspaces={workspaces}
+            includeStandalone={false}
+            sourceMetadataEnabled={false}
+            organizationEnabled={false}
+            refreshKey={0}
+            onNewSession={vi.fn()}
+            newSessionDisabled={false}
+            foldWorking
+            renderSession={(entry) => (
+              <div
+                key={entry.session.sessionId}
+                data-testid="recent-row"
+                data-session-id={entry.session.sessionId}
+              >
+                {entry.session.displayName}
+              </div>
+            )}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushSidebar();
+
+    expect(
+      Array.from(container.querySelectorAll('[data-testid="recent-row"]')).map(
+        (n) => n.getAttribute('data-session-id'),
+      ),
+    ).toEqual(['root-running']);
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+  });
+
+  it('keeps a Standalone parent active when a transitive grandchild requires approval', async () => {
+    const standaloneRows: DaemonStandaloneSessionSummary[] = [
+      {
+        sessionId: 'st-root',
+        workspaceCwd: '/standalone/workspace',
+        displayName: 'Standalone root',
+        createdAt: '2026-12-22T05:00:00.000Z',
+        updatedAt: '2026-12-22T05:00:00.000Z',
+        hasActivePrompt: true,
+      },
+      {
+        sessionId: 'st-child',
+        workspaceCwd: '/standalone/workspace',
+        parentSessionId: 'st-root',
+        displayName: 'Standalone child',
+        createdAt: '2026-12-22T04:00:00.000Z',
+        updatedAt: '2026-12-22T04:00:00.000Z',
+      },
+      {
+        sessionId: 'st-grandchild',
+        workspaceCwd: '/standalone/workspace',
+        parentSessionId: 'st-child',
+        displayName: 'Standalone grandchild',
+        createdAt: '2026-12-22T03:00:00.000Z',
+        updatedAt: '2026-12-22T03:00:00.000Z',
+        isWaitingForPermission: true,
+      },
+    ];
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: standaloneRows,
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider locale="en">
+          <StandaloneRecents
+            archiveState="active"
+            refreshKey={0}
+            foldWorking
+            renderSession={(s) => (
+              <div
+                key={s.sessionId}
+                data-testid="standalone-row"
+                data-session-id={s.sessionId}
+              >
+                {s.displayName}
+              </div>
+            )}
+            onLoadSession={vi.fn()}
+            onError={vi.fn()}
+            onNotice={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushSidebar();
+
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-testid="standalone-row"]'),
+      ).map((n) => n.getAttribute('data-session-id')),
+    ).toEqual(['st-root']);
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+  });
 });

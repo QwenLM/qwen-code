@@ -199,12 +199,25 @@ export function StandaloneRecents({
   >(() => new Map());
   const syncRawFamilyChildren = useCallback(
     (rawSessions: readonly DaemonStandaloneSessionSummary[]) => {
+      const byId = new Map<string, DaemonStandaloneSessionSummary>();
+      for (const session of rawSessions) byId.set(session.sessionId, session);
       const next = new Map<string, DaemonSessionSummary[]>();
       for (const session of rawSessions) {
-        if (!session.parentSessionId) continue;
-        const list = next.get(session.parentSessionId) ?? [];
-        list.push(session);
-        next.set(session.parentSessionId, list);
+        let parentId = session.parentSessionId;
+        if (!parentId) continue;
+        const seen = new Set<string>([session.sessionId]);
+        let cursor = session;
+        while (parentId) {
+          if (seen.has(parentId)) break;
+          const parent = byId.get(parentId);
+          if (!parent) break;
+          seen.add(parentId);
+          const list = next.get(parentId) ?? [];
+          list.push(session);
+          next.set(parentId, list);
+          cursor = parent;
+          parentId = cursor.parentSessionId;
+        }
       }
       setFamilyChildrenByParentId(next);
     },

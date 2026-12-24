@@ -77,7 +77,7 @@ Additional invariants:
 - **Display option toggle**: Added to **Display options** in both desktop (`SessionSortMenu` via `DropdownMenuCheckboxItem`) and touch/mobile sheet (`SessionSortSheet` via `menuitemcheckbox`), persisted under `web-shell:session-fold-working` (default `false`), and reset to `false` by **Restore defaults**.
 - **Per-surface fold persistence**: Stored in `localStorage` under `qwen.web-shell.sidebar.expanded-working-sections` via `collapsedSessionSections.ts` helpers (`readWorkingSectionExpanded` / `writeWorkingSectionExpanded`). Because the feature's purpose is folding working items out of the way, each Working fold starts **collapsed by default** and persists user-initiated expansions across refreshes without colliding across workspaces.
 - **Minimal single-line header**: Reuses `.sessionGroupHeader` geometry (32px single line on desktop; `--sidebar-touch-target` 40px single line in mobile drawer / coarse pointer). Contains only a muted 8px status dot, the short label (`Working`), inline count (`· N`), and chevron — no subtitle, no extra pill/badge, no animated spinner, no card border.
-- **i18n & transcript budget**: Adds 2 keys (`sidebar.foldWorking`, `sidebar.workingSection`) across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) in `working-fold-messages.ts`, paired with an empty `working-fold-messages.transcript-stub.ts` registered in `vite.lib.config.ts` `TRANSCRIPT_STUBS`.
+- **i18n & transcript budget**: Adds 2 keys (`sidebar.foldWorking`, `sidebar.workingSection`) across all six Web Shell locales (`en`, `ja`, `zh-CN`, `zh-TW`, `ru`, `ar`) in `working-fold-messages.ts`, paired with an empty `working-fold-messages.transcript-stub.ts` registered in `vite.lib.config.ts` `TRANSCRIPT_STUBS`.
 
 ## Acceptance Criteria
 
@@ -91,6 +91,6 @@ Additional invariants:
    - Auto-expand during search without mutating stored fold state.
    - Stack metadata preservation across folded and active sessions.
    - Mobile / coarse-pointer CSS contract (`min-height: var(--sidebar-touch-target)`, single-line truncation).
-   - 5-locale i18n parity and empty transcript stub.
+   - 6-locale i18n parity and empty transcript stub.
    - `sidebar-core` and `chat-core` / `managed-host` zero-daemon boundary tests remain green.
 3. Package build, `build:managed-host`, typecheck, lint, format check, and unit tests pass.
