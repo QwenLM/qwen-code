@@ -409,7 +409,7 @@ const allowOnce = () => ({
               send({ id, error: { code: -32000, message: String(error) } });
             }
           } else if (method === 'craft/drainMidTurnQueue') {
-            send({ id, result: { messages: [], hasQueuedPrompt: false } });
+            send({ id, result: { messages: [] } });
           } else if (method === 'fs/write_text_file') {
             writeFileSync(
               String(params?.['path']),

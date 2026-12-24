@@ -118,6 +118,7 @@ public enum ManagedSchemaProjection {
             "scope_id, runtime_session_id, tenant_id, workspace_id, workspace_generation, "
                     + "canonical_cwd, capability_digest, isolation_class, harness_session_id, turn_kind, "
                     + "binding_id, runtime_generation, session_state, record_version, last_active_at, "
+                    + "mount_claim_hash, mount_operation_id, mount_operation_until, "
                     + "execution_storage_id, is_rewind_pending"),
     RUNTIME_SLOT(
             "request_id, tenant_id, workspace_id, workspace_generation, canonical_cwd, "
