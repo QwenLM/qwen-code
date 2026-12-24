@@ -196,10 +196,9 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
+  runWithTurnExtensionLease,
   UnsupportedTurnExtensionComponentError,
-  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -8064,13 +8063,13 @@ class QwenAgent implements Agent {
       if (!skillLeaseKey) return await execute();
       const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
       try {
-        return await runWithTurnSkillSnapshot(lease.snapshot, execute);
+        return await runWithTurnExtensionLease(lease, execute);
       } finally {
         this.turnSkillLeases.settle(
           sessionId,
           skillLeaseKey,
           () =>
-            !hasTurnResourceWork(lease.snapshot) &&
+            !hasTurnResourceWork(lease) &&
             session.collectActiveWorkHolds(true).length === 0,
         );
       }
@@ -10855,30 +10854,20 @@ class QwenAgent implements Agent {
         )
           throw RequestError.invalidParams(
             undefined,
-            'Invalid turn skill reservation',
+            'Invalid extension reservation',
           );
         if (params['action'] === 'release') {
           await this.turnSkillLeases.releaseQueued(sessionId, key);
-        } else if (params['action'] === 'prepare') {
+        } else if (params['action'] === 'prepareExtensions') {
           const session = this.sessions.get(sessionId)!;
           if (!session.collectActiveWorkHolds().length)
             await this.turnSkillLeases.collect(sessionId);
-          const expectedDigest = params['expectedDigest'];
-          if (
-            expectedDigest !== undefined &&
-            (typeof expectedDigest !== 'string' ||
-              !/^[a-f0-9]{64}$/.test(expectedDigest))
-          )
-            throw RequestError.invalidParams(
-              undefined,
-              'Invalid expected skill digest',
-            );
           const expectedGeneration = params['expectedExtensionGeneration'];
           if (
-            expectedGeneration !== undefined &&
-            (typeof expectedGeneration !== 'number' ||
-              !Number.isSafeInteger(expectedGeneration) ||
-              expectedGeneration < 0)
+            typeof expectedGeneration !== 'number' ||
+            !Number.isSafeInteger(expectedGeneration) ||
+            expectedGeneration < 0 ||
+            params['expectedDigest'] !== undefined
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -10887,71 +10876,21 @@ class QwenAgent implements Agent {
           }
           let unavailable = false;
           let unsupportedComponent = false;
-          let sessionSkillEffectsCompatible: boolean | undefined;
           try {
-            const digest = await this.turnSkillLeases.prepare(
-              sessionId,
-              key,
-              async () => {
-                let releaseExtensions: (() => Promise<void>) | undefined;
-                if (typeof expectedGeneration === 'number') {
-                  try {
-                    releaseExtensions = await sessionConfig
-                      .getExtensionManager()
-                      .acquireTurnExtensionLease(expectedGeneration);
-                  } catch (error) {
-                    unavailable = true;
-                    unsupportedComponent =
-                      error instanceof UnsupportedTurnExtensionComponentError;
-                    throw error;
-                  }
-                }
-                try {
-                  const manager = sessionConfig.getSkillManager();
-                  if (!manager) throw new Error('Skill manager unavailable');
-                  const skills = await manager.listSkills({ force: true });
-                  if (manager.hasDiscoveryReadErrors())
-                    throw new Error('Skill discovery incomplete');
-                  const enabled = skills.filter(
-                    (skill) =>
-                      skill.level !== 'bundled' &&
-                      sessionConfig.isSkillEnabled(skill),
-                  );
-                  const lease = await prepareTurnSkillSnapshot(enabled, {
-                    baseDirectory: sessionConfig.storage.getProjectTempDir(),
-                    skillManager: manager,
-                    expectedDigest,
-                  });
-                  // Check the material actually reserved by this admission. Trust
-                  // can change while a turn waits for permission.
-                  sessionSkillEffectsCompatible = lease.snapshot.skills.every(
-                    (skill) =>
-                      !skill.allowedTools?.length &&
-                      !Object.keys(skill.hooks ?? {}).length,
-                  );
-                  if (!releaseExtensions) return lease;
-                  const releaseStore = releaseExtensions;
-                  return {
-                    snapshot: lease.snapshot,
-                    dispose: async () => {
-                      try {
-                        await lease.dispose();
-                      } finally {
-                        await releaseStore();
-                      }
-                    },
-                  };
-                } catch (error) {
-                  await releaseExtensions?.();
-                  throw error;
-                }
-              },
-            );
-            return {
-              digest,
-              extensionGeneration: expectedGeneration,
-              sessionSkillEffectsCompatible,
-            };
+            await this.turnSkillLeases.prepare(sessionId, key, async () => {
+              try {
+                const dispose = await sessionConfig
+                  .getExtensionManager()
+                  .acquireTurnExtensionLease(expectedGeneration);
+                return { dispose };
+              } catch (error) {
+                unavailable = true;
+                unsupportedComponent =
+                  error instanceof UnsupportedTurnExtensionComponentError;
+                throw error;
+              }
+            });
+            return { extensionGeneration: expectedGeneration };
           } catch (error) {
             if (unavailable)
               return unsupportedComponent
@@ -10962,7 +10901,7 @@ class QwenAgent implements Agent {
         } else
           throw RequestError.invalidParams(
             undefined,
-            'Invalid turn skill reservation action',
+            'Invalid extension reservation action',
           );
         return {};
       }

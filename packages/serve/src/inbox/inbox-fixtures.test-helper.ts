@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -122,7 +122,7 @@ export async function mkColdChats(
   prefix: string,
   o: Parameters<typeof mkRt>[0] = {},
 ) {
-  const base = await mkdtemp(join(tmpdir(), prefix));
+  const base = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   const ws = join(base, 'repo');
   await mkdir(ws, { recursive: true });
   const rt = mkRt({
