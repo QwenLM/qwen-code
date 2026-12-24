@@ -2029,6 +2029,14 @@ daemons, single-destination deliveries, and run-level failures can omit it.
 When a batch fails authorization, the daemon warning omits the structured
 `taskId`, `firedAt`, and `channelName` fields.
 
+A run whose first turn ends while work it started is still running delivers at
+most twice: that turn's final text at once, and the run's last final text after
+the work has settled. There is no second delivery, and no second set of result
+events, when no later turn ends with a reply. Both sets carry the same `taskId`
+and `firedAt`. For a single destination the second `deliveryId` is the first
+one with a `:final` suffix. The daemon rejects the second delivery if the task
+was deleted, or its destinations changed, in the meantime.
+
 ### `GET /capabilities`
 
 ```json
@@ -2817,11 +2825,12 @@ interface DaemonPreflightCell extends DaemonStatusCell {
 
 `errorKind` semantics:
 
-- `missing_binary` — Node version below required, missing `QWEN_CLI_ENTRY`,
-  ripgrep / git / npm not on PATH (warnings rather than errors for the
-  optional binaries).
-- `missing_file` — `boundWorkspace` does not exist or is not a directory;
-  skill parse error pointing at a missing or unreadable file.
+- `missing_binary` — Node version below required, a missing or non-file CLI
+  entry, or ripgrep / git / npm not on PATH (warnings for optional binaries).
+- `missing_file` — missing or invalid workspace directory, a missing or
+  unreadable skill file, or permission denied (`EACCES` or `EPERM`) while
+  inspecting the CLI entry. Other unclassified CLI entry inspection errors
+  retain the filesystem message and omit `errorKind` and the installation hint.
 - `parse_error` — `SKILL.md` parse failure, malformed config JSON.
 - `auth_env_error` — `validateAuthMethod` returned a non-null failure
   string, or a `ModelConfigError` subclass propagated from provider

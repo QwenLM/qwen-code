@@ -8,150 +8,45 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import express from 'express';
 import request from 'supertest';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { SessionAttachmentStore } from '@qwen-code/acp-bridge/sessionAttachments';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  root,
+  cwd,
+  chats,
+  prefix,
+  store,
+  app,
+  access,
+  first,
+  second,
+  third,
+  write,
+  install,
+  setupHistoryTests,
+} from './persisted-workspace-history-test-fixtures.js';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import * as historyReplay from './support/acp-integration/session/history-replay-page.js';
-import * as trust from './support/config/daemon-trust-policy.js';
-import { SessionNotFoundError } from './acp-session-bridge.js';
-import { registerSessionRoutes } from './routes/session.js';
 import {
   createApp,
   createMockRegistry,
   makeRuntime,
 } from './routes/workspace-management-test-fixtures.js';
-import { sendBridgeError } from './server/error-response.js';
-import { SessionArchiveCoordinator } from './server/session-archive.js';
 import {
   SESSION_ATTACHMENTS_ROOT_ENV,
   defaultSessionAttachmentsRoot,
   sessionAttachmentsRoots,
 } from './session-attachments-root.js';
-import {
-  createHistoryResolver,
-  hasWorkspacePathConflict,
-} from './persisted-workspace-history.js';
-import {
-  createWorkspaceRegistry,
-  type WorkspaceRuntime,
-} from './workspace-registry.js';
-import {
-  WorkspaceRegistrationStore,
-  workspaceRegistrationId,
-} from './workspace-registration-store.js';
+import { workspaceRegistrationId } from './workspace-registration-store.js';
+import { hasWorkspacePathConflict } from './persisted-workspace-history.js';
 
-let root: string;
-let cwd: string;
-let chats: string;
-let prefix: string;
-let store: WorkspaceRegistrationStore;
-let app: express.Application;
-let busy: boolean;
-let trusted: boolean;
-const first = randomUUID();
-const second = randomUUID();
-const third = randomUUID();
+setupHistoryTests();
 const getHistory = (route: string) => request(app).get(prefix + route);
-
-function write(id: string, archived = false, owner = cwd) {
-  const dir = archived ? path.join(chats, 'archive') : chats;
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, id + '.jsonl');
-  let parentUuid: string | null = null;
-  for (const text of ['hello ' + id, 'second prompt']) {
-    const uuid = randomUUID();
-    fs.appendFileSync(
-      file,
-      JSON.stringify({
-        uuid,
-        parentUuid,
-        sessionId: id,
-        cwd: owner,
-        timestamp: '2026-12-01T00:00:00.000Z',
-        type: 'user',
-        message: { role: 'user', parts: [{ text }] },
-      }) + '\n',
-    );
-    parentUuid = uuid;
-  }
-  return file;
-}
-
-function install(runtimeBaseDir = root) {
-  const primary = {
-    workspaceId: 'primary',
-    workspaceCwd: store.primaryWorkspace,
-    primary: true,
-    trusted: true,
-    sessionRuntimeBaseDir: root,
-    bridge: {
-      getSessionSummary(id: string) {
-        throw new SessionNotFoundError(id);
-      },
-    },
-  } as unknown as WorkspaceRuntime;
-  const registry = createWorkspaceRegistry([primary]);
-  const coordinator = new SessionArchiveCoordinator();
-  const id = workspaceRegistrationId(cwd);
-  prefix = '/workspaces/' + id;
-  app = express();
-  app.use(express.json());
-  registerSessionRoutes(app, {
-    boundWorkspace: primary.workspaceCwd,
-    bridge: primary.bridge,
-    workspaceRegistry: registry,
-    resolveHistory: createHistoryResolver(
-      { runtimeBaseDir, skippedRegistrations: new Map([[id, cwd]]) },
-      store,
-      registry,
-      () => busy,
-    ),
-    archiveCoordinator: coordinator,
-    mutate: () => (_req, _res, next) => next(),
-    sendBridgeError,
-    sessionShellCommandEnabled: true,
-    languageCodes: ['en'],
-  });
-  return { registry, coordinator };
-}
-
-beforeEach(async () => {
-  root = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'serve-history-')),
-  );
-  vi.stubEnv('QWEN_RUNTIME_DIR', root);
-  cwd = path.join(root, 'repo-one');
-  chats = path.join(new Storage(cwd, root).getProjectDir(), 'chats');
-  store = new WorkspaceRegistrationStore(path.join(root, 'primary'), root);
-  fs.mkdirSync(store.primaryWorkspace);
-  fs.mkdirSync(cwd);
-  await store.add(cwd, undefined, 256, undefined, root);
-  fs.rmdirSync(cwd);
-  busy = false;
-  trusted = true;
-  vi.spyOn(trust, 'readDaemonTrustPolicySnapshot').mockImplementation(
-    async () => ({
-      revision: 'test',
-      folderTrustEnabled: !trusted,
-      ideTrust: undefined,
-      trustedFolders: {},
-    }),
-  );
-  install();
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  fs.rmSync(root, { recursive: true, force: true });
-});
 
 it('reads only persisted history, preserving pins, cursors and turn anchors', async () => {
   const file = write(first);
@@ -433,7 +328,7 @@ it('accepts the saved ID and exact canonical cwd on both catalog routes', async 
   const target = '/workspaces/' + encodeURIComponent(cwd);
   await request(app).get(`${target}/session/${first}/transcript`).expect(200);
   await request(app).get(`${target}/session/${first}/turn-index`).expect(200);
-  trusted = false;
+  access.trusted = false;
   await request(app)
     .get(target + '/sessions')
     .expect(403);
@@ -460,9 +355,9 @@ it('backfills legacy registration evidence only on a verified live persist', asy
   };
   await register(root).expect(400);
   fs.mkdirSync(cwd);
-  trusted = false;
+  access.trusted = false;
   await register(root).expect(200);
-  trusted = true;
+  access.trusted = true;
   await register(store.primaryWorkspace).expect(200);
   expect((await store.read()).historyBindings).toBeUndefined();
   await register(root).expect(200);
@@ -499,7 +394,7 @@ it('keeps workflow metadata only for trusted history and always strips skill bod
   expect(page.body.events[0].data.availableCommands).toEqual(commands);
   expect(page.text).not.toContain('availableSkillDetails');
   expect(page.text).not.toContain('private');
-  trusted = false;
+  access.trusted = false;
   await getHistory(route)
     .set('If-None-Match', page.headers['etag'])
     .expect(403);
@@ -536,12 +431,12 @@ it('denies live, execution, alias and non-history routes', async () => {
 it('rejects revoked trust, pending registration, reappearance and forgotten registration', async () => {
   write(first);
   const list = () => request(app).get(prefix + '/sessions');
-  trusted = false;
+  access.trusted = false;
   await list().expect(403);
-  trusted = true;
-  busy = true;
+  access.trusted = true;
+  access.busy = true;
   await list().expect(400);
-  busy = false;
+  access.busy = false;
   fs.mkdirSync(cwd);
   await list().expect(400);
   fs.rmdirSync(cwd);
@@ -602,15 +497,9 @@ it.skipIf(process.platform === 'win32')(
     await store.add(leaf, undefined, 256, undefined, root);
     fs.rmSync(parent, { recursive: true, force: true });
     fs.symlinkSync(sibling, parent);
-    const saved = cwd;
-    cwd = leaf;
-    try {
-      install();
-      const result = await getHistory('/sessions').expect(400);
-      expect(result.body.code).toBe('workspace_mismatch');
-    } finally {
-      cwd = saved;
-    }
+    install(root, undefined, leaf);
+    const result = await getHistory('/sessions').expect(400);
+    expect(result.body.code).toBe('workspace_mismatch');
   },
 );
 
@@ -623,12 +512,12 @@ it('maps post-read history revalidation failures to 403 and 400 on catalog and t
     target: object,
     key: string,
     route: string,
-    mutate = () => (trusted = false),
+    mutate = () => (access.trusted = false),
     status = 403,
     code = 'untrusted_workspace',
   ) => {
-    trusted = true;
-    busy = false;
+    access.trusted = true;
+    access.busy = false;
     const orig = (target as Record<string, (...a: unknown[]) => unknown>)[key]!;
     vi.spyOn(target as never, key as never).mockImplementationOnce(
       async function (this: unknown, ...args: unknown[]) {
@@ -642,7 +531,7 @@ it('maps post-read history revalidation failures to 403 and 400 on catalog and t
     expect(res.body.code).toBe(code);
   };
   await check(svc, 'listSessions', '/sessions');
-  const markBusy = () => (busy = true);
+  const markBusy = () => (access.busy = true);
   await check(
     svc,
     'listSessions',
@@ -800,7 +689,7 @@ it.each(['context', 'goal', 'artifact-library'])(
     owner.mockRestore();
     write(first, true);
     expect((await get().expect(409)).body.code).toBe('session_conflict');
-    trusted = false;
+    access.trusted = false;
     await get().expect(403);
   },
 );
@@ -850,7 +739,7 @@ it('rechecks trust after reading persisted context', async () => {
     SessionService.prototype,
     'readPersistedSessionContext',
   ).mockImplementationOnce(async () => {
-    trusted = false;
+    access.trusted = false;
     return { modelId: 'stale-model' };
   });
   const result = await getHistory(`/session/${first}/context`).expect(403);

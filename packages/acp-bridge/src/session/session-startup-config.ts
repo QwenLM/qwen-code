@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 export { extractAutomaticMemoryMeta, stripInternalAutomaticMemoryMeta };
 import type { AcpSessionBridge } from '../bridgeTypes.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export interface SessionStartupConfig {
   modelServiceId: string;
@@ -185,7 +186,7 @@ export async function applySessionStartupConfig(
       sessionId,
     );
   }
-  const meta = reasoning?._meta?.['qwenCode/reasoning'];
+  const meta = reasoning?._meta?.[META_KEYS.reasoning];
   const toggleOnly =
     meta !== null &&
     typeof meta === 'object' &&

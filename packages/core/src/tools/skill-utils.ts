@@ -78,6 +78,13 @@ export function skillModelInvocationBlock(
   return undefined;
 }
 
+/** Whether loading a skill grants no tools and registers no hooks. */
+export function isTextOnlySkill(skill: SkillConfig): boolean {
+  return !skill.allowedTools?.length && !Object.keys(skill.hooks ?? {}).length;
+}
+
+export const SKILL_RESTORE_EFFECTS_METADATA = 'skillRestoreEffects';
+
 /**
  * Builds the LLM-facing content string when a skill body is injected.
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
