@@ -7,6 +7,8 @@
 import type React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import { PenLineIcon } from 'lucide-react';
+import type { UseComposerCoreReturn } from '../../hooks/useComposerCore';
+import type { useComposerVoiceBridge } from './ComposerVoiceControls';
 import styles from '../../App.module.css';
 
 export interface CollapsedVoiceControlsState {
@@ -21,6 +23,56 @@ export interface CollapsedComposerVoiceBridge {
   voicePortalContainer?: HTMLElement | null;
   onTranscriptInserted?: () => void;
   onStateChange?: (state: CollapsedVoiceControlsState) => void;
+}
+
+export function useCollapsedDictation(
+  core: UseComposerCoreReturn,
+  bridge: ReturnType<typeof useComposerVoiceBridge>,
+  collapsed: CollapsedComposerVoiceBridge | undefined,
+  ordinaryMode: boolean,
+) {
+  const canSend =
+    Boolean(bridge.voicePortalContainer) &&
+    ordinaryMode &&
+    !core.shellMode &&
+    !core.hasAttachments &&
+    !core.mobileComposer?.value &&
+    !core.hasContent;
+
+  function append(text: string, send = false) {
+    const draft = core.getText();
+    const submit =
+      send &&
+      canSend &&
+      !draft &&
+      !core.hasInput() &&
+      !core.submitBlocked &&
+      !core.submitPreparing &&
+      !/^[!/]/.test(text);
+    // Never replace a hidden selection or focus the touch keyboard.
+    const separator = draft && !/\s$/.test(draft) ? ' ' : '';
+    core.setText(`${draft}${separator}${text} `);
+    if (submit) core.submit();
+    else collapsed?.onTranscriptInserted?.();
+  }
+
+  const sendTranscript = core.mobileComposer
+    ? (text: string) => append(text, true)
+    : bridge.onSendCollapsedVoiceTranscript;
+  return {
+    onCollapsedVoiceSend: canSend ? core.submitText : undefined,
+    onCollapsedVoiceSendTranscript: canSend ? sendTranscript : undefined,
+    onInsertVoice(text: string, options?: { focus?: boolean }) {
+      if (
+        core.mobileComposer &&
+        (bridge.voicePortalContainer || options?.focus === false)
+      ) {
+        append(text);
+      } else {
+        bridge.onInsertVoice(text, options);
+      }
+    },
+  };
 }
 
 export const INITIAL_COLLAPSED_VOICE_CONTROLS_STATE: CollapsedVoiceControlsState =

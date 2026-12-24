@@ -250,6 +250,7 @@ export interface ComposerVoiceControlsProps {
   voiceTarget: VoiceWorkspaceTarget | undefined;
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
+  composerScopeKey?: string;
   sessionKey?: string;
   onCollapsedVoiceSend?: () => void;
   onCollapsedVoiceSendTranscript?: (text: string) => void;
@@ -279,6 +280,7 @@ export function ComposerVoiceControls({
   voiceTarget,
   voiceStatusRevision,
   voicePortalContainer,
+  composerScopeKey,
   sessionKey,
   onCollapsedVoiceSend,
   onCollapsedVoiceSendTranscript,
@@ -311,6 +313,7 @@ export function ComposerVoiceControls({
           }}
         >
           <VoiceButtonComponent
+            key={composerScopeKey}
             ref={voiceButtonRef}
             disabled={disabled}
             onActiveChange={onVoiceActiveChange}

@@ -327,6 +327,10 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           setHasNoSpeech(false);
           if (isCollapsedRef.current && onSendTranscriptRef.current) {
             setPendingTranscript(trimmed);
+          } else if (isCollapsed) {
+            // The capture snapshots this callback. Expanding while it finishes
+            // must not turn an append into replacement of the new selection.
+            onInsertRef.current(trimmed, { focus: false });
           } else {
             onInsertRef.current(trimmed);
           }
@@ -712,10 +716,12 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       isCollapsed && !isActive && !isError && pendingTranscript !== null;
     const showInterim =
       !showReviewCard && ((isRecording && interimText) || isError || isNotice);
+    const commandPreview = /^\s*[!/]/.test(pendingTranscript ?? interimText);
     const showCollapsedSend =
       isCollapsed &&
       isRecording &&
       Boolean(onSend) &&
+      !commandPreview &&
       interimText.trim().length > 0;
     const sendLabel = sendLoading ? t('common.loading') : t('editor.send');
 
@@ -788,27 +794,29 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
                   <PencilIcon size={14} aria-hidden="true" />
                   <span>{t('queue.edit')}</span>
                 </button>
-                <button
-                  type="button"
-                  className={styles.reviewSendBtn}
-                  disabled={Boolean(sendDisabled || sendLoading)}
-                  data-web-shell-collapsed-voice-review-send=""
-                  aria-label={sendLabel}
-                  title={sendLabel}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (sendDisabled || sendLoading) return;
-                    const text = pendingTranscript;
-                    setPendingTranscript(null);
-                    onSendTranscriptRef.current?.(text);
-                  }}
-                >
-                  {sendLoading ? (
-                    <span className={styles.sendSpinner} aria-hidden="true" />
-                  ) : (
-                    <ArrowUpIcon size={18} aria-hidden="true" />
-                  )}
-                </button>
+                {onSendTranscript && !commandPreview && (
+                  <button
+                    type="button"
+                    className={styles.reviewSendBtn}
+                    disabled={Boolean(sendDisabled || sendLoading)}
+                    data-web-shell-collapsed-voice-review-send=""
+                    aria-label={sendLabel}
+                    title={sendLabel}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const send = onSendTranscriptRef.current;
+                      if (!send || sendDisabled || sendLoading) return;
+                      send(pendingTranscript);
+                      setPendingTranscript(null);
+                    }}
+                  >
+                    {sendLoading ? (
+                      <span className={styles.sendSpinner} aria-hidden="true" />
+                    ) : (
+                      <ArrowUpIcon size={18} aria-hidden="true" />
+                    )}
+                  </button>
+                )}
               </div>
             </div>
           </div>
