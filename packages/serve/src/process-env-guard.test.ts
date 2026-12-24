@@ -1262,7 +1262,6 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
 ]);
-
 function listTypeScriptFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1275,7 +1274,6 @@ function listTypeScriptFiles(dir: string): string[] {
   }
   return out;
 }
-
 function findProcessEnvAccesses(
   file: string,
   source: string,
@@ -1327,7 +1325,6 @@ function findProcessEnvAccesses(
     [...accesses].sort(([left], [right]) => left.localeCompare(right)),
   );
 }
-
 describe('serve process.env guard', () => {
   it('detects dot and element process.env access expressions', () => {
     expect(

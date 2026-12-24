@@ -10,6 +10,14 @@ import {
   AUTOFIX_CI_MARKER_VERSION,
   type CiOpenPr,
 } from './types.js';
+import {
+  hasOpenTestCallArgumentPhase,
+  JS_SKIP_COMPUTED_OPTION_RE,
+  JS_SKIP_OPTION_RE,
+  optionTextHasAddedSkip,
+  scanJsTestCallsOnLine,
+  type TestCallOptionTracker,
+} from './signature-test-calls.js';
 
 export interface InfraClassification {
   isInfra: boolean;
@@ -1453,23 +1461,11 @@ function stripCommentsAndMaskStrings(
   };
 }
 
-const JS_TEST_CALL_AT_POS_RE =
-  /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
-
-const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*['"`]|['"`]?)(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
-
-const JS_SKIP_OPTION_SHORTHAND_RE =
-  /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
-
 const JS_SKIP_SHORTHAND_LINE_RE =
   /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
   /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
-
-const JS_SKIP_COMPUTED_OPTION_RE =
-  /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const JS_SKIP_ASSIGN_RE =
   /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
@@ -1481,6 +1477,8 @@ const PENDING_ROOT_SKIP_RE =
   /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
 const PENDING_CONTEXT_SKIP_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
+const PENDING_CALLBACK_CONTEXT_SKIP_RE =
+  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CONTEXT_DOT_RE =
   /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
 const PENDING_LONE_DOT_RE = /^\s*(?:\?\.|\.)\s*$/;
@@ -1488,6 +1486,8 @@ const PENDING_BARE_SKIP_LINE_RE =
   /^\s*(?:\?\.|\.)?\s*(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_BARE_CONTEXT_SKIP_RE =
   /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
+const PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE =
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CONTEXT_SKIP_KEY_RE =
   /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_TEST_SKIP_ACCESS_RE =
@@ -1548,16 +1548,31 @@ function findFirstCallbackIndex(line: string): number {
   return -1;
 }
 
-function lineMentionsIdentifierBefore(
+function lineSuppliesOptionBindingBefore(
   line: string,
   name: string,
   cutoff: number,
 ): boolean {
-  const re = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`, 'g');
+  const re = new RegExp(
+    `(?<![\\w$])(?:this\\s*\\.\\s*)?${escapeRegExp(name)}(?![\\w$])`,
+    'g',
+  );
   let m: RegExpExecArray | null;
   while ((m = re.exec(line))) {
-    if (cutoff < 0 || m.index < cutoff) return true;
-    return false;
+    if (cutoff >= 0 && m.index >= cutoff) return false;
+    if (
+      m.index > 0 &&
+      line[m.index - 1] === '.' &&
+      line.slice(Math.max(0, m.index - 3), m.index) !== '...'
+    ) {
+      continue;
+    }
+    const nameStart = m.index + m[0].length - name.length;
+    const before = line.slice(0, nameStart);
+    const after = line.slice(m.index + m[0].length);
+    if (/^\s*(?:\?\.\s*(?!\()|[.])/.test(after)) continue;
+    if (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) continue;
+    return true;
   }
   return false;
 }
@@ -1568,7 +1583,7 @@ function hasNamedContextSkipAccess(
 ): boolean {
   for (const name of names) {
     const re = new RegExp(
-      `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\((?!\\s*[+-]?(?:\\d|\\.\\d))|\`|<|\\.\\s*(?:each|for)\\b)`,
+      `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
     );
     if (re.test(line)) return true;
   }
@@ -1851,6 +1866,16 @@ function isObjectUnclosedFrom(line: string, braceIndex: number): boolean {
     }
   }
   return depth > 0;
+}
+
+function appendOptionFrameLine(
+  frame: { text: string; addedByChar: boolean[] },
+  line: string,
+  isAdded: boolean,
+): void {
+  frame.text += `\n${line}`;
+  frame.addedByChar.push(false);
+  for (let i = 0; i < line.length; i++) frame.addedByChar.push(isAdded);
 }
 
 function findOptionObjectOpen(
@@ -3068,6 +3093,19 @@ function clearCastAliasState(state: CastAliasState): void {
   state.scopeDepth = 0;
 }
 
+function taintedAliasReceiverAtLineEnd(
+  state: CastAliasState,
+  line: string,
+): { name: string; dot: boolean } | null {
+  for (const name of state.taintedVars) {
+    const match = new RegExp(
+      `(?:^|[;\\s{(=!:,])${escapeRegExp(name)}\\s*(\\??\\.)?\\s*$`,
+    ).exec(line);
+    if (match) return { name, dot: Boolean(match[1]) };
+  }
+  return null;
+}
+
 function maskShadowingSingleLineFunctionSpans(
   line: string,
   taintedVars: Set<string>,
@@ -3314,229 +3352,6 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
 ];
 
-interface TestCallOptionTracker {
-  parenDepth: number;
-  braceDepth: number;
-  atArgStart: boolean;
-  inOptionsObject: boolean;
-  isEachDataTable: boolean;
-  seenCallback: boolean;
-  optionText: string;
-  optionAddedByChar: boolean[];
-}
-
-function hasOpenTestCallArgumentPhase(stack: TestCallOptionTracker[]): boolean {
-  return stack.some((frame) => !frame.isEachDataTable && !frame.seenCallback);
-}
-
-/**
- * Stack-based scanner for `it/test/describe(...)` argument lists across nested
- * `describe` blocks, same-line multiple calls, TS generic calls, and multiline
- * `test.each([...])(...)` tables. Only captures `{ ... }` literals that begin
- * at the start of a top-level argument slot (`atArgStart`), eliminating false
- * positives on callback bodies, TS return type annotations, arrow expressions,
- * `makeTest({...})`, and `.each` data tables.
- */
-function scanJsTestCallsOnLine(
-  state: {
-    callStack: TestCallOptionTracker[];
-    awaitingEachCall: boolean;
-    awaitingEachTemplateClose: boolean;
-  },
-  sanitized: string,
-  lineIsAdded: boolean,
-): boolean {
-  let foundSkip = false;
-  let i = 0;
-  const pushCall = (isEachDataTable: boolean) => {
-    state.callStack.push({
-      parenDepth: 1,
-      braceDepth: 0,
-      atArgStart: true,
-      inOptionsObject: false,
-      isEachDataTable,
-      seenCallback: false,
-      optionText: '',
-      optionAddedByChar: [],
-    });
-  };
-  while (i < sanitized.length) {
-    const ch = sanitized[i]!;
-    if (state.awaitingEachTemplateClose) {
-      if (ch === '`') {
-        state.awaitingEachTemplateClose = false;
-        state.awaitingEachCall = true;
-      }
-      i++;
-      continue;
-    }
-    if (state.awaitingEachCall) {
-      if (/\s/.test(ch)) {
-        i++;
-        continue;
-      }
-      if (ch === '?' && sanitized[i + 1] === '.') {
-        i += 2;
-        continue;
-      }
-      if (ch === '<') {
-        const gm = /^<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>/.exec(
-          sanitized.slice(i),
-        );
-        if (gm) {
-          i += gm[0].length;
-          continue;
-        }
-      }
-      state.awaitingEachCall = false;
-      if (ch === '(') {
-        pushCall(false);
-        i++;
-        continue;
-      }
-    }
-    const atBoundary = i === 0 || /[;\s{(=!:,]/.test(sanitized[i - 1]!);
-    const topBefore = state.callStack[state.callStack.length - 1];
-    const allowNestedCall = !topBefore || !topBefore.isEachDataTable;
-    if (atBoundary && allowNestedCall) {
-      const m = JS_TEST_CALL_AT_POS_RE.exec(sanitized.slice(i));
-      if (m) {
-        const eachClause = m[1];
-        if (eachClause && eachClause.endsWith('`')) {
-          state.awaitingEachTemplateClose = true;
-          i += m[0].length;
-          continue;
-        }
-        const isEachDataTable = Boolean(
-          eachClause && !eachClause.includes('`'),
-        );
-        pushCall(isEachDataTable);
-        i += m[0].length;
-        continue;
-      }
-    }
-    const top = state.callStack[state.callStack.length - 1];
-    if (!top) {
-      i++;
-      continue;
-    }
-    if (top.isEachDataTable) {
-      if (ch === '(') top.parenDepth++;
-      else if (ch === ')') {
-        top.parenDepth--;
-        if (top.parenDepth <= 0) {
-          state.callStack.pop();
-          state.awaitingEachCall = true;
-        }
-      }
-      i++;
-      continue;
-    }
-    if (
-      ch === '>' &&
-      sanitized[i - 1] === '=' &&
-      top.parenDepth === 1 &&
-      top.braceDepth === 0
-    ) {
-      top.seenCallback = true;
-    }
-    if (top.parenDepth === 1 && top.braceDepth === 0) {
-      if (ch === ',') {
-        top.atArgStart = true;
-        i++;
-        continue;
-      }
-      if (ch === '{') {
-        top.braceDepth = 1;
-        top.inOptionsObject = top.atArgStart;
-        if (!top.atArgStart) top.seenCallback = true;
-        top.atArgStart = false;
-        top.optionText = '';
-        top.optionAddedByChar.length = 0;
-        i++;
-        continue;
-      }
-      if (ch === '(') {
-        top.atArgStart = false;
-        top.parenDepth++;
-        i++;
-        continue;
-      }
-      if (ch === ')') {
-        top.parenDepth--;
-        if (top.parenDepth <= 0) state.callStack.pop();
-        i++;
-        continue;
-      }
-      if (!/\s/.test(ch)) {
-        top.atArgStart = false;
-      }
-      i++;
-      continue;
-    }
-    if (ch === '(') {
-      if (top.inOptionsObject && top.braceDepth === 1) {
-        top.optionText += ch;
-        top.optionAddedByChar.push(lineIsAdded);
-      }
-      top.parenDepth++;
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      if (top.inOptionsObject && top.braceDepth === 1) {
-        top.optionText += ch;
-        top.optionAddedByChar.push(lineIsAdded);
-      }
-      top.parenDepth--;
-      if (top.parenDepth <= 0) {
-        state.callStack.pop();
-      }
-      i++;
-      continue;
-    }
-    if (ch === '{') {
-      top.braceDepth++;
-      i++;
-      continue;
-    }
-    if (ch === '}') {
-      if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
-        // Evaluate the completed option object once so incremental prefixes
-        // like `skip: f` (of `skip: false`) are never mistaken for a skip.
-        for (const re of [
-          JS_SKIP_OPTION_RE,
-          JS_SKIP_OPTION_SHORTHAND_RE,
-          JS_SKIP_COMPUTED_OPTION_RE,
-        ]) {
-          const match = re.exec(top.optionText);
-          if (!match) continue;
-          const end = match.index + match[0].length;
-          let start = match.index;
-          while (start < end && /[,\s]/.test(top.optionText[start]!)) {
-            start++;
-          }
-          if (top.optionAddedByChar.slice(start, end).some(Boolean)) {
-            foundSkip = true;
-          }
-        }
-        top.inOptionsObject = false;
-        top.optionText = '';
-        top.optionAddedByChar.length = 0;
-      }
-      if (top.braceDepth > 0) top.braceDepth--;
-      i++;
-      continue;
-    }
-    if (top.braceDepth === 1 && top.inOptionsObject) {
-      top.optionText += ch;
-      top.optionAddedByChar.push(lineIsAdded);
-    }
-    i++;
-  }
-  return foundSkip;
-}
-
 function detectJsTestSkipsInSource(
   source: string,
   file: string,
@@ -3589,6 +3404,8 @@ function detectJsTestSkipsInSource(
     owner: string | null;
     depth: number;
     bindingDepth: number;
+    text: string;
+    addedByChar: boolean[];
   }> = [];
   let jsBraceDepth = 0;
   let jsParenDepth = 0;
@@ -3597,6 +3414,8 @@ function detectJsTestSkipsInSource(
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
   let pendingCallbackReceiver: string | null = null;
+  let pendingAliasReceiver: string | null = null;
+  let pendingAliasDot = false;
   const lines = source.split('\n');
   for (
     let idx = 0;
@@ -3616,6 +3435,7 @@ function detectJsTestSkipsInSource(
       destructureAliasState.awaitRoot ||
       destructureAliasState.awaitOpen ||
       castAliasState.active ||
+      pendingAliasReceiver !== null ||
       optionBindings.pendingDestructure !== null ||
       optionBindings.pendingAssignCall !== null);
     idx++
@@ -3653,6 +3473,15 @@ function detectJsTestSkipsInSource(
     );
     const castAliasHit = trackCastAlias(castAliasState, sanitized, isAdded);
     if (destructureAliasHit || castAliasHit) {
+      hits.add('js_ts_test_skip');
+    }
+    if (
+      pendingAliasReceiver !== null &&
+      castAliasState.taintedVars.has(pendingAliasReceiver) &&
+      (PENDING_CALLBACK_CONTEXT_SKIP_RE.test(sanitized) ||
+        (pendingAliasDot &&
+          PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE.test(sanitized)))
+    ) {
       hits.add('js_ts_test_skip');
     }
     const prevTestRoot: boolean = pendingTestRoot;
@@ -3801,9 +3630,13 @@ function detectJsTestSkipsInSource(
     const callbackReceiverLineHit =
       pendingCallbackReceiver !== null &&
       visibleCallbackNames.has(pendingCallbackReceiver) &&
-      (PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
-        PENDING_CONTEXT_SKIP_RE.test(sanitized));
+      (PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
+        PENDING_CALLBACK_CONTEXT_SKIP_RE.test(sanitized));
     let bareOptionPropertyHit = false;
+    const optionFrameAtLineStart =
+      optionFrameStack.length > 0
+        ? optionFrameStack[optionFrameStack.length - 1]!
+        : null;
     let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
     if (
       !optionOpen &&
@@ -3846,6 +3679,8 @@ function detectJsTestSkipsInSource(
           owner: optionOpen.owner,
           depth: jsBraceDepth,
           bindingDepth: optionOpenOwnerDepth,
+          text: tail,
+          addedByChar: Array.from(tail, () => isAdded),
         });
       }
     }
@@ -3869,6 +3704,22 @@ function detectJsTestSkipsInSource(
         isBareOptionPropertyLine(sanitized)
       ) {
         bareOptionPropertyHit = true;
+      }
+    }
+    if (optionFrameAtLineStart?.owner) {
+      appendOptionFrameLine(optionFrameAtLineStart, sanitized, isAdded);
+      if (
+        optionTextHasAddedSkip(
+          optionFrameAtLineStart.text,
+          optionFrameAtLineStart.addedByChar,
+        )
+      ) {
+        taintOptionBinding(
+          optionBindings,
+          optionFrameAtLineStart.owner,
+          optionFrameAtLineStart.bindingDepth,
+          true,
+        );
       }
     }
     const pendingRef = pendingOpenAssignVar
@@ -3927,7 +3778,7 @@ function detectJsTestSkipsInSource(
       for (const [name, binding] of optionBindings.bindings) {
         if (!binding.tainted) continue;
         if (!isAdded && !binding.added) continue;
-        if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
+        if (lineSuppliesOptionBindingBefore(sanitized, name, callbackStart)) {
           hits.add('js_ts_test_skip');
           break;
         }
@@ -3982,6 +3833,23 @@ function detectJsTestSkipsInSource(
         pendingCallbackReceiver = name;
         break;
       }
+    }
+    const aliasReceiver = taintedAliasReceiverAtLineEnd(
+      castAliasState,
+      sanitized,
+    );
+    if (aliasReceiver) {
+      pendingAliasReceiver = aliasReceiver.name;
+      pendingAliasDot = aliasReceiver.dot;
+    } else if (
+      pendingAliasReceiver !== null &&
+      castAliasState.taintedVars.has(pendingAliasReceiver) &&
+      /^\s*(?:\?\.|\.)\s*$/.test(sanitized)
+    ) {
+      pendingAliasDot = true;
+    } else {
+      pendingAliasReceiver = null;
+      pendingAliasDot = false;
     }
     const parenObjectOpen =
       pendingObjectBraceDepth === 0
@@ -4174,6 +4042,8 @@ export function detectAddedTestSkips(
     owner: string | null;
     depth: number;
     bindingDepth: number;
+    text: string;
+    addedByChar: boolean[];
   }> = [];
   let jsBraceDepth = 0;
   let jsParenDepth = 0;
@@ -4182,6 +4052,8 @@ export function detectAddedTestSkips(
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
   let pendingCallbackReceiver: string | null = null;
+  let pendingAliasReceiver: string | null = null;
+  let pendingAliasDot = false;
   const resetLineState = () => {
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
@@ -4204,6 +4076,8 @@ export function detectAddedTestSkips(
     pendingCallbackParamList = false;
     pendingCallbackParamNames = [];
     pendingCallbackReceiver = null;
+    pendingAliasReceiver = null;
+    pendingAliasDot = false;
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     clearOptionBindingState(optionBindings);
@@ -4329,6 +4203,15 @@ export function detectAddedTestSkips(
       );
       const castAliasHit = trackCastAlias(castAliasState, sanitized, isAdded);
       if (destructureAliasHit || castAliasHit) {
+        hits.add('js_ts_test_skip');
+      }
+      if (
+        pendingAliasReceiver !== null &&
+        castAliasState.taintedVars.has(pendingAliasReceiver) &&
+        (PENDING_CALLBACK_CONTEXT_SKIP_RE.test(sanitized) ||
+          (pendingAliasDot &&
+            PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE.test(sanitized)))
+      ) {
         hits.add('js_ts_test_skip');
       }
       const prevTestRoot: boolean = pendingTestRoot;
@@ -4482,9 +4365,13 @@ export function detectAddedTestSkips(
       const callbackReceiverLineHit =
         pendingCallbackReceiver !== null &&
         visibleCallbackNames.has(pendingCallbackReceiver) &&
-        (PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
-          PENDING_CONTEXT_SKIP_RE.test(sanitized));
+        (PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
+          PENDING_CALLBACK_CONTEXT_SKIP_RE.test(sanitized));
       let bareOptionPropertyHit = false;
+      const optionFrameAtLineStart =
+        optionFrameStack.length > 0
+          ? optionFrameStack[optionFrameStack.length - 1]!
+          : null;
       let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
       if (
         !optionOpen &&
@@ -4527,6 +4414,8 @@ export function detectAddedTestSkips(
             owner: optionOpen.owner,
             depth: jsBraceDepth,
             bindingDepth: optionOpenOwnerDepth,
+            text: tail,
+            addedByChar: Array.from(tail, () => isAdded),
           });
         }
       }
@@ -4550,6 +4439,22 @@ export function detectAddedTestSkips(
           isBareOptionPropertyLine(sanitized)
         ) {
           bareOptionPropertyHit = true;
+        }
+      }
+      if (optionFrameAtLineStart?.owner) {
+        appendOptionFrameLine(optionFrameAtLineStart, sanitized, isAdded);
+        if (
+          optionTextHasAddedSkip(
+            optionFrameAtLineStart.text,
+            optionFrameAtLineStart.addedByChar,
+          )
+        ) {
+          taintOptionBinding(
+            optionBindings,
+            optionFrameAtLineStart.owner,
+            optionFrameAtLineStart.bindingDepth,
+            true,
+          );
         }
       }
       const pendingRef = pendingOpenAssignVar
@@ -4609,7 +4514,7 @@ export function detectAddedTestSkips(
         for (const [name, binding] of optionBindings.bindings) {
           if (!binding.tainted) continue;
           if (!isAdded && !binding.added) continue;
-          if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
+          if (lineSuppliesOptionBindingBefore(sanitized, name, callbackStart)) {
             hits.add('js_ts_test_skip');
             break;
           }
@@ -4664,6 +4569,23 @@ export function detectAddedTestSkips(
           pendingCallbackReceiver = name;
           break;
         }
+      }
+      const aliasReceiver = taintedAliasReceiverAtLineEnd(
+        castAliasState,
+        sanitized,
+      );
+      if (aliasReceiver) {
+        pendingAliasReceiver = aliasReceiver.name;
+        pendingAliasDot = aliasReceiver.dot;
+      } else if (
+        pendingAliasReceiver !== null &&
+        castAliasState.taintedVars.has(pendingAliasReceiver) &&
+        /^\s*(?:\?\.|\.)\s*$/.test(sanitized)
+      ) {
+        pendingAliasDot = true;
+      } else {
+        pendingAliasReceiver = null;
+        pendingAliasDot = false;
       }
       const parenObjectOpen =
         pendingObjectBraceDepth === 0
