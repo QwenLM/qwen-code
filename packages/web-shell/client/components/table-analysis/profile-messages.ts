@@ -15,6 +15,7 @@ export const profileMessages = {
     distinct: 'Distinct (nonblank)',
     repeats: 'Repeats after first',
     numeric: 'Plottable numbers (of nonblank)',
+    notApplicable: 'No nonblank values',
   },
   'zh-CN': {
     title: '列统计与数据质量',
@@ -24,6 +25,7 @@ export const profileMessages = {
     distinct: '不同值数（非空）',
     repeats: '重复次数（不含首次）',
     numeric: '可绘图数值占非空比例',
+    notApplicable: '无非空值',
   },
   'zh-TW': {
     title: '欄統計與資料品質',
@@ -33,6 +35,7 @@ export const profileMessages = {
     distinct: '相異值數（非空白）',
     repeats: '重複次數（不含首次）',
     numeric: '可繪圖數值占非空白比例',
+    notApplicable: '無非空白值',
   },
   ru: {
     title: 'Статистика и качество столбца',
@@ -42,6 +45,7 @@ export const profileMessages = {
     distinct: 'Различные непустые',
     repeats: 'Повторы после первого',
     numeric: 'Числа для графика среди непустых',
+    notApplicable: 'Нет непустых значений',
   },
   ar: {
     title: 'إحصاءات العمود وجودة البيانات',
@@ -51,6 +55,7 @@ export const profileMessages = {
     distinct: 'القيم المختلفة غير الفارغة',
     repeats: 'التكرارات بعد المرة الأولى',
     numeric: 'أرقام قابلة للرسم من غير الفارغة',
+    notApplicable: 'لا توجد قيم غير فارغة',
   },
   ja: {
     title: '列の統計とデータ品質',
@@ -60,5 +65,6 @@ export const profileMessages = {
     distinct: '異なる値の数（空白を除く）',
     repeats: '重複回数（初回を除く）',
     numeric: '描画できる数値の割合（空白を除く）',
+    notApplicable: '空白以外の値がありません',
   },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

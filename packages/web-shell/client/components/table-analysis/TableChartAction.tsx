@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChartColumnIcon, PanelRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
+import { hidden, parent } from '../../utils/dom-visibility';
 import type { TableSelection } from '../table-selection/selection';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
@@ -17,32 +18,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../ui/dialog';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../ui/tooltip';
 import { sameSample, type ChartSample } from './chart-data';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 import { TableChart } from './TableChart';
-
-function parent(element: HTMLElement) {
-  const root = element.getRootNode();
-  return (
-    element.parentElement ??
-    (root instanceof ShadowRoot && root.host instanceof HTMLElement
-      ? root.host
-      : null)
-  );
-}
-
-function hidden(button: HTMLElement) {
-  if (!button.isConnected) return true;
-  for (let node: HTMLElement | null = button; node; node = parent(node)) {
-    if (node.matches('[hidden], [inert], [data-pane-hidden]')) return true;
-    if (!button.checkVisibility && getComputedStyle(node).display === 'none')
-      return true;
-  }
-  if (button.checkVisibility)
-    return !button.checkVisibility({ visibilityProperty: true });
-  return getComputedStyle(button).visibility === 'hidden';
-}
 
 export function TableChartAction({
   analysis,
@@ -150,20 +135,28 @@ export function TableChartAction({
   };
   return (
     <Dialog open={open && !panel} onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>
-        <Button
-          ref={trigger}
-          data-web-shell-table-chart-trigger=""
-          data-web-shell-analysis-active={panel ? '' : undefined}
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
-        >
-          <ChartColumnIcon aria-hidden="true" className="size-3.5" />
-          {m.chart}
-        </Button>
-      </DialogTrigger>
+      <TooltipProvider delayDuration={300}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DialogTrigger asChild>
+              <Button
+                ref={trigger}
+                data-web-shell-table-chart-trigger=""
+                data-web-shell-analysis-active={panel ? '' : undefined}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
+                aria-label={m.chart}
+              >
+                <ChartColumnIcon aria-hidden="true" className="size-3.5" />
+                <span>{m.chart}</span>
+              </Button>
+            </DialogTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="top">{m.chart}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       {open && chart && (
         <TableChart
           selection={chart.selection}

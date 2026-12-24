@@ -28,6 +28,17 @@
 {{- fail "Set harness.maxSessions to an integer between 1 and 999999999, or leave it empty." -}}
 {{- end -}}
 {{- end -}}
+{{- $rawDrainSeconds := .Values.harness.drainTimeoutSeconds -}}
+{{- $drainSeconds := 0 -}}
+{{- if not (or (kindIs "invalid" $rawDrainSeconds) (eq (toString $rawDrainSeconds) "")) -}}
+{{- if not (or (kindIs "int" $rawDrainSeconds) (kindIs "int64" $rawDrainSeconds) (kindIs "float64" $rawDrainSeconds)) -}}
+{{- fail "Set harness.drainTimeoutSeconds to an integer between 1 and 999999, or leave it empty." -}}
+{{- end -}}
+{{- $drainSeconds = int $rawDrainSeconds -}}
+{{- if or (ne (float64 $drainSeconds) (float64 $rawDrainSeconds)) (lt $drainSeconds 1) (gt $drainSeconds 999999) -}}
+{{- fail "Set harness.drainTimeoutSeconds to an integer between 1 and 999999, or leave it empty." -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,7 +72,8 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      terminationGracePeriodSeconds: 60
+      {{- /* The Harness drains for 45 s by default; the rest is for closing down after the drain. */}}
+      terminationGracePeriodSeconds: {{ add ($drainSeconds | default 45) 15 }}
       securityContext:
         fsGroup: 1000
         seccompProfile:
@@ -102,6 +114,10 @@ spec:
             {{- if $maxSessions }}
             - name: QWEN_HOSTED_HARNESS_MAX_SESSIONS
               value: {{ $maxSessions | quote }}
+            {{- end }}
+            {{- if $drainSeconds }}
+            - name: QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS
+              value: {{ mul $drainSeconds 1000 | quote }}
             {{- end }}
             {{- if .Values.runtime.enabled }}
             - name: QWEN_MANAGED_RUNTIME_BROKER_URL

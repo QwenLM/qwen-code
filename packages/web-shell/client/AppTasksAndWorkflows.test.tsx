@@ -6602,7 +6602,9 @@ describe('App session callbacks', () => {
         ],
       },
     ];
-    const { container } = renderApp();
+    const { container } = renderApp({
+      rightPanel: { items: ['review'] },
+    });
 
     act(() => {
       container

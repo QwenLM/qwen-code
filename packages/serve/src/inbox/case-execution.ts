@@ -19,7 +19,9 @@ import type {
 } from './executor.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
+import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
 import {
+  matchesColdRestrictedCreate,
   matchesInboxIsolation,
   resolveInboxSession,
   type InboxLifecycleDeps,
@@ -82,9 +84,16 @@ export interface InboxExecutionDeps
       workspaceId: string,
       action: Operation['action'],
       sessionId?: string,
+      options?: { reserved?: boolean },
     ): boolean;
     admit(operation: Operation): Promise<Proof>;
     lookup(workspaceId: string, key: string): Promise<Proof | undefined>;
+    boundSource?(
+      runtime: Parameters<typeof matchesInboxIsolation>[0],
+      key: string,
+      caseId: string,
+      sessionId: string,
+    ): string;
   };
 }
 
@@ -117,7 +126,11 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
   const lifecycle = { registry, collectPrWatches: deps.collectPrWatches };
   function runtime(id: string) {
     const rt = registry.getByWorkspaceId(id);
-    return rt?.trusted === true && rt.workspaceId === id ? rt : undefined;
+    return rt?.trusted === true &&
+      rt.workspaceId === id &&
+      !rt.generationGuard?.closed
+      ? rt
+      : undefined;
   }
   function authorized(c: InboxCase, revision?: number) {
     const view = service.current();
@@ -253,11 +266,28 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       if (selected.kind === 'archive_eligible')
         eligible.push({ action: 'archive_session' });
       if (result.actionable) {
-        if (selected.kind === 'create_candidate')
+        if (
+          selected.kind === 'create_candidate' &&
+          restricted?.supports(c.workspaceId, 'create_session')
+        )
           eligible.push({ action: 'create_session' });
-        if (selected.kind === 'resume_candidate')
+        if (
+          selected.kind === 'resume_candidate' &&
+          restricted?.supports(
+            c.workspaceId,
+            'resume_session',
+            selected.sessionId,
+          )
+        )
           eligible.push({ action: 'resume_session' });
-        if (selected.kind === 'reuse')
+        if (
+          selected.kind === 'reuse' &&
+          restricted?.supports(
+            c.workspaceId,
+            'dispatch_playbook',
+            selected.sessionId,
+          )
+        )
           for (const playbookId of allowed)
             eligible.push({ action: 'dispatch_playbook', playbookId });
       }
@@ -329,7 +359,10 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     let key: string | undefined;
     let attempted = false;
     let pinnedContext: ReturnType<typeof context> | undefined;
-    const guard = (phase: InboxArchiveAdmissionPhase = 'before_close') => {
+    const guard = (
+      phase: InboxArchiveAdmissionPhase = 'before_close',
+      options?: { reserved?: boolean },
+    ) => {
       signal.throwIfAborted();
       const live = store.get(id);
       check(
@@ -390,7 +423,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         );
         check(
           result.actionable &&
-            restricted?.supports(workspaceId, action, target) === true &&
+            restricted?.supports(workspaceId, action, target, {
+              reserved: options?.reserved === true,
+            }) === true &&
             typeof restricted.lookup === 'function',
         );
         if (action === 'dispatch_playbook')
@@ -474,7 +509,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             );
             if (audit?.status === 'failed') {
               check(key);
-              store.notDelivered(id, key);
+              store.notDeliveredInternal(id, key);
               return;
             }
             check(
@@ -498,6 +533,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           const admit = async (op: Operation) => {
             guard();
             attempted = true;
+            // Capacity was checked above; only post-reservation handshakes skip self-capacity.
             const proof = await restricted.admit(op);
             const intent = store
               .journal(id)
@@ -536,8 +572,8 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               prNumber,
               playbookId,
               prompt: prompt(playbookId, prNumber),
-              assertCurrent: () => {
-                guard();
+              assertCurrent: (options?: { reserved?: boolean }) => {
+                guard('before_close', options);
               },
             });
           } else {
@@ -564,9 +600,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                     key: key!,
                     head,
                     prNumber,
-                    assertCurrent: () => {
+                    assertCurrent: (options?: { reserved?: boolean }) => {
                       op.assertCurrent();
-                      guard();
+                      guard('before_close', options);
                     },
                   });
                 },
@@ -580,9 +616,15 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           }
           check(key && receipt);
           store.acknowledge(id, key, receipt);
-        } catch {
-          if (key && !attempted && action !== 'archive_session')
-            store.notDelivered(id, key);
+        } catch (error) {
+          if (
+            key &&
+            action !== 'archive_session' &&
+            isRestrictedNotDeliveredError(error)
+          ) {
+            store.notDeliveredInternal(id, key);
+          } else if (key && !attempted && action !== 'archive_session')
+            store.notDeliveredInternal(id, key);
           else if (key && store.get(id).case.state === 'dispatching')
             store.uncertain(id, key);
           else if (!key) hold(c, 'admission_blocked');
@@ -615,7 +657,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       )
         return;
       if (audit?.status === 'failed') {
-        if (!intent.receipt) store.notDelivered(id, key);
+        if (!intent.receipt) store.notDeliveredInternal(id, key);
         return;
       }
       if (!intent.receipt && audit)
@@ -645,17 +687,32 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       const receipt = validateProof(c, intent, proof);
       if (action === 'create_session') {
         const rt = runtime(c.workspaceId);
-        check(
-          rt &&
-            (await matchesInboxIsolation(
-              rt,
-              target,
-              intent.worktree ? `inbox-${target}` : undefined,
-            )) &&
-            runtime(c.workspaceId) === rt,
-        );
+        check(rt);
+        if (restricted?.boundSource) {
+          check(restricted.boundSource(rt, key, c.id, target) === receipt.id);
+        }
         const owner = registry.resolveLiveSessionOwner(target);
-        check(owner.kind === 'found' && owner.runtime === rt);
+        if (owner.kind === 'found') {
+          check(
+            owner.runtime === rt &&
+              (await matchesInboxIsolation(
+                rt,
+                target,
+                intent.worktree ? `inbox-${target}` : undefined,
+              )) &&
+              runtime(c.workspaceId) === rt,
+          );
+          const ownerAfter = registry.resolveLiveSessionOwner(target);
+          check(ownerAfter.kind === 'found' && ownerAfter.runtime === rt);
+        } else {
+          check(
+            owner.kind === 'not_found' &&
+              !intent.worktree &&
+              (await matchesColdRestrictedCreate(rt, target, receipt.id)) &&
+              runtime(c.workspaceId) === rt &&
+              registry.resolveLiveSessionOwner(target).kind === 'not_found',
+          );
+        }
       }
       authorized(c);
       store.acknowledge(id, key, receipt);

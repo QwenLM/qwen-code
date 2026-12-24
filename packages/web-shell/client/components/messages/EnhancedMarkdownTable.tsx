@@ -1846,6 +1846,13 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
                 );
                 if (!cell || isInteractiveSelectionTarget(tableTarget ?? null))
                   return;
+                // Dismissal sends a synthetic mouseover to the newly exposed cell.
+                if (suppressedPointerRef) {
+                  suppressedPointerRef.current = {
+                    x: event.clientX,
+                    y: event.clientY,
+                  };
+                }
                 // Reveal the cell before the second press of a double-click.
                 closeImmediately();
                 onCoveredCellClick(
@@ -3947,9 +3954,17 @@ export function EnhancedTable({
                     onClick={copySelection}
                     aria-label={t('markdownTable.copyTsv')}
                   >
-                    {copiedSelection
-                      ? t('code.copied')
-                      : t('markdownTable.copyTsv')}
+                    {scope &&
+                      (copiedSelection ? (
+                        <CheckIcon aria-hidden="true" />
+                      ) : (
+                        <CopyIcon aria-hidden="true" />
+                      ))}
+                    <span>
+                      {copiedSelection
+                        ? t('code.copied')
+                        : t('markdownTable.copyTsv')}
+                    </span>
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="top">

@@ -4,7 +4,11 @@ import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag'
 import { selectionMessages } from './messages';
 import { selectionTag, type TableSelection } from './selection';
 import { markdownSelection } from './markdown';
-import { delimitedSelection, matchesTableOwner } from './spreadsheet';
+import {
+  delimitedSelection,
+  matchesTableOwner,
+  nextSpreadsheetCell,
+} from './spreadsheet';
 
 describe('delimited selection', () => {
   it('rejects stale row or column anchors after a preview shrinks', () => {
@@ -43,6 +47,57 @@ describe('delimited selection', () => {
     )!.sample;
     expect(first.dataRevision).toBe(same.dataRevision);
     expect(first.dataRevision).not.toBe(replaced.dataRevision);
+  });
+});
+
+describe('spreadsheet cell navigation', () => {
+  const merges = [{ top: 1, left: 1, bottom: 1, right: 2 }];
+
+  it('moves around a merge and selects the master when entering it', () => {
+    expect(nextSpreadsheetCell('ArrowDown', 1, 1, 5, 5, merges)).toEqual({
+      row: 2,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowRight', 1, 1, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 3,
+    });
+    expect(nextSpreadsheetCell('ArrowLeft', 1, 3, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowUp', 2, 1, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowDown', 0, 2, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+  });
+
+  it('leaves a merge taller than the rendered virtual window from worksheet bounds', () => {
+    const tall = [{ top: 0, left: 0, bottom: 99, right: 0 }];
+    expect(nextSpreadsheetCell('ArrowDown', 0, 0, 500, 3, tall)).toEqual({
+      row: 100,
+      col: 0,
+    });
+    expect(nextSpreadsheetCell('ArrowUp', 100, 0, 500, 3, tall)).toEqual({
+      row: 0,
+      col: 0,
+    });
+    expect(nextSpreadsheetCell('ArrowRight', 0, 0, 500, 3, tall)).toEqual({
+      row: 0,
+      col: 1,
+    });
+  });
+
+  it('does not navigate outside the worksheet or for unrelated keys', () => {
+    expect(nextSpreadsheetCell('ArrowUp', 0, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowLeft', 0, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowDown', 4, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowRight', 0, 4, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('Enter', 0, 0, 5, 5, [])).toBeUndefined();
   });
 });
 
@@ -129,6 +184,7 @@ describe('table selection snapshot', () => {
     )!;
     expect(data(selection)).toMatchObject({
       scope: 'filtered',
+      rowBasis: 'original body, 1-based',
       columns: [
         { column: 'C', name: 'Sales' },
         { column: 'A', name: 'Team' },
@@ -158,6 +214,17 @@ describe('table selection snapshot', () => {
       search: 'X',
     });
     expect(selectionTag(subset, 'en').serialized).not.toContain('Sales');
+    expect(
+      markdownSelection(
+        table,
+        sorted,
+        [0],
+        { minRow: 0, maxRow: sorted.length },
+        '',
+        {},
+        null,
+      ),
+    ).toBeUndefined();
   });
 
   it('keeps the Markdown revision stable for equivalent refs and changes it for replaced rows', () => {
@@ -254,6 +321,8 @@ describe('table selection snapshot', () => {
       )!.dataRevision;
     };
     expect(splitHeaders(['ab', 'c'])).not.toBe(splitHeaders(['a', 'bc']));
+    expect(splitCells(['a\0', 'b'])).not.toBe(splitCells(['a', '\0b']));
+    expect(splitHeaders(['a\0', 'b'])).not.toBe(splitHeaders(['a', '\0b']));
     const visible = row('East', '8');
     const hidden = row('Hidden', '1');
     const inserted = row('Inserted', '2');
@@ -286,6 +355,114 @@ describe('table selection snapshot', () => {
     expect(before.sourceRow(0)).toBe(2);
     expect(after.sourceRow(0)).toBe(3);
     expect(after.dataRevision).not.toBe(before.dataRevision);
+    const reordered = markdownSelection(
+      {
+        rows: [visible, hidden],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(reordered.sourceRow(0)).toBe(1);
+    expect(reordered.dataRevision).not.toBe(before.dataRevision);
+    const trailing = row('Trailing', '9');
+    const appended = markdownSelection(
+      {
+        rows: [hidden, visible, trailing],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(appended.dataRevision).not.toBe(before.dataRevision);
+  });
+
+  it('skips revision hashing for single-cell selections and caches unchanged tables', () => {
+    const rows = [row('East', '8'), row('West', '3')];
+    const table = { rows, columnCount: 2, headers: row('City', 'Sales').cells };
+    const single = markdownSelection(
+      table,
+      rows,
+      [0],
+      { minRow: 0, maxRow: 0 },
+      '',
+      {},
+      null,
+    )!;
+    expect(single.dataRevision).toBeUndefined();
+    const counted = row('East', '8');
+    let reads = 0;
+    Object.defineProperty(counted.cells[0], 'text', {
+      get: () => {
+        reads += 1;
+        return 'East';
+      },
+    });
+    const countedRows = [counted, row('West', '3')];
+    const countedTable = {
+      rows: countedRows,
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const first = markdownSelection(
+      countedTable,
+      countedRows,
+      [0, 1],
+      { minRow: 0, maxRow: 1 },
+      '',
+      {},
+      null,
+    )!;
+    const firstReads = reads;
+    expect(firstReads).toBeGreaterThan(0);
+    const second = markdownSelection(
+      countedTable,
+      countedRows,
+      [0, 1],
+      { minRow: 0, maxRow: 1 },
+      '',
+      {},
+      null,
+    )!;
+    expect(reads).toBe(firstReads);
+    expect(second.dataRevision).toBe(first.dataRevision);
+    const visible = [row('East', '8'), row('West', '3')];
+    const filteredTable = {
+      rows: visible,
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const east = markdownSelection(
+      filteredTable,
+      [visible[0]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['East'] } },
+      null,
+    )!;
+    const west = markdownSelection(
+      filteredTable,
+      [visible[1]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['West'] } },
+      null,
+    )!;
+    expect(east.rowCount).toBe(west.rowCount);
+    expect(east.filters).toEqual(west.filters);
+    expect(west.dataRevision).not.toBe(east.dataRevision);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {

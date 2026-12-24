@@ -30,7 +30,7 @@ export function ColumnProfile({ sample }: { sample: ChartSample }) {
   );
   if (!column || !rows.length) return null;
   const ratio = (count: number, total: number) => {
-    if (!total) return '—';
+    if (!total) return m.notApplicable;
     const percent = (count / total).toLocaleString(language, {
       style: 'percent',
       maximumFractionDigits: 1,

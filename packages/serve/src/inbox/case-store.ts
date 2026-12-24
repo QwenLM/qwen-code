@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -98,6 +99,7 @@ const entry = z.strictObject({
     }),
   ),
   ready: z.strictObject({ revision, decisionId: id }).optional(),
+  manual: z.boolean().optional(),
   intents: z.array(
     z.strictObject({
       key: id,
@@ -182,6 +184,16 @@ function clearPlan(row: Entry) {
   delete row.ready;
   row.case.policyIds = [];
 }
+function manualNotice(row: Entry) {
+  if (row.manual !== undefined) return row.manual;
+  if (row.case.decision) return false;
+  const reason = row.history.at(-1)?.reason;
+  return (
+    reason === 'human_review' ||
+    reason === 'pr_ready_to_merge' ||
+    reason === 'pr_merged_cleanup'
+  );
+}
 function correlation(input: z.infer<typeof signal>) {
   const s = input.source;
   return JSON.stringify(
@@ -195,6 +207,12 @@ export function createInboxCaseStore(deps: Dependencies) {
   const rows = new Map<string, Entry>();
   let raw: string | undefined;
   try {
+    const stat = lstatSync(deps.file);
+    if (
+      !stat.isFile() ||
+      (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077))
+    )
+      throw new Error('Unsafe inbox case journal');
     raw = readFileSync(deps.file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -268,14 +286,16 @@ export function createInboxCaseStore(deps: Dependencies) {
         at: Date.now(),
       });
   }
+  function interruption(original: Entry) {
+    return original.case.state === 'dispatching'
+      ? (['awaiting_user', 'receipt_unknown'] as const)
+      : original.case.state === 'analyzing'
+        ? (['pending', 'analysis_interrupted'] as const)
+        : undefined;
+  }
   let recovered: Map<string, Entry> | undefined;
   for (const original of rows.values()) {
-    const next =
-      original.case.state === 'dispatching'
-        ? (['awaiting_user', 'receipt_unknown'] as const)
-        : original.case.state === 'analyzing'
-          ? (['pending', 'analysis_interrupted'] as const)
-          : undefined;
+    const next = interruption(original);
     if (!next) continue;
     const validated = transition(structuredClone(original), next[0], next[1]);
     (recovered ??= new Map(rows)).set(validated.case.id, validated);
@@ -284,11 +304,69 @@ export function createInboxCaseStore(deps: Dependencies) {
     writeRows(recovered);
     for (const [id, row] of recovered) rows.set(id, row);
   }
+  function settleUndelivered(row: Entry, key: string) {
+    const intent = row.intents.at(-1);
+    check(intent && intent.key === key && !intent.receipt);
+    // Only a proven negative can release the slot. Never fabricate a receipt.
+    row.intents.pop();
+    record(row, 'result', 'not_delivered');
+    return save(
+      row,
+      row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
+      'not_delivered',
+    );
+  }
   return {
-    ingest(value: z.input<typeof signal>) {
+    recoverInterrupted(id: string) {
+      const original = lookup(id);
+      const next = interruption(original);
+      if (!next) return;
+      const validated = transition(structuredClone(original), next[0], next[1]);
+      writeRows(new Map(rows).set(id, validated));
+      rows.set(id, validated);
+    },
+    recoverRef(id: string, from: string, to: string) {
+      if (from === to) return;
+      const next = new Map(rows);
+      let changed = false;
+      for (const original of rows.values()) {
+        const row = structuredClone(original);
+        let touched = false;
+        if (
+          row.seen.some((r) => r.id === id && r.version === from) &&
+          !row.seen.some((r) => r.id === id && r.version === to)
+        ) {
+          row.seen.push({ id, version: to });
+          touched = true;
+        }
+        if (
+          !terminal(row.case.state) &&
+          row.case.eventRefs.some((r) => r.id === id && r.version === from)
+        ) {
+          row.case.eventRefs = row.case.eventRefs.map((r) =>
+            r.id === id && r.version === from ? { id, version: to } : r,
+          );
+          if (!row.seen.some((r) => r.id === id && r.version === to)) {
+            row.seen.push({ id, version: to });
+          }
+          touched = true;
+        }
+        if (!touched) continue;
+        next.set(row.case.id, entry.parse(row));
+        changed = true;
+      }
+      if (!changed) return;
+      writeRows(next);
+      for (const [caseId, row] of next) rows.set(caseId, row);
+    },
+    ingest(
+      value: z.input<typeof signal>,
+      humanReview: boolean | string = false,
+    ) {
       const parsed = signal.safeParse(value);
       check(parsed.success, 400);
       const input = parsed.data;
+      const notice = typeof humanReview === 'string' ? humanReview : undefined;
       check(deps.visible(input.workspaceId), 403);
       const source = input.source;
       const origin =
@@ -377,8 +455,15 @@ export function createInboxCaseStore(deps: Dependencies) {
         c.state === 'running' ||
         row.intents.some((i) => !i.receipt);
       delete row.verified;
+      if (humanReview) row.manual = true;
+      else delete row.manual;
       if (tracking) row.review = true;
       else clearPlan(row);
+      if (!tracking && humanReview)
+        return {
+          accepted: true,
+          case: save(row, 'awaiting_user', notice ?? 'human_review'),
+        };
       return {
         accepted: true,
         case: save(
@@ -387,6 +472,25 @@ export function createInboxCaseStore(deps: Dependencies) {
           tracking ? 'review_required' : 'evidence',
         ),
       };
+    },
+    *reconciling() {
+      for (const { case: c, intents, feedback } of rows.values()) {
+        const last = intents.at(-1);
+        if (
+          last &&
+          c.state !== 'dispatching' &&
+          (!last.receipt ||
+            c.state === 'running' ||
+            c.state === 'verifying' ||
+            (last.action === 'archive_session' &&
+              !feedback.some(
+                (f) =>
+                  f.feedback === 'undo' && f.decisionId === last.decisionId,
+              ))) &&
+          deps.visible(c.workspaceId)
+        )
+          yield structuredClone(c);
+      }
     },
     *scheduling() {
       for (const row of rows.values()) {
@@ -513,6 +617,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       }
       if (choice === 'retry') {
         check(!decisionId || d?.id === decisionId);
+        check(!manualNotice(row));
         check(['awaiting_user', 'deferred', 'ready'].includes(row.case.state));
         check(!row.intents.some((i) => !i.receipt));
         record(row, 'retry', 'pending');
@@ -614,17 +719,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       return { fresh: true, key };
     },
     notDelivered(caseId: string, key: string) {
-      const row = structuredClone(lookup(caseId));
-      const intent = row.intents.at(-1);
-      check(intent && intent.key === key && !intent.receipt);
-      // Only a proven negative can release the slot. Never fabricate a receipt.
-      row.intents.pop();
-      record(row, 'result', 'not_delivered');
-      return save(
-        row,
-        row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
-        'not_delivered',
-      );
+      return settleUndelivered(structuredClone(lookup(caseId)), key);
+    },
+    notDeliveredInternal(caseId: string, key: string) {
+      const row = rows.get(caseId);
+      check(row);
+      return settleUndelivered(structuredClone(row), key);
     },
     uncertain(caseId: string, key: string) {
       const row = structuredClone(lookup(caseId));

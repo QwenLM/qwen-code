@@ -36,6 +36,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
@@ -58,6 +59,8 @@ import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messag
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -1541,6 +1544,8 @@ const EN: Messages = {
   'restartRecovery.inFlight': 'Process interrupted',
   'restartRecovery.daemonShutdown': 'Daemon restarted',
   'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.workspaceRemoved': 'Workspace removed',
+  'restartRecovery.trustReconfigured': 'Workspace trust settings changed',
   'restartRecovery.circuitBroken':
     'Auto-continue paused after repeated crashes. Review before continuing or dismissing.',
   'restartRecovery.cancellationNeedsConversation':
@@ -2771,7 +2776,26 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Revoke the inspector bridge session and return to the direct preview',
         'artifact.selectionPromptPlaceholder': 'Ask Qwen about this selection…',
         'artifact.selectionPromptLabel': 'Instruction for selected text',
+        'artifact.selectionMenuLabel': 'Selection actions',
         'artifact.selectionAddToChat': 'Add to chat',
+        'artifact.selectionAddNote': 'Save note',
+        'artifact.selectionAddNoteHint':
+          'Type a note first to save it for batched review',
+        'artifact.selectionNotesCountOne': '1 note',
+        'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} notes`,
+        'artifact.selectionNotesShow': 'Show notes',
+        'artifact.selectionNotesHide': 'Hide notes',
+        'artifact.selectionNotesInsertAll': 'Insert all into chat',
+        'artifact.selectionNotesClearAll': 'Clear all',
+        'artifact.selectionNoteOutdated': 'Outdated',
+        'artifact.selectionNoteOutdatedTitle':
+          'This passage changed in the document',
+        'artifact.selectionNoteLocate': 'Jump to passage',
+        'artifact.selectionNoteInsert': 'Insert into chat',
+        'artifact.selectionNoteEdit': 'Edit note',
+        'artifact.selectionNoteSave': 'Save',
+        'artifact.selectionNoteCancel': 'Cancel',
+        'artifact.selectionNoteDelete': 'Remove note',
         'artifact.selectionActionRemove': 'Remove this',
         'artifact.selectionActionRemovePrefix': 'Remove this: ',
         'artifact.selectionActionGoDeeper': 'Go deeper',
@@ -5472,6 +5496,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Send a message to start a session and track its status here.',
   'changeOverview.emptyUncommitted':
     'After editing a workspace file, refresh to see uncommitted changes.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'Turn',
+        'changes.unifiedDescription':
+          'View turn diffs, uncommitted changes, and PRs.',
+      }),
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
   'sessionsOverview.noData': 'No matching sessions',
@@ -6269,6 +6300,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
+  ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
@@ -6291,6 +6323,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...NEW_SESSION_POLICY_MESSAGES_EN,
   ...PORTABLE_SESSION_MESSAGES_EN,
+  ...GOAL_STAGES_MESSAGES_EN,
+  ...TEAM_PANEL_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,

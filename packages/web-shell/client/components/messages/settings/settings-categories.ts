@@ -174,6 +174,7 @@ export function buildSettingsPageCategories({
   const localItems: LocalSettingItem[] = [
     { type: 'local', localKey: 'careMode' },
     { type: 'local', localKey: 'chatWidth' },
+    { type: 'local', localKey: 'chatNoiseMode' },
     { type: 'local', localKey: 'fontSize' },
   ];
   if (hasAppearance)
@@ -211,6 +212,10 @@ export function buildSettingsPageCategories({
   (uiGroup?.items ?? localItems).push({
     type: 'local',
     localKey: 'readAloud',
+  });
+  (uiGroup?.items ?? localItems).push({
+    type: 'local',
+    localKey: 'markdownSelectionActions',
   });
   if (liveSetup?.supported) {
     const experimental = groups.find((group) => group.id === 'Experimental');

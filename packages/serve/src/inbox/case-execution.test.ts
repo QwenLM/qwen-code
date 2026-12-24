@@ -6,7 +6,10 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
+import express from 'express';
+import request from 'supertest';
+import { startDaemonInboxAgent } from './daemon-agent.js';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -26,6 +29,7 @@ import {
   createInboxActionExecutor,
   type InboxArchiveAdmissionPhase,
 } from './executor.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import { gh, mkColdChats, mkSum, sig } from './inbox-fixtures.test-helper.js';
 
 const dispatch = { action: 'dispatch_playbook', playbookId: 'maintain_pr' };
@@ -379,6 +383,289 @@ it('runs S2 through S5 with one bounded prompt, no self-trigger, and accepts onl
   expect(f.open().journal(f.id).feedback.at(-1)?.outcome).toBe('completed');
 });
 
+async function daemonFixture(create = false) {
+  const f = await fixture(true);
+  if (create) {
+    f.sessions.length = 0;
+    Object.assign(f.settings.session, {
+      allowCreate: true,
+      useWorktree: false,
+    });
+    f.run.mockResolvedValue(reply({ action: 'create_session' }));
+  }
+  vi.stubEnv('QWEN_HOME', f.base);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const config = () => ({
+    env: { LOCAL: 'test' },
+    modelProviders: {
+      openai: [
+        { id: 'm', envKey: 'LOCAL', baseUrl: 'https://example.invalid/v1' },
+      ],
+    },
+  });
+  const route = model.inboxRoutes(config())[0]!;
+  const settings = { ...f.settings, mode: 'assist', modelServiceId: route.id };
+  await writeFile(
+    join(f.base, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  Object.assign(f.deps.registry, { list: () => [f.rt] });
+  let notify!: () => void;
+  const events: Array<(typeof f.facts)[number]['event']> = [];
+  const refresh = vi.fn(async () => true);
+  function start() {
+    const app = express();
+    app.use(express.json());
+    const agent = startDaemonInboxAgent(app, {
+      registry: f.deps.registry,
+      executor: f.executor,
+      config,
+      runtimeToken: 'test',
+      strictGate: (_, __, next) => next(),
+      isClosing: () => false,
+      auditFilePath: join(f.base, 'agent'),
+      inbox: {
+        current: () => events,
+        prBinding: () => undefined,
+        subscribe: (fn) => {
+          notify = fn;
+          return () => {};
+        },
+      },
+      adapters: {
+        ...f.deps,
+        resolvePr: () => source,
+        refresh,
+        result: (...args) => f.deps.result(...args),
+      },
+    });
+    const api = request(app);
+    const base = '/daemon/inbox/agent/cases';
+    const auth = { Authorization: 'Bearer test' };
+    return {
+      stop: agent.stop,
+      status: async () =>
+        (await api.get('/daemon/inbox/agent/status').set(auth).expect(200))
+          .body,
+      list: async () => (await api.get(base).set(auth).expect(200)).body.items,
+      detail: async (id: string) =>
+        (await api.get(`${base}/${id}`).set(auth).expect(200)).body,
+      decide: (id: string, body: object) =>
+        api.post(`${base}/${id}/decision`).set(auth).send(body),
+    };
+  }
+  return { f, start, route, refresh, events, notify: () => notify() };
+}
+
+it.each([false, true])(
+  'charges creation only with current approval and fresh evidence (restart: %s)',
+  async (restart) => {
+    const { f, start, refresh, events, notify } = await daemonFixture(true);
+    let agent = start();
+    try {
+      events.push(f.facts[0]!.event);
+      notify();
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+      notify();
+      await vi.waitFor(async () =>
+        expect((await agent.list())[0].decision?.action).toBe('create_session'),
+      );
+      const [c] = await agent.list();
+      refresh.mockResolvedValue(false);
+      await agent
+        .decide(c.id, {
+          revision: c.revision,
+          decisionId: c.decision.id,
+          choice: 'accept',
+        })
+        .expect(200);
+      expect((await agent.status()).createdLastDay).toBe(0);
+      expect(f.admit).not.toHaveBeenCalled();
+      if (restart) {
+        await agent.stop();
+        refresh.mockResolvedValue(true);
+        agent = start();
+        const [pending] = await agent.list();
+        expect(pending.state).toBe('pending');
+        expect(pending.decision).toBeUndefined();
+        expect(await agent.status()).toMatchObject({
+          createdLastDay: 0,
+          callsLastHour: 1,
+        });
+        expect(f.admit).not.toHaveBeenCalled();
+        return;
+      }
+      refresh.mockResolvedValue(true);
+      notify();
+      await vi.waitFor(async () =>
+        expect((await agent.list())[0].state).toBe('pending'),
+      );
+      expect((await agent.status()).createdLastDay).toBe(1);
+      expect(f.admit).toHaveBeenCalledTimes(1);
+    } finally {
+      await agent.stop();
+    }
+  },
+);
+
+it('drives a real case from collector to approved admission and reconciles after restart', async () => {
+  const { f, start, route, refresh, events, notify } = await daemonFixture();
+  let agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0].decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    expect(f.run.mock.calls[0]![0]).toEqual(route);
+    expect(f.admit).not.toHaveBeenCalled();
+    const body = {
+      revision: c.revision,
+      decisionId: c.decision.id,
+      choice: 'accept',
+    };
+    refresh.mockResolvedValue(false);
+    await agent.decide(c.id, body).expect(200);
+    await agent.decide(c.id, body).expect(409);
+    expect((await agent.list())[0].state).toBe('ready');
+    expect(f.admit).not.toHaveBeenCalled();
+    refresh.mockResolvedValue(true);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0].state).toBe('running'),
+      { timeout: 5000 },
+    );
+    await agent.stop();
+    f.pass();
+    refresh.mockResolvedValue(false);
+    agent = start();
+    expect((await agent.list())[0].state).toBe('running');
+    refresh.mockRejectedValueOnce(new Error('offline'));
+    notify();
+    expect((await agent.list())[0].state).toBe('running');
+    refresh.mockResolvedValue(true);
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0].state).toBe('completed'),
+    );
+    expect(refresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: c.id }),
+      expect.objectContaining({ turnId: expect.any(String) }),
+      expect.any(AbortSignal),
+    );
+    expect(f.admit).toHaveBeenCalledTimes(1);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  } finally {
+    await agent.stop();
+  }
+});
+
+it('keeps stale approvals blocked after restart while allowing rejection and cancellation', async () => {
+  const { f, start, events, notify } = await daemonFixture();
+  let agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0]?.decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    await agent.stop();
+    agent = start();
+    const [restarted] = await agent.list();
+    expect(restarted).toMatchObject({ id: c.id, state: 'awaiting_user' });
+    const decision = {
+      revision: restarted.revision,
+      decisionId: restarted.decision.id,
+    };
+    await agent
+      .decide(restarted.id, { ...decision, choice: 'accept' })
+      .expect(409);
+    const rejected = await agent
+      .decide(restarted.id, { ...decision, choice: 'reject' })
+      .expect(200);
+    expect(rejected.body.state).toBe('awaiting_user');
+    const cancelled = await agent
+      .decide(restarted.id, {
+        revision: rejected.body.revision,
+        decisionId: decision.decisionId,
+        choice: 'cancel',
+      })
+      .expect(200);
+    expect(cancelled.body.state).toBe('cancelled');
+  } finally {
+    await agent.stop();
+  }
+});
+
+it('correlates ready and merged notifications as human review without planning or completion', async () => {
+  const { f, start, events, notify } = await daemonFixture();
+  const agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0]?.decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    const calls = f.run.mock.calls.length;
+    events[0] = {
+      ...f.facts[0]!.event,
+      version: '2',
+      kind: 'pr_ready_to_merge',
+    };
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0]?.eventRefs).toEqual([
+        { id: c.eventRefs[0]!.id, version: '2' },
+      ]),
+    );
+    const [ready] = await agent.list();
+    expect(ready).toMatchObject({ state: 'awaiting_user' });
+    expect(ready.decision).toBeUndefined();
+    expect((await agent.status()).queued).toBe(0);
+    expect((await agent.detail(ready.id)).history.at(-1).reason).toBe(
+      'pr_ready_to_merge',
+    );
+    events[0] = {
+      ...f.facts[0]!.event,
+      version: '3',
+      kind: 'pr_merged_cleanup',
+    };
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0]?.eventRefs).toEqual([
+        { id: c.eventRefs[0]!.id, version: '3' },
+      ]),
+    );
+    const [merged] = await agent.list();
+    expect(merged).toMatchObject({ state: 'awaiting_user' });
+    expect(merged.decision).toBeUndefined();
+    expect((await agent.status()).queued).toBe(0);
+    expect((await agent.detail(merged.id)).history.at(-1).reason).toBe(
+      'pr_merged_cleanup',
+    );
+    expect(f.run.mock.calls.length).toBe(calls);
+  } finally {
+    await agent.stop();
+  }
+});
+
 it('intersects policies for secondary signals on a single PR event', async () => {
   const f = await fixture(true);
   const policy = f.settings.policies[0]!;
@@ -404,6 +691,108 @@ it('admits a single approved maintenance turn covering four signals', async () =
   });
   expect((await f.execute()).state).toBe('running');
   expect(f.admit).toHaveBeenCalledTimes(1);
+});
+
+it('checks capacity before marking a lost last-slot admission as not delivered', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  const supportsCalls: Array<{ reserved?: boolean } | undefined> = [];
+  const supports = f.supports as unknown as {
+    mockImplementation(
+      fn: (
+        workspaceId: string,
+        action: string,
+        sessionId?: string,
+        options?: { reserved?: boolean },
+      ) => boolean,
+    ): void;
+  };
+  supports.mockImplementation((_workspaceId, _action, _sessionId, options) => {
+    supportsCalls.push(options);
+    if (options?.reserved === true) return true;
+    return supportsCalls.length <= 2;
+  });
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.admit).not.toHaveBeenCalled();
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(supportsCalls.at(-1)).toEqual({ reserved: false });
+  const reopened = f.open();
+  expect([...reopened.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
+it('releases the intent when restricted admission reports definite non-delivery', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockRejectedValueOnce(
+    new RestrictedNotDeliveredError(new Error('TotalSessionLimitExceeded')),
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  const reopened = f.open();
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
+it('releases a confirmed non-delivered creation intent after workspace revocation', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  let visible = true;
+  const store = createInboxCaseStore({
+    file: join(f.base, 'cases.json'),
+    settingsRevision: () => f.view.revision,
+    visible: () => visible,
+    canRedirect: () => false,
+  });
+  f.deps.store = store;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockImplementationOnce(async () => {
+    visible = false;
+    f.view.workspaceIds = [];
+    f.settings.workspaceIds = [];
+    throw new RestrictedNotDeliveredError(new Error('workspace revoked'));
+  });
+  const row = f.hooks().work()[0]!;
+  await f.hooks().execute(row, 1, sig(), () => true);
+  expect(visible).toBe(false);
+  expect(() => store.get(f.id)).toThrow();
+  visible = true;
+  f.view.workspaceIds = [f.rt.workspaceId, 'visible'];
+  f.settings.workspaceIds = [f.rt.workspaceId];
+  expect(store.get(f.id).case.state).toBe('awaiting_user');
+  expect(store.journal(f.id).intents).toEqual([]);
+  expect(store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.open().scheduling()].map((c) => c.id)).not.toContain(f.id);
 });
 
 it('serializes concurrent duplicates and recovers an uncertain admission by exact key after restart', async () => {
@@ -507,6 +896,7 @@ it.each(['success', 'failure'])(
     const h = f.hooks();
     await h.reconcile(f.id);
     expect(f.current().state).toBe('verifying');
+    expect([...f.open().reconciling()]).toEqual([f.current()]);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
     f.ingest('failingCi', '2');
     f.facts[0]!.event.version = '2';
@@ -536,11 +926,13 @@ it.each(['success', 'failure'])(
     expect(f.archiveSession).toHaveBeenCalledTimes(1);
     const audit = f.executor.listAudit()[0]!;
     expect(audit.canUndo).toBe(true);
+    expect([...f.open().reconciling()]).toEqual([f.current()]);
     await f.executor.undo(audit.executionId);
     await f.executor.execute({ actionIds: ['unrelated'], confirmed: true });
     expect(f.executor.listAudit()[0]!.actionId).toBe('unrelated');
     await h.reconcile(f.id);
     expect(f.open().journal(f.id).feedback.at(-1)?.feedback).toBe('undo');
+    expect([...f.open().reconciling()]).toEqual([]);
     expect(f.executor.isAutopilotSuppressed(audit)).toBe(true);
   },
 );

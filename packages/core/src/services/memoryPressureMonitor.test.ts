@@ -875,6 +875,128 @@ describe('MemoryPressureMonitor', () => {
       );
     });
 
+    it('falls back to Bun.gc(true) under Bun when global.gc is unavailable', async () => {
+      vi.stubGlobal('gc', undefined);
+      const bunGcSpy = vi.fn();
+      vi.stubGlobal('Bun', { gc: bunGcSpy });
+      const originalBunVersion = process.versions['bun'];
+      Object.defineProperty(process.versions, 'bun', {
+        value: '1.5.0',
+        configurable: true,
+      });
+      try {
+        const monitor = cacheMonitor(
+          { evictNotAccessedSince: vi.fn() },
+          { enableExplicitGC: true },
+        );
+
+        await checkAt(monitor, 14 * GB); // critical pressure
+
+        expect(bunGcSpy).toHaveBeenCalledTimes(1);
+        expect(bunGcSpy).toHaveBeenCalledWith(true);
+        expect(mockDebugLogger.debug).toHaveBeenCalledWith(
+          'Bun.gc(true) freed 0 bytes',
+        );
+        expect(mockDebugLogger.warn).not.toHaveBeenCalled();
+      } finally {
+        if (originalBunVersion === undefined) {
+          delete (process.versions as Record<string, string | undefined>)[
+            'bun'
+          ];
+        } else {
+          Object.defineProperty(process.versions, 'bun', {
+            value: originalBunVersion,
+            configurable: true,
+          });
+        }
+      }
+    });
+
+    it('prefers global.gc over Bun.gc when both are available under Bun', async () => {
+      const gcSpy = vi.fn();
+      const bunGcSpy = vi.fn();
+      vi.stubGlobal('gc', gcSpy);
+      vi.stubGlobal('Bun', { gc: bunGcSpy });
+      const originalBunVersion = process.versions['bun'];
+      Object.defineProperty(process.versions, 'bun', {
+        value: '1.5.0',
+        configurable: true,
+      });
+      try {
+        const monitor = cacheMonitor(
+          { evictNotAccessedSince: vi.fn() },
+          { enableExplicitGC: true },
+        );
+
+        await checkAt(monitor, 14 * GB); // critical pressure
+
+        expect(gcSpy).toHaveBeenCalledTimes(1);
+        expect(bunGcSpy).not.toHaveBeenCalled();
+      } finally {
+        if (originalBunVersion === undefined) {
+          delete (process.versions as Record<string, string | undefined>)[
+            'bun'
+          ];
+        } else {
+          Object.defineProperty(process.versions, 'bun', {
+            value: originalBunVersion,
+            configurable: true,
+          });
+        }
+      }
+    });
+
+    it('warns without Node --expose-gc guidance when neither GC hook exists under Bun', async () => {
+      vi.stubGlobal('gc', undefined);
+      vi.stubGlobal('Bun', {});
+      const originalBunVersion = process.versions['bun'];
+      Object.defineProperty(process.versions, 'bun', {
+        value: '1.5.0',
+        configurable: true,
+      });
+      try {
+        const monitor = cacheMonitor(
+          { evictNotAccessedSince: vi.fn() },
+          { enableExplicitGC: true },
+        );
+
+        await checkAt(monitor, 14 * GB); // critical pressure
+
+        expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+          'trigger_gc requested but neither global.gc nor Bun.gc is available',
+        );
+      } finally {
+        if (originalBunVersion === undefined) {
+          delete (process.versions as Record<string, string | undefined>)[
+            'bun'
+          ];
+        } else {
+          Object.defineProperty(process.versions, 'bun', {
+            value: originalBunVersion,
+            configurable: true,
+          });
+        }
+      }
+    });
+
+    it('does not invoke globalThis.Bun.gc when not running under Bun', async () => {
+      vi.stubGlobal('gc', undefined);
+      const bunGcSpy = vi.fn();
+      vi.stubGlobal('Bun', { gc: bunGcSpy });
+      const monitor = cacheMonitor(
+        { evictNotAccessedSince: vi.fn() },
+        { enableExplicitGC: true },
+      );
+
+      await checkAt(monitor, 14 * GB); // critical pressure
+
+      expect(bunGcSpy).not.toHaveBeenCalled();
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        'trigger_gc requested but global.gc is not available; ' +
+          'start Node.js with --expose-gc',
+      );
+    });
+
     it('skips same-priority cleanup while another cleanup is in progress', () => {
       const { monitor, evictSpy } = spiedMonitor(0);
 
@@ -1358,6 +1480,43 @@ describe('MemoryPressureMonitor', () => {
       // Critical pressure — GC should NOT be called
       await checkAt(monitor, 14 * GB);
       expect(gcSpy).not.toHaveBeenCalled();
+    });
+
+    it('Bun.gc(true) is only called under critical pressure with enableExplicitGC: true', async () => {
+      vi.stubGlobal('gc', undefined);
+      const bunGcSpy = vi.fn();
+      vi.stubGlobal('Bun', { gc: bunGcSpy });
+      const originalBunVersion = process.versions['bun'];
+      Object.defineProperty(process.versions, 'bun', {
+        value: '1.5.0',
+        configurable: true,
+      });
+      try {
+        const enabledMonitor = gcMonitor(true);
+        await checkAt(enabledMonitor, 9 * GB); // soft
+        await checkAt(enabledMonitor, 11 * GB); // hard
+        expect(bunGcSpy).not.toHaveBeenCalled();
+
+        await checkAt(enabledMonitor, 14 * GB); // critical
+        expect(bunGcSpy).toHaveBeenCalledTimes(1);
+        expect(bunGcSpy).toHaveBeenCalledWith(true);
+
+        bunGcSpy.mockClear();
+        const disabledMonitor = gcMonitor(false);
+        await checkAt(disabledMonitor, 14 * GB); // critical with explicit GC disabled
+        expect(bunGcSpy).not.toHaveBeenCalled();
+      } finally {
+        if (originalBunVersion === undefined) {
+          delete (process.versions as Record<string, string | undefined>)[
+            'bun'
+          ];
+        } else {
+          Object.defineProperty(process.versions, 'bun', {
+            value: originalBunVersion,
+            configurable: true,
+          });
+        }
+      }
     });
   });
 

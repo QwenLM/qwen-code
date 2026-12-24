@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
-import { chartSample } from './chart-data';
+import { chartNumber, chartSample } from './chart-data';
 import { columnProfile } from './column-profile';
 import { profileMessages } from './profile-messages';
 
@@ -89,6 +89,8 @@ it('does not round intermediate sums, integer halves or a nonzero subnormal mean
   expect(profile('-.2', '+.1').stats?.mean).toBe('-0.05');
   expect(profile('0.1', '0.2', '-0.3').stats?.mean).toBe('0');
   expect(profile('0', '0', '1').stats?.mean).toBe('≈ 0.33333333333333333');
+  expect(profile('-1', '-1', '-2').stats?.mean).toBe('≈ -1.3333333333333333');
+  expect(profile('-2', '-3').stats?.mean).toBe('-2.5');
   expect(profile('-0.000000125').stats?.mean).toBe('-1.25e-7');
   expect(
     profile('0.9999999999999999', ...Array<string>(99).fill('1')).stats?.mean,
@@ -97,6 +99,25 @@ it('does not round intermediate sums, integer halves or a nonzero subnormal mean
     profile('0.' + '0'.repeat(323) + '5', ...Array<string>(99).fill('0')).stats
       ?.mean,
   ).toBe('5e-326');
+});
+
+it('keeps the BigInt exponent nonnegative beyond the UI row cap', () => {
+  const cells = [
+    '0.' + '0'.repeat(323) + '5',
+    ...Array<string>(5000).fill('0'),
+  ];
+  const numbers = cells.map(chartNumber);
+  expect(
+    columnProfile({
+      index: 0,
+      letter: 'A',
+      name: '',
+      label: 'A',
+      cells,
+      numbers,
+      count: numbers.filter((value) => value !== null).length,
+    }).stats?.mean,
+  ).toBe('≈ 9.998000399920016e-328');
 });
 
 it('labels every metric in every supported language', () => {
@@ -114,6 +135,7 @@ it('labels every metric in every supported language', () => {
         "blank": "نسبة الخلايا الفارغة",
         "column": "العمود",
         "distinct": "القيم المختلفة غير الفارغة",
+        "notApplicable": "لا توجد قيم غير فارغة",
         "numeric": "أرقام قابلة للرسم من غير الفارغة",
         "repeats": "التكرارات بعد المرة الأولى",
         "sample": "العينة",
@@ -123,6 +145,7 @@ it('labels every metric in every supported language', () => {
         "blank": "Blank",
         "column": "Column",
         "distinct": "Distinct (nonblank)",
+        "notApplicable": "No nonblank values",
         "numeric": "Plottable numbers (of nonblank)",
         "repeats": "Repeats after first",
         "sample": "Sample",
@@ -132,6 +155,7 @@ it('labels every metric in every supported language', () => {
         "blank": "空白率",
         "column": "対象列",
         "distinct": "異なる値の数（空白を除く）",
+        "notApplicable": "空白以外の値がありません",
         "numeric": "描画できる数値の割合（空白を除く）",
         "repeats": "重複回数（初回を除く）",
         "sample": "サンプル",
@@ -141,6 +165,7 @@ it('labels every metric in every supported language', () => {
         "blank": "Пустые",
         "column": "Столбец",
         "distinct": "Различные непустые",
+        "notApplicable": "Нет непустых значений",
         "numeric": "Числа для графика среди непустых",
         "repeats": "Повторы после первого",
         "sample": "Выборка",
@@ -150,6 +175,7 @@ it('labels every metric in every supported language', () => {
         "blank": "空白率",
         "column": "统计列",
         "distinct": "不同值数（非空）",
+        "notApplicable": "无非空值",
         "numeric": "可绘图数值占非空比例",
         "repeats": "重复次数（不含首次）",
         "sample": "样本",
@@ -159,6 +185,7 @@ it('labels every metric in every supported language', () => {
         "blank": "空白率",
         "column": "統計欄",
         "distinct": "相異值數（非空白）",
+        "notApplicable": "無非空白值",
         "numeric": "可繪圖數值占非空白比例",
         "repeats": "重複次數（不含首次）",
         "sample": "樣本",

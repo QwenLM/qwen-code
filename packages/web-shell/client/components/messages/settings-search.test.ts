@@ -11,6 +11,7 @@ import {
   countFilteredCategoryItems,
   isSettingVisibleInScope,
   matchModelManagementFilter,
+  matchesCodexDiagnosticsQuery,
   matchesLocalSettingQuery,
   matchesModelEntryQuery,
   matchesModelManagementKeyword,
@@ -287,4 +288,21 @@ describe('model-management search and filter matching', () => {
       }
     }
   });
+});
+
+it('matches Codex diagnostics by title and localized test label in every locale', () => {
+  for (const lang of WEB_SHELL_LANGUAGES) {
+    const t = getTranslator(lang);
+    expect(matchesCodexDiagnosticsQuery('codex', t)).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(
+        t('codexDiagnostics.title').toLowerCase(),
+        t,
+      ),
+    ).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(t('codexDiagnostics.test').toLowerCase(), t),
+    ).toBe(true);
+    expect(matchesCodexDiagnosticsQuery('zzzz', t)).toBe(false);
+  }
 });

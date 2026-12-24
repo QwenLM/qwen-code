@@ -247,6 +247,7 @@ test.describe('enhanced table fullscreen', () => {
   test('selects or opens a data cell covered by a tooltip @smoke', async ({
     page,
   }, testInfo) => {
+    await page.clock.install();
     await openFixture(page, testInfo, {
       width: 1000,
       markdown: tooltipFixture,
@@ -279,6 +280,9 @@ test.describe('enhanced table fullscreen', () => {
     await openCoveringTooltip();
     await clickAtCenter(page, covered);
     await expect(covered).toHaveClass(/selectedCell/);
+    await expect(tooltip).toHaveCount(0);
+    // The revealed cell must not open its own tooltip under a stationary pointer.
+    await page.clock.runFor(500);
     await expect(tooltip).toHaveCount(0);
 
     await openCoveringTooltip();
@@ -574,6 +578,9 @@ test.describe('enhanced table fullscreen', () => {
         await page.setViewportSize({ width, height: 844 });
         await toolbar.scrollIntoViewIfNeeded();
         await expect(
+          toolbar.getByRole('button', { name: 'Add to chat', exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
           toolbar.getByText('Selected 1', { exact: true }),
         ).toBeInViewport({ ratio: 1 });
         await expect(
@@ -653,8 +660,13 @@ test.describe('enhanced table fullscreen', () => {
       name: 'Numeric selection statistics',
     });
     const expectActionsInView = async () => {
-      await expect(table.getByText('Numeric 1', { exact: true })).toBeVisible();
+      const numeric = table.getByText('Numeric 1', { exact: true });
+      await expect(numeric).toBeVisible();
+      expect(
+        await numeric.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
       for (const name of [
+        'Add to chat',
         'Copy text',
         'Table density',
         'Custom columns',
