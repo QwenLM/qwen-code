@@ -427,10 +427,14 @@ describe('SettingsMessage command palette focus', () => {
         requiresRestart: false,
       })),
     );
-    const renderSettings = async (focusRequest?: {
-      targetId: string;
-      nonce: number;
-    }) => {
+    const focusRequest = {
+      targetId: 'setting:ui.customUserOnlyFlag',
+      nonce: 1,
+    };
+    const renderSettings = async (
+      request?: { targetId: string; nonce: number },
+      initialScope: 'user' | 'workspace' = 'user',
+    ) => {
       await act(async () =>
         root.render(
           <I18nProvider language="en">
@@ -438,8 +442,8 @@ describe('SettingsMessage command palette focus', () => {
               settingsState={state}
               embedded
               initialCategory="UI"
-              initialScope="user"
-              focusRequest={focusRequest}
+              initialScope={initialScope}
+              focusRequest={request}
               chatWidthMode="1000"
               onChatWidthModeChange={vi.fn()}
             />
@@ -447,6 +451,11 @@ describe('SettingsMessage command palette focus', () => {
         ),
       );
     };
+
+    const scopeTab = (label: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.startsWith(label));
 
     try {
       await renderSettings();
@@ -456,9 +465,7 @@ describe('SettingsMessage command palette focus', () => {
         ),
       ).not.toBeNull();
 
-      const workspaceTab = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-      ).find((tab) => tab.textContent?.startsWith('Workspace'));
+      const workspaceTab = scopeTab('Workspace');
       expect(workspaceTab).not.toBeUndefined();
       await act(async () => {
         workspaceTab!.focus();
@@ -473,10 +480,7 @@ describe('SettingsMessage command palette focus', () => {
 
       // initialScope deliberately stays "user": a fresh focusRequest must
       // restore the User scope before focusing the user-only target.
-      await renderSettings({
-        targetId: 'setting:ui.customUserOnlyFlag',
-        nonce: 1,
-      });
+      await renderSettings(focusRequest);
 
       const targetRow = container.querySelector<HTMLElement>(
         '[data-settings-focus-id="setting:ui.customUserOnlyFlag"]',
@@ -485,6 +489,17 @@ describe('SettingsMessage command palette focus', () => {
       expect(targetRow?.getAttribute('data-settings-focused')).toBe('true');
       expect(targetRow?.contains(document.activeElement)).toBe(true);
       expect(scrollIntoView).toHaveBeenCalled();
+
+      // A later host navigation update to "workspace" must still be honored
+      // (the pending focus reset the applied-scope marker so this is not
+      // skipped as already applied).
+      await renderSettings(focusRequest, 'workspace');
+      expect(scopeTab('Workspace')?.getAttribute('aria-selected')).toBe('true');
+      expect(
+        container.querySelector(
+          '[data-settings-focus-id="setting:ui.customUserOnlyFlag"]',
+        ),
+      ).toBeNull();
     } finally {
       rafSpy.mockRestore();
       Element.prototype.scrollIntoView = originalScrollIntoView;
