@@ -2105,25 +2105,27 @@ function applyLineOptionBindings(
     } else {
       assignOptionBinding(state, match.name, match.depth);
     }
-    const segment = line.slice(match.segmentStart, match.segmentEnd);
-    const spreadRe = /\.\.\.\s*([A-Za-z_$][\w$]*)/g;
-    let sourceAdded = false;
-    let hasTaintedSource = false;
-    for (let m = spreadRe.exec(segment); m; m = spreadRe.exec(segment)) {
-      const source = state.bindings.get(m[1]!);
-      if (source?.tainted) {
-        hasTaintedSource = true;
-        sourceAdded = sourceAdded || source.added;
-      }
-    }
+    const segment = expressionPrefix(
+      line.slice(match.segmentStart, match.segmentEnd),
+    );
+    const spread = spreadTaintFromBindings(segment, state);
+    let sourceAdded = spread.added;
+    let hasTaintedSource = spread.hit;
     if (!hasTaintedSource) {
-      const direct = /^\s*([A-Za-z_$][\w$]*)\s*[;,]?\s*$/.exec(segment);
+      const direct = /^\s*([A-Za-z_$][\w$]*)\s*(?:[;,]|$)/.exec(segment);
       if (direct) {
         const source = state.bindings.get(direct[1]!);
         if (source?.tainted) {
           hasTaintedSource = true;
           sourceAdded = source.added;
         }
+      }
+    }
+    if (!hasTaintedSource) {
+      const reference = referenceTaintFromBindings(segment, state);
+      if (reference.hit) {
+        hasTaintedSource = true;
+        sourceAdded = reference.added;
       }
     }
     if (hasTaintedSource) {
@@ -2135,6 +2137,87 @@ function applyLineOptionBindings(
       );
     }
   }
+  const restRe =
+    /(?:^|[;{}])\s*(?:const|let|var)\s*\{[^{}]*\.\.\.\s*([A-Za-z_$][\w$]*)[^{}]*\}\s*=\s*([^;]*)/g;
+  for (const m of line.matchAll(restRe)) {
+    const name = m[1]!;
+    const rhs = m[2]!;
+    const depth = Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index));
+    declareOptionBinding(state, name, depth);
+    const spread = spreadTaintFromBindings(rhs, state);
+    const reference = referenceTaintFromBindings(rhs, state);
+    if (lineHasTruthyOptionProperty(rhs) || spread.hit || reference.hit) {
+      taintOptionBinding(
+        state,
+        name,
+        depth,
+        isAdded || spread.added || reference.added,
+      );
+    }
+  }
+  const assignCallRe =
+    /(?<![\w$.])Object\.assign\(\s*([A-Za-z_$][\w$]*)\s*,([^)]*)\)/g;
+  for (const m of line.matchAll(assignCallRe)) {
+    const args = m[2]!;
+    const spread = spreadTaintFromBindings(args, state);
+    const reference = referenceTaintFromBindings(args, state);
+    if (lineHasTruthyOptionProperty(args) || spread.hit || reference.hit) {
+      taintOptionBinding(
+        state,
+        m[1]!,
+        Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index)),
+        isAdded || spread.added || reference.added,
+      );
+    }
+  }
+}
+
+function expressionPrefix(text: string): string {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ';' && depth === 0) {
+      return text.slice(0, i + 1);
+    }
+  }
+  return text;
+}
+
+function spreadTaintFromBindings(
+  text: string,
+  state: OptionBindingState,
+): { hit: boolean; added: boolean } {
+  const spreadRe = /\.\.\.\s*([A-Za-z_$][\w$]*)/g;
+  let hit = false;
+  let added = false;
+  for (let m = spreadRe.exec(text); m; m = spreadRe.exec(text)) {
+    const source = state.bindings.get(m[1]!);
+    if (source?.tainted) {
+      hit = true;
+      added = added || source.added;
+    }
+  }
+  return { hit, added };
+}
+
+function referenceTaintFromBindings(
+  text: string,
+  state: OptionBindingState,
+): { hit: boolean; added: boolean } {
+  let hit = false;
+  let added = false;
+  for (const [name, binding] of state.bindings) {
+    if (!binding.tainted) continue;
+    const re = new RegExp(`(?<![\\w$.])${escapeRegExp(name)}(?![\\w$.[:])`);
+    if (re.test(text)) {
+      hit = true;
+      added = added || binding.added;
+    }
+  }
+  return { hit, added };
 }
 
 function resolveOptionOwnerDepth(
@@ -2683,24 +2766,93 @@ function maskShadowingSingleLineFunctionSpans(
   const hasTaintedParam = (params: string[]) =>
     params.some((name) => taintedVars.has(name));
   const functionRe =
-    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)[^{;]*\{[^{}]*\}/g;
+    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)[^{;]*/g;
   for (const m of line.matchAll(functionRe)) {
-    if (hasTaintedParam(extractParameterNamesFromList(m[1] ?? ''))) {
-      spans.push({ start: m.index, end: m.index + m[0].length });
+    if (!hasTaintedParam(extractParameterNamesFromList(m[1] ?? ''))) continue;
+    let braceIndex = m.index + m[0].length;
+    while (braceIndex < line.length && /\s/.test(line[braceIndex]!)) {
+      braceIndex++;
     }
+    if (line[braceIndex] !== '{') continue;
+    const close = findMatchingDelimiter(line, braceIndex, '{', '}');
+    spans.push({
+      start: m.index,
+      end: close >= 0 ? close + 1 : line.length,
+    });
   }
-  const arrowRe =
-    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*(?:\{[^{}]*\}|(?:\((?:[^()]|\([^()]*\))*\)|[^;,\n()])*)/g;
+  const arrowRe = /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>/g;
   for (const m of line.matchAll(arrowRe)) {
     const params =
       m[1] !== undefined ? extractParameterNamesFromList(m[1]) : [m[2]!];
-    if (hasTaintedParam(params)) {
-      spans.push({ start: m.index, end: m.index + m[0].length });
+    if (!hasTaintedParam(params)) continue;
+    let idx = m.index + m[0].length;
+    while (idx < line.length && /\s/.test(line[idx]!)) idx++;
+    let end = line.length;
+    if (line[idx] === '{') {
+      const close = findMatchingDelimiter(line, idx, '{', '}');
+      end = close >= 0 ? close + 1 : line.length;
+    } else {
+      let paren = 0;
+      let bracket = 0;
+      let brace = 0;
+      for (let k = idx; k < line.length; k++) {
+        const ch = line[k]!;
+        if (ch === ';' && paren === 0 && bracket === 0 && brace === 0) {
+          end = k;
+          break;
+        }
+        if (
+          (ch === ',' || ch === ')') &&
+          paren === 0 &&
+          bracket === 0 &&
+          brace === 0
+        ) {
+          end = k;
+          break;
+        }
+        if (ch === '(') {
+          paren++;
+        } else if (ch === ')') {
+          if (paren === 0) {
+            end = k;
+            break;
+          }
+          paren--;
+        } else if (ch === '[') {
+          bracket++;
+        } else if (ch === ']') {
+          if (bracket === 0) {
+            end = k;
+            break;
+          }
+          bracket--;
+        } else if (ch === '{') {
+          brace++;
+        } else if (ch === '}') {
+          if (brace === 0) {
+            end = k;
+            break;
+          }
+          brace--;
+        }
+        end = k + 1;
+      }
     }
+    spans.push({ start: m.index, end });
   }
   if (spans.length === 0) return line;
+  spans.sort((a, b) => a.start - b.start);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last && span.start <= last.end) {
+      last.end = Math.max(last.end, span.end);
+    } else {
+      merged.push({ ...span });
+    }
+  }
   let out = line;
-  for (const { start, end } of spans.sort((a, b) => b.start - a.start)) {
+  for (const { start, end } of merged.sort((a, b) => b.start - a.start)) {
     out = out.slice(0, start) + ' '.repeat(end - start) + out.slice(end);
   }
   return out;
@@ -3145,6 +3297,7 @@ function detectJsTestSkipsInSource(
       pendingParenObject ||
       pendingParenAwaitArrow ||
       pendingObjectOpen ||
+      pendingOpenAssignVar !== null ||
       [...optionBindings.bindings.values()].some(
         (binding) => binding.tainted || binding.added,
       ) ||
@@ -3370,12 +3523,13 @@ function detectJsTestSkipsInSource(
           functionVarStack,
           lineStartDepth,
         );
-        if (lineHasTruthyOptionProperty(tail)) {
+        const tailSpread = spreadTaintFromBindings(tail, optionBindings);
+        if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
           taintOptionBinding(
             optionBindings,
             optionOpen.owner,
             optionOpenOwnerDepth,
-            isAdded,
+            isAdded || tailSpread.added,
           );
         }
       } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
@@ -3393,13 +3547,14 @@ function detectJsTestSkipsInSource(
       optionFrameStack.length > 0
         ? optionFrameStack[optionFrameStack.length - 1]!
         : null;
-    if (lineHasTruthyOptionProperty(sanitized)) {
+    const lineSpread = spreadTaintFromBindings(sanitized, optionBindings);
+    if (lineHasTruthyOptionProperty(sanitized) || lineSpread.hit) {
       if (activeOptionFrame?.owner) {
         taintOptionBinding(
           optionBindings,
           activeOptionFrame.owner,
           activeOptionFrame.bindingDepth,
-          isAdded,
+          isAdded || lineSpread.added,
         );
       } else if (
         isAdded &&
@@ -3409,6 +3564,17 @@ function detectJsTestSkipsInSource(
       ) {
         bareOptionPropertyHit = true;
       }
+    }
+    const pendingRef = pendingOpenAssignVar
+      ? referenceTaintFromBindings(sanitized, optionBindings)
+      : { hit: false, added: false };
+    if (pendingOpenAssignVar && pendingRef.hit) {
+      taintOptionBinding(
+        optionBindings,
+        pendingOpenAssignVar,
+        lineStartDepth,
+        isAdded || pendingRef.added,
+      );
     }
     const loneDot = PENDING_LONE_DOT_RE.test(sanitized);
     const keyAfterDot =
@@ -3584,7 +3750,9 @@ function detectJsTestSkipsInSource(
       !braceOnlyOpen &&
       /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
     pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
-    pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
+    pendingOpenAssignVar =
+      extractOpenAssignmentVar(sanitized) ??
+      (jsParenDepth > 0 ? pendingOpenAssignVar : null);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -4054,12 +4222,13 @@ export function detectAddedTestSkips(
             functionVarStack,
             lineStartDepth,
           );
-          if (lineHasTruthyOptionProperty(tail)) {
+          const tailSpread = spreadTaintFromBindings(tail, optionBindings);
+          if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
             taintOptionBinding(
               optionBindings,
               optionOpen.owner,
               optionOpenOwnerDepth,
-              isAdded,
+              isAdded || tailSpread.added,
             );
           }
         } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
@@ -4077,13 +4246,14 @@ export function detectAddedTestSkips(
         optionFrameStack.length > 0
           ? optionFrameStack[optionFrameStack.length - 1]!
           : null;
-      if (lineHasTruthyOptionProperty(sanitized)) {
+      const lineSpread = spreadTaintFromBindings(sanitized, optionBindings);
+      if (lineHasTruthyOptionProperty(sanitized) || lineSpread.hit) {
         if (activeOptionFrame?.owner) {
           taintOptionBinding(
             optionBindings,
             activeOptionFrame.owner,
             activeOptionFrame.bindingDepth,
-            isAdded,
+            isAdded || lineSpread.added,
           );
         } else if (
           isAdded &&
@@ -4093,6 +4263,17 @@ export function detectAddedTestSkips(
         ) {
           bareOptionPropertyHit = true;
         }
+      }
+      const pendingRef = pendingOpenAssignVar
+        ? referenceTaintFromBindings(sanitized, optionBindings)
+        : { hit: false, added: false };
+      if (pendingOpenAssignVar && pendingRef.hit) {
+        taintOptionBinding(
+          optionBindings,
+          pendingOpenAssignVar,
+          lineStartDepth,
+          isAdded || pendingRef.added,
+        );
       }
       const loneDot = PENDING_LONE_DOT_RE.test(sanitized);
       const keyAfterDot =
@@ -4269,7 +4450,9 @@ export function detectAddedTestSkips(
         !braceOnlyOpen &&
         /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
       pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
-      pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
+      pendingOpenAssignVar =
+        extractOpenAssignmentVar(sanitized) ??
+        (jsParenDepth > 0 ? pendingOpenAssignVar : null);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
