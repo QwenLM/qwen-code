@@ -91,6 +91,15 @@ describe('dictation settings', () => {
     expect(scoped.body.dictationSettings).toContainEqual(
       expect.objectContaining({ key: enabled, writableScopes: ['workspace'] }),
     );
+    const qualifiedPrimary = await request(makeQualifiedApp().app)
+      .get('/workspaces/primary/settings')
+      .expect(200);
+    expect(qualifiedPrimary.body.dictationSettings).toContainEqual(
+      expect.objectContaining({
+        key: enabled,
+        writableScopes: ['workspace', 'user'],
+      }),
+    );
     const untrusted = await request(
       makeApp({ isWorkspaceTrusted: () => false }).app,
     )
@@ -137,6 +146,14 @@ describe('dictation settings', () => {
     );
     const scoped = await request(qualified.app).get(secondary).expect(200);
     expect(scoped.body.dictationSettings).toBeUndefined();
+    const qualifiedPrimary = await request(qualified.app)
+      .get('/workspaces/primary/settings')
+      .expect(200);
+    expect(qualifiedPrimary.body.dictationSettings).toEqual(
+      [enabled, mode, language].map((key) =>
+        expect.objectContaining({ key, writableScopes: ['user'] }),
+      ),
+    );
     await request(app)
       .post(primary)
       .send({ scope: 'user', key: mode, value: 'tap' })
@@ -268,7 +285,9 @@ describe('dictation settings', () => {
     [mode, 'auto'],
     [enabled, 'true'],
     [language, 'x'.repeat(MAX_VOICE_LANGUAGE_LENGTH + 1)],
+    [language, 'x'.repeat(MAX_VOICE_LANGUAGE_LENGTH) + ' '],
     [language, 'x\ny'],
+    [language, 'x\u2028y'],
     ['general.voice.keytermsFile', 'terms'],
     ['general.voice', {}],
   ])('rejects invalid %s', async (key, value) => {

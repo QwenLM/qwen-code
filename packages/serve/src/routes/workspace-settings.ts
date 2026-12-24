@@ -78,11 +78,11 @@ import {
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import { MAX_VOICE_LANGUAGE_LENGTH } from '../validation-limits.js';
 import {
   validateWorkspaceVoiceState,
   WorkspaceVoiceError,
 } from '../support/services/voice-service.js';
+import { validateVoiceLanguageValue } from '../support/services/voice-settings.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrite,
@@ -316,8 +316,7 @@ function validateWebShellSettingValue(
   if (
     key === 'general.voice.language' &&
     typeof value === 'string' &&
-    (value.length > MAX_VOICE_LANGUAGE_LENGTH ||
-      /[\p{Cc}\u2028\u2029]/u.test(value))
+    !validateVoiceLanguageValue(value).ok
   ) {
     return 'Expected a single voice language';
   }
@@ -1737,7 +1736,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         !!modelPolicyEnv &&
           !runtime.routeFileSystemFactory?.sshWorkspace &&
           runtime.provenance !== 'live-conversation',
-        true,
+        !runtime.primary,
       );
       res.status(200).json(response);
     } catch (err) {

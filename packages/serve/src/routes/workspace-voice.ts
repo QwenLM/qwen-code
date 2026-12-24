@@ -42,6 +42,7 @@ import {
   isVoiceEnabled,
   isVoiceMode,
   readVoiceModel,
+  validateVoiceLanguageValue,
 } from '../support/services/voice-settings.js';
 import {
   MAX_VOICE_LANGUAGE_LENGTH,
@@ -200,20 +201,19 @@ export function parseWorkspaceVoiceUpdateParams(
     parsed.mode = body['mode'];
   }
   if ('language' in body) {
-    if (typeof body['language'] !== 'string') {
+    const validation = validateVoiceLanguageValue(body['language']);
+    if (!validation.ok) {
       return {
-        error: '`language` must be a string',
+        error:
+          validation.reason === 'type'
+            ? '`language` must be a string'
+            : validation.reason === 'length'
+              ? `\`language\` exceeds the ${MAX_VOICE_LANGUAGE_LENGTH}-character limit`
+              : '`language` must not contain control characters',
         code: 'invalid_voice_language',
       };
     }
-    const language = body['language'].trim();
-    if (language.length > MAX_VOICE_LANGUAGE_LENGTH) {
-      return {
-        error: `\`language\` exceeds the ${MAX_VOICE_LANGUAGE_LENGTH}-character limit`,
-        code: 'invalid_voice_language',
-      };
-    }
-    parsed.language = language;
+    parsed.language = validation.language;
   }
   if ('voiceModel' in body) {
     if (typeof body['voiceModel'] !== 'string') {

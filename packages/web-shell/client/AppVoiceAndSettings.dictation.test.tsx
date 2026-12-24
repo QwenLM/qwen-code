@@ -215,4 +215,27 @@ describe('dictation settings and composer revisions without an event echo', () =
     );
     expect(settingsSetValue).not.toHaveBeenCalled();
   });
+
+  it('keeps user dictation controls when selecting the primary workspace from a secondary session', async () => {
+    armVoiceWorkspacePicker();
+    mockWorkspace.capabilities.features.push('voice_transcribe');
+    testState.settingsByWorkspace['/work/primary'] = settings;
+    await openSettings();
+    const selector = testState.latestSettingsWorkspaceControl as ReactElement<{
+      onValueChange: (cwd: string) => void;
+    }>;
+    act(() => selector.props.onValueChange('/work/primary'));
+    await flush();
+    const state = testState.latestSettingsState!;
+    expect(state.settings).toContainEqual(
+      expect.objectContaining({
+        key,
+        writableScopes: ['workspace', 'user'],
+      }),
+    );
+    await act(async () => {
+      await state.setValue('user', key, true);
+    });
+    expect(settingsSetValue).toHaveBeenCalledWith('user', key, true);
+  });
 });
