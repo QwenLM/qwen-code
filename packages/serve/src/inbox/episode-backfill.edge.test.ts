@@ -874,6 +874,38 @@ describe('episode-backfill edge cases', () => {
         sessionOwnership: 'developer',
       });
     }
+    for (const nonDeveloper of [
+      { role: 'review' },
+      { role: 'verify', source: 'worktree' },
+      { source: undefined, role: undefined },
+    ]) {
+      writePrSidecar(
+        runtimeA,
+        '66666666-6666-4666-8666-666666666666',
+        'active',
+        { prs: [pr(604, 'create')] },
+        nowMs - 1000,
+      );
+      writePrSidecar(
+        runtimeA,
+        '77777777-7777-4777-8777-777777777777',
+        'active',
+        { prs: [{ ...pr(604, 'create'), ...nonDeveloper }] },
+        nowMs - 2000,
+      );
+      for (const nonDevNewer of [true, false]) {
+        const devTime = nonDevNewer ? nowMs - 3000 : nowMs - 500;
+        const otherTime = nonDevNewer ? nowMs - 500 : nowMs - 3000;
+        utimesSync(createPath, devTime / 1000, devTime / 1000);
+        utimesSync(reviewPath, otherTime / 1000, otherTime / 1000);
+        const fx = createRunner();
+        expect(await fx.backfill(request)).toEqual(counts(2, 1, 1));
+        expect(fx.store.list().items[0]).toMatchObject({
+          eventKind: 'pr_attention',
+          sessionOwnership: 'developer',
+        });
+      }
+    }
     rmSync(createPath);
     rmSync(reviewPath);
     writePrSidecar(

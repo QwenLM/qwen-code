@@ -36,6 +36,7 @@ import { z } from 'zod';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
+  computeInboxEpisodeDedupKey,
   InboxEpisodeError,
   MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH,
   sanitizeInboxEpisodeSummary,
@@ -517,6 +518,31 @@ function collectSidecarCandidates(
     }
   }
   return [...bySession.values()];
+}
+
+function prioritizeDeveloperEvidence(
+  candidates: readonly InboxEpisodeInput[],
+): InboxEpisodeInput[] {
+  const prioritized = [...candidates];
+  const firstByKey = new Map<string, number>();
+  for (let i = 0; i < prioritized.length; i++) {
+    const candidate = prioritized[i]!;
+    const key = computeInboxEpisodeDedupKey(candidate);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, i);
+      continue;
+    }
+    if (
+      prioritized[first]!.sessionOwnership !== 'developer' &&
+      candidate.sessionOwnership === 'developer'
+    ) {
+      const previous = prioritized[first]!;
+      prioritized[first] = candidate;
+      prioritized[i] = previous;
+    }
+  }
+  return prioritized;
 }
 
 function undoEpisodeId(workspaceId: string, executionId: string): string {
@@ -1081,7 +1107,7 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       return undoEpisodeId(workspaceId, executionId);
     });
     const { addedEpisodes, skippedDuplicates } = deps.store.appendBatch(
-      candidates,
+      prioritizeDeveloperEvidence(candidates),
       { replaceAttributableIds },
     );
 
