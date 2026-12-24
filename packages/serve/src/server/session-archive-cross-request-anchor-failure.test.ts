@@ -147,19 +147,23 @@ describe('cross-request snapshot-anchor release failures', () => {
     vi.spyOn(
       anchorCleanup.WorktreeAnchorReleaseCoordinator.prototype,
       'releaseOrDeferLockedSession',
-    ).mockImplementation(
-      async function (sessionId, lockKey, repoDir, releaseLock) {
-        const result = await actualDefer.call(
-          this,
-          sessionId,
-          lockKey,
-          repoDir,
-          releaseLock,
-        );
-        if (sessionId === a.id && result) aDeferred.resolve();
-        return result;
-      },
-    );
+    ).mockImplementation(async function (
+      this: anchorCleanup.WorktreeAnchorReleaseCoordinator,
+      sessionId,
+      lockKey,
+      repoDir,
+      releaseLock,
+    ) {
+      const result = await actualDefer.call(
+        this,
+        sessionId,
+        lockKey,
+        repoDir,
+        releaseLock,
+      );
+      if (sessionId === a.id && result) aDeferred.resolve();
+      return result;
+    });
     const bGate = deferred();
 
     const first = runWithWorkspaceRuntimeStorage(target.runtime, () =>
