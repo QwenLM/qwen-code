@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
@@ -991,22 +992,7 @@ export class DaemonClient {
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
   private readonly etagCache = new DaemonEtagCache();
-  private readonly lastPrNodeIds = new Map<string, string>();
-  setWorkspacePrViewedNodeId(
-    workspaceSelector: string,
-    key: string,
-    prNodeId: string | undefined,
-  ): void {
-    const scopedKey = `${workspaceSelector}\u0000${key}`;
-    if (prNodeId !== undefined) this.lastPrNodeIds.set(scopedKey, prNodeId);
-    else this.lastPrNodeIds.delete(scopedKey);
-  }
-  getWorkspacePrViewedNodeId(
-    workspaceSelector: string,
-    key: string,
-  ): string | undefined {
-    return this.lastPrNodeIds.get(`${workspaceSelector}\u0000${key}`);
-  }
+  readonly prViewedNodeIds = new WorkspacePrViewedNodeIdStore();
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -10307,7 +10293,7 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
-    const key = this.prViewedIdentityKey(number, repo);
+    const key = `${number}\u0000${repo ?? ''}`;
     const files =
       await this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
         this.workspaceSelector,
@@ -10315,15 +10301,13 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         'GET /workspaces/:workspace/github/prs/:number/files',
         { mode: 'rest', conditionalGet: true },
       );
-    const clearIdentity =
-      !files.available || files.viewedStateStatus === 'unavailable';
-    if (files.prNodeId || clearIdentity) {
-      this.client.setWorkspacePrViewedNodeId(
-        this.workspaceSelector,
-        key,
-        clearIdentity ? undefined : files.prNodeId,
-      );
-    }
+    this.client.prViewedNodeIds.set(
+      this.workspaceSelector,
+      key,
+      !files.available || files.viewedStateStatus === 'unavailable'
+        ? undefined
+        : files.prNodeId,
+    );
     return files;
   }
 
@@ -10334,9 +10318,9 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
   ): Promise<DaemonWorkspacePrFileViewedResult> {
     const expectedPrNodeId =
       request.expectedPrNodeId ??
-      this.client.getWorkspacePrViewedNodeId(
+      this.client.prViewedNodeIds.get(
         this.workspaceSelector,
-        this.prViewedIdentityKey(number, request.repo),
+        `${number}\u0000${request.repo ?? ''}`,
       );
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
@@ -10347,10 +10331,6 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
         : request,
       options,
     );
-  }
-
-  private prViewedIdentityKey(number: number, repo?: string): string {
-    return `${number}\u0000${repo ?? ''}`;
   }
 
   private githubQuery(base: string, cwd?: string, sessionId?: string): string {

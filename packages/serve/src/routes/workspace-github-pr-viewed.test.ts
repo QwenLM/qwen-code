@@ -412,9 +412,18 @@ describe('workspace GitHub PR viewed files routes', () => {
         viewedFilesResult('PR_kwDOA1', 'https://github.com/org/a/pull/42'),
       );
       await new Promise((resolve) => setImmediate(resolve));
-      const post = await request(app)
+      const legacyPost = await request(app)
         .post('/workspaces/primary/github/prs/42/files/viewed')
         .send({ path: 'src/a.ts', viewed: true });
+      expect(legacyPost.status).toBe(409);
+      expect(setFileViewedState).not.toHaveBeenCalled();
+      const post = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({
+          path: 'src/a.ts',
+          viewed: true,
+          expectedPrNodeId: 'PR_kwDOB1',
+        });
       expect(post.status).toBe(200);
       expect(resolvePullRequestUrl).not.toHaveBeenCalled();
       expect(setFileViewedState).toHaveBeenCalledWith(
@@ -1097,6 +1106,11 @@ describe('workspace GitHub PR viewed files routes', () => {
             ...(expectedPrNodeId ? { expectedPrNodeId } : {}),
           });
       expect((await getFiles()).body.prNodeId).toBe('PR_A');
+      expect((await getFiles('?repo=github.com%2Forg%2Fb')).body.prNodeId).toBe(
+        'PR_B',
+      );
+      expect((await post()).status).toBe(200);
+      setFileViewedState.mockClear();
       setRemote('b');
       expect((await getFiles()).body.prNodeId).toBe('PR_B');
       expect((await post('PR_A')).status).toBe(409);
@@ -1112,12 +1126,6 @@ describe('workspace GitHub PR viewed files routes', () => {
         repoDir,
         expect.objectContaining({ prNodeId: 'PR_A' }),
       );
-      const calls = setFileViewedState.mock.calls.length;
-      const legacy = await request(app)
-        .post('/workspaces/primary/github/prs/42/files/viewed')
-        .send({ path: 'src/a.ts', viewed: true });
-      expect(legacy.status).toBe(200);
-      expect(setFileViewedState).toHaveBeenCalledTimes(calls + 1);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

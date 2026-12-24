@@ -525,11 +525,22 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           retryable: true,
         });
       };
-      if (
+      const conflictingInferredRead =
         expectedPrNodeId === undefined &&
         canonicalRepo === undefined &&
-        legacyRead !== undefined &&
-        !repositoryScopeResolvesSameRepo(legacyRead.repoScope, repoScope)
+        repoScope?.startsWith('inferred:') === true &&
+        legacyReads.some(
+          (read) =>
+            read.repoScope !== undefined &&
+            read.repoScope.startsWith('inferred:') &&
+            read.repoScope !== repoScope,
+        );
+      if (
+        conflictingInferredRead ||
+        (expectedPrNodeId === undefined &&
+          canonicalRepo === undefined &&
+          legacyRead !== undefined &&
+          !repositoryScopeResolvesSameRepo(legacyRead.repoScope, repoScope))
       ) {
         sendStaleRepoScope();
         return;
