@@ -217,6 +217,11 @@ function computeMaxAuditFileBytes(
   );
 }
 
+export const DEFAULT_INBOX_AUDIT_FILE_BYTES = computeMaxAuditFileBytes(
+  DEFAULT_MAX_AUDIT_ENTRIES,
+  DEFAULT_MAX_SUPPRESSION_ENTRIES,
+);
+
 const auditEntrySchema = z
   .strictObject({
     executionId: z.string().min(1).max(MAX_ID_LENGTH),
