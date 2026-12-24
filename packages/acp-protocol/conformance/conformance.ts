@@ -1,0 +1,149 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import type {
+  Actions,
+  ChildUnderTest,
+  MethodName,
+} from './child-under-test.js';
+import { NotReceivedError, startDaemon, type Daemon } from './daemon.js';
+import {
+  callTool,
+  startFakeModel,
+  type FakeModel,
+  type Step,
+} from './fake-model.js';
+import { createSandbox, type Sandbox } from './sandbox.js';
+
+/** What a case works with. The cases of one file share one child. */
+interface CaseContext {
+  daemon: Daemon;
+  model: FakeModel;
+  /** The workspace the child runs in. */
+  project: string;
+  child: ChildUnderTest;
+  /** A model answer that does this with the child's own tool. */
+  act<A extends keyof Actions>(action: A, input: Actions[A]): Step;
+}
+
+type Case = (context: CaseContext) => Promise<void>;
+
+/** The child has no tool that would make it send what the case waits for. */
+class NoToolError extends Error {}
+
+const child = await loadChild();
+let sandbox: Sandbox | undefined;
+let model: FakeModel | undefined;
+let daemon: Daemon | undefined;
+
+beforeAll(async () => {
+  sandbox = await createSandbox();
+  model = await startFakeModel();
+  daemon = await startDaemon(child, sandbox, model.baseUrl);
+});
+beforeEach(() => daemon?.reset());
+afterAll(async () => {
+  await daemon?.stop();
+  await model?.close();
+  await sandbox?.cleanup();
+});
+
+async function loadChild(): Promise<ChildUnderTest> {
+  const file = process.env['QWEN_ACP_CONFORMANCE_CHILD'];
+  const module = file
+    ? await import(pathToFileURL(path.resolve(file)).href)
+    : await import('./children/legacy-cli.js');
+  return (module as { default: ChildUnderTest }).default;
+}
+
+const run = (body: Case) =>
+  body({
+    daemon: daemon!,
+    model: model!,
+    project: sandbox!.project,
+    child,
+    act(action, input) {
+      const call = child.toolCalls[action];
+      if (!call) throw new NoToolError(`${child.name} has no tool: ${action}`);
+      return callTool(call(input));
+    },
+  });
+
+/**
+ * Runs the case, or, when the child lists the method as unsupported, requires
+ * the case to fail because the child lacks the method.
+ */
+function define(
+  title: string,
+  unsupported: string | undefined,
+  isLacking: (failure: unknown) => boolean,
+  body: Case,
+): void {
+  if (unsupported === undefined) {
+    it(title, () => run(body));
+    return;
+  }
+  it(`${title} (unsupported: ${unsupported})`, async () => {
+    const failure = await run(body).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(
+      failure,
+      `${child.name} supports this now; take it off its unsupported list`,
+    ).toBeDefined();
+    if (!isLacking(failure)) throw failure;
+  });
+}
+
+export const conformance = {
+  /**
+   * Standard ACP and the handshake: what any child has to do. No private
+   * method may decide whether it passes.
+   */
+  scenario(name: string, body: Case): void {
+    it(`scenario: ${name}`, () => run(body));
+  },
+
+  /** A request the daemon sends. */
+  daemonToChildRequest(method: MethodName, body: Case): void {
+    define(
+      `daemon -> child request ${method}`,
+      child.unsupported.daemonToChildRequests?.[method],
+      () => daemon!.notImplemented.has(method),
+      body,
+    );
+  },
+
+  /** A request the child sends. */
+  childToDaemonRequest(method: MethodName, body: Case): void {
+    define(
+      `child -> daemon request ${method}`,
+      child.unsupported.childToDaemonRequests?.[method],
+      isNeverSent(method),
+      body,
+    );
+  },
+
+  /** A notification the child sends. */
+  childToDaemonNotification(method: MethodName, body: Case): void {
+    define(
+      `child -> daemon notification ${method}`,
+      child.unsupported.childToDaemonNotifications?.[method],
+      isNeverSent(method),
+      body,
+    );
+  },
+};
+
+const isNeverSent = (method: MethodName) => (failure: unknown) =>
+  failure instanceof NoToolError ||
+  (failure instanceof NotReceivedError &&
+    failure.method === method &&
+    !failure.received.includes(method));

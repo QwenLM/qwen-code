@@ -1,0 +1,70 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { expect } from 'vitest';
+import {
+  CHILD_NOTIFICATIONS,
+  MID_TURN_QUEUE_DRAIN_METHOD,
+} from '../../src/child/methods.js';
+import { conformance } from '../conformance.js';
+import { reply } from '../fake-model.js';
+
+conformance.childToDaemonRequest(
+  MID_TURN_QUEUE_DRAIN_METHOD,
+  async ({ daemon, model, project, act }) => {
+    const file = path.join(project, 'note.txt');
+    await writeFile(file, 'a note\n');
+    const marker = model.script(act('readFile', { path: file }), reply('done'));
+    const queued = `Also say hello ${randomUUID()}`;
+    daemon.answer(MID_TURN_QUEUE_DRAIN_METHOD, () => ({
+      messages: [queued],
+      items: [
+        {
+          messageId: randomUUID(),
+          displayText: queued,
+          content: [{ type: 'text', text: queued }],
+        },
+      ],
+    }));
+    const sessionId = await daemon.newSession();
+    const promptId = randomUUID();
+
+    await daemon.prompt(sessionId, `Read the note ${marker}`, promptId);
+
+    const params = await daemon.nextRequest(
+      MID_TURN_QUEUE_DRAIN_METHOD,
+      (request) => request['sessionId'] === sessionId,
+    );
+    // The bridge answers a drain for any other prompt with an empty queue.
+    expect([promptId, undefined]).toContain(params['promptId']);
+    // After the tool ran, the model reads what was queued meanwhile.
+    expect(JSON.stringify(model.requests(marker)[1]?.messages)).toContain(
+      queued,
+    );
+  },
+);
+
+conformance.childToDaemonNotification(
+  CHILD_NOTIFICATIONS.lastUserPrompt,
+  async ({ daemon, model }) => {
+    const sessionId = await daemon.newSession();
+    const marker = model.script(reply('PONG'));
+
+    await daemon.prompt(sessionId, `PING ${marker}`);
+
+    const params = await daemon.nextNotification(
+      CHILD_NOTIFICATIONS.lastUserPrompt,
+      (notification) => notification['sessionId'] === sessionId,
+    );
+    expect(params['v']).toBe(1);
+    // As strict as the bridge, which drops any other format.
+    const timestamp = params['timestamp'] as string;
+    expect(new Date(timestamp).toISOString()).toBe(timestamp);
+  },
+);

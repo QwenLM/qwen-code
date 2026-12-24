@@ -447,6 +447,9 @@ importers:
 
   packages/acp-protocol:
     devDependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       typescript:
         specifier: 5.8.3
         version: 5.8.3
