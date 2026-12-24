@@ -2237,7 +2237,20 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const preparedInsertRef = useRef<((text: string) => void) | null>(null);
+    const workflowSignature = [
+      workflowMode?.requested,
+      workflowMode?.effective,
+      workflowMode?.available,
+      workflowModePending,
+      modeControlsDisabled,
+      planControlsDisabled,
+    ].join(':');
     const core = useComposerCore({
+      preparedInsertRef,
+      planMode,
+      workflowSignature,
+      collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
@@ -2375,7 +2388,11 @@ export const ChatEditor = memo(
     }
     const draftImagePreviewId = useId();
     const getComposerText = core.getText;
-    const insertComposerText = core.insertText;
+    const { insertText } = core;
+    const insertComposerText = useCallback(
+      (text: string) => (preparedInsertRef.current ?? insertText)(text),
+      [insertText],
+    );
     const ingestFiles = core.ingestFiles;
     const insertUploadReference = useCallback(
       (path: string) => {
