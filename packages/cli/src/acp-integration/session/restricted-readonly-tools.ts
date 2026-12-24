@@ -928,12 +928,18 @@ function runGrepSearch(
 interface GitSnapshotEntry {
   path: string;
   oid: string;
+  size: number;
+}
+interface GitSnapshotTree {
+  files: Map<string, GitSnapshotEntry>;
+  directories: Map<string, GitSnapshotTree>;
 }
 interface GitWorkspaceSnapshot {
   cwd: string;
   files: Map<string, GitSnapshotEntry>;
   directories: Set<string>;
   entries: GitSnapshotEntry[];
+  tree: GitSnapshotTree;
 }
 const SNAPSHOT_MAX_BUFFER = 32 * 1024 * 1024;
 const VERIFIED_COMMIT_PATTERN =
@@ -960,9 +966,11 @@ function createGitWorkspaceSnapshot(
   roots: { rawRoot: string; canonicalRoot: string },
   text?: string,
 ): GitWorkspaceSnapshot | undefined {
+  const expected = text?.match(VERIFIED_COMMIT_PATTERN)?.[1];
   let top: string;
   let prefix: string;
   let head: string;
+  let topReal: string;
   try {
     top = snapshotGit(
       roots.canonicalRoot,
@@ -979,40 +987,64 @@ function createGitWorkspaceSnapshot(
       ['rev-parse', '--verify', 'HEAD'],
       'utf8',
     ).trim();
+    topReal = realpathSync(top);
   } catch {
+    if (expected) {
+      throw policyError('Unable to read verified workspace snapshot');
+    }
     return undefined;
   }
-  if (!SNAPSHOT_OID_PATTERN.test(head)) return undefined;
+  if (!SNAPSHOT_OID_PATTERN.test(head)) {
+    if (expected) {
+      throw policyError(
+        'Workspace checkout does not match the verified commit',
+      );
+    }
+    return undefined;
+  }
   if (
     lstatSync(join(roots.canonicalRoot, '.git'), { throwIfNoEntry: false }) &&
-    realpathSync(top) !== roots.canonicalRoot
+    topReal !== roots.canonicalRoot
   ) {
+    if (expected) {
+      throw policyError(
+        'Workspace checkout does not match the verified commit',
+      );
+    }
     return undefined;
   }
-  const expected = text?.match(VERIFIED_COMMIT_PATTERN)?.[1];
   if (expected && head !== expected) {
     throw policyError('Workspace checkout does not match the verified commit');
   }
   try {
-    realpathSync(top);
     const raw = snapshotGit(
       roots.canonicalRoot,
-      ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'],
+      ['ls-tree', '-l', '-r', '-z', '--full-tree', head],
       'utf8',
     );
     const files = new Map<string, GitSnapshotEntry>();
     const directories = new Set<string>();
     const entries: GitSnapshotEntry[] = [];
+    const tree: GitSnapshotTree = {
+      files: new Map(),
+      directories: new Map(),
+    };
     for (const record of raw.split('\0')) {
       if (!record) continue;
       const tab = record.indexOf('\t');
       if (tab < 0) continue;
-      const [mode, type, oid] = record.slice(0, tab).split(' ');
+      const [mode, type, oid, sizeText] = record
+        .slice(0, tab)
+        .trim()
+        .split(/\s+/);
+      const size = Number(sizeText);
       if (
         type !== 'blob' ||
         (mode !== '100644' && mode !== '100755') ||
         !oid ||
-        !SNAPSHOT_OID_PATTERN.test(oid)
+        !SNAPSHOT_OID_PATTERN.test(oid) ||
+        !Number.isSafeInteger(size) ||
+        size < 0
       ) {
         continue;
       }
@@ -1028,7 +1060,7 @@ function createGitWorkspaceSnapshot(
       ) {
         continue;
       }
-      const entry = { path, oid };
+      const entry = { path, oid, size };
       files.set(path, entry);
       entries.push(entry);
       let slash = path.lastIndexOf('/');
@@ -1038,10 +1070,27 @@ function createGitWorkspaceSnapshot(
         directories.add(dir);
         slash = dir.lastIndexOf('/');
       }
+      const parts = path.split('/');
+      let node = tree;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const part = parts[i]!;
+        let child = node.directories.get(part);
+        if (!child) {
+          child = { files: new Map(), directories: new Map() };
+          node.directories.set(part, child);
+        }
+        node = child;
+      }
+      node.files.set(parts.at(-1)!, entry);
     }
     entries.sort((a, b) => a.path.localeCompare(b.path));
-    if (prefix && entries.length === 0) return undefined;
-    return { cwd: roots.canonicalRoot, files, directories, entries };
+    return {
+      cwd: roots.canonicalRoot,
+      files,
+      directories,
+      entries,
+      tree,
+    };
   } catch (error) {
     if (error instanceof RequestError) throw error;
     throw policyError('Unable to read verified workspace snapshot');
@@ -1097,6 +1146,9 @@ function readGitSnapshotBlob(
   snapshot: GitWorkspaceSnapshot,
   entry: GitSnapshotEntry,
 ): BoundedFileRead {
+  if (entry.size > RESTRICTED_READONLY_LIMITS.maxFileBytes) {
+    return { kind: 'too_large' };
+  }
   try {
     const data = snapshotGit(
       snapshot.cwd,
@@ -1110,16 +1162,180 @@ function readGitSnapshotBlob(
     return { kind: 'text', text: data.toString('utf8') };
   } catch (error) {
     if (error instanceof RequestError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
     const message = error instanceof Error ? error.message : '';
     if (
-      (error as NodeJS.ErrnoException).code ===
-        'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+      code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+      code === 'ENOBUFS' ||
       message.includes('maxBuffer')
     ) {
       return { kind: 'too_large' };
     }
     throw policyError('Unable to read workspace file');
   }
+}
+
+function readGitSnapshotBlobs(
+  snapshot: GitWorkspaceSnapshot,
+  entries: GitSnapshotEntry[],
+): BoundedFileRead[] {
+  const input = `${entries.map((entry) => entry.oid).join('\n')}\n`;
+  const total = entries.reduce((sum, entry) => sum + entry.size, 0);
+  let output: Buffer;
+  try {
+    output = execFileSync('git', [...NO_EXEC_CONFIG, 'cat-file', '--batch'], {
+      cwd: snapshot.cwd,
+      env: gitEnv(),
+      input,
+      timeout: 10_000,
+      maxBuffer: total + entries.length * 80 + 64,
+    });
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw policyError('Unable to read workspace file');
+  }
+  const reads: BoundedFileRead[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const newline = output.indexOf(10, offset);
+    if (newline < 0) throw policyError('Unable to read workspace file');
+    const header = output.subarray(offset, newline).toString('utf8').split(' ');
+    const size = Number(header[2]);
+    if (
+      header[0] !== entry.oid ||
+      header[1] !== 'blob' ||
+      !Number.isSafeInteger(size) ||
+      size < 0
+    ) {
+      throw policyError('Unable to read workspace file');
+    }
+    const start = newline + 1;
+    const end = start + size;
+    if (end + 1 > output.length) {
+      throw policyError('Unable to read workspace file');
+    }
+    const data = output.subarray(start, end);
+    reads.push(
+      data.length > RESTRICTED_READONLY_LIMITS.maxFileBytes
+        ? { kind: 'too_large' }
+        : data.includes(0)
+          ? { kind: 'binary' }
+          : { kind: 'text', text: data.toString('utf8') },
+    );
+    offset = end + 1;
+  }
+  return reads;
+}
+
+function snapshotTreeAt(
+  root: GitSnapshotTree,
+  rel: string,
+): GitSnapshotTree | undefined {
+  let node = root;
+  if (!rel) return node;
+  for (const segment of rel.split('/')) {
+    const child = node.directories.get(segment);
+    if (!child) return undefined;
+    node = child;
+  }
+  return node;
+}
+
+function walkGitSnapshot(
+  snapshot: GitWorkspaceSnapshot,
+  searchRel: string,
+  signal?: AbortSignal,
+): {
+  files: Array<{
+    entry: GitSnapshotEntry;
+    relFromSearch: string;
+    relFromRoot: string;
+  }>;
+  truncated: boolean;
+  skippedLargeDirs: number;
+} {
+  if (searchRel && snapshotSkipsDirectory(searchRel)) {
+    return { files: [], truncated: false, skippedLargeDirs: 0 };
+  }
+  const searchNode = snapshotTreeAt(snapshot.tree, searchRel);
+  if (!searchNode) return { files: [], truncated: false, skippedLargeDirs: 0 };
+  const files: Array<{
+    entry: GitSnapshotEntry;
+    relFromSearch: string;
+    relFromRoot: string;
+  }> = [];
+  let truncated = false;
+  let skippedLargeDirs = 0;
+  let visitedEntries = 0;
+  const stack: Array<{
+    rel: string;
+    node: GitSnapshotTree;
+    depth: number;
+  }> = [{ rel: searchRel, node: searchNode, depth: 0 }];
+  while (stack.length > 0) {
+    if (signal?.aborted) break;
+    const current = stack.pop()!;
+    const remainingBudget =
+      RESTRICTED_READONLY_LIMITS.maxWalkEntries - visitedEntries;
+    if (remainingBudget <= 0) {
+      truncated = true;
+      return { files, truncated, skippedLargeDirs };
+    }
+    const limit = Math.min(
+      RESTRICTED_READONLY_LIMITS.maxDirScanEntries,
+      remainingBudget - 1,
+    );
+    const names = [
+      ...current.node.files.keys(),
+      ...current.node.directories.keys(),
+    ].sort((a, b) => a.localeCompare(b));
+    if (names.length > limit) {
+      visitedEntries += limit + 1;
+      truncated = true;
+      if (limit < RESTRICTED_READONLY_LIMITS.maxDirScanEntries) {
+        return { files, truncated, skippedLargeDirs };
+      }
+      skippedLargeDirs++;
+      continue;
+    }
+    visitedEntries += names.length;
+    const subdirs: Array<{
+      rel: string;
+      node: GitSnapshotTree;
+      depth: number;
+    }> = [];
+    for (const name of names) {
+      if (signal?.aborted) break;
+      const relFromRoot = current.rel ? `${current.rel}/${name}` : name;
+      const file = current.node.files.get(name);
+      if (file) {
+        files.push({
+          entry: file,
+          relFromSearch: current.rel
+            ? relFromRoot.slice(current.rel.length + 1)
+            : name,
+          relFromRoot,
+        });
+        continue;
+      }
+      const dir = current.node.directories.get(name);
+      if (!dir) continue;
+      if (SKIP_WALK_DIRS.has(name)) continue;
+      if (current.depth + 1 > RESTRICTED_READONLY_LIMITS.maxWalkDepth) {
+        truncated = true;
+        continue;
+      }
+      subdirs.push({
+        rel: relFromRoot,
+        node: dir,
+        depth: current.depth + 1,
+      });
+    }
+    for (let i = subdirs.length - 1; i >= 0; i--) {
+      stack.push(subdirs[i]!);
+    }
+  }
+  return { files, truncated, skippedLargeDirs };
 }
 
 function runReadFileSnapshot(
@@ -1245,48 +1461,24 @@ function runGlobSnapshot(
     nocomment: true,
     nonegate: true,
   });
-  const prefix = rel ? `${rel}/` : '';
+  const walk = walkGitSnapshot(snapshot, rel, signal);
   const matched: string[] = [];
-  let truncated = false;
-  let visited = 0;
-  if (rel && snapshotSkipsDirectory(rel)) {
-    return {
-      path: rel || '.',
-      pattern: parsed.data.pattern,
-      files: [],
-      truncated: false,
-      skippedLargeDirs: 0,
-    };
-  }
-  for (const entry of snapshot.entries) {
+  let truncated = walk.truncated;
+  for (const file of walk.files) {
     if (signal?.aborted) break;
-    if (!entry.path.startsWith(prefix)) continue;
-    const relFromSearch = entry.path.slice(prefix.length);
-    if (
-      snapshotSkipsAncestor(entry.path) ||
-      relFromSearch.split('/').length - 1 >
-        RESTRICTED_READONLY_LIMITS.maxWalkDepth
-    ) {
-      continue;
-    }
-    if (++visited > RESTRICTED_READONLY_LIMITS.maxWalkEntries) {
+    if (!matcher.match(file.relFromSearch)) continue;
+    if (matched.length >= RESTRICTED_READONLY_LIMITS.maxGlobMatches) {
       truncated = true;
       break;
     }
-    if (matcher.match(relFromSearch)) {
-      if (matched.length >= RESTRICTED_READONLY_LIMITS.maxGlobMatches) {
-        truncated = true;
-        break;
-      }
-      matched.push(entry.path);
-    }
+    matched.push(file.relFromRoot);
   }
   return {
     path: rel || '.',
     pattern: parsed.data.pattern,
     files: matched,
     truncated,
-    skippedLargeDirs: 0,
+    skippedLargeDirs: walk.skippedLargeDirs,
   };
 }
 
@@ -1342,6 +1534,7 @@ function runGrepSearchSnapshot(
     relFromRoot: string;
   }> = [];
   let truncated = false;
+  let skippedLargeDirs = 0;
   if (fileEntry) {
     if (!snapshotSkipsAncestor(rel)) {
       candidates.push({
@@ -1350,35 +1543,17 @@ function runGrepSearchSnapshot(
         relFromRoot: rel,
       });
     }
-  } else if (!(rel && snapshotSkipsDirectory(rel))) {
-    const prefix = rel ? `${rel}/` : '';
-    let visited = 0;
-    for (const entry of snapshot.entries) {
-      if (signal?.aborted) break;
-      if (!entry.path.startsWith(prefix)) continue;
-      const relFromSearch = entry.path.slice(prefix.length);
-      if (
-        snapshotSkipsAncestor(entry.path) ||
-        relFromSearch.split('/').length - 1 >
-          RESTRICTED_READONLY_LIMITS.maxWalkDepth
-      ) {
-        continue;
-      }
-      if (++visited > RESTRICTED_READONLY_LIMITS.maxWalkEntries) {
-        truncated = true;
-        break;
-      }
-      candidates.push({
-        entry,
-        relFromSearch,
-        relFromRoot: entry.path,
-      });
-    }
+  } else {
+    const walk = walkGitSnapshot(snapshot, rel, signal);
+    candidates.push(...walk.files);
+    truncated = walk.truncated;
+    skippedLargeDirs = walk.skippedLargeDirs;
   }
   const matches: Array<{ path: string; line: number; text: string }> = [];
   let skippedBinaryFiles = 0;
   let skippedLargeFiles = 0;
   let limitExceeded = false;
+  const readable: typeof candidates = [];
   for (const candidate of candidates) {
     if (signal?.aborted) break;
     if (
@@ -1388,9 +1563,34 @@ function runGrepSearchSnapshot(
     ) {
       continue;
     }
-    let read: BoundedFileRead;
+    if (candidate.entry.size > RESTRICTED_READONLY_LIMITS.maxFileBytes) {
+      skippedLargeFiles++;
+      continue;
+    }
+    readable.push(candidate);
+  }
+  const MAX_BATCH_FILES = 32;
+  const MAX_BATCH_BYTES = 256 * 1024;
+  for (let offset = 0; offset < readable.length && !limitExceeded; ) {
+    if (signal?.aborted) break;
+    let end = offset;
+    let bytes = 0;
+    while (
+      end < readable.length &&
+      end - offset < MAX_BATCH_FILES &&
+      (end === offset || bytes + readable[end]!.entry.size <= MAX_BATCH_BYTES)
+    ) {
+      bytes += readable[end]!.entry.size;
+      end++;
+    }
+    const chunk = readable.slice(offset, end);
+    offset = end;
+    let reads: BoundedFileRead[];
     try {
-      read = readGitSnapshotBlob(snapshot, candidate.entry);
+      reads = readGitSnapshotBlobs(
+        snapshot,
+        chunk.map((candidate) => candidate.entry),
+      );
     } catch (error) {
       if (isFile) {
         return {
@@ -1410,34 +1610,38 @@ function runGrepSearchSnapshot(
       truncated = true;
       continue;
     }
-    if (read.kind === 'too_large') {
-      skippedLargeFiles++;
-      continue;
-    }
-    if (read.kind === 'binary') {
-      skippedBinaryFiles++;
-      continue;
-    }
-    const lines = splitLines(read.text);
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i]!;
-      if (regex.test(lineText)) {
-        if (matches.length >= RESTRICTED_READONLY_LIMITS.maxGrepMatches) {
-          truncated = true;
-          limitExceeded = true;
-          break;
-        }
-        matches.push({
-          path: candidate.relFromRoot,
-          line: i + 1,
-          text:
-            lineText.length > RESTRICTED_READONLY_LIMITS.maxGrepLineChars
-              ? `${lineText.slice(0, RESTRICTED_READONLY_LIMITS.maxGrepLineChars)}...`
-              : lineText,
-        });
+    for (let index = 0; index < chunk.length; index++) {
+      const candidate = chunk[index]!;
+      const read = reads[index]!;
+      if (read.kind === 'too_large') {
+        skippedLargeFiles++;
+        continue;
       }
+      if (read.kind === 'binary') {
+        skippedBinaryFiles++;
+        continue;
+      }
+      const lines = splitLines(read.text);
+      for (let i = 0; i < lines.length; i++) {
+        const lineText = lines[i]!;
+        if (regex.test(lineText)) {
+          if (matches.length >= RESTRICTED_READONLY_LIMITS.maxGrepMatches) {
+            truncated = true;
+            limitExceeded = true;
+            break;
+          }
+          matches.push({
+            path: candidate.relFromRoot,
+            line: i + 1,
+            text:
+              lineText.length > RESTRICTED_READONLY_LIMITS.maxGrepLineChars
+                ? `${lineText.slice(0, RESTRICTED_READONLY_LIMITS.maxGrepLineChars)}...`
+                : lineText,
+          });
+        }
+      }
+      if (limitExceeded) break;
     }
-    if (limitExceeded) break;
   }
   return {
     path: rel || '.',
@@ -1446,7 +1650,7 @@ function runGrepSearchSnapshot(
     truncated,
     skippedBinaryFiles,
     skippedLargeFiles,
-    skippedLargeDirs: 0,
+    skippedLargeDirs,
   };
 }
 

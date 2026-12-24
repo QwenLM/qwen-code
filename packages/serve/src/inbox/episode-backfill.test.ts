@@ -482,41 +482,11 @@ describe('episode-backfill', () => {
       pr: number,
       decisionId: string,
       receipt?: string,
-    ) => ({
-      evidence: { head: 'abc123', threads: [], signals: ['failingCi'] },
-      case: {
-        id,
-        correlationKey: prKey(pr),
-        workspaceId: 'ws-a',
-        policyIds: ['pol-diag'],
-        state: 'awaiting_user',
-        title: `PR #${pr} CI failure`,
-        updatedAt: nowMs - 3600_000,
-      },
-      history: [
-        {
-          at: nowMs - 3600_000,
-          state: 'awaiting_user',
-          reason: 'readonly_diagnosis_ready',
-          decisionId,
-        },
-      ],
-      feedback: [],
-      intents: [
-        {
-          decisionId,
-          action: 'dispatch_playbook',
-          playbookId: 'diagnose_pr_readonly',
-          ...(receipt ? { receipt: { id: receipt } } : {}),
-        },
-      ],
-    });
+    ) =>
+      `{"evidence":{"head":"abc123","threads":[],"signals":["failingCi"]},"case":{"id":"${id}","correlationKey":${JSON.stringify(prKey(pr))},"workspaceId":"ws-a","policyIds":["pol-diag"],"state":"awaiting_user","title":"PR #${pr} CI failure","updatedAt":${nowMs - 3600_000}},"history":[{"at":${nowMs - 3600_000},"state":"awaiting_user","reason":"readonly_diagnosis_ready","decisionId":"${decisionId}"}],"feedback":[],"intents":[{"decisionId":"${decisionId}","action":"dispatch_playbook","playbookId":"diagnose_pr_readonly"${receipt ? `,"receipt":{"id":"${receipt}"}` : ''}}]}`;
     writeFileSync(
       caseFilePath,
-      JSON.stringify([
-        entry('case-diag', 101, 'dec-diag', 'receipt-diag'),
-        entry('case-unconfirmed', 102, 'dec-no-receipt'),
-      ]),
+      `[${entry('case-diag', 101, 'dec-diag', 'receipt-diag')},${entry('case-unconfirmed', 102, 'dec-no-receipt')}]`,
       { mode: 0o600 },
     );
     const learning = enabledLearning();

@@ -159,24 +159,15 @@ describe('InboxCaseProgress', () => {
     expect(container.querySelector('strong')?.textContent).toBe(
       'Needs decision',
     );
-    expect(container.querySelector('strong')?.textContent).not.toMatch(
-      /Delivery uncertain/,
-    );
     expect(screen.getByText('Dispatch failed')).toBeTruthy();
   });
 
   it('shows a cancelled confirmed dispatch failure without uncertainty', () => {
-    const history: DaemonInboxCaseDetail['history'] = [
-      { ...receipt, state: 'dispatching', reason: 'intent' },
-      {
-        ...receipt,
-        state: 'cancelled',
-        reason: 'dispatch_failed',
-        at: 7000,
-      },
-    ];
     const { container } = render(
-      view({ ...item, state: 'cancelled', revision: 7 }, history),
+      view({ ...item, state: 'cancelled', revision: 7 }, [
+        { ...receipt, state: 'dispatching', reason: 'intent' },
+        { ...receipt, state: 'cancelled', reason: 'dispatch_failed', at: 7000 },
+      ]),
     );
     expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
     expect(container.textContent).not.toMatch(/Delivery uncertain/);
