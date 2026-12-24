@@ -280,6 +280,38 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('remaps a selected cell to its original record when sorting a filtered view', async () => {
+    await render(file);
+    search('ok');
+    const selected = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td[data-col="1"]',
+    )!;
+    act(() => selected.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
+        .click(),
+    );
+    expect(
+      container.querySelector('[data-web-shell-cell-address]')?.textContent,
+    ).toBe('B2');
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      1,
+    );
+    expect(
+      container.querySelector<HTMLTableCellElement>(
+        'tbody tr[data-index="1"] td[data-col="1"]',
+      )?.dataset.selected,
+    ).toBe('true');
+    expect(button()?.textContent).not.toContain('filtered');
+    act(() => button()!.click());
+    expect(snapshot()).toMatchObject({
+      scope: 'selection',
+      columns: [{ column: 'B', name: 'Sales' }],
+      rows: [{ row: 2, values: ['8'] }],
+    });
+  });
+
   it('never reuses a file selection after the owning session changes', async () => {
     await render(file);
     act(() =>

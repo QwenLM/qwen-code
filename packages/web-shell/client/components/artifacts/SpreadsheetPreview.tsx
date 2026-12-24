@@ -526,6 +526,24 @@ function SpreadsheetTable({
     if (!cell) return;
     pendingFocusRef.current = null;
     cell.focus({ preventScroll: true });
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const cellRect = cell.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const gutter =
+      cell.parentElement?.querySelector('th')?.getBoundingClientRect().width ??
+      0;
+    const visibleLeft = viewport.left + scroller.clientLeft + gutter;
+    const visibleRight =
+      viewport.left + scroller.clientLeft + scroller.clientWidth;
+    if (
+      cellRect.left < visibleLeft ||
+      cellRect.width > visibleRight - visibleLeft
+    ) {
+      scroller.scrollLeft += cellRect.left - visibleLeft;
+    } else if (cellRect.right > visibleRight) {
+      scroller.scrollLeft += cellRect.right - visibleRight;
+    }
   }, [findMountedCell, scope, selection, start, end]);
 
   const hasMountedSelectedCell = useMemo(() => {

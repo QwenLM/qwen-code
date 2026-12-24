@@ -371,9 +371,26 @@ export default function DelimitedTablePreview({
       .catch(warnClipboardWriteFailure);
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
+  const selectionScopeRef = useRef(scope);
   useLayoutEffect(() => {
-    setSelectedCoord(undefined);
-  }, [visibleRows, scope]);
+    const scopeChanged = selectionScopeRef.current !== scope;
+    selectionScopeRef.current = scope;
+    setSelectedCoord((current) => {
+      if (!current) return current;
+      if (
+        scopeChanged ||
+        current.anchor ||
+        current.col >= (parsed?.columnCount ?? 0)
+      ) {
+        return undefined;
+      }
+      const row = visibleRows.findIndex(
+        (candidate) => candidate.sourceRowIndex === current.sourceRowIndex,
+      );
+      if (row < 0) return undefined;
+      return row === current.row ? current : { ...current, row };
+    });
+  }, [parsed, visibleRows, scope]);
   const select = (row: number, col: number, extend: boolean) => {
     const anchor =
       extend && selectedCoord
