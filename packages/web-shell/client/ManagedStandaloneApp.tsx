@@ -117,7 +117,7 @@ function ManagedLocalUpdateSlot({
   const dismissError = useCallback(() => {
     const anchor =
       slotRef.current?.querySelector<HTMLElement>('[data-web-shell-update]') ??
-      slotRef.current;
+      document.querySelector<HTMLElement>('[data-web-shell-sidebar-collapse]');
     anchor?.focus();
     setErrorMessage(null);
   }, []);
@@ -142,7 +142,6 @@ function ManagedLocalUpdateSlot({
   return (
     <div
       ref={slotRef}
-      tabIndex={-1}
       className={
         collapsed
           ? 'flex flex-col items-center gap-1 pt-1 empty:hidden'
