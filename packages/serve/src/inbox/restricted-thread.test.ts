@@ -59,7 +59,9 @@ async function fixture() {
     { cwd, env, stdio: 'pipe' },
   );
   let failModel = false;
+  let modelCalls = 0;
   const server = createServer((_req, res) => {
+    modelCalls += 1;
     if (failModel) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
         JSON.stringify({
@@ -206,6 +208,7 @@ async function fixture() {
     setToolCall: (v: boolean) => {
       failModel = v;
     },
+    modelCalls: () => modelCalls,
     close,
   };
 }
@@ -691,6 +694,113 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         );
         expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
       } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(skipWorkerTests)(
+    'rejects restore when a case-journal turn receipt has lost or mismatched its durable receipt',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        const turnKey = randomUUID();
+        const decisionId = randomUUID();
+        const turned = await first.run(
+          { key: turnKey, decisionId, action: 'dispatch_playbook' },
+          'first',
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
+        expect(f.modelCalls()).toBe(1);
+        const receiptsDir = join(f.stateDir, 'restricted-turns');
+        const receiptPath = join(receiptsDir, readdirSync(receiptsDir)[0]!);
+        const originalReceipt = readFileSync(receiptPath, 'utf8');
+        const row = JSON.parse(originalReceipt) as Record<string, unknown>;
+        expect(row['key']).toBe(turnKey);
+        expect(row['sessionId']).toBe(sessionId);
+        expect(typeof row['receiptId']).toBe('string');
+        expect(typeof row['turnId']).toBe('string');
+        const store = Object.create(f.store) as typeof f.store;
+        store.journal = (caseId: string) => {
+          const journal = f.store.journal(caseId);
+          if (caseId !== f.request.caseId) return journal;
+          return {
+            ...journal,
+            intents: [
+              ...journal.intents,
+              {
+                key: turnKey,
+                decisionId,
+                action: 'dispatch_playbook' as const,
+                target: sessionId,
+                receipt: {
+                  id: row['receiptId'] as string,
+                  sessionId,
+                  turnId: row['turnId'] as string,
+                },
+              },
+            ],
+          };
+        };
+        const bound = {
+          ...f.request,
+          binding: { sessionId, createdByAgent: true },
+        };
+        const restore = () =>
+          openRestrictedThread(f.options, bound, store, { restore: key });
+        const intact = await restore();
+        await expect(
+          intact.run(
+            { key: turnKey, decisionId, action: 'dispatch_playbook' },
+            'duplicate',
+            () => {},
+          ),
+        ).rejects.toThrow();
+        expect(f.modelCalls()).toBe(1);
+        await intact.close();
+        const reserve = vi.spyOn(f.bridge, 'reservePrivateSession');
+        rmSync(receiptPath);
+        await expect(restore()).rejects.toThrow();
+        expect(f.modelCalls()).toBe(1);
+        expect(reserve).not.toHaveBeenCalled();
+        writeFileSync(
+          receiptPath,
+          JSON.stringify({ ...row, receiptId: randomUUID() }),
+          { mode: 0o600 },
+        );
+        await expect(restore()).rejects.toThrow();
+        expect(f.modelCalls()).toBe(1);
+        expect(reserve).not.toHaveBeenCalled();
+        writeFileSync(receiptPath, originalReceipt, { mode: 0o600 });
+        const restored = await restore();
+        const second = await restored.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'resume_session',
+          },
+          'second',
+          () => {},
+        );
+        expect(second.terminal).toBe('completed');
+        expect(f.modelCalls()).toBe(2);
+        await restored.close();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+      } finally {
+        vi.restoreAllMocks();
         await f.close();
       }
     },

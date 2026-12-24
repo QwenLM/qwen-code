@@ -442,9 +442,22 @@ export async function openRestrictedThread(
       turns.assertLedgerTurnIds(sessionId, completedTurns);
       for (const intent of store.journal(caseId).intents) {
         const receipt = intent.receipt;
-        if (receipt?.sessionId === sessionId && receipt.turnId) {
-          check(completedTurns.has(receipt.turnId));
-        }
+        if (receipt?.sessionId !== sessionId || !receipt.turnId) continue;
+        const proof = turns.completedTurn(workspaceId, intent.key);
+        check(
+          proof &&
+            proof.workspaceId === workspaceId &&
+            proof.key === intent.key &&
+            intent.target === sessionId &&
+            proof.caseId === caseId &&
+            proof.decisionId === intent.decisionId &&
+            proof.action === intent.action &&
+            proof.receiptId === receipt.id &&
+            proof.sessionId === sessionId &&
+            proof.turnId === receipt.turnId &&
+            proof.terminal === 'completed' &&
+            completedTurns.get(proof.turnId) === proof.promptId,
+        );
       }
       worker = await connect(
         options,
