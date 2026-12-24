@@ -879,6 +879,7 @@ export type {
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
   DaemonSessionPrVerification,
