@@ -446,6 +446,39 @@ function watchPortableHookExecutables(
   return true;
 }
 
+function portablePluginDataMatches(
+  extension: Extension,
+  storeDir: string,
+): boolean {
+  if (extension.format !== 'agent-plugins-v1') return true;
+  const expectedDataRoots = new Set<string>();
+  for (const server of Object.values(extension.config.mcpServers ?? {})) {
+    if (typeof server.command !== 'string' || server.command.length === 0) {
+      continue;
+    }
+    const pluginData = server.env?.['PLUGIN_DATA'];
+    if (typeof pluginData !== 'string' || pluginData.length === 0) {
+      return false;
+    }
+    expectedDataRoots.add(pluginData);
+  }
+  if (expectedDataRoots.size === 0) return true;
+  const currentDataRoot = path.join(
+    storeDir,
+    'plugin-data',
+    'agent-plugins',
+    extension.id,
+  );
+  try {
+    const stat = fs.statSync(currentDataRoot);
+    if (!stat.isDirectory()) return false;
+    const resolved = fs.realpathSync.native(currentDataRoot);
+    return [...expectedDataRoots].every((root) => root === resolved);
+  } catch {
+    return false;
+  }
+}
+
 function watchPortableMcpPaths(
   root: string,
   stamps: Map<string, string>,
@@ -978,7 +1011,11 @@ export function exportExtensionManagerCacheSnapshot(
     }
     if (
       extension.format === 'agent-plugins-v1' &&
-      !portableMcpResolutionMatches(extension.path, extension.config.mcpServers)
+      (!portableMcpResolutionMatches(
+        extension.path,
+        extension.config.mcpServers,
+      ) ||
+        !portablePluginDataMatches(extension, state.storeDir))
     ) {
       return null;
     }
@@ -1053,6 +1090,7 @@ export function exportExtensionManagerCacheSnapshot(
 export interface ExtensionManagerSnapshotHydrateTarget {
   readonly workspaceDir: string;
   readonly configDir: string;
+  readonly storeDir: string;
   readonly isWorkspaceTrusted: boolean;
   readonly locale: string | undefined;
   readonly enabledExtensionNamesOverride: readonly string[];
@@ -1096,7 +1134,11 @@ export function hydrateExtensionManagerFromCacheSnapshot(
   for (const extension of snapshot.extensions) {
     if (
       extension.format === 'agent-plugins-v1' &&
-      !portableMcpResolutionMatches(extension.path, extension.config.mcpServers)
+      (!portableMcpResolutionMatches(
+        extension.path,
+        extension.config.mcpServers,
+      ) ||
+        !portablePluginDataMatches(extension, target.storeDir))
     ) {
       return false;
     }

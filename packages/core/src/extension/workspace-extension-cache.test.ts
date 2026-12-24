@@ -658,6 +658,43 @@ describe('workspace extension cache review regressions', () => {
     expect(cold.exportCacheSnapshot()).toBeNull();
   });
 
+  it('rejects cached snapshots when the default-cwd plugin data root disappears or is retargeted', async () => {
+    const pluginRoot = writePortablePlugin('mcp-default-data', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: { type: 'stdio', command: 'node', args: ['s.js'] },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    const dataRoot =
+      cold.getLoadedExtensions()[0]?.mcpServers?.['demo']?.env?.['PLUGIN_DATA'];
+    expect(dataRoot).toBeTruthy();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.rmSync(dataRoot!, { recursive: true, force: true });
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+
+    const fresh = manager();
+    await fresh.refreshCache();
+    const freshDataRoot =
+      fresh.getLoadedExtensions()[0]?.mcpServers?.['demo']?.env?.[
+        'PLUGIN_DATA'
+      ];
+    expect(freshDataRoot).toBeTruthy();
+    const freshSnapshot = fresh.exportCacheSnapshot();
+    expect(freshSnapshot).not.toBeNull();
+    const oldRoot = `${freshDataRoot!}-v1`;
+    fs.renameSync(freshDataRoot!, oldRoot);
+    fs.symlinkSync(oldRoot, freshDataRoot!, 'dir');
+    expect(manager().hydrateFromCacheSnapshot(freshSnapshot!)).toBe(false);
+  });
+
   it('rejects a snapshot when a previously skipped hard-linked MCP server becomes loadable', async () => {
     const pluginRoot = writePortablePlugin('mcp-skipped-server', 'v1');
     const outside = path.join(root, 'outside-release');

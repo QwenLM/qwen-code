@@ -2308,6 +2308,7 @@ export class ExtensionManager {
       {
         workspaceDir: this.workspaceDir,
         configDir: this.configDir,
+        storeDir: this.extensionStore.storeDir,
         isWorkspaceTrusted: this.isWorkspaceTrusted,
         locale: this.locale,
         enabledExtensionNamesOverride: this.enabledExtensionNamesOverride,
