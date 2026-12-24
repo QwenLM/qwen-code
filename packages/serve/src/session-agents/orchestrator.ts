@@ -914,6 +914,7 @@ export class SessionAgentOrchestrator {
     input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
   ): Promise<SessionAgentMentionResult> {
     this.assertRunning();
+    await this.ready();
     if (!isValidSessionAgentsSessionId(sessionId)) {
       throw new SessionAgentError(
         400,
@@ -1107,6 +1108,7 @@ export class SessionAgentOrchestrator {
    * pending.
    */
   async cancel(sessionId: string, runId: string): Promise<boolean> {
+    await this.ready();
     const live = this.live.get(runId);
     if (!live || live.sessionId !== sessionId) {
       const settled = this.settled.get(runId);
@@ -1157,6 +1159,7 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
+    await this.ready();
     const state = await this.session(sessionId);
     const run = state.file.runs.find((candidate) => candidate.id === runId);
     if (!run) {
@@ -1279,6 +1282,7 @@ export class SessionAgentOrchestrator {
     sessionId: string,
     scope: 'all' | 'codex' | 'roster' = 'all',
   ): Promise<string[]> {
+    await this.ready();
     // A member reply still being recorded no longer wakes its leader.
     let droppedWakes = false;
     for (const settled of this.settled.values()) {
@@ -1892,9 +1896,9 @@ export class SessionAgentOrchestrator {
       state = this.recovered.then(async () => {
         // Recovery may have adopted this session after this call began;
         // one in-memory state per session, always.
+        await this.resumeCollaborationRecovery();
         const recovered = this.startupStates.get(sessionId);
         if (recovered) return recovered;
-        await this.resumeCollaborationRecovery();
         const file = await readSessionAgents(this.workspaceCwd, sessionId);
         return this.adopt(
           file,
@@ -1940,7 +1944,7 @@ export class SessionAgentOrchestrator {
     if (scope !== 'builtin') {
       this.restorePendingWakes(state, roster);
       // Member runs that died with the previous daemon wake no leader.
-      if (this.settleEngagements(state)) changed = true;
+      if (this.settleEngagements(state, true)) changed = true;
     }
     if (changed) void this.persist(state).catch(() => {});
     return state;
@@ -2052,11 +2056,12 @@ export class SessionAgentOrchestrator {
         await this.recovered;
         if (this.collaborationRecovered || !this.collaborationEnabled()) return;
         const roster = await this.readAgents(this.workspaceCwd);
+        if (!this.collaborationEnabled()) return;
         const changed = new Set<SessionState>();
         for (const state of this.states.values()) {
           if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
           this.restorePendingWakes(state, roster);
-          if (this.settleEngagements(state)) changed.add(state);
+          if (this.settleEngagements(state, true)) changed.add(state);
         }
         for (const state of changed) {
           await this.persist(state).catch(() => {});
@@ -2169,10 +2174,14 @@ export class SessionAgentOrchestrator {
   }
 
   private async recoverOnStartup(): Promise<void> {
-    const collaboration = this.collaborationEnabled();
+    let collaboration = this.collaborationEnabled();
     this.collaborationRecovered = collaboration;
     const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      this.collaborationRecovered =
+        collaboration && this.collaborationEnabled();
+      return;
+    }
     let roster: WorkspaceAgent[] | undefined;
     for (const sessionId of ids) {
       let file: SessionAgentsFile;
@@ -2197,13 +2206,26 @@ export class SessionAgentOrchestrator {
       ) {
         continue;
       }
-      roster ??= await this.readAgents(this.workspaceCwd);
-      const state = this.adopt(file, roster, collaboration ? 'all' : 'builtin');
+      // The scope and roster must come from the same switch state: if
+      // collaboration was turned off during the scan, keep remote runs for
+      // the next time it is enabled and only adopt `builtin:codex`.
+      let scopeCollaboration = this.collaborationEnabled();
+      if (scopeCollaboration && roster === undefined) {
+        roster = await this.readAgents(this.workspaceCwd);
+        if (!this.collaborationEnabled()) scopeCollaboration = false;
+      }
+      if (!scopeCollaboration) collaboration = false;
+      const state = this.adopt(
+        file,
+        scopeCollaboration ? roster : undefined,
+        scopeCollaboration ? 'all' : 'builtin',
+      );
       this.startupStates.set(sessionId, state);
       if (!this.sessions.has(sessionId)) {
         this.sessions.set(sessionId, Promise.resolve(state));
       }
     }
+    this.collaborationRecovered = collaboration && this.collaborationEnabled();
   }
 
   private newLive(
@@ -3716,7 +3738,13 @@ export class SessionAgentOrchestrator {
    * (`pendingWakeRunIds`, from {@link SettledRun.wakes}), so a restart
    * restores them (see restorePendingWakes). Returns whether anything changed.
    */
-  private settleEngagements(state: SessionState): boolean {
+  private settleEngagements(state: SessionState, force = false): boolean {
+    if (
+      !force &&
+      !(this.collaborationEnabled() && this.collaborationRecovered)
+    ) {
+      return false;
+    }
     let changed = false;
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},

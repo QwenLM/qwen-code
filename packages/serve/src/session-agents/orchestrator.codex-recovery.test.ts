@@ -13,6 +13,7 @@ import type { WorkspaceAgent } from '@qwen-code/qwen-code-core/agents/workspace-
 import type {
   AgentAdapterTurnInput,
   AgentAdapterTurnResult,
+  SessionSquad,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import type { ConversationRecordLike } from '@qwen-code/qwen-code-core/agents/session-agents/conversation-delta.js';
 import {
@@ -379,4 +380,237 @@ it('keeps remote runs while recovering only Codex when collaboration is off', as
     retryable: true,
     author: { agentId: 'builtin:codex', name: 'Codex', program: 'codex' },
   });
+});
+
+it('cancels a preserved remote run as the first request after collaboration returns', async () => {
+  let collaboration = false;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_remote_cancel',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec-cancel'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h1',
+        leaseId: 'L1',
+        attempt: 1,
+        expiresAt: 1_234_567_890,
+        lastSequence: 1,
+      },
+    });
+  });
+  const { orchestrator } = harness({
+    readAgents: async () => (collaboration ? [remote] : []),
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  collaboration = true;
+  expect(await orchestrator.cancel(SESSION, 'sr_remote_cancel')).toBe(true);
+});
+
+it('stops preserved remote runs as the first request after collaboration returns', async () => {
+  let collaboration = false;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_remote_queued_stop',
+        agentId: remote.id,
+        status: 'queued',
+        triggerRecordIds: ['rec-q'],
+        chainDepth: 0,
+        createdAt: 1,
+        attempts: 0,
+      },
+      {
+        id: 'sr_remote_running_stop',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-r'],
+        chainDepth: 0,
+        createdAt: 2,
+        startedAt: 3,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'L1',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 1,
+        },
+      },
+    );
+  });
+  const { orchestrator } = harness({
+    readAgents: async () => (collaboration ? [remote] : []),
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  collaboration = true;
+  expect((await orchestrator.stopAll(SESSION, 'all')).sort()).toEqual([
+    'sr_remote_queued_stop',
+    'sr_remote_running_stop',
+  ]);
+});
+
+it('keeps remote runs when collaboration turns off during the startup scan', async () => {
+  let collaboration = true;
+  let firstRosterRead = true;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_scan_queued',
+        agentId: remote.id,
+        status: 'queued',
+        triggerRecordIds: ['rec-sq'],
+        chainDepth: 0,
+        createdAt: 1,
+        attempts: 0,
+      },
+      {
+        id: 'sr_scan_running',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-sr'],
+        chainDepth: 0,
+        createdAt: 2,
+        startedAt: 3,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'L9',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 2,
+        },
+      },
+    );
+  });
+  const { orchestrator } = harness({
+    readAgents: async () => {
+      if (firstRosterRead) {
+        firstRosterRead = false;
+        collaboration = false;
+        return [];
+      }
+      return collaboration ? [remote] : [];
+    },
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  const file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs.find((run) => run.id === 'sr_scan_queued')?.status).toBe(
+    'queued',
+  );
+  expect(file.runs.find((run) => run.id === 'sr_scan_running')).toMatchObject({
+    status: 'running',
+    lease: {
+      hostId: 'h1',
+      leaseId: 'L9',
+      attempt: 1,
+      expiresAt: 1_234_567_890,
+      lastSequence: 2,
+    },
+  });
+  expect(await orchestrator.liveRuns()).toEqual([]);
+
+  collaboration = true;
+  await orchestrator.ready();
+  expect(
+    (await orchestrator.liveRuns()).map((run) => run.runId).sort(),
+  ).toEqual(['sr_scan_queued', 'sr_scan_running']);
+  expect(orchestrator.renewLease('h1', 'sr_scan_running', 1, 'L9').ok).toBe(
+    true,
+  );
+});
+
+it('keeps a waiting squad intact when Codex finishes while collaboration is off', async () => {
+  let collaboration = false;
+  const lead: WorkspaceAgent = {
+    id: 'ag_lead',
+    name: 'lead',
+    createdAt: 1,
+    execution: { mode: 'local', provider: 'claude' },
+  };
+  const squad: SessionSquad = {
+    id: 'sq_squad',
+    name: 'crew',
+    leaderAgentId: lead.id,
+    members: [{ agentId: remote.id }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.squads = {
+      sq_squad: {
+        leaderAgentId: lead.id,
+        startedByRecordId: 'rec-start',
+        outstandingRunIds: ['sr_member'],
+        active: true,
+      },
+    };
+    file.runs.push({
+      id: 'sr_member',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec-member'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h1',
+        leaseId: 'L1',
+        attempt: 1,
+        expiresAt: 1_234_567_890,
+        lastSequence: 1,
+      },
+    });
+  });
+  const { orchestrator, turns } = harness({
+    codexCwd: () => projectRoot,
+    readAgents: async () => (collaboration ? [lead, remote] : []),
+    readSquads: async () => [squad],
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  const result = await orchestrator.mention(SESSION, {
+    text: '@codex codex work',
+    clientMessageId: 'codex-1',
+    builtinCodex: true,
+  });
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  turns[0]!.finish({ outputText: 'codex done' });
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(
+      file.runs.find((run) => run.id === result.runs[0]!.runId)?.status,
+    ).toBe('completed');
+  });
+  let file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.squads?.['sq_squad']).toMatchObject({
+    active: true,
+    outstandingRunIds: ['sr_member'],
+  });
+
+  collaboration = true;
+  await orchestrator.ready();
+  file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.squads?.['sq_squad']).toMatchObject({
+    active: true,
+    outstandingRunIds: ['sr_member'],
+  });
+  const ack = await orchestrator.completeHostTurn('h1', {
+    sessionId: SESSION,
+    runId: 'sr_member',
+    attempt: 1,
+    leaseId: 'L1',
+    result: { status: 'completed', outputText: 'member done' },
+  });
+  expect(ack).toEqual({ ok: true });
+  await vi.waitFor(() => expect(turns).toHaveLength(2));
+  expect(turns[1]!.input.prompt).toContain('member done');
 });

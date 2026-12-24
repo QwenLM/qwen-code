@@ -526,6 +526,13 @@ export function registerWorkspaceAgentRoutes(
       const runtime = runtimeFor(req, res);
       if (!runtime) return;
       try {
+        const orchestrator =
+          getSessionAgentOrchestrator(runtime.workspaceCwd) ??
+          ensureSessionAgentOrchestratorForRuntime(runtime);
+        // Adopt preserved Host runs before the roster changes, so this
+        // Host's runs are live and end below instead of being re-adopted
+        // against the post-removal roster.
+        await orchestrator?.ready();
         const result = await removeAgentHost(
           runtime.workspaceCwd,
           String(req.params['hostId']),
@@ -540,7 +547,7 @@ export function registerWorkspaceAgentRoutes(
         // must not turn this answer into a 5xx, which the caller would read
         // as "the Host is still enrolled", leaving the stranded runs live
         // with no signal.
-        await getSessionAgentOrchestrator(runtime.workspaceCwd)
+        await orchestrator
           ?.endRunsForRemovedHost(
             String(req.params['hostId']),
             result.agentsMadeLocal,

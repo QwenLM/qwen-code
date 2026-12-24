@@ -30,6 +30,7 @@ import { registerWorkspaceAgentRoutes } from './workspace-agents.js';
 
 const liveRuns = vi.hoisted(() => ({
   value: undefined as SessionAgentLiveRunSummary[] | undefined,
+  ready: vi.fn(async () => {}),
   endRunsForRemovedHost: vi.fn(async () => 0),
 }));
 
@@ -39,6 +40,7 @@ vi.mock('../session-agents/orchestrator.js', () => ({
       ? undefined
       : {
           liveRuns: async () => liveRuns.value,
+          ready: liveRuns.ready,
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
         },
 }));
@@ -315,6 +317,49 @@ it('disables an agent and reports it offline', async () => {
     enabled: false,
     status: 'offline',
   });
+});
+
+it('waits for orchestrator recovery before removing a Host', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-ready');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'gone',
+    workspaceCwd: '/remote/gone',
+    providers: ['Qwen Code ACP'],
+  });
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    {
+      id: 'ag_alice',
+      name: 'alice',
+      createdAt: 1,
+      execution: { mode: 'managed-host', hostIds: [host.id] },
+    },
+  ]);
+  liveRuns.value = [];
+  const order: string[] = [];
+  liveRuns.ready.mockImplementationOnce(async () => {
+    expect(
+      (await readAgentHosts(workspaceCwd)).some(
+        (candidate) => candidate.id === host.id,
+      ),
+    ).toBe(true);
+    order.push('ready');
+  });
+  liveRuns.endRunsForRemovedHost.mockImplementationOnce(async () => {
+    expect(
+      (await readAgentHosts(workspaceCwd)).some(
+        (candidate) => candidate.id === host.id,
+      ),
+    ).toBe(false);
+    order.push('end');
+    return 1;
+  });
+
+  await request(appFor(runtimeAt(workspaceCwd)))
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200, { agentsMadeLocal: ['ag_alice'] });
+  expect(order).toEqual(['ready', 'end']);
 });
 
 it('ends the runs a removed Host leaves stranded', async () => {
