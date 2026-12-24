@@ -384,6 +384,24 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it('exposes live composer attachment snapshots for queued restore planning', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-attachments' });
+    const image = { data: 'cG5n', media_type: 'image/png' };
+    const file = {
+      name: 'notes.txt',
+      media_type: 'text/plain',
+      text: 'hello',
+      size: 5,
+    };
+
+    act(() => {
+      h.getLatest().handle.restoreImages([image]);
+      h.getLatest().handle.restoreFiles([file]);
+    });
+    expect(h.getLatest().handle.getImages?.()).toEqual([image]);
+    expect(h.getLatest().handle.getFiles?.()).toEqual([file]);
+  });
+
   it('decodes leading quotes and shifts restored annotations when setText restores an expanded prompt', () => {
     const h = mountCore({ touch: true, sessionId: 'sess-restore-quote' });
     const quote = createReplyQuote({

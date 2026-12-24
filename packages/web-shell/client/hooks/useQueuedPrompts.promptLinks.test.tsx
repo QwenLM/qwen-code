@@ -439,8 +439,21 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
     const image = { data: 'cG5n', media_type: 'image/png' };
     const extraImage = { data: 'anBuZw==', media_type: 'image/png' };
+    const file = {
+      name: 'notes.txt',
+      media_type: 'text/plain',
+      text: 'hello',
+      size: 5,
+    };
+    const extraFile = {
+      name: 'todo.txt',
+      media_type: 'text/plain',
+      text: 'later',
+      size: 5,
+    };
     harness.editor.getText.mockReturnValue('Why?');
     harness.editor.getImages.mockReturnValue([]);
+    harness.editor.getFiles.mockReturnValue([]);
     try {
       await harness.render({
         streamingState: 'idle',
@@ -448,7 +461,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         holdQueuedPromptsLocally: true,
       });
       await act(async () => {
-        harness.result().enqueuePrompt(rawPrompt, [image]);
+        harness.result().enqueuePrompt(rawPrompt, [image], [file]);
         await Promise.resolve();
       });
       const row = harness.result().queuedPrompts[0];
@@ -460,10 +473,12 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
+      expect(harness.editor.restoreFiles).toHaveBeenCalledWith([file]);
 
       const secondHarness = createHarness();
       secondHarness.editor.getText.mockReturnValue('Why?');
       secondHarness.editor.getImages.mockReturnValue([image]);
+      secondHarness.editor.getFiles.mockReturnValue([file]);
       try {
         await secondHarness.render({
           streamingState: 'idle',
@@ -471,7 +486,9 @@ describe('useQueuedPrompts prompt-link attribution', () => {
           holdQueuedPromptsLocally: true,
         });
         await act(async () => {
-          secondHarness.result().enqueuePrompt(rawPrompt, [image, extraImage]);
+          secondHarness
+            .result()
+            .enqueuePrompt(rawPrompt, [image, extraImage], [file, extraFile]);
           await Promise.resolve();
         });
         const secondRow = secondHarness.result().queuedPrompts[0];
@@ -481,6 +498,9 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         });
         expect(secondHarness.editor.restoreImages).toHaveBeenCalledWith([
           extraImage,
+        ]);
+        expect(secondHarness.editor.restoreFiles).toHaveBeenCalledWith([
+          extraFile,
         ]);
       } finally {
         await secondHarness.dispose();

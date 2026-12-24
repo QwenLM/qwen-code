@@ -2539,13 +2539,14 @@ export function useComposerCore(
     },
     [],
   );
+  const focusQuoteRef = useRef(() => {});
   const quoteState = composerReplyQuotes.useComposerReplyQuotes({
     initialStorageKey: composerDraftStorageKey,
     draftIdentityRef,
     disabledRef,
     shellModeRef,
     setShellMode,
-    focusRef: { current: () => focus() },
+    focusRef: focusQuoteRef,
     emitNotice: emitImageIngestionNotice,
     publishDraftContentRef,
     markDraftEdited: markComposerDraftEdited,
@@ -4569,7 +4570,7 @@ export function useComposerCore(
       setSlashMenu(null);
       composerTagsRef.current = [];
       setComposerTags([]);
-      quoteState.clearReplyQuotes(
+      quoteStateRef.current.clearReplyQuotes(
         submissionIdentity.draftStorageKey,
         draftAssignment.assignedSessionId
           ? currentIdentity.draftStorageKey
@@ -5680,7 +5681,7 @@ export function useComposerCore(
         adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
-    quoteState.switchReplyQuotes(
+    quoteStateRef.current.switchReplyQuotes(
       previousDraftIdentity.storageKey,
       composerDraftStorageKey,
       !wasBrowsingHistory && !wasSearchingHistory,
@@ -5747,7 +5748,6 @@ export function useComposerCore(
     setShellMode,
     setMobileText,
     setSlashMenu,
-    quoteState.switchReplyQuotes,
     syncDraftAttachments,
     forgetDraftAttachments,
     restoreDraftAttachments,
@@ -6047,6 +6047,7 @@ export function useComposerCore(
     }
     viewRef.current?.focus();
   }, [isTouchComposer]);
+  focusQuoteRef.current = focus;
 
   const applyTextEdit = useCallback(
     (
@@ -6620,7 +6621,7 @@ export function useComposerCore(
       if (clearTags) {
         composerTagsRef.current = [];
         setComposerTags([]);
-        quoteState.clearReplyQuotes();
+        quoteStateRef.current.clearReplyQuotes();
         if (persistFileReferencesRef.current) scheduleDraftSaveRef.current();
         if (!clearTextOpt) {
           removeInlineTags();
@@ -6628,7 +6629,6 @@ export function useComposerCore(
       }
     },
     [
-      quoteState.clearReplyQuotes,
       closeAtMenu,
       forgetDraftAttachments,
       isTouchComposer,
