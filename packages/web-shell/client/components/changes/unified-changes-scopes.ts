@@ -124,6 +124,8 @@ export interface RestorableChangesTabLike {
   changes?: readonly unknown[];
   sourceTurnId?: string;
   sourceToolCallIds?: readonly string[];
+  sourceSessionId?: string;
+  needsTurnHistory?: boolean;
 }
 
 export interface BuildUnifiedChangesTabInput<
@@ -177,6 +179,21 @@ export interface RestoreUncommittedChangesTabInput<TChange> {
   latestReviewChanges: readonly TChange[];
 }
 
+export interface RestoredReviewChangesTab<TChange> {
+  id: string;
+  kind: 'review';
+  title: string;
+  workspaceCwd: string;
+  workspaceId?: string;
+  sourceSessionId?: string;
+  sourceTurnId?: string;
+  sourceToolCallIds?: readonly string[];
+  initialScope: 'uncommitted';
+  changes?: readonly TChange[];
+  unfilteredChanges?: readonly TChange[];
+  needsTurnHistory?: boolean;
+}
+
 export function parseLegacyChangeOverviewTab(tab: Record<string, unknown>) {
   if (typeof tab['workspaceCwd'] !== 'string') return undefined;
   return {
@@ -201,11 +218,9 @@ export interface PreparedRestoredReviewTab<
   TTab extends RestorableChangesTabLike = RestorableChangesTabLike,
 > {
   handled: boolean;
-  tab?: ReturnType<typeof restoreUncommittedChangesTab<TChange>>;
+  tab?: RestoredReviewChangesTab<TChange>;
   normalizedScope?: 'turn' | 'uncommitted';
-  uncommittedFallback?: ReturnType<
-    typeof restoreUncommittedChangesTab<TChange>
-  >;
+  uncommittedFallback?: RestoredReviewChangesTab<TChange>;
   sourceTab?: TTab;
 }
 
@@ -220,6 +235,7 @@ export function prepareRestoredReviewTab<
 >({
   tab,
   changeOverviewEnabled,
+  reviewEnabled,
   fallbackWorkspaceCwd,
   resolveWorkspaceId,
   sessionId,
@@ -227,25 +243,38 @@ export function prepareRestoredReviewTab<
 }: {
   tab: TTab;
   changeOverviewEnabled: boolean;
+  reviewEnabled: boolean;
   fallbackWorkspaceCwd?: string;
   resolveWorkspaceId: (workspaceCwd?: string) => string | undefined;
   sessionId?: string;
   latestReviewChanges: readonly TChange[];
 }): PreparedRestoredReviewTab<TChange, TTab> {
-  const restoreUncommitted = (workspaceCwd?: string) =>
-    restoreUncommittedChangesTab({
+  const hasTurnIdentity = Boolean(
+    tab.sourceTurnId || tab.sourceToolCallIds?.length,
+  );
+  const restoreUncommitted = (
+    workspaceCwd?: string,
+    preserveTurnIdentity = false,
+  ) => {
+    const common = {
       id: tab.id,
       title: tab.title,
       workspaceCwd,
       workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
       sessionId,
-      latestReviewChanges,
-    });
-  if (
-    tab.initialScope === 'uncommitted' &&
-    !tab.sourceTurnId &&
-    !tab.sourceToolCallIds?.length
-  ) {
+    };
+    return preserveTurnIdentity && reviewEnabled
+      ? restoreUncommittedChangesPreservingTurn<TChange>({
+          ...common,
+          sourceTurnId: tab.sourceTurnId,
+          sourceToolCallIds: tab.sourceToolCallIds,
+        })
+      : restoreUncommittedChangesTab<TChange>({
+          ...common,
+          latestReviewChanges,
+        });
+  };
+  if (tab.initialScope === 'uncommitted' && !hasTurnIdentity) {
     return {
       handled: true,
       tab: changeOverviewEnabled
@@ -262,7 +291,10 @@ export function prepareRestoredReviewTab<
     normalizedScope,
     uncommittedFallback:
       normalizedScope === 'uncommitted' && changeOverviewEnabled
-        ? restoreUncommitted(tab.workspaceCwd ?? fallbackWorkspaceCwd)
+        ? restoreUncommitted(
+            tab.workspaceCwd ?? fallbackWorkspaceCwd,
+            hasTurnIdentity,
+          )
         : undefined,
   };
 }
@@ -274,7 +306,9 @@ export function restoreUncommittedChangesTab<TChange>({
   workspaceId,
   sessionId,
   latestReviewChanges,
-}: RestoreUncommittedChangesTabInput<TChange>) {
+}: RestoreUncommittedChangesTabInput<TChange>):
+  | RestoredReviewChangesTab<TChange>
+  | undefined {
   if (!workspaceCwd) return undefined;
   return {
     id,
@@ -290,6 +324,36 @@ export function restoreUncommittedChangesTab<TChange>({
           unfilteredChanges: latestReviewChanges,
         }
       : {}),
+  };
+}
+
+export type RestoreUncommittedWithTurnInput<TChange> = Omit<
+  RestoreUncommittedChangesTabInput<TChange>,
+  'latestReviewChanges'
+> & {
+  sourceTurnId?: string;
+  sourceToolCallIds?: readonly string[];
+};
+
+export function restoreUncommittedChangesPreservingTurn<TChange>({
+  sourceTurnId,
+  sourceToolCallIds,
+  ...input
+}: RestoreUncommittedWithTurnInput<TChange>):
+  | RestoredReviewChangesTab<TChange>
+  | undefined {
+  const base = restoreUncommittedChangesTab<TChange>({
+    ...input,
+    latestReviewChanges: [],
+  });
+  if (!base) return undefined;
+  return {
+    ...base,
+    ...(sourceTurnId ? { sourceTurnId } : {}),
+    ...(sourceToolCallIds?.length ? { sourceToolCallIds } : {}),
+    changes: [],
+    unfilteredChanges: [],
+    needsTurnHistory: true,
   };
 }
 
@@ -330,16 +394,56 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
     const incomingHasTurn = Boolean(
       tab.sourceTurnId || tab.sourceToolCallIds?.length,
     );
-    const base = !existingHasTurn && incomingHasTurn ? tab : existing;
+    let base = !existingHasTurn && incomingHasTurn ? tab : existing;
+    let other = base === existing ? tab : existing;
+    if (
+      activeTabId === 'change_overview' &&
+      base.kind === 'pending' &&
+      other.kind === 'review'
+    ) {
+      const pendingTurn = base;
+      base = other;
+      other = pendingTurn;
+    }
+    const baseHasTurn = Boolean(
+      base.sourceTurnId || base.sourceToolCallIds?.length,
+    );
     const hasTurnIdentity = existingHasTurn || incomingHasTurn;
     const initialScope =
-      activeTabId === 'change_overview' && !hasTurnIdentity
-        ? 'uncommitted'
-        : (base.initialScope ?? existing.initialScope ?? tab.initialScope);
+      activeTabId === 'change_overview'
+        ? !hasTurnIdentity
+          ? 'uncommitted'
+          : (base.initialScope ?? existing.initialScope ?? tab.initialScope)
+        : (base.initialScope ??
+          (baseHasTurn
+            ? undefined
+            : (existing.initialScope ?? tab.initialScope)));
+    const otherHasTurn = Boolean(
+      other.sourceTurnId || other.sourceToolCallIds?.length,
+    );
+    const inheritPendingTurn =
+      base.kind === 'review' &&
+      !baseHasTurn &&
+      other.kind === 'pending' &&
+      otherHasTurn;
     result[reviewIndex] = {
       ...base,
       ...(initialScope ? { initialScope } : {}),
-    };
+      ...(inheritPendingTurn
+        ? {
+            ...(other.sourceTurnId ? { sourceTurnId: other.sourceTurnId } : {}),
+            ...(other.sourceToolCallIds?.length
+              ? { sourceToolCallIds: other.sourceToolCallIds }
+              : {}),
+            ...(other.sourceSessionId
+              ? { sourceSessionId: other.sourceSessionId }
+              : {}),
+            changes: [],
+            unfilteredChanges: [],
+            needsTurnHistory: true,
+          }
+        : {}),
+    } as T;
   }
 
   return { tabs: result, activeTabId: mappedActiveTabId };

@@ -285,6 +285,7 @@ export type ArtifactPanelTab =
       sourceToolCallIds?: readonly string[];
       initialScope?: 'turn' | 'uncommitted';
       scopeRequestId?: number;
+      needsTurnHistory?: boolean;
     }
   | {
       id: string;

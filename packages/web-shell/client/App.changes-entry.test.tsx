@@ -86,4 +86,45 @@ describe('App unified Changes turn entry', () => {
     );
     expect(container.textContent).not.toContain('Failed to restore panel');
   });
+
+  it('falls back to built-in turn review when the host returns false', async () => {
+    seedWriteFileTurn();
+    const onRightPanelOpen = vi.fn().mockReturnValue(false);
+    renderApp({
+      rightPanel: { items: ['files'] },
+      onRightPanelOpen,
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestMessageListProps?.turnFileChanges).toBeDefined();
+    });
+    act(() => {
+      testState.latestMessageListProps?.onTurnOutputOpen?.({
+        id: 'review',
+        kind: 'review',
+        title: 'Changes',
+        turnId: 'user-1',
+        changes: [
+          {
+            path: 'src/edited.ts',
+            status: 'created',
+            toolCallId: 'write-1',
+            isArtifact: false,
+            diffs: [],
+          },
+        ],
+        workspaceCwd: '/tmp/project',
+      });
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(onRightPanelOpen).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'review' }),
+      );
+      const panelProps = testState.latestArtifactPanelProps;
+      expect(panelProps?.items).toContain('review');
+      const reviewTab = panelProps?.tabs.find((tab) => tab.kind === 'review');
+      expect(reviewTab).toBeDefined();
+    });
+  });
 });

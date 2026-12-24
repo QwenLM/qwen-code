@@ -12,6 +12,7 @@ import {
   dedupeRestoredChangesTabs,
   getInitialChangesScope,
   parseLegacyChangeOverviewTab,
+  prepareRestoredReviewTab,
   resolveSelectedChangesScope,
   restoreUncommittedChangesTab,
 } from './unified-changes-scopes';
@@ -294,9 +295,90 @@ describe('persisted Changes tab migration and deduplication', () => {
     );
     expect(activeReview.activeTabId).toBe('review');
     expect(activeReview.tabs).toHaveLength(1);
-    expect(activeReview.tabs[0]).toMatchObject({
+    expect(activeReview.tabs[0]).toMatchObject({ sourceTurnId: 'turn-1' });
+    expect(activeReview.tabs[0].initialScope).toBeUndefined();
+
+    const activeReviewReverse = dedupeRestoredChangesTabs(
+      [legacyReview, migratedOverview],
+      'review',
+    );
+    expect(activeReviewReverse.tabs).toHaveLength(1);
+    expect(activeReviewReverse.tabs[0]).toMatchObject({
       sourceTurnId: 'turn-1',
+    });
+    expect(activeReviewReverse.tabs[0].initialScope).toBeUndefined();
+  });
+
+  it('keeps a usable Git review tab when a stale pending turn merges under active change_overview', () => {
+    const pendingTurn = {
+      id: 'review',
+      kind: 'pending',
+      targetKind: 'review',
+      title: 'Old review',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-1'],
+      sourceSessionId: 's1',
+    };
+    const overviewReview = {
+      id: 'review',
+      kind: 'review',
+      title: '',
+      initialScope: 'uncommitted' as const,
+      workspaceCwd: '/repo',
+      changes: [{ toolCallId: 'latest', path: 'src/edited.ts' }],
+      unfilteredChanges: [{ toolCallId: 'latest', path: 'src/edited.ts' }],
+    };
+
+    for (const tabs of [
+      [overviewReview, pendingTurn],
+      [pendingTurn, overviewReview],
+    ]) {
+      const result = dedupeRestoredChangesTabs(tabs, 'change_overview');
+      expect(result.tabs).toHaveLength(1);
+      expect(result.tabs[0]).toMatchObject({
+        kind: 'review',
+        initialScope: 'uncommitted',
+        sourceTurnId: 'turn-1',
+        sourceToolCallIds: ['tc-1'],
+        sourceSessionId: 's1',
+        changes: [],
+        unfilteredChanges: [],
+        needsTurnHistory: true,
+      });
+    }
+  });
+
+  it('keeps turn identity and defers history loading for an uncommitted fallback', () => {
+    const prepared = prepareRestoredReviewTab({
+      tab: {
+        id: 'review',
+        kind: 'review',
+        title: 'Changes',
+        workspaceCwd: '/repo',
+        workspaceId: 'ws-1',
+        sourceSessionId: 's1',
+        sourceTurnId: 'turn-1',
+        sourceToolCallIds: ['tc-old'],
+        initialScope: 'uncommitted',
+      },
+      changeOverviewEnabled: true,
+      reviewEnabled: true,
+      fallbackWorkspaceCwd: '/repo',
+      resolveWorkspaceId: () => 'ws-1',
+      sessionId: 's1',
+      latestReviewChanges: [{ toolCallId: 'tc-new', path: 'src/edited.ts' }],
+    });
+    expect(prepared.handled).toBe(false);
+    expect(prepared.normalizedScope).toBe('uncommitted');
+    expect(prepared.uncommittedFallback).toMatchObject({
+      kind: 'review',
       initialScope: 'uncommitted',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-old'],
+      sourceSessionId: 's1',
+      changes: [],
+      unfilteredChanges: [],
+      needsTurnHistory: true,
     });
   });
 

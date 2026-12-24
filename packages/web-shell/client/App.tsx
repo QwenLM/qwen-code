@@ -134,7 +134,6 @@ import {
   type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  createDaemonTranscriptState,
   findDaemonRewindUserBlock,
   DaemonHttpError,
   getSessionUpdatePayload,
@@ -142,8 +141,6 @@ import {
   isDaemonTurnError,
   isStandaloneSessionNotFoundError,
   isStaleBranchPointError,
-  normalizeDaemonEvent,
-  reduceDaemonTranscriptEvents,
   STANDALONE_SESSIONS_CAPABILITY,
 } from '@qwen-code/sdk/daemon';
 import type {
@@ -220,10 +217,7 @@ import {
   WEB_SHELL_SESSION_SOURCE_TYPE,
   WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
 } from './constants/sessions';
-import {
-  isRetryableTurnErrorKind,
-  transcriptBlocksToDaemonMessages,
-} from './adapters/transcriptToMessages';
+import { isRetryableTurnErrorKind } from './adapters/transcriptToMessages';
 import type { MessageListHandle } from './components/MessageList';
 import {
   buildDisplayMessages,
@@ -541,6 +535,12 @@ import {
   prepareRestoredReviewTab,
 } from './components/changes/unified-changes-scopes';
 import { useEffectiveTurnOutputKinds } from './components/changes/use-effective-turn-outputs';
+import { useReviewTurnHistoryHydration } from './components/changes/use-review-turn-history-hydration';
+import {
+  findReviewChangesByToolCallIds,
+  loadReviewHistoryChanges,
+  transcriptEventsToMessages,
+} from './components/changes/review-history';
 import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
@@ -2891,17 +2891,6 @@ function mergePersistedArtifactPanelTabs(
   return [...merged, ...byId.values()];
 }
 
-function findReviewChangesByToolCallIds(
-  changesByTurn: ReadonlyMap<string, readonly TurnOutputFileChange[]>,
-  toolCallIds: readonly string[] | undefined,
-): readonly TurnOutputFileChange[] | undefined {
-  if (!toolCallIds?.length) return undefined;
-  const ids = new Set(toolCallIds);
-  return [...changesByTurn.values()].find((changes) =>
-    changes.some((change) => ids.has(change.toolCallId)),
-  );
-}
-
 function getEvictedArtifactPanelStateKeys(keys: Iterable<string>): string[] {
   const entries = [...keys];
   return [false, true].flatMap((draft) =>
@@ -3553,19 +3542,6 @@ function findToolMessageId(
   return undefined;
 }
 
-function transcriptEventsToMessages(events: readonly DaemonEvent[]): Message[] {
-  const state = createDaemonTranscriptState({
-    maxBlocks: Math.max(2_000, events.length),
-    maxRetainedBytes: Number.POSITIVE_INFINITY,
-  });
-  return transcriptBlocksToDaemonMessages(
-    reduceDaemonTranscriptEvents(
-      state,
-      events.flatMap((event) => normalizeDaemonEvent(event)),
-    ).blocks,
-  );
-}
-
 function mapToWebShellTaskInfo(
   task: DaemonSessionTaskWithWorkflowStatus,
 ): WebShellTaskInfo {
@@ -3938,9 +3914,17 @@ export function App({
   const contextUsageHeaderItemVisible =
     supportsContextUsage && chatHeaderItems.includes('contextUsage');
   const rightPanelItems = rightPanel?.items ?? DEFAULT_RIGHT_PANEL_ITEMS;
+  const reviewItemEnabled = rightPanelItems.includes('review');
   const hostHandlesReviewOpen = Boolean(onRightPanelOpen || onFileReviewOpen);
-  const turnFileOutputsAllowed =
-    rightPanelItems.includes('review') || hostHandlesReviewOpen;
+  const reviewFallbackEnabled = reviewItemEnabled || hostHandlesReviewOpen;
+  const effectiveRightPanelItems = useMemo(
+    () =>
+      reviewFallbackEnabled && !reviewItemEnabled
+        ? [...rightPanelItems, 'review' as const]
+        : rightPanelItems,
+    [reviewFallbackEnabled, reviewItemEnabled, rightPanelItems],
+  );
+  const turnFileOutputsAllowed = reviewFallbackEnabled;
   // Workspace-scoped entries are the only ones usable before a session
   // exists; the empty new-task page offers just those.
   const emptyStateRightPanelItems = rightPanelItems.filter((item) =>
@@ -6899,7 +6883,7 @@ export function App({
       sourceSessionId?: string,
       unfilteredChanges?: readonly TurnOutputFileChange[],
     ) => {
-      if (!rightPanelItems.includes('review')) return;
+      if (!reviewFallbackEnabled) return;
       const sourceMessages =
         artifactPanelRestoreInputsRef.current.getDisplayMessages();
       const sourceCwd =
@@ -6954,7 +6938,7 @@ export function App({
       connection.workspaceCwd,
       connection.standaloneSession?.projectlessOutputDirectory,
       getDefaultReviewPanelWidth,
-      rightPanelItems,
+      reviewFallbackEnabled,
       t,
     ],
   );
@@ -7866,25 +7850,62 @@ export function App({
                     sessionActions: crossSessionActions,
                   };
           }
+        } else if (tab.targetKind === 'review') {
+          const loaded = await loadReviewHistoryChanges({
+            client: workspace.client,
+            sourceSessionId: tab.sourceSessionId,
+            sourceTurnId: tab.sourceTurnId,
+            sourceToolCallIds: tab.sourceToolCallIds,
+            workspaceCwd: tab.workspaceCwd,
+            currentSessionId: connection.sessionId,
+            currentArtifacts: artifactsRef.current,
+            filterChanges: filterReviewChanges,
+            unavailableMessage: t('rightPanel.savedContentUnavailable'),
+            isCurrent: () => owner.isCurrent(),
+            maxPages: MAX_ARTIFACT_PANEL_TRANSCRIPT_PAGES,
+          });
+          if (!owner.isCurrent()) return;
+          if (loaded) {
+            restored = {
+              id: tab.id,
+              kind: 'review',
+              title: tab.title,
+              unfilteredChanges: loaded.unfilteredChanges,
+              changes: loaded.changes,
+              selectedPath: tab.selectedPath,
+              sourceTurnId: tab.sourceTurnId,
+              sourceSessionId: tab.sourceSessionId,
+              sourceToolCallIds: tab.sourceToolCallIds,
+              ...(tab.initialScope ? { initialScope: tab.initialScope } : {}),
+              workspaceCwd:
+                tab.workspaceCwd ??
+                (tab.sourceSessionId === connection.sessionId
+                  ? connection.workspaceCwd
+                  : undefined),
+              workspaceId:
+                tab.workspaceId ??
+                (tab.sourceSessionId === connection.sessionId
+                  ? resolveArtifactWorkspaceOwner(
+                      workspace.capabilities,
+                      tab.workspaceCwd ?? connection.workspaceCwd,
+                    )?.id
+                  : undefined),
+            };
+          }
         } else {
           let cursor: string | undefined;
           const events: DaemonEvent[] = [];
           const seenCursors = new Set<string>();
-          const reviewToolCallIds = new Set(
-            tab.targetKind === 'review' ? (tab.sourceToolCallIds ?? []) : [],
-          );
           const targetToolCallIds = new Set(
-            tab.targetKind === 'review'
-              ? reviewToolCallIds
-              : tab.targetKind === 'scheduled_task'
-                ? tab.toolCallId
-                  ? [tab.toolCallId]
+            tab.targetKind === 'scheduled_task'
+              ? tab.toolCallId
+                ? [tab.toolCallId]
+                : []
+              : tab.targetKind === 'subagent'
+                ? tab.rootToolCallId
+                  ? [tab.rootToolCallId]
                   : []
-                : tab.targetKind === 'subagent'
-                  ? tab.rootToolCallId
-                    ? [tab.rootToolCallId]
-                    : []
-                  : [],
+                : [],
           );
           const stopWhenToolCallsFound = targetToolCallIds.size > 0;
           let pageCount = 0;
@@ -7932,70 +7953,7 @@ export function App({
             seenCursors.add(cursor);
           }
           const sourceMessages = transcriptEventsToMessages(events);
-          if (tab.targetKind === 'review') {
-            const sourceArtifacts =
-              tab.sourceSessionId === connection.sessionId
-                ? artifactsRef.current
-                : ((
-                    await workspace.client
-                      .listSessionArtifacts(tab.sourceSessionId)
-                      .catch(() => undefined)
-                  )?.artifacts ?? []);
-            if (!owner.isCurrent()) return;
-            const changesByTurn = getFileChangesByTurn(
-              sourceMessages,
-              getArtifactsByTurn(
-                sourceMessages,
-                sourceArtifacts,
-                tab.workspaceCwd ?? '',
-              ),
-              tab.workspaceCwd,
-            );
-            const sourceChanges =
-              findReviewChangesByToolCallIds(
-                changesByTurn,
-                tab.sourceToolCallIds,
-              ) ?? changesByTurn.get(tab.sourceTurnId ?? '');
-            const complete = (tab.sourceToolCallIds ?? []).every((id) =>
-              sourceChanges?.some((change) => change.toolCallId === id),
-            );
-            const changes =
-              sourceChanges && complete
-                ? await filterReviewChanges(
-                    sourceChanges,
-                    tab.sourceSessionId,
-                    tab.workspaceCwd,
-                  )
-                : undefined;
-            if (!owner.isCurrent()) return;
-            if (changes) {
-              restored = {
-                id: tab.id,
-                kind: 'review',
-                title: tab.title,
-                unfilteredChanges: sourceChanges,
-                changes,
-                selectedPath: tab.selectedPath,
-                sourceTurnId: tab.sourceTurnId,
-                sourceSessionId: tab.sourceSessionId,
-                sourceToolCallIds: tab.sourceToolCallIds,
-                ...(tab.initialScope ? { initialScope: tab.initialScope } : {}),
-                workspaceCwd:
-                  tab.workspaceCwd ??
-                  (tab.sourceSessionId === connection.sessionId
-                    ? connection.workspaceCwd
-                    : undefined),
-                workspaceId:
-                  tab.workspaceId ??
-                  (tab.sourceSessionId === connection.sessionId
-                    ? resolveArtifactWorkspaceOwner(
-                        workspace.capabilities,
-                        tab.workspaceCwd ?? connection.workspaceCwd,
-                      )?.id
-                    : undefined),
-              };
-            }
-          } else if (tab.targetKind === 'scheduled_task') {
+          if (tab.targetKind === 'scheduled_task') {
             const task = findRestoredScheduledTask(
               Array.from(
                 getScheduledTasksByTurn(sourceMessages).values(),
@@ -8108,6 +8066,16 @@ export function App({
       workspace.client,
     ],
   );
+  const hydrateReviewTurnHistoryTab = useReviewTurnHistoryHydration({
+    client: workspace.client,
+    currentSessionId: connection.sessionId,
+    currentArtifactsRef: artifactsRef,
+    filterReviewChanges,
+    ownerGuard: sessionOwnerGuard,
+    setTabs: setArtifactPanelTabs,
+    unavailableMessage: t('rightPanel.savedContentUnavailable'),
+    maxPages: MAX_ARTIFACT_PANEL_TRANSCRIPT_PAGES,
+  });
   const selectArtifactPanelTab = useCallback(
     (tabId: string) => {
       setArtifactPanelTabs((tabs) =>
@@ -8125,8 +8093,15 @@ export function App({
       void hydratePendingArtifactPanelTab(
         tab?.kind === 'pending' ? tab : undefined,
       );
+      void hydrateReviewTurnHistoryTab(
+        tab?.kind === 'review' ? tab : undefined,
+      );
     },
-    [hydratePendingArtifactPanelTab, hydrateRestoredAttachmentTab],
+    [
+      hydratePendingArtifactPanelTab,
+      hydrateRestoredAttachmentTab,
+      hydrateReviewTurnHistoryTab,
+    ],
   );
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
@@ -8451,12 +8426,18 @@ export function App({
                 case 'turn_calls':
                   return { ...tab, sessionId: connection.sessionId };
                 case 'review': {
+                  if (
+                    !reviewFallbackEnabled &&
+                    !rightPanelItems.includes('changeOverview')
+                  )
+                    return undefined;
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;
                   const prepared = prepareRestoredReviewTab({
                     tab,
                     changeOverviewEnabled:
                       rightPanelItems.includes('changeOverview'),
+                    reviewEnabled: reviewFallbackEnabled,
                     fallbackWorkspaceCwd: connection.workspaceCwd,
                     resolveWorkspaceId: (cwd) =>
                       resolveArtifactWorkspaceOwner(workspace.capabilities, cwd)
@@ -8848,6 +8829,9 @@ export function App({
       void hydratePendingArtifactPanelTab(
         activeTab?.kind === 'pending' ? activeTab : undefined,
       );
+      void hydrateReviewTurnHistoryTab(
+        activeTab?.kind === 'review' ? activeTab : undefined,
+      );
     };
     void restore().catch((error: unknown) => {
       if (cancelled) return;
@@ -8869,11 +8853,13 @@ export function App({
     getDefaultReviewPanelWidth,
     hydratePendingArtifactPanelTab,
     hydrateRestoredAttachmentTab,
+    hydrateReviewTurnHistoryTab,
     panelStateKey,
     supportsTasks,
     resetEmptyArtifactPanel,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
+    reviewFallbackEnabled,
     sessionAgentTraceSupported,
     sessionActions,
     trajectoryAvailable,
@@ -9514,6 +9500,9 @@ export function App({
           void hydratePendingArtifactPanelTab(
             nextActive.kind === 'pending' ? nextActive : undefined,
           );
+          void hydrateReviewTurnHistoryTab(
+            nextActive.kind === 'review' ? nextActive : undefined,
+          );
           return activatedTabs;
         }
         return nextTabs;
@@ -9522,6 +9511,7 @@ export function App({
     [
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
+      hydrateReviewTurnHistoryTab,
       resetEmptyArtifactPanel,
     ],
   );
@@ -27912,7 +27902,9 @@ export function App({
     trajectoryTabId: connection.sessionId
       ? trajectoryTabId(connection.sessionId)
       : undefined,
-    items: isChatEmptyState ? emptyStateRightPanelItems : rightPanelItems,
+    items: isChatEmptyState
+      ? emptyStateRightPanelItems
+      : effectiveRightPanelItems,
     sideTaskAvailable: sideTasksAvailable,
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,

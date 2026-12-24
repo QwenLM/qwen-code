@@ -58,6 +58,10 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
     空态打开默认落在 `Uncommitted`（若已有轮级编辑一并带入 `latestReviewChanges`，
     一键可切 `Turn`）；从对话流 `TurnOutputs` 卡片点击则默认落在 `Turn` 并展开
     目标文件。
+- 若 `rightPanel.items` 不含 `'review'` 但宿主提供了回调（`onRightPanelOpen` 或
+  `onFileReviewOpen`），对话流中的文件变更入口仍保留给宿主接管；当
+  `onRightPanelOpen` 明确返回 `false` 交还操作时，内置 Changes 视图作为回退可用。
+  只有两种内置 Changes 范围都被禁用且没有宿主回调时，才跳过恢复的 review 页签。
 - 当单例 `Changes` 页签（`kind === 'review'`）已打开、用户再次点击对话中的某轮
   `TurnOutputs` 卡片或文件行时，更新页签的 `changes`、`selectedPath`、
   `initialScope: 'turn'` 并递增单调计数 `scopeRequestId`，面板立即切回 `Turn`
@@ -116,6 +120,12 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
   - 否则自动迁移为统一的 `id: 'review'`、`kind: 'review'` 页签，设置
     `initialScope: 'uncommitted'`，与可能并存的旧 `review` 页签去重合并，并将
     `activeTabId: 'change_overview'` 重映射为 `'review'`。
+  - `initialScope: 'uncommitted'` 的已保存 `review` 页签在内存找不到轮次编辑时
+    保留 `sourceTurnId` / `sourceToolCallIds`：立即显示 `Uncommitted`，并在后台
+    按标识加载历史 Turn，切到 `Turn` 不会显示另一轮文件。
+  - 旧版未写 `initialScope` 的活动 `review` 页签保持 `Turn`，不再继承未激活的
+    `change_overview` 页签的 `uncommitted` 范围；活动页签为 `change_overview` 时，
+    失效的待恢复 Turn 会并入可用的 Git 页签并在后台补加载历史。
 - 在新建会话空白页（尚无 `sessionId`）打开统一 `review` 页签后，首条消息创建
   会话时，reconciliation effect 自动把 `sourceSessionId` 写入该页签，使其无需
   重开即可加载 worktree 与绑定 PR 范围。
