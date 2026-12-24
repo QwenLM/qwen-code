@@ -416,10 +416,13 @@ describe('complete', () => {
     ];
     expect(await complete(aRoute, stripMsgs, sig())).toBe('hello anthropic');
     const aReq = srv.requests.at(-1)!;
-    expect(aReq.headers['authorization']).toBeUndefined();
+    expect(aReq.headers['x-api-key']).toBeUndefined();
     expect(aReq).toMatchObject({
       url: '/v1/messages',
-      headers: { 'x-api-key': 'ant-token', 'anthropic-version': '2023-06-01' },
+      headers: {
+        authorization: 'Bearer ant-token',
+        'anthropic-version': '2023-06-01',
+      },
       body: { model: 'claude-haiku', max_tokens: 4096, messages: clean },
     });
     run({ role: 'assistant', stop_reason: null, content: [txt('proxy-ok')] });

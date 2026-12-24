@@ -69,6 +69,7 @@ export interface PromptLedgerTerminalRecord {
   v: 1;
   promptId: string;
   terminal: PromptLedgerTerminalState;
+  turnId?: string;
   /** Machine-readable cause: `daemon_shutdown`, `channel_closed`, `daemon_lost`, ... */
   code?: string;
   stopReason?: string;
@@ -250,6 +251,9 @@ function coercePromptLedgerRecord(
     v: 1,
     promptId,
     terminal,
+    ...(typeof record['turnId'] === 'string' && record['turnId'].trim()
+      ? { turnId: record['turnId'] }
+      : {}),
     ...(typeof code === 'string' ? { code } : {}),
     ...(typeof stopReason === 'string' ? { stopReason } : {}),
     ...(awaitingUserInput === true ? { awaitingUserInput: true } : {}),
