@@ -13,6 +13,54 @@ import {
 
 const PROCESS_START_TOLERANCE_MS = 5_000;
 const PROCESS_START_LEAD_MS = 10 * 60_000;
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Carries the original OS process start time across an in-place `execve`
+ * self-update (`<pid>:<iso>`). Bound to the process PID and consumed once on
+ * startup so spawned children never inherit it.
+ */
+export const DAEMON_UPDATE_PROCESS_STARTED_AT_ENV =
+  'QWEN_SERVE_PROCESS_STARTED_AT';
+
+export function formatExecveProcessStartedAt(
+  pid: number,
+  startedAtIso: string,
+): string {
+  return `${pid}:${startedAtIso}`;
+}
+
+export function parseExecveProcessStartedAt(
+  raw: string | undefined,
+  expectedPid: number = process.pid,
+  nowMs: number = Date.now(),
+): string | undefined {
+  if (!raw) return undefined;
+  const separator = raw.indexOf(':');
+  if (separator <= 0) return undefined;
+  const pidPart = raw.slice(0, separator);
+  if (!/^\d+$/.test(pidPart) || Number(pidPart) !== expectedPid) {
+    return undefined;
+  }
+  const timestamp = raw.slice(separator + 1);
+  if (!ISO_TIMESTAMP_RE.test(timestamp)) return undefined;
+  const parsed = Date.parse(timestamp);
+  if (!Number.isFinite(parsed) || parsed > nowMs + PROCESS_START_TOLERANCE_MS) {
+    return undefined;
+  }
+  return new Date(parsed).toISOString();
+}
+
+export function consumeExecveProcessStartedAt(
+  env: NodeJS.ProcessEnv = process.env,
+  expectedPid: number = process.pid,
+  nowMs: number = Date.now(),
+): string | undefined {
+  const raw = env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV];
+  delete env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV];
+  return parseExecveProcessStartedAt(raw, expectedPid, nowMs);
+}
 
 /**
  * The recorded daemon's process start time: ps's lstart on POSIX, and
