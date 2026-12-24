@@ -315,6 +315,17 @@ describe('scheduled-task-webhooks core utilities', () => {
     expect(preview).toContain('[REDACTED]');
     expect(preview).toContain('visible');
 
+    const urlPreview = redactAndTruncatePayloadPreview(
+      {
+        url: 'https://alice:url-s3cret@example.com/hook',
+        plain: 'https://example.com:8443/hook',
+      },
+      '',
+    );
+    expect(urlPreview).not.toContain('url-s3cret');
+    expect(urlPreview).toContain('https://alice:[REDACTED]@example.com/hook');
+    expect(urlPreview).toContain('https://example.com:8443/hook');
+
     const rawPreview = redactAndTruncatePayloadPreview(
       undefined,
       'privateKey=raw-private password=raw-password',
@@ -631,6 +642,17 @@ describe('scheduled-task-webhooks core utilities', () => {
         }),
       ).rejects.toMatchObject({ code: 'webhook_store_corrupt' });
       expect(await fs.readFile(configPath, 'utf8')).toBe(corruptConfig);
+
+      const malformedFilterConfig = JSON.parse(validConfig) as {
+        webhooks: Array<Record<string, unknown>>;
+      };
+      malformedFilterConfig.webhooks[0]!['filter'] = { conditions: 'bogus' };
+      const malformedFilterRaw = JSON.stringify(malformedFilterConfig);
+      await fs.writeFile(configPath, malformedFilterRaw, 'utf8');
+      await expect(
+        getScheduledTaskWebhookRecord(workspaceCwd, 'task-a', 'sess-1'),
+      ).rejects.toMatchObject({ code: 'webhook_store_corrupt' });
+      expect(await fs.readFile(configPath, 'utf8')).toBe(malformedFilterRaw);
 
       await fs.writeFile(configPath, validConfig, 'utf8');
       await appendScheduledTaskWebhookDelivery(

@@ -77,6 +77,9 @@ const SENSITIVE_KEY_RE =
 const RAW_AUTHORIZATION_HEADER_RE =
   /((?:proxy-)?authorization\s*[:=]\s*)([^\r\n]+)/gi;
 
+const RAW_URL_USERINFO_RE =
+  /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(@)/gi;
+
 const RAW_TEXT_CREDENTIAL_RE =
   /(authorization\s*[:=]\s*(?:bearer|basic|token)\s+|bearer\s+|(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*)([^\s"',;}&]+)/gi;
 
@@ -107,6 +110,7 @@ const RAW_SINGLE_QUOTED_VALUE_RE =
 function redactInlineSecretText(text: string): string {
   return text
     .replace(RAW_AUTHORIZATION_HEADER_RE, '$1[REDACTED]')
+    .replace(RAW_URL_USERINFO_RE, '$1[REDACTED]$3')
     .replace(RAW_JSON_KEY_VALUE_RE, '$1[REDACTED]$3')
     .replace(RAW_DOUBLE_KEY_SINGLE_VALUE_RE, '$1[REDACTED]$3')
     .replace(RAW_SINGLE_QUOTED_KEY_VALUE_RE, '$1[REDACTED]$3')
@@ -438,6 +442,10 @@ function isStoredWebhook(raw: unknown): raw is StoredScheduledTaskWebhook {
     typeof raw['updatedAt'] !== 'number'
   ) {
     return false;
+  }
+  if (raw['filter'] !== undefined) {
+    const filterResult = validateAndNormalizeWebhookFilter(raw['filter']);
+    if (filterResult.error) return false;
   }
   return true;
 }
