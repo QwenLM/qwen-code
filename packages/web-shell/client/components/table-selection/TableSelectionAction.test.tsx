@@ -206,6 +206,31 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('closes fullscreen and cell dialogs when the composer scope changes', async () => {
+    await render(markdown);
+    const fullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    act(() => fullscreen.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    target = { ...target, scope: 'another/session' };
+    await render(markdown);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'tbody td[data-row-index][data-column-index]',
+    )!;
+    act(() =>
+      cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    target = { ...target, scope: 'workspace/session' };
+    await render(markdown);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
     await render(markdown);
     const fullscreen = container.querySelector<HTMLButtonElement>(

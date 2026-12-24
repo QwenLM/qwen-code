@@ -383,6 +383,56 @@ test.describe('enhanced table fullscreen', () => {
       .toBe(chatTop);
   });
 
+  test('closes table dialogs when browser history leaves the chat @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, { theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]').first();
+    const rail = page.locator('[data-web-shell-navigation-rail]');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await page.goBack();
+    await expect(table).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Sort by Name', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
+      .click();
+    const firstCell = table.locator(
+      'td[data-row-index="0"][data-column-index="0"]',
+    );
+    await expect(firstCell).toHaveText('Item 80');
+
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await expect(
+      page.getByRole('dialog', { name: 'Fullscreen' }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await table
+      .locator('td[data-row-index="0"][data-column-index="0"]')
+      .dblclick();
+    await expect(
+      page.getByRole('dialog', { name: /^Current field value/ }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await expect(firstCell).toHaveText('Item 80');
+  });
+
   test('preserves sorting, filters, column settings, density, details and selection', async ({
     page,
     context,
