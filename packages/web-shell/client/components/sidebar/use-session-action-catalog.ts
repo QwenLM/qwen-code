@@ -36,12 +36,45 @@ const CONCURRENCY = 4;
 
 type SourceRows = Map<string, DaemonSessionSummary>;
 
-function add(rows: SourceRows, session: DaemonSessionSummary) {
-  const previous = rows.get(session.sessionId);
-  rows.set(
-    session.sessionId,
-    previous ? mergeActionSummary(previous, session) : session,
-  );
+type SidebarSnapshot = Map<string | undefined, SourceRows>;
+
+function belongsTo(session: DaemonSessionSummary, cwd?: string) {
+  return cwd
+    ? session.workspaceCwd === cwd && session.sourceType !== 'standalone'
+    : session.sourceType === 'standalone';
+}
+
+interface Update {
+  sessions: DaemonSessionSummary[];
+  sidebar?: SourceRows;
+  complete: boolean;
+  fromSubscription?: boolean;
+}
+
+interface Source {
+  rows: SourceRows;
+  sidebar: SourceRows;
+}
+
+function applyUpdate(previous: Source | undefined, update: Update): Source {
+  const rows = new Map(update.complete ? undefined : previous?.rows);
+  const baseline = update.fromSubscription ? update.sidebar : previous?.sidebar;
+  const sidebar = new Map(update.complete ? baseline : previous?.sidebar);
+  for (const session of update.sessions) {
+    const id = session.sessionId;
+    const prior = rows.get(id) ?? previous?.rows.get(id);
+    rows.set(
+      id,
+      prior ? mergeActionSummary(prior, session, 'server') : session,
+    );
+    const visible =
+      session.prs === undefined && prior
+        ? previous?.sidebar.get(id)
+        : update.sidebar?.get(id);
+    if (visible) sidebar.set(id, visible);
+    else sidebar.delete(id);
+  }
+  return { rows, sidebar };
 }
 
 export function useSessionActionCatalog({
@@ -92,11 +125,37 @@ export function useSessionActionCatalog({
     scope: typeof scope;
     refreshKey?: number;
     refreshing?: boolean;
-    rows: Map<string | undefined, SourceRows>;
+    rows: Map<string | undefined, Source>;
     partial: boolean;
   }>();
   const active = standalone || scope.cwds.size > 0;
   const refreshStandalone = useRef<(() => void) | undefined>(undefined);
+
+  // Live patches retain the PR array. Compare against the bindings visible
+  // when a read began, not the sidebar visible when its last page resolves.
+  const sidebar = useRef<SidebarSnapshot>(new Map());
+  useEffect(() => {
+    const snapshot: SidebarSnapshot = new Map();
+    function record(cwd: string | undefined, session: DaemonSessionSummary) {
+      const source =
+        snapshot.get(cwd) ?? new Map<string, DaemonSessionSummary>();
+      source.set(session.sessionId, session);
+      snapshot.set(cwd, source);
+    }
+    if (active) {
+      for (const s of sessions ?? [])
+        if (
+          s.workspaceCwd &&
+          scope.cwds.has(s.workspaceCwd) &&
+          belongsTo(s, s.workspaceCwd)
+        )
+          record(s.workspaceCwd, s);
+      if (standalone)
+        for (const s of standaloneSessions ?? [])
+          if (belongsTo(s)) record(undefined, s);
+    }
+    sidebar.current = snapshot;
+  }, [active, scope, sessions, standalone, standaloneSessions]);
 
   // The shared store is keyed by client, not by the host's authorization epoch.
   const cacheOwners = useRef(new WeakMap<DaemonClient, string | null>());
@@ -113,8 +172,37 @@ export function useSessionActionCatalog({
     const store = getSessionCatalogStore(scope.client);
     const incomplete = new Set<string | undefined>();
     const ids = new Map<string, Set<string>>();
-    const pending = new Map<string | undefined, Set<string>>();
+    // null requests a full read even when every live ID is already known.
+    let pending = new Map<string | undefined, Set<string> | null>();
+    // A newer head can land while an older walk is still paging. A complete
+    // head supersedes that walk; partial heads protect only their own rows.
+    const walking = new Map<
+      string | undefined,
+      { covered: Set<string>; degraded: boolean }
+    >();
+    const scanStart = new Map<string, number>();
     let running = false;
+
+    function publish(updates: Map<string | undefined, Update>) {
+      for (const [cwd, update] of updates) {
+        if (!cwd) continue;
+        const known = update.complete
+          ? new Set<string>()
+          : (ids.get(cwd) ?? new Set<string>());
+        for (const session of update.sessions) known.add(session.sessionId);
+        ids.set(cwd, known);
+      }
+      const partial = incomplete.size > 0;
+      const refreshing = running;
+      setResult((previous) => {
+        const rows = new Map(
+          previous?.scope === scope ? previous.rows : undefined,
+        );
+        for (const [cwd, update] of updates)
+          rows.set(cwd, applyUpdate(rows.get(cwd), update));
+        return { scope, refreshKey, rows, partial, refreshing };
+      });
+    }
 
     async function scan(initial = false) {
       if (running || signal.aborted) return;
@@ -125,10 +213,15 @@ export function useSessionActionCatalog({
       }
       // A signal during pagination may already be covered by the completed walk.
       for (const [cwd, candidates] of pending) {
-        if (!cwd || [...candidates].some((id) => !ids.get(cwd)?.has(id)))
+        if (
+          !cwd ||
+          !candidates ||
+          [...candidates].some((id) => !ids.get(cwd)?.has(id))
+        )
           sources.push(cwd);
       }
-      pending.clear();
+      const batch = pending;
+      pending = new Map();
       if (!sources.length) return;
       running = true;
       if (!initial)
@@ -138,20 +231,39 @@ export function useSessionActionCatalog({
             : previous,
         );
       const queue = sources.values();
-      const pages = new Map<string | undefined, DaemonSessionSummary[]>();
+      const pages = new Map<string | undefined, Update>();
       async function worker() {
         for (const workspaceCwd of queue) {
           if (signal.aborted) return;
           const entries: DaemonSessionSummary[] = [];
-          pages.set(workspaceCwd, entries);
-          incomplete.delete(workspaceCwd);
+          walking.set(workspaceCwd, { covered: new Set(), degraded: false });
+          const forceRead =
+            !!workspaceCwd &&
+            (batch.get(workspaceCwd) === null ||
+              pending.get(workspaceCwd) === null);
+          if (workspaceCwd) {
+            if (forceRead) pending.delete(workspaceCwd);
+            scanStart.set(workspaceCwd, store.getWorkspaceRequestSequence());
+          }
+          const update = {
+            sessions: entries,
+            sidebar: sidebar.current.get(workspaceCwd),
+            fromSubscription: forceRead,
+            complete: true,
+          };
+          pages.set(workspaceCwd, update);
           const seen = new Set<string>();
           let cursor: string | undefined;
           try {
             do {
               // The shared reuse lookup matches heads only, even given a cursor.
               const head =
-                initial && workspaceCwd && !cursor && sameOwner && !refreshKey
+                initial &&
+                workspaceCwd &&
+                !forceRead &&
+                !cursor &&
+                sameOwner &&
+                !refreshKey
                   ? await store.getFreshOrInFlightWorkspacePage(
                       workspaceCwd,
                       scope.workspaceOptions,
@@ -175,29 +287,22 @@ export function useSessionActionCatalog({
                       signal,
                     })));
               if (signal.aborted) return;
+              if (!walking.has(workspaceCwd)) break;
               if (page.truncated || page.liveMergeFailed)
-                incomplete.add(workspaceCwd);
+                update.complete = false;
               for (const session of page.sessions) {
-                if (
-                  workspaceCwd
-                    ? session.workspaceCwd !== workspaceCwd ||
-                      session.sourceType === 'standalone'
-                    : session.sourceType !== 'standalone'
-                ) {
-                  incomplete.add(workspaceCwd);
-                  continue;
-                }
-                entries.push(session);
+                if (belongsTo(session, workspaceCwd)) entries.push(session);
+                else update.complete = false;
               }
               cursor = page.nextCursor;
               if (cursor && seen.has(cursor)) {
-                incomplete.add(workspaceCwd);
+                update.complete = false;
                 break;
               }
               if (cursor) seen.add(cursor);
             } while (cursor);
           } catch {
-            incomplete.add(workspaceCwd);
+            update.complete = false;
           }
         }
       }
@@ -205,25 +310,34 @@ export function useSessionActionCatalog({
         Array.from({ length: Math.min(CONCURRENCY, sources.length) }, worker),
       );
       if (signal.aborted) return;
-      for (const [cwd, page] of pages)
-        if (cwd) ids.set(cwd, new Set(page.map((s) => s.sessionId)));
-      const failures = new Set(incomplete);
-      setResult((previous) => {
-        const rows = new Map(
-          previous?.scope === scope ? previous.rows : undefined,
-        );
-        for (const [cwd, page] of pages) {
-          const source = new Map(failures.has(cwd) ? rows.get(cwd) : undefined);
-          for (const session of page) add(source, session);
-          rows.set(cwd, source);
+      for (const [cwd, update] of pages) {
+        const walk = walking.get(cwd);
+        if (!walk) {
+          pages.delete(cwd);
+          continue;
         }
-        return { scope, refreshKey, rows, partial: failures.size > 0 };
-      });
+        if (update.complete && !walk.degraded) incomplete.delete(cwd);
+        else incomplete.add(cwd);
+        if (walk.covered.size || walk.degraded) {
+          update.sessions = update.sessions.filter(
+            (s) => !walk.covered.has(s.sessionId),
+          );
+          update.complete = false;
+        }
+      }
+      walking.clear();
       running = false;
+      publish(pages);
       if (pending.size) void scan();
     }
-    function refresh(cwd?: string, candidates: string[] = []) {
-      pending.set(cwd, new Set([...(pending.get(cwd) ?? []), ...candidates]));
+    function refresh(cwd?: string, candidates?: string[]) {
+      const queued = pending.get(cwd);
+      pending.set(
+        cwd,
+        candidates && queued !== null
+          ? new Set([...(queued ?? []), ...candidates])
+          : null,
+      );
       void scan();
     }
     if (scope.standalone) refreshStandalone.current = () => refresh();
@@ -238,19 +352,46 @@ export function useSessionActionCatalog({
           );
           if (added.length) refresh(cwd, added);
         }),
-        store.subscribeWorkspacePages(cwd, () => {
-          const page = store.getFreshWorkspacePage(
-            cwd,
-            scope.workspaceOptions,
-            1_500,
-            'qualified',
-          );
-          if (page)
-            refresh(
-              cwd,
-              page.sessions.map((s) => s.sessionId),
-            );
-        }),
+        // The default-only sidebar cannot certify channel membership.
+        store.subscribeQualifiedWorkspaceHead(
+          cwd,
+          { ...scope.workspaceOptions, sourceType: 'default' },
+          (_, sequence) => {
+            if (sequence > (scanStart.get(cwd) ?? 0)) refresh(cwd);
+          },
+        ),
+        store.subscribeQualifiedWorkspaceHead(
+          cwd,
+          scope.workspaceOptions,
+          (page, sequence) => {
+            if (signal.aborted || sequence <= (scanStart.get(cwd) ?? 0)) return;
+            const sessions = page.sessions.filter((s) => belongsTo(s, cwd));
+            const degraded =
+              page.truncated ||
+              page.liveMergeFailed ||
+              sessions.length !== page.sessions.length;
+            const complete = !page.nextCursor && !degraded;
+            if (complete) {
+              walking.delete(cwd);
+              incomplete.delete(cwd);
+            } else {
+              if (degraded) incomplete.add(cwd);
+              const walk = walking.get(cwd);
+              if (walk) {
+                walk.degraded ||= degraded;
+                for (const session of sessions)
+                  walk.covered.add(session.sessionId);
+              }
+            }
+            const update = {
+              sessions,
+              complete,
+              fromSubscription: true,
+              sidebar: sidebar.current.get(cwd),
+            };
+            publish(new Map([[cwd, update]]));
+          },
+        ),
       ];
     });
     void scan(true);
@@ -276,16 +417,43 @@ export function useSessionActionCatalog({
   const merged = useMemo(() => {
     const rows = new Map<string | undefined, SourceRows>();
     for (const cwd of scope.cwds)
-      rows.set(cwd, new Map(current?.rows.get(cwd)));
+      rows.set(cwd, new Map(current?.rows.get(cwd)?.rows));
     if (scope.standalone)
-      rows.set(undefined, new Map(current?.rows.get(undefined)));
-    function overlay(cwd: string | undefined, session: DaemonSessionSummary) {
+      rows.set(undefined, new Map(current?.rows.get(undefined)?.rows));
+    function overlay(
+      cwd: string | undefined,
+      session: DaemonSessionSummary,
+      remembered = false,
+    ) {
       const source = rows.get(cwd);
-      if (source) add(source, session);
+      if (!source) return;
+      const id = session.sessionId;
+      const prior = source.get(id);
+      const baseline = current?.rows.get(cwd)?.sidebar.get(id);
+      // A metadata patch cannot restore membership removed by a complete page.
+      if (
+        !prior &&
+        baseline &&
+        !session.isArchived &&
+        baseline.updatedAt === session.updatedAt
+      )
+        return;
+      source.set(
+        id,
+        prior
+          ? mergeActionSummary(
+              prior,
+              session,
+              remembered || baseline?.prs === session.prs
+                ? 'previous'
+                : 'incoming',
+            )
+          : session,
+      );
     }
     const previous = archives?.scope === scope ? archives.entries : [];
     for (const { workspaceCwd, session } of previous)
-      overlay(workspaceCwd, session);
+      overlay(workspaceCwd, session, true);
     for (const session of sessions ?? []) {
       if (session.workspaceCwd && session.sourceType !== 'standalone')
         overlay(session.workspaceCwd, session);

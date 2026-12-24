@@ -146,6 +146,8 @@ interface CatalogEntry {
   invalidated: boolean;
   liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
+  loadedRequest?: number;
+  stagedRequest?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -726,6 +728,40 @@ export class SessionCatalogStore {
     return sessions.filter(
       (session) => !this.isSessionDeleted(session.sessionId, workspaceCwd),
     );
+  }
+
+  getWorkspaceRequestSequence(): number {
+    return this.queueSequence;
+  }
+
+  // Unlike generic page notifications, only a new server snapshot can
+  // certify that absent sessions are no longer active.
+  subscribeQualifiedWorkspaceHead(
+    workspaceCwd: string,
+    options: DaemonSessionListPageOptions,
+    listener: (page: DaemonSessionListPage, sequence: number) => void,
+  ): () => void {
+    let seen = this.queueSequence;
+    return this.subscribeWorkspacePages(workspaceCwd, () => {
+      let latest: DaemonSessionListPage | undefined;
+      for (const entry of this.entries.values()) {
+        if (
+          entry.loadedRequest === undefined ||
+          entry.loadedRequest <= seen ||
+          entry.query.routeKind !== 'qualified' ||
+          !this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options) ||
+          entry.invalidated ||
+          entry.snapshot.stale ||
+          entry.snapshot.error ||
+          entry.acceptedRevision < entry.desiredRevision ||
+          !entry.snapshot.page
+        )
+          continue;
+        seen = entry.loadedRequest;
+        latest = entry.snapshot.page;
+      }
+      if (latest) listener(latest, seen);
+    });
   }
 
   subscribeWorkspacePages(
@@ -1942,6 +1978,7 @@ export class SessionCatalogStore {
       entry.invalidated = false;
       entry.retryAt = undefined;
       entry.lastCommittedSeq = ++this.commitSeq;
+      entry.loadedRequest = entry.stagedRequest;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
@@ -2264,6 +2301,7 @@ export class SessionCatalogStore {
     this.activeRequests += 1;
     if (job.background) this.activeBackgroundRequests += 1;
 
+    const sequence = job.sequence + 1;
     const request = this.fetchPage(entry.query);
     let completion: Promise<void>;
     if (job.staged) {
@@ -2273,6 +2311,7 @@ export class SessionCatalogStore {
       completion = request
         .then(
           (page) => {
+            entry.stagedRequest = sequence;
             result = page;
           },
           (error: unknown) => {
@@ -2298,6 +2337,7 @@ export class SessionCatalogStore {
             if (entry.desiredRevision === revision) {
               if (stagedOwnsRevision()) return;
               entry.acceptedRevision = revision;
+              entry.loadedRequest = sequence;
               entry.invalidated = false;
               entry.retryAt = undefined;
               this.setSnapshot(

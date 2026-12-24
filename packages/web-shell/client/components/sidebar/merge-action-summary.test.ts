@@ -59,6 +59,12 @@ describe('mergeActionSummary', () => {
       ).toEqual([['ci']]);
       const merged = mergeActionSummary(scan, sidebar);
       expect(merged.prs?.[0].state).toBe(state);
+      expect(mergeActionSummary(scan, sidebar, 'incoming').prs?.[0].state).toBe(
+        state,
+      );
+      expect(mergeActionSummary(scan, sidebar, 'server').prs?.[0].state).toBe(
+        state === 'closed' ? 'open' : 'merged',
+      );
       expect(buildSessionActionQueue([merged])).toEqual([]);
       expect(mergeActionSummary(sidebar, scan).prs?.[0].state).toBe(state);
       expect(mergeActionSummary(scan, { ...sidebar, prs: [] }).prs).toEqual([]);
@@ -73,7 +79,11 @@ describe('mergeActionSummary', () => {
       isArchived: true,
       isWaitingForPermission: true,
     };
-    expect(mergeActionSummary(scan, sidebar)).toEqual(sidebar);
+    expect(mergeActionSummary(scan, sidebar)).toEqual({
+      ...sidebar,
+      prs: scan.prs,
+    });
+    expect(mergeActionSummary(sidebar, scan).prs).toEqual(scan.prs);
     const unlinked = { ...sidebar, updatedAt: later, prs: [] };
     expect(mergeActionSummary(unlinked, scan)).toEqual(unlinked);
     const replacement = {
