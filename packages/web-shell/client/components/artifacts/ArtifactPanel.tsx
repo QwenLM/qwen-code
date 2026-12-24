@@ -1017,16 +1017,18 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
+  const isFilesPreviewTab =
+    activeTab?.kind === 'file' && activeTab.id.startsWith('files-preview:');
   const activeFilesPreviewScope =
-    activeTab?.kind === 'file' &&
-    activeTab.id.startsWith('files-preview:') &&
+    isFilesPreviewTab &&
     fileScope &&
+    activeTab?.kind === 'file' &&
     activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath)
       ? fileScope
       : undefined;
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
-    activeFilesPreviewScope,
+    isFilesPreviewTab ? (activeFilesPreviewScope ?? null) : undefined,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1559,7 +1561,12 @@ export function ArtifactPanel({
               >
                 <WorkspaceFilesPane
                   fileScope={
-                    fileScope && fileScope.id !== tab.id ? null : fileScope
+                    fileScope &&
+                    (fileScope.id === tab.id ||
+                      (tab.workspaceCwd === fileScope.workspaceCwd &&
+                        tab.workspaceId === fileScope.workspaceId))
+                      ? fileScope
+                      : null
                   }
                   onClose={() => onCloseTab(tab.id)}
                   tab={tab}

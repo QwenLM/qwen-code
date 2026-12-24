@@ -69,36 +69,68 @@ export function reconcileDaemonFilesTabs<
 >(
   tabs: readonly T[],
   scope: { id: string; workspaceCwd: string; workspaceId?: string },
-): { tabs: T[]; staleIds: string[] } {
+): { tabs: T[]; staleIds: string[]; moved: Record<string, string> } {
   const localId =
     scope.workspaceId !== undefined ? `files:${scope.workspaceId}` : undefined;
-  const matchesScope = (tab: T) =>
-    tab.kind === 'files' &&
-    tab.id !== scope.id &&
-    tab.workspaceCwd === scope.workspaceCwd &&
-    tab.workspaceId === scope.workspaceId &&
-    (tab.id === localId || tab.id.startsWith('files:['));
-  const stale = tabs.filter(matchesScope);
-  if (stale.length === 0) return { tabs: [...tabs], staleIds: [] };
-  let assigned = tabs.some(
-    (tab) => tab.kind === 'files' && tab.id === scope.id,
+  const isCanonicalOldId = (id: string) =>
+    (localId !== undefined && id === localId) || id.startsWith('files:[');
+  const migrateId = (tab: T): string | undefined => {
+    if (
+      tab.workspaceCwd !== scope.workspaceCwd ||
+      tab.workspaceId !== scope.workspaceId
+    )
+      return undefined;
+    if (tab.kind === 'files') {
+      return tab.id !== scope.id && isCanonicalOldId(tab.id)
+        ? scope.id
+        : undefined;
+    }
+    if (tab.kind === 'file' && tab.id.startsWith('files-preview:')) {
+      try {
+        const parsed = JSON.parse(tab.id.slice('files-preview:'.length));
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 2 &&
+          typeof parsed[0] === 'string' &&
+          typeof parsed[1] === 'string' &&
+          parsed[0] !== scope.id &&
+          isCanonicalOldId(parsed[0])
+        ) {
+          return filePreviewId(scope.id, parsed[1]);
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+  if (!tabs.some((tab) => migrateId(tab) !== undefined)) {
+    return { tabs: [...tabs], staleIds: [], moved: {} };
+  }
+  const keptIds = new Set(
+    tabs.filter((tab) => migrateId(tab) === undefined).map((tab) => tab.id),
   );
   const next: T[] = [];
+  const staleIds: string[] = [];
+  const moved: Record<string, string> = {};
   for (const tab of tabs) {
-    if (!matchesScope(tab)) {
+    const nextId = migrateId(tab);
+    if (nextId === undefined) {
       next.push(tab);
       continue;
     }
-    if (assigned) continue;
-    assigned = true;
+    staleIds.push(tab.id);
+    moved[tab.id] = nextId;
+    if (keptIds.has(nextId)) continue;
+    keptIds.add(nextId);
     next.push({
       ...tab,
-      id: scope.id,
+      id: nextId,
       workspaceCwd: scope.workspaceCwd,
       workspaceId: scope.workspaceId,
     });
   }
-  return { tabs: next, staleIds: stale.map((tab) => tab.id) };
+  return { tabs: next, staleIds, moved };
 }
 
 export function resolveDaemonFileScope(

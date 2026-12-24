@@ -6191,10 +6191,9 @@ export function App({
     if (!fileScope) return;
     const reconciled = reconcileDaemonFilesTabs(artifactPanelTabs, fileScope);
     if (reconciled.staleIds.length === 0) return;
-    const staleIds = new Set(reconciled.staleIds);
     setArtifactPanelTabs(reconciled.tabs);
     setActiveArtifactPanelTabId((active) =>
-      active && staleIds.has(active) ? fileScope.id : active,
+      active && reconciled.moved[active] ? reconciled.moved[active] : active,
     );
   }, [artifactPanelTabs, fileScope]);
   const webPreviewAvailable =

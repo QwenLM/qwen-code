@@ -1962,11 +1962,11 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
-        Set<String> externalStorages = externalStorageCheckNeeded()
-                ? workspaces.externalStorageIds(tenantId, sessions.stream()
-                        .map(SessionRecord::workspace).filter(Objects::nonNull)
-                        .map(ContextBinding::getStorageId).collect(Collectors.toSet()))
-                : Set.of();
+        Set<String> externalStorages = workspaces.externalStorageIds(tenantId,
+                sessions.stream().map(SessionRecord::workspace)
+                        .filter(Objects::nonNull)
+                        .map(ContextBinding::getStorageId)
+                        .collect(Collectors.toSet()));
         var lifecycleOperations = store.findLatestLifecycleOperations(tenantId, ids);
         List<String> approvalIds = sessions.stream().filter(WorkspaceToolProfiles::supportsApprovalSelection)
                 .map(SessionRecord::sessionId).toList();
@@ -2267,13 +2267,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()
                 && WorkspaceToolProfiles.supportsApprovalMode(session.approvalMode())
                 && (!"yolo".equals(session.approvalMode()) || supportsApprovalSelection(session));
-    }
-
-    private boolean externalStorageCheckNeeded() {
-        return externalWorkspaceEnabled || externalFilesConfiguration
-                || externalExecutionConfiguration
-                || externalUserShellEnabled.getAsBoolean()
-                || externalWebTerminalEnabled.getAsBoolean();
     }
 
     private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,

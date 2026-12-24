@@ -1095,6 +1095,9 @@ class ExternalWorkspaceMaterializationTest {
                     api.create(new TenantContext("tenant", "owner"), "shell", request));
             assertThat(response.getStatusCode().value()).isEqualTo(202);
             assertThat(sessions.requireSession("tenant", response.getBody().id()).toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            assertThat(context.getBean(ManagedAgentService.class)
+                    .getWebShellSessionMetadata("tenant", "owner", response.getBody().id())
+                    .workspace().filesSupported()).isFalse();
             verify(packages).defaultSkillPins("tenant", "owner", "ephemeral-workspace", "shell");
         }
     }

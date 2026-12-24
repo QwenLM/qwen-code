@@ -7,6 +7,7 @@ import type { DaemonCapabilities, DaemonClient } from '@qwen-code/sdk/daemon';
 import type { ArtifactWorkspaceTarget } from './artifact-workspace-target';
 import {
   createDaemonFileActions,
+  filePreviewId,
   reconcileDaemonFilesTabs,
   resolveDaemonFileScope,
   resolveDaemonWorktreePath,
@@ -88,18 +89,33 @@ describe('daemon workspace Files', () => {
       workspaceCwd: '/other',
       workspaceId: 'other',
     };
+    const preview = {
+      id: filePreviewId(stale.id, 'README.md'),
+      kind: 'file',
+      workspaceCwd: '/repo',
+      workspaceId: 'primary',
+    };
+    const nextPreviewId = filePreviewId(active.id, 'README.md');
     expect(reconcileDaemonFilesTabs([stale, other], active)).toEqual({
       tabs: [active, other],
       staleIds: [stale.id],
+      moved: { [stale.id]: active.id },
     });
     expect(reconcileDaemonFilesTabs([active, stale, other], active)).toEqual({
       tabs: [active, other],
       staleIds: [stale.id],
+      moved: { [stale.id]: active.id },
+    });
+    expect(reconcileDaemonFilesTabs([preview], active)).toEqual({
+      tabs: [{ ...preview, id: nextPreviewId }],
+      staleIds: [preview.id],
+      moved: { [preview.id]: nextPreviewId },
     });
     const custom = { ...active, id: 'files:stored' };
     expect(reconcileDaemonFilesTabs([custom], active)).toEqual({
       tabs: [custom],
       staleIds: [],
+      moved: {},
     });
   });
 
