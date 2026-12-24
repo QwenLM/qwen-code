@@ -140,9 +140,37 @@ export function waitForExit(child: AgentProcess): Promise<void> {
   });
 }
 
+const PROCESS_GROUP_POLL_MS = 25;
+
+function isProcessGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function waitForProcessGroupExit(
+  pgid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (isProcessGroupAlive(pgid)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(PROCESS_GROUP_POLL_MS, remaining)),
+    );
+  }
+  return true;
+}
+
 /**
  * Close stdin, SIGTERM the group, wait `graceMs`, then SIGKILL the group
- * (Multica's claude cancel sequence).
+ * (Multica's claude cancel sequence). A launcher may exit while its worker
+ * descendants stay in the spawned process group, so POSIX cleanup waits for
+ * the group, not only the direct child.
  */
 export async function terminateAgentProcess(
   child: AgentProcess,
@@ -152,6 +180,15 @@ export async function terminateAgentProcess(
     child.stdin?.end();
   } catch {
     // Already closed.
+  }
+  if (process.platform !== 'win32' && child.pid) {
+    const pgid = child.pid;
+    if (!isProcessGroupAlive(pgid)) return;
+    killAgentProcessTree(child, 'SIGTERM');
+    if (await waitForProcessGroupExit(pgid, graceMs)) return;
+    killAgentProcessTree(child, 'SIGKILL');
+    await waitForProcessGroupExit(pgid, Math.max(graceMs, 1000));
+    return;
   }
   if (hasExited(child)) return;
   killAgentProcessTree(child, 'SIGTERM');
