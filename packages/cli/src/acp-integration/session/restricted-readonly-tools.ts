@@ -15,7 +15,7 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { RequestError, type PromptResponse } from '@agentclientprotocol/sdk';
 import type {
   Content,
@@ -811,13 +811,18 @@ function runGrepSearch(
   let skippedLargeDirs = 0;
 
   if (resolved.kind === 'file') {
-    candidates = [
-      {
-        realPath: resolved.realPath,
-        relFromSearch: resolved.relPath,
-        relFromRoot: resolved.relPath,
-      },
-    ];
+    candidates = isSkippedWalkDirectory(
+      roots.canonicalRoot,
+      dirname(resolved.realPath),
+    )
+      ? []
+      : [
+          {
+            realPath: resolved.realPath,
+            relFromSearch: resolved.relPath,
+            relFromRoot: resolved.relPath,
+          },
+        ];
   } else {
     const walk = walkWorkspaceFiles(
       roots.canonicalRoot,

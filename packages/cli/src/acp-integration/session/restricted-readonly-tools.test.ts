@@ -122,6 +122,10 @@ describe('restricted read-only workspace tools', () => {
       '.env.sample',
       '.env.template',
     ]);
+    const globbedBinary = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'glob', { pattern: '**/*.bin' }),
+    );
+    expect(globbedBinary.files).toEqual(['src/binary.bin']);
 
     const grepped = JSON.parse(
       executeRestrictedReadOnlyTool(ws, 'grep_search', {
@@ -320,6 +324,21 @@ describe('restricted read-only workspace tools', () => {
       }),
     );
     expect(vendorGrep.matches).toEqual([]);
+
+    const nodeFileGrep = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'grep_search', {
+        pattern: 'IN_NODE_MODULES',
+        path: 'node_modules/pkg/index.js',
+      }),
+    );
+    expect(nodeFileGrep.matches).toEqual([]);
+    const vendorFileGrep = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'grep_search', {
+        pattern: 'IN_VENDOR',
+        path: 'vendor/inner/lib.ts',
+      }),
+    );
+    expect(vendorFileGrep.matches).toEqual([]);
   });
 
   it('distinguishes an exact grep match cap from cross-file truncation', () => {

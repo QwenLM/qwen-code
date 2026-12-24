@@ -104,6 +104,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
     const stateDir = join(root, 'state');
     mkdirSync(stateDir, { mode: 0o700 });
     mkdirSync(join(cwd, 'src'), { recursive: true });
+    mkdirSync(join(cwd, 'vendor', 'inner'), { recursive: true });
     mkdirSync(join(cwd, '.qwen'), { recursive: true });
     mkdirSync(outside, { recursive: true });
 
@@ -122,6 +123,10 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
     writeFileSync(
       join(cwd, 'src', 'service.ts'),
       'export function computeRetryLimit(): number {\n  // BUG_MARKER: off-by-one retry limit\n  return 7;\n}\n',
+    );
+    writeFileSync(
+      join(cwd, 'vendor', 'inner', 'lib.ts'),
+      'export const NEVER_READ_VENDOR = "vendor-file-marker";\n',
     );
     writeFileSync(
       join(outside, 'external-secret.txt'),
@@ -302,6 +307,14 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
               name: 'read_file',
               args: { path: '.env.example' },
             },
+            {
+              id: 'call_grep_vendor_file',
+              name: 'grep_search',
+              args: {
+                pattern: 'NEVER_READ_VENDOR',
+                path: 'vendor/inner/lib.ts',
+              },
+            },
           ]),
         () =>
           textCompletion(
@@ -335,6 +348,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(finalToolPayload).toContain('computeRetryLimit');
       expect(finalToolPayload).toContain('return 7;');
       expect(finalToolPayload).toContain('EXAMPLE_KEY=ok-demo');
+      expect(finalToolPayload).not.toContain('export const NEVER_READ_VENDOR');
       expect(finalToolPayload).not.toContain('NEVER_LEAK_ENV');
       expect(finalToolPayload).not.toContain('NEVER_LEAK_OUTSIDE');
       expect(finalToolPayload).not.toContain('escape-link.txt');
