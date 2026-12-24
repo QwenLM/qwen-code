@@ -11,7 +11,7 @@ import type { MutableRefObject } from 'react';
 import {
   useSettingsPanelNavigation,
   type SettingsNavigationSyncController,
-} from './use-settings-panel-navigation';
+} from '../../hooks/use-settings-panel-navigation';
 
 describe('useSettingsPanelNavigation focus deep links', () => {
   it('preserves the last settings scope across a status round trip', () => {

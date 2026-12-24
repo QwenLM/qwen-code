@@ -12,8 +12,8 @@ import {
   mountComposerHarness,
   restoreComposerPointerDevice,
   unmountComposerMount,
-} from '../test/composerHarness';
-import type { UseComposerCoreReturn } from './useComposerCore';
+} from '../../test/composerHarness';
+import type { UseComposerCoreReturn } from '../../hooks/useComposerCore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
