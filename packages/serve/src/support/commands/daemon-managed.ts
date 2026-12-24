@@ -36,6 +36,7 @@ import {
 } from '../../managed-local-storage-doctor.js';
 import { readManagedLocalStateFile } from '../../managed-local-state.js';
 import {
+  assertWorkerGatewaySpawnPortsAvailable,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
   validateManagedLocalWorkerGatewayUrl,
@@ -933,17 +934,10 @@ export function buildManagedLocalRestartPlan(
       workerGatewayCwd,
     );
     if (workerGatewayConfig.mode === 'spawn') {
-      for (const [label, port] of [
-        ['publicPort', workerGatewayConfig.publicPort],
-        ['providerPort', workerGatewayConfig.providerPort],
-        ['proxyPort', workerGatewayConfig.proxyPort],
-      ] as const) {
-        if (port === record.port) {
-          return {
-            error: `Worker gateway ${label} (${port}) conflicts with daemon port ${record.port}.`,
-          };
-        }
-      }
+      assertWorkerGatewaySpawnPortsAvailable(
+        workerGatewayConfig,
+        new Map([[record.port, 'daemon port']]),
+      );
     }
   } catch (error) {
     return {
@@ -1090,18 +1084,10 @@ export async function validateManagedLocalRestartDatabase(
           [record.port, 'daemon port'],
           [persistedState.javaPort, 'Java control plane port'],
         ]);
-        for (const [label, port] of [
-          ['publicPort', workerGatewayConfig.publicPort],
-          ['providerPort', workerGatewayConfig.providerPort],
-          ['proxyPort', workerGatewayConfig.proxyPort],
-        ] as const) {
-          const conflict = reservedPorts.get(port);
-          if (conflict) {
-            throw new Error(
-              `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
-            );
-          }
-        }
+        assertWorkerGatewaySpawnPortsAvailable(
+          workerGatewayConfig,
+          reservedPorts,
+        );
       }
     }
   }
