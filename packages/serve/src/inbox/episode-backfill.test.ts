@@ -482,11 +482,12 @@ describe('episode-backfill', () => {
       pr: number,
       decisionId: string,
       receipt?: string,
+      current?: string,
     ) =>
-      `{"evidence":{"head":"abc123","threads":[],"signals":["failingCi"]},"case":{"id":"${id}","correlationKey":${JSON.stringify(prKey(pr))},"workspaceId":"ws-a","policyIds":["pol-diag"],"state":"awaiting_user","title":"PR #${pr} CI failure","updatedAt":${nowMs - 3600_000}},"history":[{"at":${nowMs - 3600_000},"state":"awaiting_user","reason":"readonly_diagnosis_ready","decisionId":"${decisionId}"}],"feedback":[],"intents":[{"decisionId":"${decisionId}","action":"dispatch_playbook","playbookId":"diagnose_pr_readonly"${receipt ? `,"receipt":{"id":"${receipt}"}` : ''}}]}`;
+      `{"evidence":{"head":"abc123","threads":[],"signals":["failingCi"]},"case":{"id":"${id}","correlationKey":${JSON.stringify(prKey(pr))},"workspaceId":"ws-a","policyIds":["pol-diag"],"state":"awaiting_user","title":"PR #${pr} CI failure","updatedAt":${nowMs - 3600_000}${current ? `,"decision":{"id":"${current}","action":"defer"}` : ''}},"history":[{"at":${nowMs - 3600_000},"state":"awaiting_user","reason":"readonly_diagnosis_ready","decisionId":"${decisionId}"}],"feedback":[],"intents":[{"decisionId":"${decisionId}","action":"dispatch_playbook","playbookId":"diagnose_pr_readonly"${receipt ? `,"receipt":{"id":"${receipt}"}` : ''}}]}`;
     writeFileSync(
       caseFilePath,
-      `[${entry('case-diag', 101, 'dec-diag', 'receipt-diag')},${entry('case-unconfirmed', 102, 'dec-no-receipt')}]`,
+      `[${entry('case-diag', 101, 'dec-diag', 'receipt-diag')},${entry('case-unconfirmed', 102, 'dec-no-receipt')},${entry('case-superseded', 103, 'dec-old', 'receipt-old', 'dec-new')}]`,
       { mode: 0o600 },
     );
     const learning = enabledLearning();
@@ -508,17 +509,20 @@ describe('episode-backfill', () => {
     });
     expect(
       await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
-    ).toEqual(counts(0, 1, 0));
-    expect(store.list().items).toMatchObject([
-      {
-        source: 'backfill',
-        outcome: 'readonly_diagnosis_ready',
-        proposedAction: 'dispatch_playbook',
-        proposedPlaybook: 'diagnose_pr_readonly',
-        decisionId: 'dec-diag',
-        sessionOwnership: 'agent_private',
-      },
-    ]);
+    ).toEqual(counts(0, 2, 0));
+    expect(
+      store
+        .list()
+        .items.map((item) => item.decisionId)
+        .sort(),
+    ).toEqual(['dec-diag', 'dec-old']);
+    expect(store.list().items[0]).toMatchObject({
+      source: 'backfill',
+      outcome: 'readonly_diagnosis_ready',
+      proposedAction: 'dispatch_playbook',
+      proposedPlaybook: 'diagnose_pr_readonly',
+      sessionOwnership: 'agent_private',
+    });
   });
   it('recovers confirmed undos from real-bound audit snapshots once, ignoring pending entries', async () => {
     expect(DEFAULT_INBOX_AUDIT_FILE_BYTES).toBe(6_553_600);

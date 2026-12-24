@@ -594,15 +594,18 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
 
     // Same head retry must not offer diagnose_pr_readonly again
     ctx.store.retry(ctx.initial.id, afterDiag.case.revision);
-    await ctx.runStep(
-      ac.signal,
-      (p) => {
-        expect(p).not.toContain('diagnose_pr_readonly');
-        expect(p).not.toContain('maintain_pr');
-        return planReply({ action: 'escalate_human' });
-      },
-      false,
-    );
+    let retryPrompt = '';
+    completeMock.mockImplementationOnce(async (_r, p) => {
+      retryPrompt = p;
+      return planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      });
+    });
+    await ctx.execution.decide(ctx.execution.work()[0]!, 1, ac.signal);
+    expect(retryPrompt).not.toContain('diagnose_pr_readonly');
+    expect(retryPrompt).not.toContain('maintain_pr');
+    expect(ctx.execution.work()).toEqual([]);
     expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
     expect(ctx.calls).toHaveLength(1);
 

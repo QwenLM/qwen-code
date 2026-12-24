@@ -839,12 +839,15 @@ function scanCaseJournal(
       });
     }
 
-    for (const hist of history) {
+    for (const [histIndex, hist] of history.entries()) {
       if (
         hist.at < sinceMs ||
         hist.at > untilMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
-        hist.decisionId !== attributedDecisionId
+        !hist.decisionId ||
+        history
+          .slice(histIndex + 1)
+          .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
       ) {
         continue;
       }
