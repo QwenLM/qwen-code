@@ -180,31 +180,44 @@ describe('ManagedStandaloneApp local self-update integration (--managed-only)', 
     ).toBe(false);
   });
 
-  it('does not expose ManagedLocalUpdateContext or probe /daemon/update when localUpdateAvailable is absent or false', async () => {
-    window.history.replaceState(null, '', '/?localUpdateAvailable=true');
-    const fetchMock = vi.fn(async (input: string) => {
-      if (input.endsWith('/managed/boot')) {
-        return Response.json({ ...BOOT, localOpsAvailable: false });
-      }
-      throw new Error(`Unexpected fetch: ${input}`);
-    });
-    vi.stubGlobal('fetch', fetchMock);
+  it.each([undefined, false] as const)(
+    'does not expose ManagedLocalUpdateContext or probe /daemon/update when localUpdateAvailable is %s',
+    async (localUpdateAvailable) => {
+      window.history.replaceState(null, '', '/?localUpdateAvailable=true');
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input.endsWith('/managed/boot')) {
+          return Response.json({
+            ...BOOT,
+            localOpsAvailable: false,
+            ...(localUpdateAvailable === false
+              ? { localUpdateAvailable: false }
+              : {}),
+          });
+        }
+        throw new Error(`Unexpected fetch: ${input}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
-    await act(async () => {
-      root.render(
-        <ManagedStandaloneApp daemonToken="secret">
-          {() => null}
-        </ManagedStandaloneApp>,
+      await act(async () => {
+        root.render(
+          <ManagedStandaloneApp daemonToken="secret">
+            {() => null}
+          </ManagedStandaloneApp>,
+        );
+      });
+      await flush();
+
+      const probeEl = host.querySelector(
+        '[data-testid="managed-update-probe"]',
       );
-    });
-    await flush();
-
-    const probeEl = host.querySelector('[data-testid="managed-update-probe"]');
-    expect(probeEl?.getAttribute('data-has-local-update')).toBe('false');
-    expect(
-      fetchMock.mock.calls.some(([u]) => String(u).includes('/daemon/update')),
-    ).toBe(false);
-  });
+      expect(probeEl?.getAttribute('data-has-local-update')).toBe('false');
+      expect(
+        fetchMock.mock.calls.some(([u]) =>
+          String(u).includes('/daemon/update'),
+        ),
+      ).toBe(false);
+    },
+  );
 
   it('hides local update controls inside desktop shell even when /managed/boot sets localUpdateAvailable: true', async () => {
     (window as { __TAURI__?: unknown }).__TAURI__ = {

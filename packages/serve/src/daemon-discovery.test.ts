@@ -363,10 +363,6 @@ describe('daemon discovery records', () => {
     tracker.publish(record());
     tracker.remove();
     expect(readDaemonToken(4170, process.pid, dir)).toBeUndefined();
-
-    tracker.publish(record());
-    tracker.remove({ preserveToken: true });
-    expect(readDaemonToken(4170, process.pid, dir)).toBeUndefined();
   });
 
   it('round-trips managedLocal metadata and rejects secret or malformed managedLocal fields', () => {

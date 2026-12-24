@@ -777,4 +777,51 @@ describe('UpdateControl', () => {
     await flushReact();
     expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
   });
+
+  it('serializes refreshTrigger polls behind an in-flight poll and runs the pending check after it settles', async () => {
+    let resolveFirst: (value: DaemonUpdateStatus) => void = () => {};
+    client.daemonUpdateStatus
+      .mockReturnValueOnce(
+        new Promise<DaemonUpdateStatus>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(ready);
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.4"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => bump());
+    await flushReact();
+    // The in-flight poll still owns the check loop; no concurrent request.
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst({
+        state: 'up-to-date',
+        currentVersion: '0.24.4',
+        canInstall: false,
+      });
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+  });
 });

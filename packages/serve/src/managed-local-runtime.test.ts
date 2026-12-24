@@ -488,9 +488,9 @@ describe.skipIf(process.platform === 'win32')(
       await installHome();
       const colocated = await install(path.join(directory, 'managed-runtime'));
       const entry = path.join(directory, 'cli.js');
-      expect((await resolveManagedLocalRuntime(entry)).serverJar).toBe(
-        path.join(colocated, 'server.jar'),
-      );
+      const runtime = await resolveManagedLocalRuntime(entry);
+      expect(runtime.serverJar).toBe(path.join(colocated, 'server.jar'));
+      expect(runtime.source).toBe('colocated');
       await rm(path.join(colocated, 'manifest.json'));
       await expect(resolveManagedLocalRuntime(entry)).rejects.toThrow(
         `invalid at ${colocated}`,

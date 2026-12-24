@@ -18,6 +18,7 @@ import { setServeHost } from './host.js';
 import express from 'express';
 import request from 'supertest';
 import {
+  daemonTokenFilePath,
   readDaemonDiscoveries,
   readDaemonToken,
   writeDaemonToken,
@@ -43,8 +44,17 @@ const mocks = vi.hoisted(() => ({
   releaseLease: vi.fn(),
 }));
 
+const imageProxyMocks = vi.hoisted(() => ({
+  register: vi.fn(),
+  dispose: vi.fn(),
+}));
+
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.settings,
+}));
+
+vi.mock('./routes/image-proxy.js', () => ({
+  registerImageProxyRoutes: imageProxyMocks.register,
 }));
 
 const BROWSER_TOKEN = 'managed-only-update-browser-token-123456';
@@ -64,6 +74,8 @@ describe('managed-local pure gateway self-update routes', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    imageProxyMocks.register.mockReturnValue(imageProxyMocks.dispose);
+    imageProxyMocks.dispose.mockResolvedValue(undefined);
     lastJavaBody = '';
     lastJavaSignature = '';
     rootDir = await realpath(
@@ -305,6 +317,13 @@ describe('managed-local pure gateway self-update routes', () => {
       expect(readyBody.state).toBe('ready');
     });
 
+    let releaseActivate: () => void = () => {};
+    mocks.activate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseActivate = () => resolve({ launcher: launcherFile });
+        }),
+    );
     const restartRes = await fetch(`${gateway.url}/daemon/update/restart`, {
       method: 'POST',
       headers: { ...auth, 'Content-Type': 'application/json' },
@@ -314,16 +333,22 @@ describe('managed-local pure gateway self-update routes', () => {
     expect((await restartRes.json()).state).toBe('restarting');
 
     await vi.waitFor(() => {
-      expect(restartForUpdate).toHaveBeenCalledExactlyOnceWith(launcherFile);
+      expect(mocks.activate).toHaveBeenCalledTimes(1);
     });
-    expect(mocks.activate).toHaveBeenCalledTimes(1);
-    const cleanupCallsBeforeClose = mocks.cleanup.mock.calls.length;
+    expect(mocks.cleanup).not.toHaveBeenCalled();
 
     await gateway.close();
     gateway = undefined;
-    // Ordinary close after restartStarted must not run cleanup again.
-    expect(mocks.cleanup).toHaveBeenCalledTimes(cleanupCallsBeforeClose);
+    // In-flight restart owns the staged payload: closing the gateway while
+    // activate() is pending must not let cleanup delete it.
+    expect(mocks.cleanup).not.toHaveBeenCalled();
     expect(mocks.releaseLease).toHaveBeenCalledTimes(1);
+
+    releaseActivate();
+    await vi.waitFor(() => {
+      expect(restartForUpdate).toHaveBeenCalledExactlyOnceWith(launcherFile);
+    });
+    expect(mocks.cleanup).toHaveBeenCalledTimes(1);
   });
 
   it('cleans up a staged unactivated update and releases version lease on ordinary close', async () => {
@@ -444,6 +469,53 @@ describe('managed-local pure gateway self-update routes', () => {
         () => Date.now(),
       ),
     ).toBe(false);
+  });
+
+  it('keeps close pending until the lazy image-proxy disposal settles', async () => {
+    let releaseDispose: () => void = () => {};
+    imageProxyMocks.dispose.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        releaseDispose = resolve;
+      }),
+    );
+    gateway = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate: vi.fn(async () => {}),
+    });
+    const auth = { Authorization: `Bearer ${BROWSER_TOKEN}` };
+    const response = await fetch(
+      `${gateway.url}/image-proxy?url=${encodeURIComponent('https://93.184.216.34/shot.png')}`,
+      { headers: auth },
+    );
+    expect(response.status).toBe(404);
+    expect(imageProxyMocks.register).toHaveBeenCalledTimes(1);
+
+    let closeSettled = false;
+    const closing = gateway.close().then(() => {
+      closeSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closeSettled).toBe(false);
+    releaseDispose();
+    await closing;
+    expect(imageProxyMocks.dispose).toHaveBeenCalledTimes(1);
+    expect(closeSettled).toBe(true);
+    gateway = undefined;
+  });
+
+  it('finishes closing the listener and releasing the lease when token cleanup fails', async () => {
+    gateway = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate: vi.fn(async () => {}),
+    });
+    await mkdir(daemonTokenFilePath(gateway.port, process.pid, discoveryDir), {
+      recursive: true,
+    });
+    const handle = gateway;
+    gateway = undefined;
+    await expect(handle.close()).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(handle.server.listening).toBe(false);
+    expect(mocks.releaseLease).toHaveBeenCalledTimes(1);
   });
 
   it('removes the persisted token sidecar on normal close and preserves it for update close', async () => {

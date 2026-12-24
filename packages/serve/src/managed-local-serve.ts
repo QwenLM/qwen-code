@@ -400,8 +400,6 @@ async function stopChild(
 export interface ManagedLocalServeDeps {
   /** Only CLI entrypoints opt into replacing their own process on update. */
   updateRestartArgv?: readonly string[];
-  /** Custom update restarter override (primarily for tests). */
-  restartForUpdate?: (launcher: string) => Promise<void>;
 }
 
 export function managedLocalStandaloneArtifactName(
@@ -620,7 +618,6 @@ export async function runManagedLocalServe(
   let failure: Error | undefined;
   let harnessStartupFailure: Error | undefined;
   let closing: Promise<void> | undefined;
-  let preserveDaemonTokenOnUpdateRestart = false;
   const shutdownAbort = new AbortController();
   const harnessRestartTimestamps: number[] = [];
   let finish: (code: number) => void = () => {};
@@ -632,6 +629,7 @@ export async function runManagedLocalServe(
     shutdownOptions: {
       finishProcess?: boolean;
       abortOnFrontDoorCloseError?: boolean;
+      preserveDaemonToken?: boolean;
     } = {},
   ): Promise<void> => {
     const finishProcess = shutdownOptions.finishProcess ?? true;
@@ -653,7 +651,7 @@ export async function runManagedLocalServe(
       let frontDoorError: unknown;
       try {
         await frontDoor?.close(
-          preserveDaemonTokenOnUpdateRestart
+          shutdownOptions.preserveDaemonToken
             ? { preserveDaemonToken: true }
             : undefined,
         );
@@ -1453,9 +1451,8 @@ export async function runManagedLocalServe(
         options.managedOnly,
         runtimeMetadata.javaSource,
       );
-    let restartForUpdate: ((launcher: string) => Promise<void>) | undefined =
-      deps.restartForUpdate;
-    if (!restartForUpdate && deps.updateRestartArgv) {
+    let restartForUpdate: ((launcher: string) => Promise<void>) | undefined;
+    if (deps.updateRestartArgv) {
       const { createDaemonUpdateRestarter } = await import(
         './daemon-update-restart.js'
       );
@@ -1478,6 +1475,7 @@ export async function runManagedLocalServe(
           await shutdown(0, {
             finishProcess: false,
             abortOnFrontDoorCloseError: true,
+            preserveDaemonToken: true,
           });
           updateTeardownStarted = true;
         },
@@ -1487,7 +1485,6 @@ export async function runManagedLocalServe(
           if (closing) {
             throw new Error('Managed server is already shutting down');
           }
-          preserveDaemonTokenOnUpdateRestart = true;
           try {
             await baseRestarter(launcher);
           } catch (error) {
@@ -1502,8 +1499,6 @@ export async function runManagedLocalServe(
                 // Best-effort cleanup; the process exits after teardown.
               }
               finish(1);
-            } else {
-              preserveDaemonTokenOnUpdateRestart = false;
             }
             throw error;
           }

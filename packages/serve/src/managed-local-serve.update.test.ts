@@ -6,12 +6,16 @@
 
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readDaemonToken, writeDaemonToken } from './daemon-discovery.js';
+import {
+  readDaemonToken,
+  removeDaemonToken,
+  writeDaemonToken,
+} from './daemon-discovery.js';
 import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
@@ -47,10 +51,15 @@ vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: mocks.readRuntimeMetadata,
 }));
-vi.mock('./managed-local-state.js', () => ({
-  openManagedLocalState: mocks.openState,
-  resetManagedLocalStorageBeforeStartup: vi.fn(),
-}));
+vi.mock('./managed-local-state.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./managed-local-state.js')>();
+  return {
+    ...actual,
+    openManagedLocalState: mocks.openState,
+    resetManagedLocalStorageBeforeStartup: vi.fn(),
+  };
+});
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
 }));
@@ -305,6 +314,54 @@ describe('runManagedLocalServe update restart wiring', () => {
     // Crucial: finished must NOT resolve before execve replaces the process.
     await new Promise((resolve) => setImmediate(resolve));
     expect(finishedSettled).toBe(false);
+  });
+
+  it('normal close during update launcher version validation does not preserve the token sidecar', async () => {
+    const marker = path.join(tempDir, 'version-check-started');
+    const slowLauncher = path.join(tempDir, 'slow-launcher.sh');
+    await writeFile(
+      slowLauncher,
+      `#!/usr/bin/env sh\nif [ "$1" = "--version" ]; then\n  touch "${marker}"\n  sleep 0.5\n  echo 1.0.0\n  exit 0\nfi\n`,
+      { mode: 0o755 },
+    );
+    const discoveryDir = path.join(tempDir, 'discovery');
+    frontDoorClose.mockImplementation(
+      async (closeOptions?: { preserveDaemonToken?: boolean }) => {
+        if (!closeOptions?.preserveDaemonToken) {
+          removeDaemonToken(4174, process.pid, discoveryDir);
+        }
+      },
+    );
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--managed-only',
+          '--port',
+          '0',
+        ],
+      },
+    );
+    const gatewayOptions = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    writeDaemonToken(4174, process.pid, 'saved-token', discoveryDir);
+
+    const restartAttempt = gatewayOptions.restartForUpdate!(slowLauncher);
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), {
+      timeout: 5000,
+    });
+    await handle.close();
+    expect(frontDoorClose).toHaveBeenCalledWith(undefined);
+    expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
+    await expect(restartAttempt).rejects.toThrow('already shutting down');
   });
 
   it.each([false, true] as const)(

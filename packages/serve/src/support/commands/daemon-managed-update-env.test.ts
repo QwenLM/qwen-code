@@ -60,12 +60,35 @@ const updateRestartCapture = vi.hoisted(() => ({
   restarters: [] as Array<((launcher: string) => Promise<void>) | undefined>,
 }));
 
+const maintenanceCapture = vi.hoisted(() => ({
+  options: [] as Array<Record<string, unknown>>,
+}));
+
 vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@qwen-code/settings/config/settings.js')
   >()),
   loadSettings: mocks.settings,
 }));
+
+vi.mock('../../daemon-maintenance.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../daemon-maintenance.js')>();
+  return {
+    ...actual,
+    registerDaemonControlRoutes: vi.fn(
+      (
+        app: Parameters<typeof actual.registerDaemonControlRoutes>[0],
+        options: Parameters<typeof actual.registerDaemonControlRoutes>[1],
+      ) => {
+        maintenanceCapture.options.push(
+          options as unknown as Record<string, unknown>,
+        );
+        return actual.registerDaemonControlRoutes(app, options);
+      },
+    ),
+  };
+});
 
 vi.mock('../../daemon-update-restart.js', async (importOriginal) => {
   const actual =
@@ -668,6 +691,46 @@ describe.skipIf(process.platform === 'win32')(
         } else {
           Reflect.deleteProperty(process, 'execve');
         }
+      }
+    });
+
+    it('forwards manual-only update instructions from dual-track runQwenServe through createServeApp to daemon maintenance', async () => {
+      const manualOnlyInstructions = (latest: string) => [
+        `manual update ${latest}`,
+      ];
+      const handle = await runQwenServe(
+        {
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          port: 0,
+          workspace: rootDir,
+          token: TOKEN,
+          requireAuth: true,
+        },
+        {
+          installSignalHandlers: false,
+          preheatBridge: false,
+          restartForUpdate: async () => {},
+          daemonUpdateManualOnlyInstructions: manualOnlyInstructions,
+          managedLocalWeb: {
+            javaUrl: 'http://127.0.0.1:1',
+            signingKey: SIGNING_KEY,
+            tenantId: 'tenant-1',
+            actorId: 'actor-1',
+            productScope: 'local:test',
+            agentId: 'qwen-code',
+            dataDirectory: dataDir,
+          },
+        },
+      );
+      try {
+        expect(
+          maintenanceCapture.options.at(-1)?.[
+            'daemonUpdateManualOnlyInstructions'
+          ],
+        ).toBe(manualOnlyInstructions);
+      } finally {
+        await handle.close();
       }
     });
   },

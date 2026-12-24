@@ -600,8 +600,13 @@ export async function startManagedLocalGateway(
         imageProxyClosed = true;
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
+        let tokenCleanupError: unknown;
         if (!closeOptions?.preserveDaemonToken) {
-          removeDaemonToken(actualPort, process.pid, options.discoveryDir);
+          try {
+            removeDaemonToken(actualPort, process.pid, options.discoveryDir);
+          } catch (error) {
+            tokenCleanupError = error;
+          }
         }
         const disposeImageProxyDone = disposeImageProxy?.();
         try {
@@ -622,6 +627,7 @@ export async function startManagedLocalGateway(
         } finally {
           await disposeImageProxyDone;
         }
+        if (tokenCleanupError !== undefined) throw tokenCleanupError;
       })();
       return closePromise;
     },
