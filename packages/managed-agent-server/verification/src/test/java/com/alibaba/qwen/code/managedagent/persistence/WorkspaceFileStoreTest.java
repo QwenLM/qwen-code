@@ -329,9 +329,9 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
         jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
         String revision = files.readScope("tenant", "actor", locator).revision();
         byte[] bytes = "y".repeat(40961).getBytes(StandardCharsets.UTF_8);
-        when(ssh.files(any(), any())).thenAnswer(call -> {
+        when(ssh.files(any(), any(), any())).thenAnswer(call -> {
             assertThat(call.<ContextBinding>getArgument(0).getCwdRelative()).isEqualTo("src");
-            Map<String, Object> request = call.getArgument(1);
+            Map<String, Object> request = call.getArgument(2);
             assertThat(request.get("operation")).isEqualTo("read-editor");
             return Map.of("files", frame(bytes, (int) request.get("offset")));
         });
