@@ -208,9 +208,10 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
   这一过程的最长时间；留空时使用 Harness 默认的 45 秒。chart 会把 Pod 的
   `terminationGracePeriodSeconds` 设为比它多 15 秒。到时限仍在输出的模型回复会被
   切断：60 秒租约到期后，其他 Pod 会重新请求该回复。但如果 Session 带有 Hook 或
-  MCP server，Turn 的第一条回复不会重新请求：带 Hook 时，该 Turn 会停在
-  `recovery_blocked`，需要手动取消；只带 MCP server 时，该 Turn 会以不完整的回复
-  结束，停止原因为 `harness_interruption`。如果 Turn 经常超过 45 秒，请调大该值。
+  MCP server，Turn 的第一条回复不会重新请求。只带 MCP server 时，该 Turn 会以不完整的
+  回复结束，停止原因为 `harness_interruption`。带 Hook 时，该 Turn 会停在
+  `recovery_blocked`，Session 不再接收新消息：取消请求会被接受，但目前不会真正
+  完成。如果 Turn 经常超过 45 秒，请调大该值。
   调大后，正在停止的 Pod 会更久地占用内存；节点排空或自动扩缩容组件也可能有自己
   更短的时限。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
