@@ -64,7 +64,7 @@ Managed Agent 尚未发布首个正式版本，其 schema 策略也体现了这�
 - **重新 attach 失效的引用。** #17521 已落地仅准入操作的 404 重试、按引用身份的 attachment/marker 原子规则与池重新选择；#17680 补上了无 epoch 重提分支的 continuation 驱动。普通 load 仍可能被常驻 Session 拒绝，因此"重新打开"一节的规则仍是契约。
 - **closing 是暂时性的。** `hosted_session_closing` 被归为暂时性错误（`HarnessConflictCodes`）；公开路由把它表现为可重试的 503，session message、child result 和 lifecycle 路径也已经把它当作可重试处理。
 - **placement 接管。** store 只在两条路径上允许接管：placement 已 `RELEASED` 且存在释放回执、head 已 seal；或者写者租约已过期且 activation 已知并已释放、吊销或过期。单纯 seal 不会缩短 `writer_lease_until`，所以第一阶段挂起（保留 placement、不写回执）之后，Session 只有在租约自然过期后才可被接管，最长为 60 秒默认值。在此之前请求以 `harness_owner_still_live` 被拒，而池 ownership 等待码已把它归为等待。
-- **drain 释放。** `packages/cli/src/serve/hosted-harness-session.ts` 中的 `releaseIdleOwner` 已经能在不取消输入的前提下释放 Session，但只用于正在 drain 的池实例：实例仍在接收工作时它直接返回。只要任一忙碌检查成立（其中一部分是实例级的），或者某个待处理输入不是 wake 输入、或已被 wake 尝试过，它就拒绝释放。之后它停止续约、释放 activation，并通过 Store 回执释放 placement（`quiesceOwnership`、`prepareOwnershipRelease`、`releaseOwnership`）；释放失败时 Session 保持 attach，并用同一个 operation id 和 commit proof 重试。最后关闭 wake 调度器、事件流、本地 Store client 和 client-files 注册，并移除 Session。它不关闭 Hook 或 MCP owner，也不释放 Runtime 租约。
+- **drain 释放。** `packages/cli/src/serve/hosted-harness-session.ts` 中的 `releaseIdleOwner` 已经能在不取消输入的前提下释放 Session，但只用于正在 drain 的池实例：实例仍在接收工作时它直接返回。只要任一忙碌检查成立（其中一部分是实例级的），或者某个待处理输入不是 wake 输入、或已被 wake 尝试过，它就拒绝释放。之后它停止续约、释放 activation，并通过 Store 回执释放 placement（`quiesceOwnership`、`prepareOwnershipRelease`、`releaseOwnership`）；释放失败时 Session 保持 attach，并用同一个 operation id 和 commit proof 重试。最后关闭 wake 调度器、事件流、本地 Store client 和 client-files 注册，并移除 Session。它不关闭 Hook 或 MCP owner，也不释放 Runtime 租约。（从 [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.zh-CN.md) 起，它也会关闭 Hook 和 MCP owner。）
 
 ## 目标与非目标
 

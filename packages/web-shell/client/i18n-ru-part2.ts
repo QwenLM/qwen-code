@@ -417,6 +417,9 @@ export const RU_PART2: Record<
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.workspaceRemoved': 'Рабочая область удалена',
+  'restartRecovery.trustReconfigured':
+    'Настройки доверия к рабочей области изменены',
   'restartRecovery.circuitBroken':
     'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
