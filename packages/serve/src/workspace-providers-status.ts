@@ -65,6 +65,7 @@ import {
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
 import { buildNewSessionPolicyPreview } from './new-session-policy-preview.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_PROVIDERS_STATUS');
 
@@ -150,7 +151,7 @@ export function listWorkspacePreferenceModels(
         { ...generation, reasoning: undefined },
         capabilities,
       );
-      const metadata = option?._meta?.['qwenCode/reasoning'] as
+      const metadata = option?._meta?.[META_KEYS.reasoning] as
         | {
             canEnable?: boolean;
             enableValue?: string;

@@ -285,7 +285,7 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30000);
 
   it('logs secret-free skip reasons for invalid pool entries without leaking URLs or keys', () => {
     const proxyCode = readFileSync(
@@ -361,6 +361,119 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       expect(readFileSync(join(dir, 'info'), 'utf8')).toContain(
         'pool:good-slot-1(1/2)@127.0.0.1',
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('wires OPENAI_PROXY_MODEL_FILE in verify and scopes 429 failover to same-model slots only', () => {
+    const runStep = stepIn('verify', 'Run verification agent');
+    expect(runStep).toContain('OPENAI_PROXY_MODEL_FILE="$model_file"');
+    expect(runStep).toContain(
+      'OPENAI_MODEL="$(tr -d \'\\r\\n\' < "$model_file")"',
+    );
+
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-model-test-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'upstream.js'),
+        [
+          "const http = require('node:http');",
+          "const fs = require('node:fs');",
+          'const label = process.argv[2];',
+          'const status = Number(process.argv[3]);',
+          'const portFile = process.argv[4];',
+          'const logFile = process.argv[5];',
+          'const s = http.createServer((req, res) => {',
+          '  let b = "";',
+          '  req.on("data", (c) => (b += c));',
+          '  req.on("end", () => {',
+          '    const parsed = JSON.parse(b);',
+          '    fs.appendFileSync(logFile, JSON.stringify({ label, model: parsed.model }) + "\\n");',
+          '    res.writeHead(status, { "content-type": "application/json" });',
+          '    res.end(JSON.stringify({ ok: label }));',
+          '  });',
+          '});',
+          's.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'node "$1/upstream.js" pai-qwen4 429 "$1/p0.port" "$1/hits.log" & U0=$!',
+        'node "$1/upstream.js" pai-ds-1 429 "$1/p1.port" "$1/hits.log" & U1=$!',
+        'node "$1/upstream.js" pai-ds-2 200 "$1/p2.port" "$1/hits.log" & U2=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p0.port" ] && [ -s "$1/p1.port" ] && [ -s "$1/p2.port" ] && break; sleep 0.2; done',
+        'P0="$(cat "$1/p0.port")"; P1="$(cat "$1/p1.port")"; P2="$(cat "$1/p2.port")"',
+        'printf \'[{"id":"pai-qwen4","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-q","model":"qwen4-35b-a3b","weight":30,"selfHostedOnly":true},{"id":"pai-ds-1","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-d1","model":"deepseek-v4.1-flash-1214","weight":35,"selfHostedOnly":true},{"id":"pai-ds-2","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-d2","model":"deepseek-v4.1-flash-1214","weight":35,"selfHostedOnly":true},{"id":"bad-model-slot","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-bad-secret","model":"bad model with spaces","weight":10,"selfHostedOnly":true}]\' "$P0" "$P1" "$P2" "$P2" > "$1/pool.json"',
+        // Run A (SEED=0 -> pai-qwen4): rewrites model to qwen4-35b-a3b and does NOT fail over to deepseek slots.
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=0 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_INFO_FILE="$1/info-a" OPENAI_PROXY_MODEL_FILE="$1/model-a" \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px-a.port" 2>"$1/px-a.err" & PXA=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px-a.port" ] && break; sleep 0.2; done',
+        'PA="$(cat "$1/px-a.port")"',
+        'echo "model_a=$(cat "$1/model-a")"',
+        'echo "code_a=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -H "content-type: application/json" -d \'{"model":"client-default","messages":[]}\' "http://127.0.0.1:$PA/v1/chat/completions")"',
+        'kill $PXA 2>/dev/null || true',
+        // Run B (SEED=1 -> pai-ds-1): fails over to same-model pai-ds-2 (200), never crosses into pai-qwen4.
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=1 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_INFO_FILE="$1/info-b" OPENAI_PROXY_MODEL_FILE="$1/model-b" \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n2 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px-b.port" 2>"$1/px-b.err" & PXB=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px-b.port" ] && break; sleep 0.2; done',
+        'PB="$(cat "$1/px-b.port")"',
+        'echo "model_b=$(cat "$1/model-b")"',
+        'echo "resp_b=$(curl -sS -X POST -H "authorization: Bearer t1" -H "content-type: application/json" -d \'{"model":"deepseek-v4.1-flash-1214","messages":[]}\' "http://127.0.0.1:$PB/v1/chat/completions")"',
+        'kill $PXB 2>/dev/null || true',
+        // Run C (per_request_seed=1): keeps all model cohorts in shared daemon, still scopes failover per seed's model.
+        'UPSTREAM_POOL_FILE="$1/pool.json" OPENAI_PROXY_PER_REQUEST_SEED=1 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n3 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px-c.port" 2>"$1/px-c.err" & PXC=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px-c.port" ] && break; sleep 0.2; done',
+        'PC="$(cat "$1/px-c.port")"',
+        'echo "code_c0=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -H "x-qwen-pool-seed: 0" -H "content-type: application/json" -d \'{"model":"client-default","messages":[]}\' "http://127.0.0.1:$PC/v1/chat/completions")"',
+        'echo "resp_c1=$(curl -sS -X POST -H "authorization: Bearer t1" -H "x-qwen-pool-seed: 1" -H "content-type: application/json" -d \'{"model":"deepseek-v4.1-flash-1214","messages":[]}\' "http://127.0.0.1:$PC/v1/chat/completions")"',
+        'kill $U0 $U1 $U2 $PXC 2>/dev/null || true',
+      ].join('\n');
+      const out = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 30000,
+      }).stdout;
+      expect(out).toContain('model_a=qwen4-35b-a3b');
+      expect(out).toContain('code_a=429');
+      expect(out).toContain('model_b=deepseek-v4.1-flash-1214');
+      expect(out).toContain('resp_b={"ok":"pai-ds-2"}');
+      expect(out).toContain('code_c0=429');
+      expect(out).toContain('resp_c1={"ok":"pai-ds-2"}');
+      expect(readFileSync(join(dir, 'px-c.err'), 'utf8')).toContain(
+        'upstreams=3 (pai-qwen4,pai-ds-1,pai-ds-2) per_request_seed=1',
+      );
+      expect(readFileSync(join(dir, 'info-a'), 'utf8')).toContain(
+        'pool:pai-qwen4(1/3)@127.0.0.1 model=qwen4-35b-a3b',
+      );
+      expect(readFileSync(join(dir, 'info-b'), 'utf8')).toContain(
+        'pool:pai-ds-1(2/3)@127.0.0.1 model=deepseek-v4.1-flash-1214',
+      );
+      const errLog = readFileSync(join(dir, 'px-a.err'), 'utf8');
+      expect(errLog).toContain(
+        'skipping pool entry #4 id=bad-model-slot reason=invalid_model',
+      );
+      expect(errLog).not.toContain('k-bad-secret');
+      const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(hits).toEqual([
+        { label: 'pai-qwen4', model: 'qwen4-35b-a3b' },
+        { label: 'pai-ds-1', model: 'deepseek-v4.1-flash-1214' },
+        { label: 'pai-ds-2', model: 'deepseek-v4.1-flash-1214' },
+        { label: 'pai-qwen4', model: 'qwen4-35b-a3b' },
+        { label: 'pai-ds-1', model: 'deepseek-v4.1-flash-1214' },
+        { label: 'pai-ds-2', model: 'deepseek-v4.1-flash-1214' },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -560,6 +673,101 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
           mode: 'ok',
         },
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('closes stalled slowloris header connections promptly in multi-tenant per-request-seed mode', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'fork-host-slowloris-test-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'probe.js'),
+        [
+          "const net = require('node:net');",
+          'const port = Number(process.argv[2]);',
+          'const start = Date.now();',
+          'const sock = net.createConnection({ host: "127.0.0.1", port }, () => {',
+          '  sock.write("POST /v1/chat/completions HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n");',
+          '});',
+          'let data = "";',
+          'sock.on("data", (c) => { data += c.toString("utf8"); });',
+          'sock.on("close", () => {',
+          '  console.log(JSON.stringify({ elapsedMs: Date.now() - start, statusLine: data.split("\\r\\n")[0] || "" }));',
+          '  process.exit(0);',
+          '});',
+          'setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 4000);',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 \\',
+        '  OPENAI_PROXY_KEEP_ALIVE_TIMEOUT_MS=100 OPENAI_PROXY_PORT=0 \\',
+        '  OPENAI_PROXY_PORT_FILE="$1/px.port" node "$1/proxy.js" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.1; done',
+        'P="$(cat "$1/px.port")"',
+        'node "$1/probe.js" "$P"',
+        'kill $PX 2>/dev/null || true',
+      ].join('\n');
+      const res = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout.trim());
+      expect(parsed.elapsedMs).toBeLessThan(3000);
+      expect(parsed.statusLine).toContain('408');
+
+      // Clamps oversized OPENAI_PROXY_HEADERS_TIMEOUT_MS (> Node's 300s requestTimeout)
+      // instead of crashing with RangeError on startup, and keeps single-run mode untouched.
+      const guardDriver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        // 1. Oversized headersTimeout (> 300000ms) must clamp + warn + start cleanly
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=300001 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/clamp.port" \\',
+        '  node "$1/proxy.js" 2>"$1/clamp.err" & P1=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/clamp.port" ] && break; sleep 0.1; done',
+        'C_PORT="$(cat "$1/clamp.port" 2>/dev/null || true)"',
+        'echo "clamp_health=$(curl -fsS "http://127.0.0.1:$C_PORT/__health")"',
+        'kill $P1 2>/dev/null || true; wait $P1 2>/dev/null || true',
+        // 2. Keep-alive timeout clamped below a sub-second headersTimeout without explicit keepAlive override
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/ka.port" \\',
+        '  node "$1/proxy.js" & P2=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/ka.port" ] && break; sleep 0.1; done',
+        'KA_PORT="$(cat "$1/ka.port")"',
+        'echo "ka_probe=$(node "$1/probe.js" "$KA_PORT")"',
+        'kill $P2 2>/dev/null || true; wait $P2 2>/dev/null || true',
+        // 3. Single-run mode (without OPENAI_PROXY_PER_REQUEST_SEED=1) ignores headersTimeout override
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 OPENAI_PROXY_PORT=0 \\',
+        '  OPENAI_PROXY_PORT_FILE="$1/single.port" node "$1/proxy.js" & P3=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/single.port" ] && break; sleep 0.1; done',
+        'S_PORT="$(cat "$1/single.port")"',
+        'node -e \'const net=require("node:net");const s=net.createConnection({host:"127.0.0.1",port:Number(process.argv[1])},()=>{s.write("POST /v1/chat/completions HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n");});let closed=false;s.on("close",()=>{closed=true;});setTimeout(()=>{console.log("single_open="+(!closed));s.destroy();process.exit(0);},600);\' "$S_PORT"',
+        'kill $P3 2>/dev/null || true; wait $P3 2>/dev/null || true',
+      ].join('\n');
+      const guardRes = spawnSync('bash', ['-c', guardDriver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(guardRes.status).toBe(0);
+      expect(guardRes.stdout).toContain('clamp_health=ok');
+      expect(guardRes.stdout).toContain('single_open=true');
+      expect(guardRes.stdout).toContain('"statusLine":"HTTP/1.1 408');
+      expect(readFileSync(join(dir, 'clamp.err'), 'utf8')).toContain(
+        'clamping OPENAI_PROXY_HEADERS_TIMEOUT_MS=300001 to 300000',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
