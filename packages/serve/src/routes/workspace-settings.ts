@@ -6,6 +6,10 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  boundActionTemplateEntries,
+  validateBoundActionEntries,
+} from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -54,6 +58,7 @@ import {
 } from '../support/i18n/languageUtils.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import { SESSION_PR_WATCH_ACTION_VOCABULARY } from '../server/pr-watch-config.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -142,6 +147,53 @@ const DICTATION_SETTINGS = new Set([
   'general.voice.mode',
   'general.voice.language',
 ]);
+
+const SESSION_PR_WATCH_ACTIONS_KEY = 'serve.sessionPrWatch.actions';
+const SESSION_PR_WATCH_ACTION_SOURCE = {
+  settingName: SESSION_PR_WATCH_ACTIONS_KEY,
+  ownerLabel: 'in workspace settings',
+} as const;
+
+function validateSessionPrWatchActionsSetting(
+  value: unknown,
+): string | undefined {
+  try {
+    const entries = boundActionTemplateEntries(
+      value,
+      SESSION_PR_WATCH_ACTION_SOURCE,
+    );
+    if (entries) {
+      validateBoundActionEntries(
+        entries,
+        SESSION_PR_WATCH_ACTION_SOURCE,
+        SESSION_PR_WATCH_ACTION_VOCABULARY,
+      );
+    }
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function normalizeSessionPrWatchActionsSetting(
+  value: unknown,
+): Record<string, string> {
+  const entries = boundActionTemplateEntries(
+    value,
+    SESSION_PR_WATCH_ACTION_SOURCE,
+  );
+  const validated = validateBoundActionEntries(
+    entries ?? [],
+    SESSION_PR_WATCH_ACTION_SOURCE,
+    SESSION_PR_WATCH_ACTION_VOCABULARY,
+  );
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of validated) {
+    normalized[k] = v;
+  }
+  return normalized;
+}
+
 const WEB_SHELL_SETTINGS = new Set([
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
@@ -154,6 +206,7 @@ const WEB_SHELL_SETTINGS = new Set([
   // its row; without this the follow-up chip opt-in is unreachable from the UI.
   'ui.followupSuggestionCount',
   'serve.maxSessions',
+  SESSION_PR_WATCH_ACTIONS_KEY,
   'voiceModel',
   ...DICTATION_SETTINGS,
   'imageModel',
@@ -281,6 +334,12 @@ function validateWebShellSettingValue(
       value,
     );
   }
+  if (key === SESSION_PR_WATCH_ACTIONS_KEY) {
+    return (
+      validateSettingValue(def, value) ??
+      validateSessionPrWatchActionsSetting(value)
+    );
+  }
   return validateSettingValue(def, value);
 }
 
@@ -289,6 +348,7 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   ...BRAND_SETTINGS,
+  SESSION_PR_WATCH_ACTIONS_KEY,
   ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
@@ -687,7 +747,7 @@ export function prepareSettingWrites(
     return { persistedValue: value.trim(), publicValue: value.trim() };
   }
   if (key !== 'mcpServers') {
-    const { persistedValue, companionWriteFactory } =
+    const { persistedValue: resolvedPersistedValue, companionWriteFactory } =
       resolveAuxModelSettingWrites({
         workspace,
         scope,
@@ -698,6 +758,10 @@ export function prepareSettingWrites(
             : value,
         workspaceTrusted,
       });
+    const persistedValue =
+      key === SESSION_PR_WATCH_ACTIONS_KEY
+        ? normalizeSessionPrWatchActionsSetting(resolvedPersistedValue)
+        : resolvedPersistedValue;
     return {
       persistedValue,
       // Aux-model selectors persist with their endpoint suffix (runtime

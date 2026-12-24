@@ -50,8 +50,10 @@ import { Switch } from '../../ui/switch';
 import { CareModeSettingsRow } from '../../../care-mode';
 import {
   OUTPUT_LANGUAGE_SETTING_KEY,
+  PR_WATCH_ACTIONS_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
+import { PrActionTemplatesEditor } from '../../settings/PrActionTemplatesEditor';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
 import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
@@ -822,6 +824,59 @@ export function SettingsPageRowItem({
       {t('settings.requiresRestartHint')}
     </Badge>
   ) : null;
+
+  if (setting.key === PR_WATCH_ACTIONS_SETTING_KEY) {
+    const rowError = fieldErrors[`${scope}:${setting.key}`]?.message;
+    return (
+      <div key={`${scope}:${setting.key}`}>
+        {separator}
+        <div className="space-y-2.5 px-5 py-3 max-md:px-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{label}</span>
+                {primaryBadge}
+                {restartHintBadge}
+              </div>
+              {description && (
+                <p className="text-xs text-muted-foreground">{description}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {isBusy && <Spinner />}
+              {canReset && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-reset-setting={setting.key}
+                  aria-label={t('settings.reset.ariaLabel', { label })}
+                  className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => onUnsetValue(setting.key)}
+                >
+                  <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+                  {t('settings.action.reset')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {rowError && (
+            <p role="alert" className="text-xs text-destructive">
+              {rowError}
+            </p>
+          )}
+          <PrActionTemplatesEditor
+            value={resolveValue(setting, scope)}
+            disabled={disabled || !isSettingWritableInScope(setting, scope)}
+            onCommit={(next) => onSetValue(setting.key, next)}
+            onUnset={canUnset ? () => onUnsetValue(setting.key) : undefined}
+            modeSwitchConfirmationRequired={!scopeHasValue(setting, scope)}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     // Scope-keyed so a scope switch remounts the row: a rollback restores the

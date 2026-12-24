@@ -330,6 +330,7 @@ describe('settings presentation aliases', () => {
       'setting:workflow-name-only': 'tools.workflowNameOnly',
       'setting:permission-strategy': 'policy.permissionStrategy',
       'setting:max-sessions': 'serve.maxSessions',
+      'setting:pr-watch-actions': 'serve.sessionPrWatch.actions',
       'setting:model-proposed-goals': 'goals.modelProposed',
       'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
       'setting:session-workflow': 'experimental.sessionWorkflow',
