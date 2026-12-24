@@ -294,9 +294,29 @@ export function useSessionAgentRuns({
   useEffect(() => {
     setState({ key, frames: new Map() });
     if (!api || !sessionId) return;
+    const snapshotApi = api;
+    const snapshotSession = sessionId;
     let disposed = false;
     let revision = 0;
     let appliedSnapshot = 0;
+    let streamState: AgentStreamState | undefined;
+    let snapshotAttempt = 0;
+    let snapshotRetry: ReturnType<typeof setTimeout> | undefined;
+    let needsSnapshot = false;
+    function clearSnapshotRetry() {
+      if (snapshotRetry !== undefined) {
+        clearTimeout(snapshotRetry);
+        snapshotRetry = undefined;
+      }
+    }
+    function scheduleSnapshotRetry() {
+      if (disposed) return;
+      if (availability && availability.getSnapshot() !== 'available') return;
+      const delay = STREAM_PROBE_BACKOFF_MS[snapshotAttempt];
+      if (delay === undefined) return;
+      snapshotAttempt++;
+      snapshotRetry = setTimeout(loadSnapshot, delay);
+    }
     const update = (reduce: (current: RunFrameMap) => RunFrameMap) => {
       if (disposed) return;
       setState((current) => {
@@ -305,37 +325,45 @@ export function useSessionAgentRuns({
         return next === current.frames ? current : { ...current, frames: next };
       });
     };
-    const loadSnapshot = () => {
+    function loadSnapshot() {
+      clearSnapshotRetry();
       if (availability && availability.getSnapshot() !== 'available') return;
       const requested = ++revision;
-      api.listRuns(sessionId).then(
+      snapshotApi.listRuns(snapshotSession).then(
         ({ frames, authoritative }) => {
           if (disposed || !frames || requested < appliedSnapshot) return;
           appliedSnapshot = requested;
           // Older daemons return an empty list before their orchestrator exists.
-          if (!(authoritative ?? frames.length > 0)) return;
+          if (!(authoritative ?? frames.length > 0)) {
+            needsSnapshot = true;
+            if (streamState !== 'closed') scheduleSnapshotRetry();
+            return;
+          }
+          needsSnapshot = false;
+          snapshotAttempt = 0;
           const arrived = ++revision;
           update((current) =>
             reconcileRunSnapshot(
               current,
               frames,
-              sessionId,
+              snapshotSession,
               requested,
               arrived,
             ),
           );
         },
         () => {
-          // The stream (or the next poll) retries.
+          if (disposed) return;
+          needsSnapshot = true;
+          if (streamState !== 'closed') scheduleSnapshotRetry();
         },
       );
-    };
+    }
     let poll: ReturnType<typeof setInterval> | undefined;
     const stopPolling = () => {
       if (poll !== undefined) clearInterval(poll);
       poll = undefined;
     };
-    let streamState: AgentStreamState | undefined;
     const startPolling = () => {
       if (
         poll === undefined &&
@@ -352,8 +380,10 @@ export function useSessionAgentRuns({
       wasAvailable = available;
       if (!available) {
         stopPolling();
+        clearSnapshotRetry();
         return;
       }
+      snapshotAttempt = 0;
       loadSnapshot();
       startPolling();
     });
@@ -376,8 +406,12 @@ export function useSessionAgentRuns({
         streamState = nextState;
         if (streamState === 'open') {
           stopPolling();
-          if (reconnected) loadSnapshot();
+          if (reconnected || needsSnapshot) {
+            snapshotAttempt = 0;
+            loadSnapshot();
+          }
         } else {
+          clearSnapshotRetry();
           startPolling();
         }
       },
@@ -385,6 +419,7 @@ export function useSessionAgentRuns({
     return () => {
       disposed = true;
       stopPolling();
+      clearSnapshotRetry();
       unsubscribeAvailability?.();
       unsubscribe();
     };

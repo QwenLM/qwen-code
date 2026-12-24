@@ -1485,6 +1485,15 @@ export class SessionAgentOrchestrator {
   }
 
   /**
+   * Named-collaboration recovery still has sessions it could not read (or
+   * has not finished adopting). Callers that cannot tell whether a run is
+   * gone from an empty live map should fail retryably.
+   */
+  hasPendingCollaborationRecovery(): boolean {
+    return this.collaborationEnabled() && !this.collaborationRecovered;
+  }
+
+  /**
    * Stops this daemon's executing local runs and the timers. A stopped run
    * ends `failed` with the error for `reason` ("daemon restarted" for a
    * shutdown; see {@link SESSION_AGENT_STOPPED_ERRORS}), writes no record
@@ -2081,6 +2090,7 @@ export class SessionAgentOrchestrator {
             writeStderrLine(
               `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
             );
+            recoveredAll = false;
             continue;
           }
           if (!this.hasRunsToAdopt(file)) continue;
@@ -2225,6 +2235,7 @@ export class SessionAgentOrchestrator {
         writeStderrLine(
           `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
         );
+        if (collaboration) collaboration = false;
         continue;
       }
       // Nothing to adopt: no live run, no remote run cancelled while its

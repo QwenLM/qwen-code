@@ -687,6 +687,35 @@ describe('useSessionAgentRuns', () => {
     }
   });
 
+  it('retries a failed snapshot while the event stream stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      const stream = fakeApi([]);
+      const pending = frame('r1', {
+        status: 'failed',
+        retryable: true,
+        recorded: false,
+      });
+      vi.mocked(stream.api.listRuns)
+        .mockRejectedValueOnce(new Error('workspace_busy'))
+        .mockResolvedValue({ frames: [pending], authoritative: true });
+      mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
+      stream.setState('open');
+      await act(async () => {});
+      expect(stream.api.listRuns).toHaveBeenCalledTimes(1);
+      expect(latest.runs).toEqual([]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_500);
+      });
+      expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+      expect(latest.runs.map((run) => run.runId)).toEqual(['r1']);
+      expect(latest.runs[0]?.retryable).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does nothing without an API or a session', () => {
     const stream = fakeApi([]);
     mount({ api: stream.api, sessionId: undefined, settledRunIds: new Set() });

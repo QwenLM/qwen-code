@@ -1130,6 +1130,13 @@ export function registerAgentHostTransportRoutes(
       const raw = orchestrator.acceptHostEvents(hostId, batch);
       const ack = readHostAck(raw);
       if (!ack.ok) {
+        if (
+          ack.reason === 'unknown_run' &&
+          orchestrator.hasPendingCollaborationRecovery?.()
+        ) {
+          res.status(503).json({ error: 'Agent Host events not applied.' });
+          return;
+        }
         res.status(409).json(refusal(ack));
         return;
       }
@@ -1173,6 +1180,13 @@ export function registerAgentHostTransportRoutes(
           await orchestrator.completeHostTurn(hostId, input),
         );
         if (!ack.ok) {
+          if (
+            ack.reason === 'unknown_run' &&
+            orchestrator.hasPendingCollaborationRecovery?.()
+          ) {
+            res.status(503).json({ error: 'Agent Host result not applied.' });
+            return;
+          }
           res.status(409).json(refusal(ack));
           return;
         }

@@ -17,6 +17,7 @@ import type {
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import type { ConversationRecordLike } from '@qwen-code/qwen-code-core/agents/session-agents/conversation-delta.js';
 import {
+  getSessionAgentsFilePath,
   readSessionAgents,
   updateSessionAgents,
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
@@ -784,4 +785,69 @@ it('adopts a late session file with its roster instead of orphaning remote runs'
   expect((await orchestrator.liveRuns()).map((run) => run.runId)).toEqual([
     'sr_late_remote',
   ]);
+});
+
+it('keeps recovery pending while a session file is unreadable, then adopts and accepts its result', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_unreadable',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec-unreadable'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h1',
+        leaseId: 'LU',
+        attempt: 1,
+        expiresAt: 1_234_567_890,
+        lastSequence: 1,
+      },
+    });
+  });
+  const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
+  await fs.chmod(sessionFile, 0o000);
+  const { orchestrator, bridge } = harness({
+    readAgents: async () => [remote],
+    collaborationEnabled: () => true,
+  });
+  try {
+    await orchestrator.ready();
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+    expect(
+      await orchestrator.completeHostTurn('h1', {
+        sessionId: SESSION,
+        runId: 'sr_unreadable',
+        attempt: 1,
+        leaseId: 'LU',
+        result: { status: 'completed', outputText: 'late answer' },
+      }),
+    ).toEqual({ ok: false, reason: 'unknown_run' });
+    expect(bridge.records).toHaveLength(0);
+
+    await fs.chmod(sessionFile, 0o644);
+    await orchestrator.ready();
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+    expect(
+      await orchestrator.completeHostTurn('h1', {
+        sessionId: SESSION,
+        runId: 'sr_unreadable',
+        attempt: 1,
+        leaseId: 'LU',
+        result: { status: 'completed', outputText: 'late answer' },
+      }),
+    ).toEqual({ ok: true });
+    const replies = bridge.records.filter(
+      (record) => record.subtype === 'agent_message',
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.systemPayload).toMatchObject({
+      displayText: 'late answer',
+      status: 'completed',
+    });
+  } finally {
+    await fs.chmod(sessionFile, 0o644);
+  }
 });
