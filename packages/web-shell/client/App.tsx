@@ -6146,6 +6146,20 @@ export function App({
     sessionWorktree,
     currentSessionSummary?.worktree,
   );
+  const worktreeCapable = Boolean(
+    workspace.capabilities?.features?.some(
+      (feature) =>
+        feature.startsWith('session_worktree_') ||
+        feature === 'session_branch_worktree' ||
+        feature === 'workspace_git_worktrees',
+    ),
+  );
+  const sessionSummaryReady =
+    !connection.sessionId ||
+    !worktreeCapable ||
+    (currentSessionSummary !== undefined &&
+      (!currentSessionSummary.sessionId ||
+        currentSessionSummary.sessionId === connection.sessionId));
   const fileScope = resolveDaemonFileScope(
     workspace.capabilities,
     panelWorkspaceCwd,
@@ -6155,6 +6169,7 @@ export function App({
       activeWorkspaceCwd === panelWorkspaceCwd &&
       effectiveSessionContext.cwd === panelWorkspaceCwd &&
       filesWorktree.consistent &&
+      sessionSummaryReady &&
       (!connection.sessionId
         ? gitModeIntent.mode !== 'worktree' &&
           !filesWorktree.path &&
@@ -15587,7 +15602,14 @@ export function App({
       const sessionIdAtCall = connection.sessionId;
       const result = await sessionActions.handoffWorktree(to);
       if (connectionRef.current.sessionId !== sessionIdAtCall) return;
-      setSessionWorktree(result.worktree ?? undefined);
+      const nextWorktree = result.worktree ?? undefined;
+      setSessionWorktree(nextWorktree);
+      setCurrentSessionSummary((previous) =>
+        previous &&
+        (!previous.sessionId || previous.sessionId === sessionIdAtCall)
+          ? { ...previous, worktree: nextWorktree }
+          : previous,
+      );
     },
     [sessionActions, connection.sessionId],
   );
