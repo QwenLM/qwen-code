@@ -1283,3 +1283,117 @@ test('pool weight overrides drain disabled slots to zero', async () => {
     s1.close();
   }
 });
+
+test('pool per-slot model exports initial model and rewrites body model across failover', async () => {
+  const hits = [];
+  const makeServer = (label, status) =>
+    createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      hits.push({ label, model: body.model });
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: label }));
+    });
+  const s0 = makeServer('qwen4', 429);
+  const s1 = makeServer('deepseek', 200);
+  await Promise.all([
+    new Promise((r) => s0.listen(0, '127.0.0.1', r)),
+    new Promise((r) => s1.listen(0, '127.0.0.1', r)),
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-model-slot-'));
+  const poolFile = join(dir, 'pool.json');
+  const portFile = join(dir, 'port');
+  const infoFile = join(dir, 'info');
+  const modelFile = join(dir, 'model');
+  writeFileSync(
+    poolFile,
+    JSON.stringify([
+      {
+        id: 'pai-qwen4',
+        baseUrl: `http://127.0.0.1:${s0.address().port}/v1`,
+        apiKey: 'k-qwen4',
+        model: 'qwen4-35b-a3b',
+        weight: 30,
+      },
+      {
+        id: 'pai-ds',
+        baseUrl: `http://127.0.0.1:${s1.address().port}/v1`,
+        apiKey: 'k-ds',
+        model: 'deepseek-v4.1-flash-1214',
+        weight: 70,
+      },
+      {
+        id: 'bad-model-slot',
+        baseUrl: `http://127.0.0.1:${s1.address().port}/v1`,
+        apiKey: 'k-bad',
+        model: 'bad model with spaces\n',
+        weight: 10,
+      },
+    ]),
+  );
+  let child;
+  let stderr = '';
+  try {
+    child = spawn(process.execPath, [proxy], {
+      env: {
+        ...process.env,
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+        HTTPS_PROXY: '',
+        HTTP_PROXY: '',
+        https_proxy: '',
+        http_proxy: '',
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_POOL_FILE: poolFile,
+        UPSTREAM_POOL_SEED: '0',
+        OPENAI_PROXY_PORT: '0',
+        OPENAI_PROXY_PORT_FILE: portFile,
+        OPENAI_PROXY_INFO_FILE: infoFile,
+        OPENAI_PROXY_MODEL_FILE: modelFile,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+    });
+    for (
+      let attempt = 0;
+      attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+      attempt++
+    ) {
+      await sleep(20);
+    }
+    assert.equal(readFileSync(modelFile, 'utf8'), 'qwen4-35b-a3b');
+    assert.match(
+      readFileSync(infoFile, 'utf8'),
+      /pool:pai-qwen4\(1\/2\)@127\.0\.0\.1 model=qwen4-35b-a3b/,
+    );
+    assert.match(
+      stderr,
+      /skipping pool entry #3 id=bad-model-slot reason=invalid_model/,
+    );
+    const port = Number(readFileSync(portFile, 'utf8'));
+    const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer short-run-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ model: 'qwen4-35b-a3b', messages: [] }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(hits, [
+      { label: 'qwen4', model: 'qwen4-35b-a3b' },
+      { label: 'deepseek', model: 'deepseek-v4.1-flash-1214' },
+    ]);
+  } finally {
+    if (child) {
+      child.kill();
+      if (child.exitCode === null) await once(child, 'exit');
+    }
+    rmSync(dir, { recursive: true, force: true });
+    s0.close();
+    s1.close();
+  }
+});

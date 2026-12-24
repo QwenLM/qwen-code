@@ -36,11 +36,28 @@ const fallbackBaseUrl =
 const poolFile = process.env.UPSTREAM_POOL_FILE;
 const portFile = process.env.OPENAI_PROXY_PORT_FILE || process.argv[2];
 const infoFile = process.env.OPENAI_PROXY_INFO_FILE;
+const modelFile = process.env.OPENAI_PROXY_MODEL_FILE;
 const chatOnly =
   process.env.OPENAI_PROXY_CHAT_ONLY === '1' ||
   (!process.env.UPSTREAM_BASE_URL &&
     Boolean(process.env.REVIEW_OPENAI_BASE_URL));
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const SAFE_MODEL_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
+
+function rewriteModelInBody(rawBuf, modelName) {
+  if (!modelName || !rawBuf || rawBuf.length === 0) return rawBuf;
+  try {
+    const parsed = JSON.parse(rawBuf.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return rawBuf;
+    }
+    if (parsed.model === modelName) return rawBuf;
+    parsed.model = modelName;
+    return Buffer.from(JSON.stringify(parsed));
+  } catch {
+    return rawBuf;
+  }
+}
 
 function sanitizeSlotId(value, fallback) {
   if (typeof value !== 'string') return fallback;
@@ -208,12 +225,32 @@ function loadUpstreams() {
             );
             continue;
           }
+          let model = '';
+          if (entry.model !== undefined && entry.model !== null) {
+            if (typeof entry.model !== 'string') {
+              console.error(
+                `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_model`,
+              );
+              continue;
+            }
+            const trimmedModel = entry.model.trim();
+            if (trimmedModel) {
+              if (!SAFE_MODEL_RE.test(trimmedModel)) {
+                console.error(
+                  `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_model`,
+                );
+                continue;
+              }
+              model = trimmedModel;
+            }
+          }
           upstreams.push({
             id,
             origin: parsedUrl.origin,
             hostname: parsedUrl.hostname,
             basePath: parsedUrl.pathname.replace(/\/+$/, ''),
             apiKey: rawKey,
+            model,
             weight,
             cooldownUntil: 0,
           });
@@ -233,6 +270,7 @@ function loadUpstreams() {
       hostname: parsedUrl.hostname,
       basePath: parsedUrl.pathname.replace(/\/+$/, ''),
       apiKey: upstreamKey,
+      model: '',
       weight: 1,
       cooldownUntil: 0,
     });
@@ -443,8 +481,10 @@ const server = http.createServer(async (req, res) => {
     activeController?.abort();
   });
 
+  const needsBuffer =
+    upstreams.length > 1 || upstreams.some((u) => Boolean(u.model));
   let bufferedBody = null;
-  if (upstreams.length > 1) {
+  if (needsBuffer) {
     try {
       bufferedBody = await readRequestBody(req, maxBufferBytes);
     } catch (error) {
@@ -475,12 +515,16 @@ const server = http.createServer(async (req, res) => {
     let timer = setTimeout(() => controller.abort(), timeoutMs);
     activeTimer = timer;
     try {
-      const fetchInit =
+      const attemptBody =
         bufferedBody !== null
+          ? rewriteModelInBody(bufferedBody, slot.model)
+          : null;
+      const fetchInit =
+        attemptBody !== null
           ? {
               method: 'POST',
               headers,
-              body: bufferedBody,
+              body: attemptBody,
               redirect: 'error',
               signal: controller.signal,
             }
@@ -524,8 +568,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
+      const modelTag = slot.model ? ` model=${slot.model}` : '';
       console.error(
-        `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}${upstreamTag}`,
+        `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}${upstreamTag}${modelTag}`,
       );
       res.writeHead(
         upstream.status,
@@ -600,12 +645,16 @@ const listenPort = Number(
   process.env.OPENAI_PROXY_PORT ?? (process.argv[2] ? 0 : 8080),
 );
 server.listen(listenPort, bindHost, () => {
+  const primary = upstreams[stickyIndex];
+  if (modelFile && primary.model) {
+    fs.writeFileSync(modelFile, primary.model, { mode: 0o600 });
+  }
   if (infoFile) {
-    const primary = upstreams[stickyIndex];
+    const modelSuffix = primary.model ? ` model=${primary.model}` : '';
     const summary =
       upstreams.length > 1
-        ? `pool:${primary.id}(${stickyIndex + 1}/${upstreams.length})@${primary.hostname}`
-        : primary.hostname;
+        ? `pool:${primary.id}(${stickyIndex + 1}/${upstreams.length})@${primary.hostname}${modelSuffix}`
+        : `${primary.hostname}${modelSuffix}`;
     fs.writeFileSync(infoFile, summary, { mode: 0o600 });
   }
   if (portFile) {
