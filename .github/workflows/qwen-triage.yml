@@ -5652,7 +5652,7 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file pinned_dir pinned_proxy
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file model_file pinned_dir pinned_proxy
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
@@ -5670,6 +5670,7 @@ jobs:
             port_file="${proxy_dir}/qwen-openai-proxy.port"
             key_file="${proxy_dir}/qwen-openai-proxy.key"
             info_file="${proxy_dir}/qwen-openai-proxy.info"
+            model_file="${proxy_dir}/qwen-openai-proxy.model"
             (umask 077 && printf '%s' "$REVIEW_OPENAI_API_KEY" > "$key_file")
             pool_file=""
             if [ -n "${QWEN_OPENAI_POOL_JSON:-}" ]; then
@@ -5686,7 +5687,7 @@ jobs:
             # blind-scan path. Exported for the agent env below.
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             export PROXY_TOKEN
-            rm -f "$port_file" "$info_file"
+            rm -f "$port_file" "$info_file" "$model_file"
             # Copy the shared proxy pinned from `github.workflow_sha` into the
             # fixed root-only container directory before PR lifecycle scripts
             # ran (never env-overridable, never from the PR-writable working
@@ -5710,6 +5711,7 @@ jobs:
               OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$port_file" \
               OPENAI_PROXY_INFO_FILE="$info_file" \
+              OPENAI_PROXY_MODEL_FILE="$model_file" \
               OPENAI_PROXY_TIMEOUT_MS=120000 \
               OPENAI_PROXY_CHAT_ONLY=1 \
               QWEN_PROXY_NONCE="$proxy_nonce" \
@@ -5745,6 +5747,11 @@ jobs:
             rm -f -- "$key_file" ${pool_file:+"$pool_file"}
             if [ -s "$info_file" ]; then
               echo "openai_upstream=$(cat "$info_file")"
+            fi
+            if [ -s "$model_file" ]; then
+              OPENAI_MODEL="$(tr -d '\r\n' < "$model_file")"
+              export OPENAI_MODEL
+              echo "openai_model=${OPENAI_MODEL}"
             fi
 
             LOCAL_OPENAI_BASE_URL="$(
