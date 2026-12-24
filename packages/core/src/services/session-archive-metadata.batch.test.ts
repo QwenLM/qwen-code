@@ -23,6 +23,9 @@ const appendCalls = vi.hoisted(() => ({
   count: 0,
   beforeAccess: undefined as (() => Promise<void>) | undefined,
   onAccess: undefined as (() => void) | undefined,
+  afterReaddir: undefined as
+    | ((dir: unknown) => Promise<void> | void)
+    | undefined,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -34,6 +37,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       await appendCalls.beforeAccess?.();
       return actual.access(...args);
     },
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      const entries = await actual.readdir(...args);
+      await appendCalls.afterReaddir?.(args[0]);
+      return entries;
+    }) as typeof actual.readdir,
     appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
       appendCalls.count += 1;
       return actual.appendFile(...args);
@@ -302,6 +310,58 @@ describe('session-archive-metadata batch clear and coalescing', () => {
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.has(idA)).toBe(false);
     expect(map.has(idB)).toBe(false);
+  });
+
+  it('re-probes the ledger after a late clear joins a stale empty-directory probe', async () => {
+    const idA = makeUuid('64');
+    const idB = makeUuid('65');
+    const ledgerPath = archiveMetadataPath(archiveDir);
+    let releaseReaddir!: () => void;
+    const readdirGate = new Promise<void>((resolve) => {
+      releaseReaddir = resolve;
+    });
+    let notifyReaddirPaused!: () => void;
+    const readdirPaused = new Promise<void>((resolve) => {
+      notifyReaddirPaused = resolve;
+    });
+    let paused = false;
+    appendCalls.afterReaddir = async (dir) => {
+      if (paused || path.resolve(String(dir)) !== path.resolve(archiveDir)) {
+        return;
+      }
+      paused = true;
+      notifyReaddirPaused();
+      await readdirGate;
+    };
+    try {
+      const first = clearSessionArchived(archiveDir, idA);
+      await readdirPaused;
+      // Another process archives B while the first clear's empty-directory
+      // listing is already captured but not yet returned.
+      await fs.writeFile(
+        ledgerPath,
+        `${JSON.stringify({
+          v: 1,
+          op: 'archive',
+          sessionId: idB,
+          archivedAt: '2026-11-25T10:00:00.000Z',
+        })}\n`,
+        'utf8',
+      );
+      const second = clearSessionArchived(archiveDir, idB);
+      releaseReaddir();
+      await Promise.all([first, second]);
+    } finally {
+      appendCalls.afterReaddir = undefined;
+    }
+
+    const map = await readArchiveMetadataMap(archiveDir);
+    expect(map.has(idB)).toBe(false);
+    const ops = (await fs.readFile(ledgerPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => (JSON.parse(line) as { op: string }).op);
+    expect(ops).toEqual(['archive', 'clear']);
   });
 
   it('exposes delMany on createSessionArchiveMetaHelper with best-effort warnings and writer-error propagation', async () => {

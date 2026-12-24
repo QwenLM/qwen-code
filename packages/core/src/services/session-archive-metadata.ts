@@ -936,8 +936,18 @@ export async function clearSessionArchived(
 
     void enqueueQueueStep(lockBasePath, async () => {
       assertAnyWriter();
-      if (!(await hasAnyLedgerFile(archiveChatsDir))) {
+      const requestCountBeforeProbe = batch.requests.length;
+      let hasLedger = await hasAnyLedgerFile(archiveChatsDir);
+      const joinedDuringProbe = batch.requests.length > requestCountBeforeProbe;
+      assertAnyWriter();
+      if (!hasLedger && joinedDuringProbe) {
+        // A late clear joined while an empty directory listing was in flight;
+        // another process may have created the ledger during that read.
+        sealPendingClearBatch(queueKey, batch);
+        hasLedger = await hasAnyLedgerFile(archiveChatsDir);
         assertAnyWriter();
+      }
+      if (!hasLedger) {
         sealPendingClearBatch(queueKey, batch);
         return;
       }

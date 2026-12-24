@@ -239,6 +239,18 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     const corruptDone = new Promise<void>((r) => {
       releaseCorruptDone = r;
     });
+    let markIndexBuilt!: () => void;
+    const indexBuilt = new Promise<void>((r) => {
+      markIndexBuilt = r;
+    });
+    const actualBuild = cleanup.buildWorktreeSidecarIndex;
+    vi.spyOn(cleanup, 'buildWorktreeSidecarIndex').mockImplementation(
+      async (dirs) => {
+        const index = await actualBuild(dirs);
+        markIndexBuilt();
+        return index;
+      },
+    );
     const actualVerify = cleanup.verifyWorktreeCleanupOwnership;
     const verifySpy = vi
       .spyOn(cleanup, 'verifyWorktreeCleanupOwnership')
@@ -256,7 +268,9 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
         sessionIds: [healthy.id, corruptId],
         service,
         bridge: {
-          closeSession: async () => {},
+          closeSession: async (id) => {
+            if (id === corruptId) await indexBuilt;
+          },
           deleteSessionAttachments: async (id) => {
             if (id === corruptId) {
               releaseCorruptDone();

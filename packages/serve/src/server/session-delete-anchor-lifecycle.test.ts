@@ -20,6 +20,7 @@ import {
   DaemonDrainingError,
   deleteDaemonSessions,
   SessionArchiveCoordinator,
+  unarchiveDaemonSessions,
 } from './session-archive.js';
 import * as ownership from './worktree-ownership-op.js';
 import * as cleanup from './worktree-orphan-cleanup.js';
@@ -196,6 +197,130 @@ describe('batched deletion ownership lifecycle', () => {
       );
       release();
     }
+  });
+
+  it('releases a held cleanup lock before waiting on a sibling that shares the checkout', async () => {
+    roots.push(fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-shared-lock-')));
+    const root = roots.at(-1)!;
+    const target = makeRetentionRepo(root, 'primary');
+    const first = await makeRetainedSession(target, {
+      slug: 'shared-lock',
+      dirty: false,
+    });
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+    const archivedId = randomUUID();
+    const archivedSidecar = service.getWorktreeSessionPathForArchiveState(
+      archivedId,
+      'archived',
+    );
+    fs.copyFileSync(first.sidecarPath, archivedSidecar);
+    const transcript = JSON.parse(
+      fs.readFileSync(first.transcriptPath, 'utf8'),
+    ) as Record<string, unknown>;
+    fs.writeFileSync(
+      path.join(archivedDir, `${archivedId}.jsonl`),
+      `${JSON.stringify({ ...transcript, sessionId: archivedId })}\n`,
+    );
+    const coordinator = new SessionArchiveCoordinator();
+    let lockKey: string | undefined;
+    let plannedCount = 0;
+    let resolveBothPlanned!: () => void;
+    const bothPlanned = new Promise<void>((resolve) => {
+      resolveBothPlanned = resolve;
+    });
+    const actualPreclassify = cleanup.preclassifyWorktreeCleanup;
+    vi.spyOn(cleanup, 'preclassifyWorktreeCleanup').mockImplementation(
+      async (...args) => {
+        const plan = await actualPreclassify(...args);
+        if (plan) {
+          plannedCount += 1;
+          if (plan.sessionId === first.id) lockKey = plan.lockKey;
+          if (plannedCount === 2) resolveBothPlanned();
+        }
+        return plan;
+      },
+    );
+    let resolveFirstLocked!: () => void;
+    const firstLocked = new Promise<void>((resolve) => {
+      resolveFirstLocked = resolve;
+    });
+    const actualAcquire = cleanup.acquireWorktreeCleanupLock;
+    vi.spyOn(cleanup, 'acquireWorktreeCleanupLock').mockImplementation(
+      async (plan) => {
+        if (plan.sessionId === archivedId) await firstLocked;
+        const release = await actualAcquire(plan);
+        if (plan.sessionId === first.id) resolveFirstLocked();
+        return release;
+      },
+    );
+    let archivedMovedToActive = false;
+    const actualBuild = cleanup.buildWorktreeSidecarIndex;
+    vi.spyOn(cleanup, 'buildWorktreeSidecarIndex').mockImplementation(
+      async () => {
+        await bothPlanned;
+        const activeIndex = await actualBuild([activeDir]);
+        const moved = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+          unarchiveDaemonSessions({
+            sessionIds: [archivedId],
+            service,
+            coordinator,
+          }),
+        );
+        expect(moved.unarchived).toEqual([archivedId]);
+        expect(moved.errors).toEqual([]);
+        archivedMovedToActive = fs.existsSync(
+          service.getWorktreeSessionPath(archivedId),
+        );
+        const archivedIndex = await actualBuild([archivedDir]);
+        return {
+          scannedDirs: new Set([
+            ...activeIndex.scannedDirs,
+            ...archivedIndex.scannedDirs,
+          ]),
+          scanErrors: new Map([
+            ...activeIndex.scanErrors,
+            ...archivedIndex.scanErrors,
+          ]),
+          invalidFiles: new Map([
+            ...activeIndex.invalidFiles,
+            ...archivedIndex.invalidFiles,
+          ]),
+          byLockKey: new Map([
+            ...activeIndex.byLockKey,
+            ...archivedIndex.byLockKey,
+          ]),
+          referencedArchiveKeys: new Set([
+            ...activeIndex.referencedArchiveKeys,
+            ...archivedIndex.referencedArchiveKeys,
+          ]),
+        };
+      },
+    );
+
+    const result = await withDeadline(
+      runWithWorkspaceRuntimeStorage(target.runtime, () =>
+        deleteDaemonSessions({
+          sessionIds: [first.id, archivedId],
+          service,
+          bridge: readingBridge({}),
+          coordinator,
+          runtimeWorkspaceCwd: target.repo,
+        }),
+      ),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.removed.sort()).toEqual([first.id, archivedId].sort());
+    expect(archivedMovedToActive).toBe(true);
+    expect(lockKey).toBeDefined();
+    expect(fs.existsSync(first.worktreePath)).toBe(true);
+    const release = await withDeadline(
+      ownership.acquireWorktreeOwnershipOp(lockKey!),
+    );
+    release();
   });
 
   it('settles a draining batch and releases all original ownership locks', async () => {
