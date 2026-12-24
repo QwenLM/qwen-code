@@ -328,33 +328,54 @@ describe('ChannelDeliveryAuthorizationStore', () => {
       expect(store.consume(workspace, final)).toBe(true);
     });
 
-    it('does not restore old targets after a replacement one-shot fires', () => {
-      const { store } = setup(true);
-      expect(store.consume(workspace, interim)).toBe(true);
-      store.registerScheduledTask(workspace, {
-        sessionId: interim.sessionId,
-        taskId: interim.taskId,
-        recurring: false,
-        target: otherTarget,
-      });
-      expect(
-        store.consume(workspace, {
-          ...interim,
-          deliveryId: 'task-1:3000',
-          firedAt: 3_000,
+    it.each(['before edit', 'after edit', 'consumed one-shot'])(
+      'does not restore old targets after a replacement one-shot fires (%s)',
+      (order) => {
+        const { store } = setup(order !== 'consumed one-shot');
+        if (order === 'after edit') {
+          store.registerScheduledTask(workspace, {
+            sessionId: interim.sessionId,
+            taskId: interim.taskId,
+            recurring: false,
+            target,
+            lastFiredAt: interim.firedAt,
+          });
+        }
+        expect(store.consume(workspace, interim)).toBe(true);
+        if (order === 'after edit') {
+          expect(
+            store.hasScheduledTask(
+              workspace,
+              interim.sessionId,
+              interim.taskId,
+            ),
+          ).toBe(true);
+        }
+        store.registerScheduledTask(workspace, {
+          sessionId: interim.sessionId,
+          taskId: interim.taskId,
+          recurring: false,
           target: otherTarget,
-        }),
-      ).toBe(true);
-      expect(store.consume(workspace, final)).toBe(false);
-      expect(
-        store.consume(workspace, {
-          ...final,
-          deliveryId: 'task-1:3000:final',
-          firedAt: 3_000,
-          target: otherTarget,
-        }),
-      ).toBe(true);
-    });
+        });
+        expect(
+          store.consume(workspace, {
+            ...interim,
+            deliveryId: 'task-1:3000',
+            firedAt: 3_000,
+            target: otherTarget,
+          }),
+        ).toBe(true);
+        expect(store.consume(workspace, final)).toBe(false);
+        expect(
+          store.consume(workspace, {
+            ...final,
+            deliveryId: 'task-1:3000:final',
+            firedAt: 3_000,
+            target: otherTarget,
+          }),
+        ).toBe(true);
+      },
+    );
 
     it('refuses it after delivery is turned off or moved elsewhere', () => {
       const off = setup(true);

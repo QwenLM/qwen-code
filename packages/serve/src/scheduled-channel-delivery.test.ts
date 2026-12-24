@@ -17,9 +17,9 @@ import { CronDeleteTool } from '@qwen-code/qwen-code-core/tools/cron-delete.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
 
-it.each([true, false])(
-  'rejects a pending final after cron_delete (recurring at deletion: %s)',
-  async (recurring) => {
+it.each(['never', 'before interim', 'after interim'])(
+  'rejects a pending final after cron_delete (edited to one-shot: %s)',
+  async (edit) => {
     const runtime = mkdtempSync(path.join(os.tmpdir(), 'channel-delete-'));
     const workspace = path.join(runtime, 'workspace');
     const sessionId = 'session-1';
@@ -78,22 +78,25 @@ it.each([true, false])(
     await expect(send(100, 'final')).resolves.toMatchObject({
       status: 'batch',
     });
-    await send(200, 'interim');
-    expect(deliverChannelMessage).toHaveBeenCalledTimes(6);
-
-    if (!recurring) {
+    const makeOneShot = async () => {
+      const patch = { recurring: false, createdAt: 210, lastFiredAt: 200 };
       await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
         updateCronTasks(workspace, (tasks) =>
-          tasks.map((task) => ({ ...task, recurring })),
+          tasks.map((task) => ({ ...task, ...patch })),
         ),
       );
       store.registerScheduledTask(workspace, {
         taskId,
         sessionId,
         targets,
-        recurring,
+        recurring: patch.recurring,
+        lastFiredAt: patch.lastFiredAt,
       });
-    }
+    };
+    if (edit === 'before interim') await makeOneShot();
+    await send(200, 'interim');
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(6);
+    if (edit === 'after interim') await makeOneShot();
     const tool = new CronDeleteTool({
       getProjectRoot: () => workspace,
       getCronScheduler: () => scheduler,

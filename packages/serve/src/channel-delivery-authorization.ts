@@ -23,7 +23,7 @@ interface PromptAuthorization {
 
 interface ScheduledTaskAuthorization {
   targetKeys: ReadonlySet<string>;
-  recurring: boolean;
+  oneShotAfter?: number;
   lastConsumedAt: number;
 }
 
@@ -133,12 +133,17 @@ export class ChannelDeliveryAuthorizationStore {
         ? authorization.targets
         : [authorization.target];
     const keys = targets.map(targetKey);
-    if (current && !isExactTargetSet(keys, current.targetKeys)) {
+    // A consumed one-shot can still owe a final after its registration is gone.
+    const previousTargets =
+      current?.targetKeys ?? this.#owedFinals.get(key)?.values().next().value;
+    if (previousTargets && !isExactTargetSet(keys, previousTargets)) {
       this.#owedFinals.delete(key);
     }
     this.#scheduledTasks.set(key, {
       targetKeys: new Set(keys),
-      recurring: authorization.recurring,
+      oneShotAfter: authorization.recurring
+        ? undefined
+        : (authorization.lastFiredAt ?? 0),
       lastConsumedAt: current?.lastConsumedAt ?? authorization.lastFiredAt ?? 0,
     });
   }
@@ -226,7 +231,12 @@ export class ChannelDeliveryAuthorizationStore {
         owed.set(request.firedAt, authorization.targetKeys),
       );
     }
-    if (authorization.recurring) {
+    // PATCH anchors a new one-shot at the edit minute. A recurring fire
+    // already in progress must not consume the next slot's registration.
+    if (
+      authorization.oneShotAfter === undefined ||
+      request.firedAt <= authorization.oneShotAfter
+    ) {
       authorization.lastConsumedAt = request.firedAt;
     } else {
       this.#scheduledTasks.delete(key);
