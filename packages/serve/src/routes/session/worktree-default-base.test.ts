@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -278,6 +279,28 @@ describe('inspectWorktreeBaseFreshness', () => {
       unrelatedHistories: true,
       stale: false,
     });
+  });
+
+  it('forces GIT_NO_LAZY_FETCH on every git probe so partial clones stay local-only', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = makeRepoWithOrigin();
+    const binDir = mkdtempSync(path.join(tmpRoot, 'fake-git-'));
+    const logFile = path.join(tmpRoot, `lazy-fetch-${randomUUID()}.log`);
+    const fakeGit = path.join(binDir, 'git');
+    writeFileSync(
+      fakeGit,
+      `#!/bin/sh\nprintf '%s\\n' "$GIT_NO_LAZY_FETCH" >> '${logFile}'\nexit 1\n`,
+      'utf8',
+    );
+    chmodSync(fakeGit, 0o755);
+
+    await inspectWorktreeBaseFreshness(fixture.repoDir, {
+      env: { PATH: `${binDir}:${process.env['PATH'] ?? ''}` },
+    });
+
+    const lines = readFileSync(logFile, 'utf8').trim().split('\n');
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.every((line) => line === '1')).toBe(true);
   });
 
   it('fails open on repos without origin, non-git directories, broken .git, and missing git binary', async () => {

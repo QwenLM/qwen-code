@@ -104,7 +104,7 @@ function parsePullRequestRepository(
   );
   if (!match) return undefined;
   return {
-    host: normalizeRepositoryHost(parsed.host),
+    host: normalizeRepositoryHost(parsed.hostname),
     path: `${match[1]}/${match[2]}`.toLowerCase(),
   };
 }
@@ -128,7 +128,7 @@ function parseRemoteRepository(rawUrl: string): RepositoryIdentity | undefined {
     if (!['http:', 'https:', 'ssh:', 'git:'].includes(parsed.protocol)) {
       return undefined;
     }
-    host = parsed.host;
+    host = parsed.hostname;
     try {
       pathname = decodeURIComponent(parsed.pathname);
     } catch {

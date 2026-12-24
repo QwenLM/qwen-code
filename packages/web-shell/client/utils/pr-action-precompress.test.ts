@@ -325,7 +325,10 @@ describe('pr-action-precompress', () => {
     });
     expect(prompt).toHaveBeenCalledWith(
       's-1',
-      { prompt: [{ type: 'text', text: '/compress' }] },
+      {
+        prompt: [{ type: 'text', text: '/compress' }],
+        suppressInputHistory: true,
+      },
       ac.signal,
     );
     expect(wsCompact).not.toHaveBeenCalled();

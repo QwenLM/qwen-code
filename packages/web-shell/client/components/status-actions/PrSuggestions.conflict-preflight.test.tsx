@@ -419,6 +419,171 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
     }
   });
 
+  it('stops retrying a permanently failing preflight after bounded backoff attempts', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const preflightConflict = vi.fn(async () => {
+      throw new Error('no matching remote');
+    });
+
+    function Probe() {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        'en',
+        {
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          preflightConflict,
+        },
+      );
+      return <I18nProvider language="en">{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(3);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('preflights the visible fallback conflict PR instead of a dismissed newer PR', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const pr11: DaemonSessionPrInfo = {
+      number: 11,
+      url: 'https://github.com/QwenLM/qwen-code/pull/11',
+      state: 'open',
+      headRefName: 'feat/eleven',
+      baseRefName: 'main',
+      activity: {
+        observedAt,
+        commentsObservedAt: observedAt,
+        headSha: 'b'.repeat(40),
+        mergeable: 'conflicting',
+        mergeStateStatus: 'dirty',
+      },
+    };
+    const pr12: DaemonSessionPrInfo = {
+      ...pr11,
+      number: 12,
+      url: 'https://github.com/QwenLM/qwen-code/pull/12',
+      headRefName: 'feat/twelve',
+      activity: {
+        ...pr11.activity!,
+        headSha: 'a'.repeat(40),
+      },
+    };
+    const session = {
+      ...makeConflictingSession(observedAt),
+      prs: [pr11, pr12],
+    } as DaemonSessionSummary;
+    const preflightConflict = vi.fn(
+      async (request: { prNumber: number; headSha?: string }) => ({
+        status: 'conflicting' as const,
+        baseRef: 'origin/main',
+        headSha: request.headSha,
+        behindCount: request.prNumber === 12 ? 12 : 7,
+        conflictedFiles: ['src/f.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      }),
+    );
+
+    function Probe() {
+      const result = usePrSuggestions(session, 'en', {
+        watch: null,
+        fill,
+        submit: vi.fn(() => true),
+        clear: vi.fn(),
+        preflightConflict,
+      });
+      return <I18nProvider language="en">{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('12');
+      expect(preflightConflict).toHaveBeenCalledTimes(1);
+      expect(preflightConflict.mock.calls[0]?.[0]).toMatchObject({
+        prNumber: 12,
+      });
+
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-dismiss]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('11');
+      expect(preflightConflict).toHaveBeenCalledTimes(2);
+      expect(preflightConflict.mock.calls[1]?.[0]).toMatchObject({
+        prNumber: 11,
+      });
+      expect(host.textContent).toContain('1 file · 7 behind');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it('recovers and completes async conflict preflight under React StrictMode double-mount', async () => {
     const now = Date.parse('2026-12-22T07:30:00Z');
     vi.useFakeTimers();

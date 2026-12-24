@@ -154,6 +154,93 @@ describe('createSessionPrFastRefreshScheduler', () => {
     scheduler.dispose();
   });
 
+  it('does not schedule bind or unknown refreshes for untrusted runtimes', async () => {
+    vi.useFakeTimers();
+    const refreshBoundPr = vi.fn(
+      async (_r: WorkspaceRuntime, _s: string, n: number) =>
+        okPr(n, { mergeable: 'unknown', headSha: 'u'.repeat(40) }),
+    );
+    const untrusted = {
+      ...makeRuntime('/repo/untrusted'),
+      trusted: false,
+    } as WorkspaceRuntime;
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.scheduleOnBind(untrusted, 'sess-1', 42);
+    scheduler.scheduleOnUnknownMergeable(
+      untrusted,
+      'sess-1',
+      43,
+      'u'.repeat(40),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(refreshBoundPr).not.toHaveBeenCalled();
+
+    const trusted = makeRuntime('/repo/trusted');
+    scheduler.scheduleOnBind(trusted, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+    scheduler.dispose();
+  });
+
+  it('does not consume unknown retry budget when an automatic refresh is rate-limited', async () => {
+    vi.useFakeTimers();
+    const sha = '5'.repeat(40);
+    const refreshBoundPr = vi
+      .fn<
+        (
+          r: WorkspaceRuntime,
+          s: string,
+          n: number,
+        ) => Promise<RefreshBoundSessionPrResult>
+      >()
+      .mockResolvedValueOnce(okPr(42, { mergeable: 'unknown', headSha: sha }))
+      .mockResolvedValueOnce(
+        (() => {
+          const result = okPr(42, { mergeable: 'unknown', headSha: sha });
+          return result.kind === 'ok'
+            ? { ...result, rateLimited: true }
+            : result;
+        })(),
+      )
+      .mockResolvedValueOnce(okPr(42, { mergeable: 'unknown', headSha: sha }))
+      .mockResolvedValueOnce(okPr(42, { mergeable: 'unknown', headSha: sha }))
+      .mockResolvedValueOnce(okPr(42, { mergeable: 'unknown', headSha: sha }));
+    const runtime = makeRuntime('/repo/rate-budget');
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.scheduleOnBind(runtime, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+
+    scheduler.scheduleOnUnknownMergeable(runtime, 'sess-1', 42, sha);
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[1]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[1]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[1]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(4);
+    scheduler.dispose();
+  });
+
   it('debounces duplicate binds per (workspace, session, pr) while keeping distinct keys independent', async () => {
     vi.useFakeTimers();
     const refreshBoundPr = vi.fn(

@@ -355,6 +355,167 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('re-anchors optimistic resolving to the latest observedAt when precompress outlives a PR refresh', async () => {
+    let resolveCompact!: () => void;
+    const compactSession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCompact = resolve;
+        }),
+    );
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const t0 = new Date(Date.now() - 5_000).toISOString();
+    const t1 = new Date().toISOString();
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      sessionTarget: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+      },
+      conflictPreflight: {
+        status: 'conflicting',
+        headSha: '91c4e2b156ed',
+        behindCount: 1,
+        conflictedFiles: ['a.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      },
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+    const { rerender } = render(
+      <Harness
+        session={makeConflictSession(t0)}
+        language="en"
+        options={options}
+      />,
+    );
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(
+      <Harness
+        session={makeConflictSession(t1)}
+        language="en"
+        options={options}
+      />,
+    );
+    await act(async () => {
+      resolveCompact();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+  });
+
+  it('scopes precompress in-flight state per session and aborts the old session run on switch', async () => {
+    let resolveFirst!: () => void;
+    let firstSignal: AbortSignal | undefined;
+    const compactSession = vi.fn(
+      (ctx: { sessionId: string; signal: AbortSignal }) => {
+        if (ctx.sessionId === 'sess-a') {
+          firstSignal = ctx.signal;
+          return new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const buildOptions = (sessionId: string): PrSuggestionOptions => ({
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      sessionTarget: { sessionId, workspaceCwd: '/repo/qwen-code' },
+      precompress: {
+        sessionId,
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    });
+    const sessionA = {
+      ...makeConflictSession(),
+      sessionId: 'sess-a',
+    } as DaemonSessionSummary;
+    const sessionB = {
+      ...makeConflictSession(),
+      sessionId: 'sess-b',
+    } as DaemonSessionSummary;
+    const { rerender } = render(
+      <Harness
+        session={sessionA}
+        language="en"
+        options={buildOptions('sess-a')}
+      />,
+    );
+    const clickDetail = () => {
+      const button = Array.from(
+        screen.getByTestId('details').querySelectorAll('button'),
+      ).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      );
+      expect(button).toBeTruthy();
+      fireEvent.click(button!);
+    };
+    clickDetail();
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(
+      <Harness
+        session={sessionB}
+        language="en"
+        options={buildOptions('sess-b')}
+      />,
+    );
+    await waitFor(() => {
+      expect(firstSignal?.aborted).toBe(true);
+    });
+    clickDetail();
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('dispatches once after precompress when a busy poll hides the bar', async () => {
     let resolveCompact!: () => void;
     const compactSession = vi.fn(

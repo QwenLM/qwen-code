@@ -175,6 +175,7 @@ export interface PrSuggestionBarProps {
   readonly disabled?: boolean;
   readonly stateKey?: string;
   readonly text: PrMessages;
+  readonly promptText?: PrMessages;
   readonly language?: WebShellLanguage;
   readonly conflictSummary?: PrConflictBarSummary;
   readonly resolvingConflict?: boolean;
@@ -207,6 +208,7 @@ export function PrSuggestionBar({
   disabled = false,
   stateKey,
   text,
+  promptText,
   language,
   conflictSummary,
   resolvingConflict = false,
@@ -1081,7 +1083,10 @@ export function PrSuggestionBar({
                           action: primaryAction,
                           text:
                             primaryAction.templateText ??
-                            prActionTemplateStarter(text, primaryAction.kind),
+                            prActionTemplateStarter(
+                              promptText ?? text,
+                              primaryAction.kind,
+                            ),
                         });
                       }}
                     >

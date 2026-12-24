@@ -127,6 +127,20 @@ export interface PrMessages {
   };
 }
 
+function shallowFetchRemotePrefix(baseRefToken: string): string {
+  const token = baseRefToken.trim();
+  if (!token || token.startsWith('<')) return '';
+  const withoutRemoteRefs = token.startsWith('refs/remotes/')
+    ? token.slice('refs/remotes/'.length)
+    : token;
+  if (!withoutRemoteRefs || withoutRemoteRefs.startsWith('origin/')) return '';
+  const slash = withoutRemoteRefs.indexOf('/');
+  if (slash <= 0) return '';
+  const remote = withoutRemoteRefs.slice(0, slash);
+  if (!/^[A-Za-z0-9._-]+$/.test(remote)) return '';
+  return `${remote} `;
+}
+
 export const prMessages: Record<WebShellLanguage, PrMessages> = {
   en: {
     labels: {
@@ -194,10 +208,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? ` (partial clone filter: ${partialCloneFilter})`
           : '';
-        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`git fetch ${fetchFlags}\` (repeat or increase depth as needed until \`git merge-base ${baseRefToken} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
+        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`git fetch ${fetchRemote}${fetchFlags}\` (repeat or increase depth as needed until \`git merge-base ${baseRefToken} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
@@ -353,10 +368,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? `（部分克隆过滤：${partialCloneFilter}）`
           : '';
-        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`git fetch ${fetchFlags}\`（按需加大深度直至 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
+        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`git fetch ${fetchRemote}${fetchFlags}\`（按需加大深度直至 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
       },
       verifyBaseRef: (baseBranch) =>
         `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
@@ -499,10 +515,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? `（部分複製篩選：${partialCloneFilter}）`
           : '';
-        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`git fetch ${fetchFlags}\`（按需加深直到 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
+        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`git fetch ${fetchRemote}${fetchFlags}\`（按需加深直到 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
       },
       verifyBaseRef: (baseBranch) =>
         `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
@@ -647,10 +664,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? ` (фильтр partial clone: ${partialCloneFilter})`
           : '';
-        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`git fetch ${fetchFlags}\` (при необходимости повтори, пока \`git merge-base ${baseRefToken} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
+        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`git fetch ${fetchRemote}${fetchFlags}\` (при необходимости повтори, пока \`git merge-base ${baseRefToken} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
@@ -799,10 +817,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? ` (مرشّح النسخ الجزئي: ${partialCloneFilter})`
           : '';
-        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`git fetch ${fetchFlags}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${baseRefToken} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
+        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`git fetch ${fetchRemote}${fetchFlags}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${baseRefToken} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
@@ -949,10 +968,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
         const fetchFlags = partialCloneFilter
           ? '--no-filter --deepen=1000'
           : '--deepen=1000';
+        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
         const filterNote = partialCloneFilter
           ? `（部分クローンフィルター: ${partialCloneFilter}）`
           : '';
-        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
+        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchRemote}${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
       },
       verifyBaseRef: (baseBranch) =>
         `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,

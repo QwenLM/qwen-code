@@ -139,7 +139,10 @@ export type PrActionPrecompressResult =
 export interface DaemonCompactCapableClient {
   readonly prompt?: (
     sessionId: string,
-    req: { prompt: Array<{ type: 'text'; text: string }> },
+    req: {
+      prompt: Array<{ type: 'text'; text: string }>;
+      suppressInputHistory?: boolean;
+    },
     signal?: AbortSignal,
   ) => Promise<unknown>;
   readonly workspaceByCwd?: (workspaceCwd: string) => {
@@ -510,7 +513,10 @@ export function resolveDaemonPrActionCompactSession(
     return async ({ sessionId, signal }) => {
       await promptFn(
         sessionId,
-        { prompt: [{ type: 'text', text: '/compress' }] },
+        {
+          prompt: [{ type: 'text', text: '/compress' }],
+          suppressInputHistory: true,
+        },
         signal,
       );
     };

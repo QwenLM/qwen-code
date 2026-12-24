@@ -37,7 +37,7 @@
 
 ### C1：Worktree 默认基线新鲜度（`packages/serve/src/routes/session/worktree-default-base.ts`）
 
-- `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。
+- `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、在环境净化之后强制 `GIT_NO_LAZY_FETCH=1`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。
 - `resolveDefaultWorktreeBase(args)` **仅在同时满足四条安全不变量** 时升级至 `remoteDefaultCommit`（并置 `carryDirtyState: false`）：
   1. 调用方未显式传 `worktree.baseRef` 与 `worktree.branch`。
   2. 主工作区位于默认分支（`refs/heads/<default>`）、分离检出本地默认分支顶端，或分离检出远端默认分支第一父链上不早于本地默认分支的提交。仅因侧分支已合入不足以升级。
@@ -51,25 +51,25 @@
 - **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）**：执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`，带严格 ref 校验（`isSafeGitBaseRef`）、文件列表上限（`maxFiles = 30`）、`behindCount` / `aheadCount`、`isShallow` 与 `partialCloneFilter`。预检强制设置 `GIT_NO_LAZY_FETCH=1`，部分克隆不会懒拉取缺失 blob；缺失 promisor 对象时返回 `status: 'unavailable', reason: 'missing_objects'`。当浅克隆无共同祖先或 `merge-tree` 报 unrelated histories 时显式返回 `status: 'unavailable', reason: 'shallow_unrelated_histories'`，不再笼统归为 `'error'`。
 - **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 6 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar` / `ja`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
 - **Daemon 只读路由（`packages/serve/src/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
-- **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。fetcher 按 PR 目标仓库匹配 Git remote 并探测 `refs/remotes/<remote>/<base>`；两端提示词只使用已解析 remote 的基线 ref，无法识别时不假设 `origin/<base>`，而是要求模型先核实 PR 目标仓库与基线。已知 PR 头提交时，检出提交必须匹配；不匹配或文件列表损坏时保留原始 PR 提示和操作，但不展示本地推测信息。预检结果按观察时间失效，旧基线摘要不会跨新观察保留；首次失败后连接恢复可重试。
+- **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。fetcher 按 PR 目标仓库匹配 Git remote 并探测 `refs/remotes/<remote>/<base>`；两端提示词只使用已解析 remote 的基线 ref，无法识别时不假设 `origin/<base>`，而是要求模型先核实 PR 目标仓库与基线。已知 PR 头提交时，检出提交必须匹配；不匹配或文件列表损坏时保留原始 PR 提示和操作，但不展示本地推测信息。预检结果按观察时间失效，旧基线摘要不会跨新观察保留；首次失败后采用有界指数退避（最多 3 次，2s、4s）重试，且预检目标跟随实际可见（未被忽略）的胶囊条 PR。remote 匹配忽略显式 SSH 端口，非 `origin` 浅克隆 deepen 提示显式指定 remote（`git fetch <remote> --deepen=1000`）。
 
 ### C3：PR 绑定快速首刷与 `unknown` 短退避复查（`packages/serve/src/server/session-pr-fast-refresh.ts`）
 
 - `SessionPrFastRefreshScheduler` 在 `PATCH /session/:id/metadata` 与 `PATCH /workspaces/:workspace/session/:id/metadata` 持久化新绑定 PR 后调度一次防抖单 PR 刷新（`bindDelayMs = 6_000`）。
 - 当单点刷新或周期观测返回 open PR 且 `mergeable === 'unknown'` 时，按 `[20_000, 60_000]` ms（每 `(workspace, sessionId, prNumber, headSha)` 最多 2 次）短退避复查；受 LRU 容量上限（`maxTrackedKeys = 512`）、generation/draining 守卫、并发去重及 `.unref()` 定时器保护，`dispose()` / `stopWatch()` 统一回收。
-- 错误/限流响应不重试；`session-pr-refresh.ts` 拆分 `tickRunning` 与 `running`，避免快速刷新撞车时吞掉整轮周期扫；周期观测得到明确状态（非 `unknown` 或 PR 已关闭/合并）时取消仍在等待的短退避重试。
+- 错误/限流响应不重试且不消耗 unknown 重试预算；快速刷新仅对 trusted runtime 生效（与周期扫一致）；`session-pr-refresh.ts` 拆分 `tickRunning` 与 `running`，避免快速刷新撞车时吞掉整轮周期扫；周期观测得到明确状态（非 `unknown` 或 PR 已关闭/合并）时取消仍在等待的短退避重试。
 
 ### C4：手动 PR 动作前 fail-open 预压缩（`packages/web-shell/client/utils/pr-action-precompress.ts`）
 
 - `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.35`）时触发，遵守 5 分钟同会话冷却与空闲检查。
 - `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）。
 - 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
-- 已通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径，并在 SDK 补齐类型化 `compactSession` 封装。预压缩期间的待提交动作独立跟踪真实活跃 session/workspace（不随 `/compress` 后忙态导致胶囊条短暂隐藏而丢失），并在同一目标可接收时只派发一次。
+- 已通过 `App.tsx`（`buildPrSuggestionPrecompressInput`）接入 `PrSuggestions` 直接提交路径，并在 SDK 补齐类型化 `compactSession` 封装。预压缩期间的待提交动作独立跟踪真实活跃 session/workspace（不随 `/compress` 后忙态导致胶囊条短暂隐藏而丢失），并在同一目标可接收时只派发一次；进行中的预压缩按会话隔离，切换会话即中止旧会话任务，且 `/compress` 携带 `suppressInputHistory: true`。
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
 
-- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`、`"日本語"`、`"Japanese"`、`"ja"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令按输出语言生成。
-- `PrSuggestionBar` 新增可选单行紧凑 `conflictSummary`（`tabular-nums`、`truncate`，零新增纵向占屏）与 `resolvingConflict` 乐观处理态，由 `usePrConflictOptimisticState` 管理（5 分钟 TTL，随 `observedAt` 前进或冲突消失自动复位）。
+- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`、`"日本語"`、`"Japanese"`、`"ja"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令与模板编辑器默认草稿按输出语言生成。
+- `PrSuggestionBar` 新增可选单行紧凑 `conflictSummary`（`tabular-nums`、`truncate`，零新增纵向占屏）与 `resolvingConflict` 乐观处理态，由 `usePrConflictOptimisticState` 管理（5 分钟 TTL，随 `observedAt` 前进或冲突消失自动复位；预压缩完成后的延迟派发按最新匹配的 `observedAt` 重新锚定）。
 
 ## 约束与风险
 

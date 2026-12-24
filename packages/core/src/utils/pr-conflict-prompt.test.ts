@@ -102,6 +102,18 @@ describe('buildPrConflictResolutionPrompt', () => {
     expect(shallowNoFilter).toContain('git fetch --deepen=1000');
     expect(shallowNoFilter).not.toContain('--no-filter');
     expect(shallowNoFilter).toContain('git merge --allow-unrelated-histories');
+
+    const shallowFork = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'upstream/main',
+      baseRefResolved: true,
+      shallowUnrelatedHistories: true,
+      partialCloneFilter: 'blob:none',
+    });
+    expect(shallowFork).toContain(
+      'git fetch upstream --no-filter --deepen=1000',
+    );
+    expect(shallowFork).toContain('git merge-base upstream/main HEAD');
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {

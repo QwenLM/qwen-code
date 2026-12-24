@@ -150,6 +150,7 @@ export function createSessionPrFastRefreshScheduler(
   const isEligible = (runtime: WorkspaceRuntime): boolean => {
     if (disposed) return false;
     if (deps.isDraining?.()) return false;
+    if (!runtime.trusted) return false;
     if (runtime.generationGuard?.closed) return false;
     if (deps.isRuntimeCurrent && !deps.isRuntimeCurrent(runtime)) return false;
     return true;
@@ -228,17 +229,23 @@ export function createSessionPrFastRefreshScheduler(
         }
         if (!isEligible(runtime)) return;
         if (result.kind === 'error') {
-          if (flight.rebound && result.code === 'pr_refresh_not_committed') {
-            schedule(runtime, sessionId, prNumber);
-          }
+          const rebound =
+            flight.rebound && result.code === 'pr_refresh_not_committed';
+          resetPending(key);
+          if (rebound) schedule(runtime, sessionId, prNumber);
+          return;
+        }
+        if (result.rateLimited) {
+          resetPending(key);
           return;
         }
         if (
-          result.rateLimited ||
           result.pr.state !== 'open' ||
           result.pr.activity?.mergeable !== 'unknown'
-        )
+        ) {
+          resetPending(key);
           return;
+        }
         const head = result.pr.activity.headSha || retry?.head || '';
         if (retry && (!retry.head || retry.head === head)) {
           const headKey = `${key}\0${head}`;

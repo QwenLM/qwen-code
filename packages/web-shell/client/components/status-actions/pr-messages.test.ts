@@ -291,6 +291,26 @@ describe('pr-messages i18n catalog', () => {
     expect(resolved).not.toContain('origin/upstream/main');
     expect(resolved).not.toContain("Verify the PR's base repository");
 
+    const forkShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'refs/remotes/upstream/main',
+        baseRefResolved: true,
+        shallowUnrelatedHistories: true,
+        partialCloneFilter: 'blob:none',
+      },
+    );
+    expect(forkShallow).toContain(
+      'git fetch upstream --no-filter --deepen=1000',
+    );
+    expect(forkShallow).toContain(
+      'git merge-base refs/remotes/upstream/main HEAD',
+    );
+
     const minimal = prPrompt(
       prMessages.en,
       'conflict',

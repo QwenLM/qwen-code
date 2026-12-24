@@ -63,6 +63,45 @@ describe('pr-suggestion-runtime', () => {
     expect(result?.status).toBe('conflicting');
   });
 
+  it('matches an ssh remote with an explicit port to the PR host', async () => {
+    const getGitConflictPreflight = vi.fn().mockResolvedValueOnce({
+      status: 'conflicting',
+      baseRef: 'upstream/main',
+      behindCount: 1,
+      conflictedFiles: ['a.ts'],
+    });
+    const clientRef = {
+      current: {
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes: vi.fn(async () => ({
+            available: true,
+            remotes: [
+              {
+                name: 'upstream',
+                fetchUrl: 'ssh://git@github.com:2222/QwenLM/qwen-code.git',
+              },
+            ],
+          })),
+        })),
+      } satisfies WorkspaceConflictPreflightCapableClient,
+    };
+
+    const fetcher = createWorkspaceConflictPreflightFetcher(clientRef);
+    const result = await fetcher({
+      workspaceCwd: '/repo/qwen-code',
+      sessionId: 'sess-1',
+      prNumber: 21894,
+      prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+      baseRef: 'main',
+    });
+    expect(getGitConflictPreflight).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      baseRef: 'refs/remotes/upstream/main',
+    });
+    expect(result?.status).toBe('conflicting');
+  });
+
   it('omits local hints when no Git remote matches the PR base repository', async () => {
     const getGitConflictPreflight = vi.fn();
     const clientRef = {
@@ -211,7 +250,10 @@ describe('pr-suggestion-runtime', () => {
     });
     expect(prompt).toHaveBeenCalledWith(
       'sess-1',
-      { prompt: [{ type: 'text', text: '/compress' }] },
+      {
+        prompt: [{ type: 'text', text: '/compress' }],
+        suppressInputHistory: true,
+      },
       expect.any(AbortSignal),
     );
   });

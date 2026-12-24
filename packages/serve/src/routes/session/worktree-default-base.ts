@@ -83,7 +83,7 @@ async function runGit(
       [...NO_EXEC_CONFIG, '--no-optional-locks', ...args],
       {
         cwd,
-        env: gitEnv(options.env),
+        env: { ...gitEnv(options.env), GIT_NO_LAZY_FETCH: '1' },
         timeout: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
         maxBuffer: GIT_MAX_BUFFER,
         encoding: 'utf8',

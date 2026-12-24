@@ -18,7 +18,8 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import type { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
-import { prMessages } from './pr-messages';
+import type { WebShellLanguage } from '../../i18n-language';
+import { prActionTemplateStarter, prMessages } from './pr-messages';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
 import { useStatusTail } from './StatusTail';
@@ -164,6 +165,7 @@ function TailHarness({
   portalRoot,
   watch = null,
   templates,
+  promptLanguage,
   onFill = () => true,
   onSaveTemplate,
 }: {
@@ -171,6 +173,7 @@ function TailHarness({
   portalRoot: HTMLElement;
   watch?: AutofixPrContextValue | null;
   templates?: Record<string, string>;
+  promptLanguage?: WebShellLanguage;
   onFill?: (prompt: string) => boolean;
   onSaveTemplate?: (key: string, value: string) => Promise<void>;
 }) {
@@ -207,6 +210,7 @@ function TailHarness({
       submit: vi.fn(() => true),
       clear: vi.fn(),
       onSaveTemplate,
+      ...(promptLanguage ? { promptLanguage } : {}),
     },
   });
   return (
@@ -404,6 +408,38 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
     }
     expect(media.listenerCount()).toBe(0);
   });
+  it('prefills the template editor starter in the model prompt language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          promptLanguage="zh-CN"
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const textarea = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      )!;
+      expect(textarea.value).toBe(
+        prActionTemplateStarter(prMessages['zh-CN'], 'ci'),
+      );
+      expect(textarea.value).not.toBe(
+        prActionTemplateStarter(prMessages.en, 'ci'),
+      );
+    } finally {
+      stage.cleanup();
+    }
+  });
+
   it('opens prompt editor from dropdown, surfaces blocked-fill errors, saves default templates with concurrency guard', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
