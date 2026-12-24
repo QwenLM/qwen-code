@@ -137,10 +137,12 @@ Fallback and chrome rules:
 ### Workspace trust boundary and persistence migration
 
 - The existing `ArtifactPanel` workspace-not-found guard still fires when a
-  `review` tab has no inline diffs and `!activeWorkspaceActions`, preventing
-  `useChangeOverview` from running for removed or untrusted workspaces. When
-  inline diffs exist without workspace actions, `gitOverviewEnabled` is forced
-  `false` so recorded diffs remain readable without issuing git requests.
+  `review` tab has no inline diffs, or the host hides Turn rendering, and
+  `!activeWorkspaceActions`, preventing `useChangeOverview` from running for
+  removed or untrusted workspaces. When inline diffs exist without workspace
+  actions and Turn rendering is enabled, `gitOverviewEnabled` is forced `false`
+  so recorded diffs remain readable without issuing git requests; otherwise the
+  workspace-missing alert is shown instead of an empty panel.
 - `App.tsx` keeps read-only backward compatibility when restoring persisted
   `localStorage` tabs:
   - A stored `kind: 'change_overview'` tab is dropped if the host no longer

@@ -278,9 +278,11 @@ describe('ArtifactPanel unified Changes boundaries', () => {
       );
     });
 
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'This workspace may have been removed',
+    );
     expect(container.textContent).not.toContain('src/edited.ts');
-    expect(mock.hookArgs.at(-1)).toEqual(['/removed', 's1', false]);
+    expect(mock.hookArgs).toHaveLength(0);
   });
 
   it('shows Uncommitted Preview only after confirming the workspace is the git root', async () => {

@@ -112,9 +112,10 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 ### 工作区信任边界与持久化迁移
 
 - `ArtifactPanel` 既有的 workspace-not-found 守卫继续生效：当 `review` 页签没有
-  内联记录 diffs 且 `!activeWorkspaceActions` 时，渲染缺失工作区告警，绝不针对
-  已移除或不可信工作区调用 `useChangeOverview`。当有内联 diffs 但无工作区权限时，
-  强制 `gitOverviewEnabled = false`，保证历史 diff 可读且不发 git 请求。
+  内联记录 diffs、或宿主隐藏了 Turn 渲染，且 `!activeWorkspaceActions` 时，渲染
+  缺失工作区告警，绝不针对已移除或不可信工作区调用 `useChangeOverview`。当有
+  内联 diffs 但无工作区权限且 Turn 渲染启用时，强制 `gitOverviewEnabled = false`，
+  保证历史 diff 可读且不发 git 请求；Turn 渲染被隐藏时显示缺失工作区告警而不是空白面板。
 - `App.tsx` 恢复 `localStorage` 持久化页签时保持只读向后兼容：
   - 若持久化项为旧 `kind: 'change_overview'` 且宿主 `rightPanel.items` 不再包含
     `'changeOverview'`，直接丢弃（维持宿主关闭门禁）。

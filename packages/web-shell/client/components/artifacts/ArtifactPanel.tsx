@@ -1645,6 +1645,7 @@ export function ArtifactPanel({
             (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
             (activeTab.kind !== 'file' || !activeTab.previewOnly) &&
             (activeTab.kind !== 'review' ||
+              !showTurnChanges ||
               !(activeTab.changes ?? reviewChanges).some(
                 (change) => change.diffs.length > 0,
               )) &&
