@@ -19,10 +19,11 @@ import {
 import { isSubpath } from '../utils/paths.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 
-const shell = vi.hoisted(() => ({ type: 'bash' }));
+const shell = vi.hoisted(() => ({ type: 'bash', windows: false }));
 vi.mock('../utils/shell-utils.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../utils/shell-utils.js')>()),
   getShellConfiguration: () => ({ shell: shell.type }),
+  isWindows: () => shell.windows,
 }));
 
 let base: string;
@@ -46,6 +47,7 @@ afterAll(() => {
 
 afterEach(() => {
   shell.type = 'bash';
+  shell.windows = false;
   vi.unstubAllEnvs();
 });
 
@@ -210,6 +212,15 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('pwd', base)).toBe(true);
   });
 
+  it.each([
+    ['sed -n p notes.txt -n', '-n'],
+    ["awk '{print}' notes.txt -F ,", '-F'],
+  ])('checks option-shaped file operands in %j', async (command, name) => {
+    const canRead = vi.fn(() => true);
+    expect(await isUnpromptedShellRead(command, workspace, canRead)).toBe(true);
+    expect(canRead).toHaveBeenCalledWith(path.join(workspace, name));
+  });
+
   it('expands ~ to the home directory', async () => {
     vi.spyOn(os, 'homedir').mockReturnValue(workspace);
     expect(await runs('cat ~/notes.txt')).toBe(true);
@@ -253,6 +264,16 @@ describe('isUnpromptedShellRead', () => {
     },
   );
 
+  it('asks for absolute paths under Windows Bash', async () => {
+    shell.windows = true;
+    const filePath = path
+      .join(workspace, 'notes.txt')
+      .split(path.sep)
+      .join('/');
+    expect(await runs(`cat "${filePath}"`)).toBe(false);
+    expect(await runs('cat notes.txt')).toBe(true);
+  });
+
   // Creating a link needs extra rights on Windows.
   describe.skipIf(process.platform === 'win32')('links', () => {
     beforeAll(() => {
@@ -264,6 +285,29 @@ describe('isUnpromptedShellRead', () => {
       link('../missing.txt', 'dangling');
       link('../../src', 'src/deep/up');
       link('src/deep', 'into');
+      fs.writeFileSync(path.join(workspace, 'src', 'notes.txt'), 'src notes');
+      link('inside/../notes.txt', 'linked-notes');
+    });
+
+    it('checks reads from the filesystem-resolved starting directory', async () => {
+      const cwd = `${workspace}/inside/..`;
+      const canRead = vi.fn(() => true);
+      expect(await isUnpromptedShellRead('cat notes.txt', cwd, canRead)).toBe(
+        true,
+      );
+      expect(canRead).toHaveBeenCalledWith(
+        path.join(workspace, 'src', 'notes.txt'),
+      );
+    });
+
+    it('checks the filesystem-resolved target of a relative link', async () => {
+      const canRead = vi.fn(() => true);
+      expect(
+        await isUnpromptedShellRead('cat linked-notes', workspace, canRead),
+      ).toBe(true);
+      expect(canRead).toHaveBeenCalledWith(
+        path.join(workspace, 'src', 'notes.txt'),
+      );
     });
 
     it('drops a link before .. in cd', async () => {

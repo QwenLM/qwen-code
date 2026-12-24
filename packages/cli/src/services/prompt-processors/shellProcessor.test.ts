@@ -211,6 +211,47 @@ describe('ShellProcessor', () => {
     expect(result).toEqual([{ text: 'The current status is: On branch main' }]);
   });
 
+  it('uses the whole injection and execution directory for approval', async () => {
+    const command = 'cd docs && cat "release  notes.md"';
+    const prompt = createPromptPipelineContent(`!{${command}}`);
+    const isCommandAllowed = vi.fn().mockResolvedValue('ask');
+    (mockConfig.getPermissionManager as Mock).mockReturnValue({
+      isCommandAllowed,
+    });
+    const processor = new ShellProcessor('test-command');
+
+    await expect(processor.process(prompt, context)).rejects.toMatchObject({
+      commandsToConfirm: [command],
+    });
+    expect(isCommandAllowed).toHaveBeenCalledWith(command, '/test/dir');
+    expect(mockShellExecute).not.toHaveBeenCalled();
+
+    context.session.sessionShellAllowlist.add(command);
+    await processor.process(prompt, context);
+    expect(mockShellExecute).toHaveBeenCalledWith(
+      command,
+      '/test/dir',
+      expect.any(Function),
+      expect.any(AbortSignal),
+      false,
+      expect.any(Object),
+    );
+  });
+
+  it('honors a whole-injection deny even after prior confirmation', async () => {
+    const command = 'cd docs && git status';
+    const prompt = createPromptPipelineContent(`!{${command}}`);
+    (mockConfig.getPermissionManager as Mock).mockReturnValue({
+      isCommandAllowed: vi.fn().mockResolvedValue('deny'),
+    });
+    context.session.sessionShellAllowlist.add(command);
+
+    await expect(
+      new ShellProcessor('test-command').process(prompt, context),
+    ).rejects.toThrow('Blocked command');
+    expect(mockShellExecute).not.toHaveBeenCalled();
+  });
+
   it('should process multiple valid shell injections if all are allowed', async () => {
     const processor = new ShellProcessor('test-command');
     const prompt: PromptPipelineContent = createPromptPipelineContent(

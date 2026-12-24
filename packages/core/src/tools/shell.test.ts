@@ -6460,6 +6460,13 @@ describe('ShellTool', () => {
   });
 
   describe('getDefaultPermission and getConfirmationDetails', () => {
+    beforeEach(() => {
+      const realpath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation((filePath) => path.resolve(String(filePath)));
+      onTestFinished(() => realpath.mockRestore());
+    });
+
     const detailsOf = async (
       invocation: ToolInvocation<ShellToolParams, ToolResult>,
     ) =>

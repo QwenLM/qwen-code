@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { realpathNearestExisting } from '../utils/paths.js';
+import { isNodeError } from '../utils/errors.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
-import { getShellConfiguration } from '../utils/shell-utils.js';
+import { getShellConfiguration, isWindows } from '../utils/shell-utils.js';
 import {
   collectDescendants,
   getArgumentNodes,
@@ -314,12 +315,32 @@ function readWord(node: Parameters<typeof getWordValue>[0]): Word | null {
   };
 }
 
+function resolveShellPath(filePath: string): string | null {
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== 'ENOENT') return null;
+  }
+
+  // Only fall back for a missing entry. A dangling link still exists for lstat.
+  try {
+    fs.lstatSync(filePath);
+    return null;
+  } catch (error) {
+    return isNodeError(error) && error.code === 'ENOENT' ? filePath : null;
+  }
+}
+
 /** Follows links in the order of the operating system: before each `..`. */
-function followLinks(directory: string, target: string): string {
+function followLinks(directory: string, target: string): string | null {
   const { root } = path.parse(target);
-  let current = root ? path.resolve(root) : realpathNearestExisting(directory);
+  if (root && !path.isAbsolute(target)) return null;
+  let current = root
+    ? path.resolve(directory, root)
+    : resolveShellPath(directory);
   for (const part of target.slice(root.length).split(SEPARATOR)) {
-    current = realpathNearestExisting(path.join(current, part));
+    if (current === null) return null;
+    current = resolveShellPath(path.join(current, part));
   }
   return current;
 }
@@ -339,8 +360,18 @@ function readOperands(
 
   const operands: Word[] = [];
   let firstIsPattern = COMMANDS_WITH_PATTERN.has(program);
+  const optionsMayEndAtFirstOperand = program === 'sed' || program === 'awk';
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
+    // Some implementations already treat option-shaped words here as files.
+    if (
+      optionsMayEndAtFirstOperand &&
+      operands.length > 0 &&
+      word.value.startsWith('-') &&
+      !isReadable(word)
+    ) {
+      return null;
+    }
     if (word.value === '--') {
       operands.push(...words.slice(i + 1));
       break;
@@ -401,6 +432,7 @@ async function namesOnlyReadablePaths(
   command: string,
   cwd: string,
   canRead: (filePath: string) => boolean,
+  windowsBash: boolean,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
@@ -416,6 +448,10 @@ async function namesOnlyReadablePaths(
     // The command may be in any of these, as a `cd` can fail or be skipped.
     let directories = [cwd];
     const isReadable = ({ value, wildcard }: Word): boolean => {
+      // MSYS resolves rooted paths through its own mount table.
+      if (windowsBash && (path.isAbsolute(value) || /^[A-Za-z]:/.test(value))) {
+        return false;
+      }
       if (value === '-' || /^\/dev\/(?:null|stdin)$/.test(value)) return true;
       // `*/..` leaves what the wildcard matched, and `.*` can match `..`.
       if (
@@ -424,9 +460,10 @@ async function namesOnlyReadablePaths(
       ) {
         return false;
       }
-      return directories.every((directory) =>
-        canRead(followLinks(directory, value)),
-      );
+      return directories.every((directory) => {
+        const filePath = followLinks(directory, value);
+        return filePath !== null && canRead(filePath);
+      });
     };
     const currentDirectory = { value: '.', wildcard: false };
 
@@ -472,16 +509,15 @@ async function namesOnlyReadablePaths(
         }
         // bash drops `link/..` from the path, and follows the link only if
         // that directory does not exist.
-        directories = [
-          ...new Set(
-            directories.flatMap((directory) => [
-              directory,
-              path.resolve(directory, target.value),
-              followLinks(directory, target.value),
-            ]),
-          ),
-        ];
-        if (directories.length > MAX_DIRECTORIES) return false;
+        const nextDirectories = new Set(directories);
+        for (const directory of directories) {
+          const resolved = followLinks(directory, target.value);
+          if (resolved === null) return false;
+          nextDirectories.add(path.resolve(directory, target.value));
+          nextDirectories.add(resolved);
+        }
+        if (nextDirectories.size > MAX_DIRECTORIES) return false;
+        directories = [...nextDirectories];
         continue;
       }
 
@@ -517,19 +553,19 @@ export async function isUnpromptedShellRead(
   if (!(await isShellCommandReadOnlyASTInDirectory(command, cwd))) return false;
   // The words are read as bash reads them. cmd and PowerShell give other
   // characters a meaning, such as `\`, `%`, `,` and `'`.
-  if (
-    getShellConfiguration().shell !== 'bash' &&
-    !/^[\w\s./"*?=|&~+-]*$/.test(command)
-  ) {
+  const { shell } = getShellConfiguration();
+  if (shell !== 'bash' && !/^[\w\s./"*?=|&~+-]*$/.test(command)) {
     return false;
   }
+  const windowsBash = shell === 'bash' && isWindows();
   return (
-    (await namesOnlyReadablePaths(command, cwd, canRead)) &&
+    (await namesOnlyReadablePaths(command, cwd, canRead, windowsBash)) &&
     (!command.includes('\\\n') ||
       (await namesOnlyReadablePaths(
         command.replaceAll('\\\n', ''),
         cwd,
         canRead,
+        windowsBash,
       )))
   );
 }

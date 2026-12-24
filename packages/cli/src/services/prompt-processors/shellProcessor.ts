@@ -153,6 +153,7 @@ export class ShellProcessor implements IPromptProcessor {
       },
     );
 
+    const cwd = config.getTargetDir();
     const commandsToConfirm = new Set<string>();
     for (const injection of resolvedInjections) {
       const command = injection.resolvedCommand;
@@ -163,30 +164,28 @@ export class ShellProcessor implements IPromptProcessor {
       const { allAllowed, disallowedCommands, blockReason, isHardDenial } =
         await checkCommandPermissions(command, config, sessionShellAllowlist);
 
-      // Determine if this command is explicitly auto-approved via PermissionManager
-      const pm = config.getPermissionManager?.();
-      const isAllowedBySettings = pm
-        ? (await pm.isCommandAllowed(command)) === 'allow'
-        : false;
+      const decision = isHardDenial
+        ? 'deny'
+        : await config.getPermissionManager?.()?.isCommandAllowed(command, cwd);
+      if (decision === 'deny') {
+        throw new Error(
+          `${this.commandName} cannot be run. Blocked command: "${command}". Reason: ${blockReason || 'Blocked by configuration.'}`,
+        );
+      }
 
-      if (!allAllowed) {
-        if (isHardDenial) {
-          throw new Error(
-            `${this.commandName} cannot be run. Blocked command: "${command}". Reason: ${blockReason || 'Blocked by configuration.'}`,
-          );
-        }
+      // The permission manager accounts for context shared by the fragments.
+      const allowed =
+        decision === undefined
+          ? allAllowed
+          : decision === 'allow' || sessionShellAllowlist.has(command);
+      if (allowed || config.getApprovalMode() === ApprovalMode.YOLO) {
+        continue;
+      }
 
-        // If the command is allowed by settings, skip confirmation.
-        if (isAllowedBySettings) {
-          continue;
-        }
-
-        // If not a hard denial, respect YOLO mode and auto-approve.
-        if (config.getApprovalMode() === ApprovalMode.YOLO) {
-          continue;
-        }
-
-        disallowedCommands.forEach((uc) => commandsToConfirm.add(uc));
+      for (const unconfirmed of decision === undefined
+        ? disallowedCommands
+        : [command]) {
+        commandsToConfirm.add(unconfirmed);
       }
     }
 
@@ -220,7 +219,7 @@ export class ShellProcessor implements IPromptProcessor {
         const { result } = await executeRuntimeShell(
           config,
           injection.resolvedCommand,
-          config.getTargetDir(),
+          cwd,
           () => {},
           new AbortController().signal,
           config.getShouldUseNodePtyShell(),
