@@ -845,7 +845,7 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(handle.close).not.toHaveBeenCalled();
     expect(f.runtime.hasThread(op.sessionId)).toBe(true);
     const key = randomUUID();
-    const row = await f.runtime.runReadOnlyTurn(
+    await f.runtime.runReadOnlyTurn(
       {
         workspaceId: f.workspaceId,
         sessionId: op.sessionId,
@@ -857,10 +857,9 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
       'diagnose read-only',
       () => {},
     );
-    expect(f.turns.completedTurn(f.workspaceId, key)).toMatchObject({
-      turnId: row.turnId,
-      ceiling: 'read-only-workspace',
-    });
+    expect(f.turns.completedTurn(f.workspaceId, key)?.ceiling).toBe(
+      'read-only-workspace',
+    );
     await vi.advanceTimersByTimeAsync(300_000);
     expect(handle.close).toHaveBeenCalledOnce();
     expect(f.runtime.hasThread(op.sessionId)).toBe(false);

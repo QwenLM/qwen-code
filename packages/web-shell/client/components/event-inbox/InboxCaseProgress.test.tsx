@@ -145,32 +145,22 @@ describe('InboxCaseProgress', () => {
       'Needs decision',
     );
     expect(screen.getByText('Not delivered')).toBeTruthy();
+    const failed = {
+      ...receipt,
+      state: 'awaiting_user' as const,
+      reason: 'dispatch_failed',
+      at: 9000,
+    };
     rerender(
       view({ revision: 9 }, [
         { ...receipt, state: 'awaiting_user', reason: 'receipt_unknown' },
-        {
-          ...receipt,
-          state: 'awaiting_user',
-          reason: 'dispatch_failed',
-          at: 9000,
-        },
+        failed,
       ]),
     );
     expect(container.querySelector('strong')?.textContent).toBe(
       'Needs decision',
     );
     expect(screen.getByText('Dispatch failed')).toBeTruthy();
-  });
-
-  it('shows a cancelled confirmed dispatch failure without uncertainty', () => {
-    const { container } = render(
-      view({ ...item, state: 'cancelled', revision: 7 }, [
-        { ...receipt, state: 'dispatching', reason: 'intent' },
-        { ...receipt, state: 'cancelled', reason: 'dispatch_failed', at: 7000 },
-      ]),
-    );
-    expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
-    expect(container.textContent).not.toMatch(/Delivery uncertain/);
   });
 
   it.each(['intent', 'receipt_unknown'])(

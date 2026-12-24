@@ -962,6 +962,10 @@ function snapshotGit(
   });
 }
 
+function stripGitLine(output: string): string {
+  return output.replace(/\r?\n$/, '');
+}
+
 function createGitWorkspaceSnapshot(
   roots: { rawRoot: string; canonicalRoot: string },
   text?: string,
@@ -972,21 +976,23 @@ function createGitWorkspaceSnapshot(
   let head: string;
   let topReal: string;
   try {
-    top = snapshotGit(
-      roots.canonicalRoot,
-      ['rev-parse', '--show-toplevel'],
-      'utf8',
-    ).trim();
-    prefix = snapshotGit(
-      roots.canonicalRoot,
-      ['rev-parse', '--show-prefix'],
-      'utf8',
-    ).trim();
-    head = snapshotGit(
-      roots.canonicalRoot,
-      ['rev-parse', '--verify', 'HEAD'],
-      'utf8',
-    ).trim();
+    top = stripGitLine(
+      snapshotGit(
+        roots.canonicalRoot,
+        ['rev-parse', '--show-toplevel'],
+        'utf8',
+      ),
+    );
+    prefix = stripGitLine(
+      snapshotGit(roots.canonicalRoot, ['rev-parse', '--show-prefix'], 'utf8'),
+    );
+    head = stripGitLine(
+      snapshotGit(
+        roots.canonicalRoot,
+        ['rev-parse', '--verify', 'HEAD'],
+        'utf8',
+      ),
+    );
     topReal = realpathSync(top);
   } catch {
     if (expected) {
@@ -1311,9 +1317,9 @@ function walkGitSnapshot(
       if (file) {
         files.push({
           entry: file,
-          relFromSearch: current.rel
-            ? relFromRoot.slice(current.rel.length + 1)
-            : name,
+          relFromSearch: searchRel
+            ? relFromRoot.slice(searchRel.length + 1)
+            : relFromRoot,
           relFromRoot,
         });
         continue;
