@@ -16,6 +16,9 @@ const debugLogger = createDebugLogger('USAGE_HISTORY');
 const MAX_CACHED_COVERAGE_FILES = 16;
 const DEFAULT_MAX_CACHED_COVERAGE_KEYS = 200_000;
 const DEFAULT_MAX_CACHED_COVERAGE_WINDOWS = 200_000;
+// Folding scans each key's windows per record; cap a single key so one
+// long-lived session cannot drive quadratic CPU work before the global budget trips.
+const MAX_WINDOWS_PER_KEY = 4096;
 const HEAD_ANCHOR_BYTES = 128;
 const TAIL_ANCHOR_BYTES = 256;
 const CHUNK_BYTES = 256 * 1024;
@@ -225,6 +228,9 @@ function foldProjectedRecord(
   const removed = entry.windows.length - write;
   entry.windows.length = write;
   entry.windows.push({ startTime, timestamp });
+  if (entry.windows.length > MAX_WINDOWS_PER_KEY) {
+    return { addedKey, windowDelta: maxCachedCoverageWindows + 1 };
+  }
   return { addedKey, windowDelta: 1 - removed };
 }
 
@@ -808,7 +814,7 @@ function createDeltaCollector(cached: CoverageIndexCacheEntry) {
       deltaWindows += folded.windowDelta;
       return (
         cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys &&
-        cached.windowCount + deltaWindows <= maxCachedCoverageWindows
+        deltaWindows <= maxCachedCoverageWindows
       );
     },
   };

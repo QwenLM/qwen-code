@@ -1009,9 +1009,13 @@ describe('usage salvage incremental coverage index', () => {
 
   it('bounds retained coverage windows and falls back to streaming when the window budget is exceeded', async () => {
     const base = Date.parse('2026-12-23T10:00:00Z');
-    const windowRecord = (start: number, timestamp: number) =>
+    const windowRecord = (
+      start: number,
+      timestamp: number,
+      sessionId = 'sess-window-budget',
+    ) =>
       makeRecord({
-        sessionId: 'sess-window-budget',
+        sessionId,
         project: '/p',
         startTime: base + start,
         timestamp: base + timestamp,
@@ -1038,7 +1042,8 @@ describe('usage salvage incremental coverage index', () => {
       getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
     ).toBeGreaterThanOrEqual(1);
 
-    // A cold build with more disjoint windows than the budget also falls back.
+    // A cold build with more disjoint windows than the budget also falls back
+    // on both the async and sync paths.
     resetUsageCoverageIndexCacheForTesting();
     setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2 });
     await writeFile(
@@ -1052,6 +1057,181 @@ describe('usage salvage incremental coverage index', () => {
     expect(
       getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
     ).toBeGreaterThanOrEqual(1);
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2 });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, w1)).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Lowering the window budget below the already-cached windowCount must
+    // route cache hits through the over-budget fallback.
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 5 });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, w3)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2 });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, w3)).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, w2)).toBe(
+      true,
+    );
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps a warm index at the window cap when an append adds no retained windows', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const windowRecord = (start: number, timestamp: number) =>
+      makeRecord({
+        sessionId: 'sess-window-cap-append',
+        project: '/p',
+        startTime: base + start,
+        timestamp: base + timestamp,
+        runScoped: true,
+      });
+    const windows = [
+      windowRecord(0, 1000),
+      windowRecord(2000, 3000),
+      windowRecord(4000, 5000),
+    ];
+
+    // 1. Appending a duplicate window already covered by the cached entry.
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 3 });
+    await writeFile(
+      usageFile,
+      `${windows.map((w) => JSON.stringify(w)).join('\n')}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, windows[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const duplicate = windowRecord(100, 900);
+    fs.appendFileSync(usageFile, `${JSON.stringify(duplicate)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, windows[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 1,
+      streamingFallbackScans: 0,
+    });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, windows[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().exactHits).toBe(1);
+
+    // 2. Appending a wider window that dominates all indexed windows shrinks
+    //    the retained set instead of growing it.
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 3 });
+    await writeFile(
+      usageFile,
+      `${windows.map((w) => JSON.stringify(w)).join('\n')}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, windows[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const wider = windowRecord(-1000, 7000);
+    fs.appendFileSync(usageFile, `${JSON.stringify(wider)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, wider)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 1,
+      streamingFallbackScans: 0,
+    });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, wider)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().exactHits).toBe(1);
+  });
+
+  it('releases windows on legacy promotion so later keys fit the window budget', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const windowRecord = (
+      sessionId: string,
+      start: number,
+      timestamp: number,
+    ) =>
+      makeRecord({
+        sessionId,
+        project: '/p',
+        startTime: base + start,
+        timestamp: base + timestamp,
+        runScoped: true,
+      });
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 5, maxWindows: 2 });
+    const r1 = windowRecord('sess-legacy-release', 0, 1000);
+    const r2 = windowRecord('sess-legacy-release', 2000, 3000);
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(r1)}\n${JSON.stringify(r2)}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, r2)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const legacy = makeRecord({
+      sessionId: 'sess-legacy-release',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: undefined,
+      transcriptRebuild: undefined,
+    });
+    fs.appendFileSync(usageFile, `${JSON.stringify(legacy)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, r2)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 1,
+      streamingFallbackScans: 0,
+    });
+
+    // The legacy promotion frees both cached windows, so a new key's window
+    // fits within maxWindows=2 without falling back.
+    const other = windowRecord('sess-legacy-release-2', 0, 1000);
+    fs.appendFileSync(usageFile, `${JSON.stringify(other)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, other)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 2,
+      streamingFallbackScans: 0,
+    });
+  });
+
+  it('bounds a single key window list and falls back to streaming at MAX_WINDOWS_PER_KEY', async () => {
+    setUsageCoverageIndexLimitsForTesting({
+      maxKeys: 10,
+      maxWindows: 20_000,
+    });
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const count = 4097;
+    const lines: string[] = [];
+    let last: UsageSummaryRecord | undefined;
+    for (let i = 0; i < count; i++) {
+      const record = makeRecord({
+        sessionId: 'sess-many-windows',
+        project: '/p',
+        startTime: base + i * 2000,
+        timestamp: base + i * 2000 + 500,
+        runScoped: true,
+      });
+      last = record;
+      lines.push(JSON.stringify(record));
+    }
+    await writeFile(usageFile, `${lines.join('\n')}\n`, 'utf8');
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, last!)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 0,
+      streamingFallbackScans: 1,
+    });
   });
 
   it('enforces maxKeys budget on both cold build and cache-hit arms via streaming fallback', async () => {
@@ -1597,25 +1777,39 @@ describe('usage salvage incremental coverage index', () => {
 
   it('evicts the oldest ledger once the 16-file coverage cache cap is exceeded', async () => {
     const files: string[] = [];
-    for (let i = 0; i < 17; i++) {
+    for (let i = 0; i < 16; i++) {
       const file = path.join(homeDir, `lru-${i}.jsonl`);
       const record = makeRecord({ sessionId: `lru-${i}`, runScoped: true });
       await writeFile(file, `${JSON.stringify(record)}\n`, 'utf8');
       files.push(file);
       expect(isTranscriptCoveredInUsageHistorySync(file, record)).toBe(true);
     }
-    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(17);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(16);
 
-    const rec16 = makeRecord({ sessionId: 'lru-16', runScoped: true });
-    expect(isTranscriptCoveredInUsageHistorySync(files[16]!, rec16)).toBe(true);
+    // A cap smaller than 16 would already have evicted file 0.
+    const rec0 = makeRecord({ sessionId: 'lru-0', runScoped: true });
+    expect(isTranscriptCoveredInUsageHistorySync(files[0]!, rec0)).toBe(true);
     expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
-      fullRebuilds: 17,
+      fullRebuilds: 16,
       exactHits: 1,
     });
 
-    const rec0 = makeRecord({ sessionId: 'lru-0', runScoped: true });
-    expect(isTranscriptCoveredInUsageHistorySync(files[0]!, rec0)).toBe(true);
+    // Touching file 0 made file 1 the oldest; adding the 17th file must evict
+    // exactly that entry (so file 1 rebuilds while file 16 is an exact hit).
+    const file16 = path.join(homeDir, 'lru-16.jsonl');
+    const rec16 = makeRecord({ sessionId: 'lru-16', runScoped: true });
+    await writeFile(file16, `${JSON.stringify(rec16)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(file16, rec16)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(17);
+
+    const rec1 = makeRecord({ sessionId: 'lru-1', runScoped: true });
+    expect(isTranscriptCoveredInUsageHistorySync(files[1]!, rec1)).toBe(true);
     expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(18);
+    expect(isTranscriptCoveredInUsageHistorySync(file16, rec16)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 18,
+      exactHits: 2,
+    });
   });
 
   it('returns false safely for missing files or directories', async () => {
