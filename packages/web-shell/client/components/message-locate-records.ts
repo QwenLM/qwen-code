@@ -7,11 +7,24 @@ interface RecordOwnedDisplayItem {
   };
 }
 
+const MESSAGE_SEGMENT_KEY_RE = /(-(?:t|ir|ie)-\d+|-ip)$/;
+
+function messageSegmentKey(id: string): string | undefined {
+  return MESSAGE_SEGMENT_KEY_RE.exec(id)?.[1];
+}
+
 export function messageIdMatchesPersistedRecord(
   currentId: string,
   targetId: string,
 ): boolean {
-  return currentId === targetId || currentId.endsWith(`:${targetId}`);
+  if (currentId === targetId || currentId.endsWith(`:${targetId}`)) {
+    return true;
+  }
+  const targetSegment = messageSegmentKey(targetId);
+  return (
+    targetSegment !== undefined &&
+    messageSegmentKey(currentId) === targetSegment
+  );
 }
 
 interface RecordOwnedMessage {
@@ -40,6 +53,7 @@ export function displayMessageItemMatchesLocateTarget(
   if (!ownsRecord) return false;
   return (
     messageIdMatchesPersistedRecord(message.id, target.messageId) ||
+    messageSegmentKey(target.messageId) === undefined ||
     message.role === 'tool_group'
   );
 }

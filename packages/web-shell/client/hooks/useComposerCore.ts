@@ -868,6 +868,8 @@ export interface EditorHandle extends WebShellComposerApi {
   addReplyQuote?(quote: ReplyQuote): void;
   restoreReplyQuotes?(quotes: readonly ReplyQuote[]): void;
   getReplyQuotes?(): readonly ReplyQuote[];
+  getImages?(): readonly PromptImage[];
+  getFiles?(): readonly PromptFile[];
 }
 
 // ---- Compartments (shared) ----
@@ -2537,20 +2539,18 @@ export function useComposerCore(
     },
     [],
   );
-  const focusQuoteRef = useRef(() => {});
   const quoteState = composerReplyQuotes.useComposerReplyQuotes({
     initialStorageKey: composerDraftStorageKey,
     draftIdentityRef,
     disabledRef,
     shellModeRef,
     setShellMode,
-    focusRef: focusQuoteRef,
+    focusRef: { current: () => focus() },
     emitNotice: emitImageIngestionNotice,
     publishDraftContentRef,
     markDraftEdited: markComposerDraftEdited,
     t,
   });
-  const { replyQuotesRef, clearReplyQuotes, switchReplyQuotes } = quoteState;
   const quoteStateRef = useRef(quoteState);
   quoteStateRef.current = quoteState;
   const previousAttachmentsEnabledRef = useRef({
@@ -3840,7 +3840,6 @@ export function useComposerCore(
     }
   };
 
-  // Update hasContent when tags, quotes, or images change
   const hasAnyComposerAttachments =
     composerTags.length > 0 ||
     quoteState.replyQuotes.length > 0 ||
@@ -4570,7 +4569,7 @@ export function useComposerCore(
       setSlashMenu(null);
       composerTagsRef.current = [];
       setComposerTags([]);
-      clearReplyQuotes(
+      quoteState.clearReplyQuotes(
         submissionIdentity.draftStorageKey,
         draftAssignment.assignedSessionId
           ? currentIdentity.draftStorageKey
@@ -5681,7 +5680,7 @@ export function useComposerCore(
         adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
-    switchReplyQuotes(
+    quoteState.switchReplyQuotes(
       previousDraftIdentity.storageKey,
       composerDraftStorageKey,
       !wasBrowsingHistory && !wasSearchingHistory,
@@ -5748,7 +5747,7 @@ export function useComposerCore(
     setShellMode,
     setMobileText,
     setSlashMenu,
-    switchReplyQuotes,
+    quoteState.switchReplyQuotes,
     syncDraftAttachments,
     forgetDraftAttachments,
     restoreDraftAttachments,
@@ -6048,7 +6047,6 @@ export function useComposerCore(
     }
     viewRef.current?.focus();
   }, [isTouchComposer]);
-  focusQuoteRef.current = focus;
 
   const applyTextEdit = useCallback(
     (
@@ -6622,7 +6620,7 @@ export function useComposerCore(
       if (clearTags) {
         composerTagsRef.current = [];
         setComposerTags([]);
-        clearReplyQuotes();
+        quoteState.clearReplyQuotes();
         if (persistFileReferencesRef.current) scheduleDraftSaveRef.current();
         if (!clearTextOpt) {
           removeInlineTags();
@@ -6630,7 +6628,7 @@ export function useComposerCore(
       }
     },
     [
-      clearReplyQuotes,
+      quoteState.clearReplyQuotes,
       closeAtMenu,
       forgetDraftAttachments,
       isTouchComposer,
@@ -6736,11 +6734,11 @@ export function useComposerCore(
     return (
       text.trim().length > 0 ||
       composerTagsRef.current.length > 0 ||
-      replyQuotesRef.current.length > 0 ||
+      quoteState.replyQuotesRef.current.length > 0 ||
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [isTouchComposer, replyQuotesRef]);
+  }, [isTouchComposer, quoteState.replyQuotesRef]);
 
   const hasAttachments = useCallback(() => {
     if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
@@ -6750,11 +6748,11 @@ export function useComposerCore(
     return (
       inlineTags.length > 0 ||
       composerTagsRef.current.length > 0 ||
-      replyQuotesRef.current.length > 0 ||
+      quoteState.replyQuotesRef.current.length > 0 ||
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [replyQuotesRef, restoreDeferredDraftReferences]);
+  }, [quoteState.replyQuotesRef, restoreDeferredDraftReferences]);
 
   const submit = useCallback(
     (input?: WebShellComposerInput) => {
@@ -7465,6 +7463,8 @@ export function useComposerCore(
       retryLast,
       restoreImages,
       restoreFiles,
+      getImages: () => pastedImagesRef.current,
+      getFiles: () => pastedFilesRef.current,
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
       carryDraftToWorkspace,

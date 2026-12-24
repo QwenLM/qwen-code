@@ -56,6 +56,7 @@ import {
   canAdoptQueuedPromptQuotes,
   planQueuedPromptQuoteRestore,
 } from './queued-prompt-quote-restore';
+import { takeMissingPromptAttachments } from './queued-prompt-attachment-restore';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -1798,10 +1799,10 @@ export function useQueuedPrompts({
     (
       prompts: readonly QueuedPrompt[],
       targetSessionId?: string,
-      expectedOwnerToken = ownerTokenRef.current,
+      explicitEdit = false,
     ): boolean => {
       if (
-        !isCurrentOwnerTokenRef.current(expectedOwnerToken) ||
+        !isCurrentOwnerTokenRef.current(ownerTokenRef.current) ||
         (targetSessionId !== undefined &&
           latestSessionIdRef.current !== targetSessionId)
       ) {
@@ -1859,15 +1860,27 @@ export function useQueuedPrompts({
         }
       }
       applyRestoredPromptQuotes(editor, planned);
-      const attachmentEntries = planned.filter(
-        ({ prompt, text, quotes }) =>
-          !prompt.text || textWasRestored || (quotes.length > 0 && !text),
-      );
+      const attachmentEntries = explicitEdit
+        ? planned
+        : planned.filter(
+            ({ prompt, text, quotes }) =>
+              !prompt.text || textWasRestored || (quotes.length > 0 && !text),
+          );
       const attachmentPrompts = attachmentEntries.map(({ prompt }) => prompt);
-      const images = attachmentPrompts.flatMap((prompt) => prompt.images ?? []);
-      if (images.length > 0) editor.restoreImages(images);
-      const files = attachmentPrompts.flatMap((prompt) => prompt.files ?? []);
-      if (files.length > 0) editor.restoreFiles(files);
+      const currentAttachments =
+        explicitEdit && editor.getImages && editor.getFiles
+          ? { images: editor.getImages(), files: editor.getFiles() }
+          : undefined;
+      const missingAttachments = takeMissingPromptAttachments(
+        attachmentPrompts,
+        currentAttachments,
+      );
+      if (missingAttachments.images.length > 0) {
+        editor.restoreImages(missingAttachments.images);
+      }
+      if (missingAttachments.files.length > 0) {
+        editor.restoreFiles(missingAttachments.files);
+      }
       let annotationOffset = 0;
       const inputAnnotations: DaemonInputAnnotation[] = [];
       for (const {
@@ -3879,7 +3892,7 @@ export function useQueuedPrompts({
       queuedPromptsRef.current = next;
       setQueuedPrompts(next);
       if (prompt.midTurnFailedAction === 'edit') {
-        restoreQueuedPromptsToEditor([prompt], prompt.sessionId);
+        restoreQueuedPromptsToEditor([prompt], prompt.sessionId, true);
       }
     }
     const localPrompts = queuedPromptsRef.current.filter(
@@ -4619,7 +4632,7 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (removed) {
-          restoreQueuedPromptsToEditor([target]);
+          restoreQueuedPromptsToEditor([target], undefined, true);
         }
         return;
       }
@@ -4630,12 +4643,12 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (!removed) return;
-        restoreQueuedPromptsToEditor([target]);
+        restoreQueuedPromptsToEditor([target], undefined, true);
         return;
       }
       const popped = popQueuedPromptForEdit(id);
       if (!popped) return;
-      restoreQueuedPromptsToEditor([target], target.sessionId);
+      restoreQueuedPromptsToEditor([target], target.sessionId, true);
     },
     [
       canRestorePromptQuotes,
@@ -4676,7 +4689,7 @@ export function useQueuedPrompts({
     if (!target.serverPromptId) {
       const popped = popQueuedPromptForEdit(target.id);
       if (!popped) return false;
-      restoreQueuedPromptsToEditor([target], target.sessionId);
+      restoreQueuedPromptsToEditor([target], target.sessionId, true);
       return true;
     }
     if (target.serverState !== 'queued') return false;
@@ -4688,7 +4701,7 @@ export function useQueuedPrompts({
         t('queue.editFailed'),
       );
       if (removed) {
-        restoreQueuedPromptsToEditor([target]);
+        restoreQueuedPromptsToEditor([target], undefined, true);
       }
     })().catch((error: unknown) => {
       reportError(error, t('queue.editFailed'));

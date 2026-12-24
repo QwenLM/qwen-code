@@ -121,6 +121,8 @@ function createHarness() {
     addReplyQuote: vi.fn(),
     restoreReplyQuotes: vi.fn(),
     getReplyQuotes: vi.fn(() => []),
+    getImages: vi.fn(() => []),
+    getFiles: vi.fn(() => []),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreInputAnnotations: vi.fn(),
@@ -423,6 +425,66 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       expect(harness.editor.setText).toHaveBeenCalledWith('Follow up queued');
       expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
       expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('restores missing queue images on explicit edit even when the draft body already matches', async () => {
+    const harness = createHarness();
+    const quote = createReplyQuote({
+      messageId: 'assistant-image-queue',
+      text: 'Quoted image context',
+    })!;
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
+    const image = { data: 'cG5n', media_type: 'image/png' };
+    const extraImage = { data: 'anBuZw==', media_type: 'image/png' };
+    harness.editor.getText.mockReturnValue('Why?');
+    harness.editor.getImages.mockReturnValue([]);
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness.result().enqueuePrompt(rawPrompt, [image]);
+        await Promise.resolve();
+      });
+      const row = harness.result().queuedPrompts[0];
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.result().queuedPrompts).toHaveLength(0);
+      expect(harness.editor.setText).not.toHaveBeenCalled();
+      expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
+      expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
+
+      const secondHarness = createHarness();
+      secondHarness.editor.getText.mockReturnValue('Why?');
+      secondHarness.editor.getImages.mockReturnValue([image]);
+      try {
+        await secondHarness.render({
+          streamingState: 'idle',
+          sessionHasActivePrompt: false,
+          holdQueuedPromptsLocally: true,
+        });
+        await act(async () => {
+          secondHarness.result().enqueuePrompt(rawPrompt, [image, extraImage]);
+          await Promise.resolve();
+        });
+        const secondRow = secondHarness.result().queuedPrompts[0];
+        await act(async () => {
+          await secondHarness.result().editQueuedPrompt(secondRow!.id);
+          for (let i = 0; i < 4; i += 1) await Promise.resolve();
+        });
+        expect(secondHarness.editor.restoreImages).toHaveBeenCalledWith([
+          extraImage,
+        ]);
+      } finally {
+        await secondHarness.dispose();
+      }
     } finally {
       await harness.dispose();
     }

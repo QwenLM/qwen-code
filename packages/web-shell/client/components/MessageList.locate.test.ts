@@ -239,6 +239,44 @@ describe('split assistant segments sharing one persisted record', () => {
     expect(displayItemMatchesLocateTarget(items[0]!, target)).toBe(false);
     expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
+
+  it('resolves the target segment after another history page advances the block ordinal', () => {
+    const items: DisplayItem[] = [
+      {
+        type: 'message',
+        key: 'msg-before',
+        message: makeAssistantMessage('history-page-2:assistant-4-t-0', [
+          'rec-split',
+        ]),
+      },
+      {
+        type: 'message',
+        key: 'msg-ready',
+        message: makeAssistantMessage('history-page-2:assistant-4-ir-0', [
+          'rec-split',
+        ]),
+      },
+      {
+        type: 'message',
+        key: 'msg-after',
+        message: makeAssistantMessage('history-page-2:assistant-4-t-1', [
+          'rec-split',
+        ]),
+      },
+    ];
+    expect(
+      findDisplayItemIndex(items, 'assistant-2-t-1', undefined, ['rec-split']),
+    ).toBe(2);
+    expect(
+      findDisplayItemIndex(items, 'history-page-1:assistant-2-t-1', undefined, [
+        'rec-split',
+      ]),
+    ).toBe(2);
+    const target = { messageId: 'assistant-2-t-1', records: ['rec-split'] };
+    expect(displayItemMatchesLocateTarget(items[0]!, target)).toBe(false);
+    expect(displayItemMatchesLocateTarget(items[1]!, target)).toBe(false);
+    expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
+  });
 });
 
 describe('nested call identity inside parallel agents', () => {
