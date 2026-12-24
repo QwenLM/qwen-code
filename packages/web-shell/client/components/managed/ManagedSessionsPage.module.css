@@ -165,7 +165,7 @@
   }
 
   .chatTranscript {
-    min-height: 64px;
+    min-height: 40px;
   }
 
   .decisionSheet {
@@ -269,6 +269,13 @@
   .chatSurface:has([data-web-shell-external-reattach-container])
     .chatTranscript {
     min-height: 40px;
+  }
+
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    :global([data-web-shell-mobile-composer])
+    :global([data-web-shell-composer-surface]) {
+    --chat-editor-composer-cap: min(480px, max(116px, calc(60dvh - 44px)));
+    --chat-editor-max-height: var(--chat-editor-composer-cap);
   }
 }
 

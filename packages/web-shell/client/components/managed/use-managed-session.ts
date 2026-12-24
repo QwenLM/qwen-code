@@ -331,6 +331,10 @@ export function useManagedSession(
             phase: previous.phase,
             recovery: previous.recovery,
             capabilities: previous.capabilities,
+            admittedAt: previous.admittedAt,
+            runtimeReady: previous.runtimeReady,
+            runtimeState: previous.runtimeState,
+            failure: previous.failure,
           };
           summaryRef.current = summary;
         }

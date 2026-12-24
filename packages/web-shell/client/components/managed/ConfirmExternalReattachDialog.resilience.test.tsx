@@ -14,6 +14,15 @@ import {
   type ConfirmExternalReattachRequest,
 } from './ConfirmExternalReattachDialog';
 
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 function makeRecovery(
   overrides: Partial<ManagedSessionRecovery> = {},
 ): ManagedSessionRecovery {
@@ -351,5 +360,54 @@ describe('ManagedExternalReattachBanner resilience', () => {
         '[data-web-shell-external-reattach-dialog]',
       ),
     ).toBeNull();
+  });
+
+  it('reuses the timed-out idempotency key after the reason is edited back to the submitted value', async () => {
+    vi.useFakeTimers();
+    const calls: ConfirmExternalReattachRequest[] = [];
+    const onConfirmReattach = vi.fn(
+      (request: ConfirmExternalReattachRequest) => {
+        calls.push(request);
+        return new Promise<ManagedExternalReattachResult>(() => undefined);
+      },
+    );
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    const input = portalContainer.querySelector<HTMLInputElement>(
+      '[data-web-shell-external-reattach-reason]',
+    )!;
+    const confirmBtn = () =>
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )!;
+    await act(async () => {
+      confirmBtn().click();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS);
+    });
+    expect(confirmBtn().disabled).toBe(false);
+
+    await act(async () => {
+      setInputValue(input, 'restart');
+    });
+    await act(async () => {
+      setInputValue(input, '');
+    });
+    await act(async () => {
+      confirmBtn().click();
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.idempotencyKey).toBe(calls[0]?.idempotencyKey);
+    expect('reason' in calls[1]!).toBe(false);
   });
 });

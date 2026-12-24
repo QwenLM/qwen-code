@@ -149,6 +149,10 @@ describe('useManagedRecovery with useManagedSession', () => {
       ...summary(false),
       activeTurnId: 't1',
       phase: 'completed',
+      admittedAt: 1,
+      runtimeReady: false,
+      runtimeState: 'starting',
+      failure: { code: 'old_failure', message: 'old turn failed' },
     };
     const runningSummary: ManagedAgentSessionSummary = {
       ...summary(false),
@@ -156,6 +160,10 @@ describe('useManagedRecovery with useManagedSession', () => {
       phase: 'agent_running',
       capabilities: { canSend: true, canCancel: true },
       recovery: undefined,
+      admittedAt: 5_000,
+      runtimeReady: true,
+      runtimeState: 'ready',
+      failure: undefined,
     };
     const cancel = vi.fn().mockResolvedValue({ operationId: 'op-cancel' });
     const queryCancelOperation = vi.fn().mockResolvedValue({
@@ -215,8 +223,12 @@ describe('useManagedRecovery with useManagedSession', () => {
       activeTurnId: 't2',
       phase: 'agent_running',
       capabilities: { canCancel: true },
+      admittedAt: 5_000,
+      runtimeReady: true,
+      runtimeState: 'ready',
     });
     expect(latest!.session.summary?.recovery).toBeUndefined();
+    expect(latest!.session.summary?.failure).toBeUndefined();
 
     await act(async () => {
       await latest!.cancel.request();

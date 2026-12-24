@@ -342,9 +342,12 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
         ?.textContent,
     ).toContain('runtime_broker_busy');
 
-    // Adding only whitespace around the same reason keeps the same idempotencyKey.
+    // Editing away and back to the submitted reason keeps the same idempotencyKey.
     await act(async () => {
-      setInputValue(input, 'laptop rebooted');
+      setInputValue(input, 'temporary edit');
+    });
+    await act(async () => {
+      setInputValue(input, '  laptop rebooted  ');
     });
     await act(async () => {
       confirmBtn().click();

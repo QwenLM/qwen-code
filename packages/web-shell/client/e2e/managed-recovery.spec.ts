@@ -364,9 +364,36 @@ test.describe('reattach on a short touch viewport', () => {
 
     const textarea = page.locator('textarea[data-web-shell-composer-editor]');
     await expect(textarea).toBeVisible();
-    await textarea.fill('Message after confirmed recovery');
+    await textarea.fill('Line one\nLine two\nLine three');
     const submit = page.locator('[data-web-shell-composer-submit]');
     await expect(submit).toBeEnabled();
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y).toBeGreaterThanOrEqual(0);
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(320);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+
+    scenario.summary.activeTurn!.status = 'running';
+    scenario.summary.recovery = undefined;
+    await page.evaluate(() => {
+      const setVisibility = (state: string) => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => state,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      setVisibility('hidden');
+      setVisibility('visible');
+    });
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    const stopBox = await submit.boundingBox();
+    expect(stopBox).not.toBeNull();
+    expect(stopBox!.y + stopBox!.height).toBeLessThanOrEqual(320);
     await expect(submit).toBeInViewport({ ratio: 1 });
     await submit.click({ trial: true });
     expect(

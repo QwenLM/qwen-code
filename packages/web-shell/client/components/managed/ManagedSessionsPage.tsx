@@ -4125,6 +4125,9 @@ function ManagedSessionsContent({
                       onRefreshRecovery={recovery.refresh}
                       onReattachConfirmed={recovery.invalidateActions}
                       onFocusFallback={focusAfterExternalReattach}
+                      runningTurnKey={
+                        active ? (summary?.activeTurnId ?? '') : undefined
+                      }
                       className={`${shellStyles.footer} pb-2 max-sm:pb-0 [@media(max-height:520px)]:pb-0`}
                     />
                     <div className={home ? shellStyles.footer : undefined}>

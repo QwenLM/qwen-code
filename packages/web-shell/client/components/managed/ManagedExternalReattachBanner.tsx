@@ -23,12 +23,14 @@ export interface ManagedExternalReattachBannerProps {
   readonly onRefreshRecovery: () => Promise<void>;
   readonly onReattachConfirmed?: () => void;
   readonly onFocusFallback?: () => void;
+  readonly runningTurnKey?: string;
   readonly className?: string;
 }
 
 interface SuccessNoticeState {
   readonly sessionId: string;
   readonly state: ManagedExternalReattachResult['state'];
+  readonly runningTurnKey?: string;
 }
 
 export function ManagedExternalReattachBanner({
@@ -39,6 +41,7 @@ export function ManagedExternalReattachBanner({
   onRefreshRecovery,
   onReattachConfirmed,
   onFocusFallback,
+  runningTurnKey,
   className,
 }: ManagedExternalReattachBannerProps) {
   const recoveryText = useManagedRecoveryText();
@@ -67,6 +70,15 @@ export function ManagedExternalReattachBanner({
   useEffect(() => {
     if (canConfirmReattach) setSuccessNotice(undefined);
   }, [canConfirmReattach]);
+  useEffect(() => {
+    if (
+      successNotice &&
+      runningTurnKey !== undefined &&
+      runningTurnKey !== successNotice.runningTurnKey
+    ) {
+      setSuccessNotice(undefined);
+    }
+  }, [runningTurnKey, successNotice]);
   const visibleSuccess =
     successNotice &&
     !canConfirmReattach &&
@@ -84,11 +96,15 @@ export function ManagedExternalReattachBanner({
   const handleConfirmed = useCallback(
     (result: ManagedExternalReattachResult) => {
       setDialogSessionId(undefined);
-      setSuccessNotice({ sessionId: result.sessionId, state: result.state });
+      setSuccessNotice({
+        sessionId: result.sessionId,
+        state: result.state,
+        runningTurnKey,
+      });
       onReattachConfirmed?.();
       void onRefreshRecovery();
     },
-    [onReattachConfirmed, onRefreshRecovery],
+    [onReattachConfirmed, onRefreshRecovery, runningTurnKey],
   );
 
   const handleConflictRefresh = useCallback(() => {

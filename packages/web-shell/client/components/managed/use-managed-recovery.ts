@@ -9,6 +9,49 @@ import type { ManagedRequestClock } from './use-managed-session';
 const RECOVERY_POLL_MS = 5_000;
 const RECOVERY_POLL_MAX_MS = 30_000;
 
+function summaryTurnId(
+  summary: ManagedAgentSessionSummary | undefined,
+): string | undefined {
+  if (!summary) return undefined;
+  if (
+    summary.lifecycleStatus === 'closed' ||
+    summary.recovery?.reasonCode === 'session_not_active'
+  )
+    return 'closed';
+  return summary.recovery?.turnId ?? summary.activeTurnId;
+}
+
+function nextSummaryTurnId(
+  summary: ManagedAgentSessionSummary | undefined,
+  previous: string | undefined,
+): string | undefined {
+  if (!summary) return previous;
+  if (
+    summary.lifecycleStatus === 'closed' ||
+    summary.recovery?.reasonCode === 'session_not_active'
+  )
+    return 'closed';
+  if (
+    previous !== undefined &&
+    summary.activeTurnId !== undefined &&
+    summary.activeTurnId !== previous
+  )
+    return summary.activeTurnId;
+  if (
+    previous !== undefined &&
+    summary.recovery?.turnId !== undefined &&
+    summary.recovery.turnId !== previous
+  )
+    return summary.recovery.turnId;
+  return summaryTurnId(summary) ?? previous;
+}
+
+function recoveryTurnId(recovery: ManagedSessionRecovery): string {
+  return recovery.reasonCode === 'session_not_active'
+    ? 'closed'
+    : recovery.turnId;
+}
+
 interface ActionAvailabilityBlock {
   readonly summaryRevision: number;
   readonly requestSeq: number;
@@ -67,6 +110,7 @@ export function useManagedRecovery(
     summaryRevisionRef.current += 1;
   }
   const latestAcceptedOrderRef = useRef(0);
+  const latestAcceptedTurnRef = useRef<string | undefined>(undefined);
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -101,6 +145,7 @@ export function useManagedRecovery(
     actionBlockRef.current = undefined;
     setActionBlock(undefined);
     latestAcceptedOrderRef.current = 0;
+    latestAcceptedTurnRef.current = undefined;
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -189,17 +234,32 @@ export function useManagedRecovery(
   useEffect(() => {
     if (!summary) return;
     const block = actionBlockRef.current;
+    const summaryTurn = nextSummaryTurnId(
+      summary,
+      latestAcceptedTurnRef.current,
+    );
     if (summaryRequestSeq !== undefined) {
+      const scopeChanged =
+        latestAcceptedTurnRef.current !== undefined &&
+        summaryTurn !== latestAcceptedTurnRef.current;
       if (
-        summaryRequestSeq <= latestAcceptedOrderRef.current ||
-        (block && summaryRequestSeq <= block.requestSeq)
+        !scopeChanged &&
+        (summaryRequestSeq <= latestAcceptedOrderRef.current ||
+          (block && summaryRequestSeq <= block.requestSeq))
       ) {
         return;
       }
-      latestAcceptedOrderRef.current = summaryRequestSeq;
-      if (block) clearActionBlock();
-    } else if (block && summaryRevisionRef.current > block.summaryRevision) {
-      clearActionBlock();
+      latestAcceptedOrderRef.current = scopeChanged
+        ? Math.max(latestAcceptedOrderRef.current, summaryRequestSeq)
+        : summaryRequestSeq;
+      latestAcceptedTurnRef.current = summaryTurn;
+      if (block && (!scopeChanged || summaryRequestSeq > block.requestSeq))
+        clearActionBlock();
+    } else {
+      if (block && summaryRevisionRef.current > block.summaryRevision) {
+        clearActionBlock();
+      }
+      latestAcceptedTurnRef.current = summaryTurn;
     }
     const decision = accept(summary.recovery);
     if (decision.held) {
@@ -242,9 +302,18 @@ export function useManagedRecovery(
         return;
       const block = actionBlockRef.current;
       if (block && querySeq <= block.requestSeq) return;
+      const queryTurn = recoveryTurnId(next);
+      if (
+        hasSummaryRequestSeq &&
+        latestAcceptedTurnRef.current !== undefined &&
+        queryTurn !== 'closed' &&
+        queryTurn !== latestAcceptedTurnRef.current
+      )
+        return;
       if (querySeq <= latestAcceptedOrderRef.current) return;
       const decision = accept(next);
       latestAcceptedOrderRef.current = querySeq;
+      latestAcceptedTurnRef.current = queryTurn;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
@@ -361,6 +430,18 @@ export function useManagedRecovery(
       )
         return;
       if (querySeq <= latestAcceptedOrderRef.current) return;
+      const queryTurn = recoveryTurnId(next);
+      const nextSummaryTurn = nextSummaryTurnId(
+        refreshedSummary ?? latestSummary,
+        latestAcceptedTurnRef.current,
+      );
+      if (
+        hasSummaryRequestSeq &&
+        nextSummaryTurn !== undefined &&
+        queryTurn !== 'closed' &&
+        queryTurn !== nextSummaryTurn
+      )
+        return;
       const latestTurnId = latestSummary?.activeTurnId;
       const expectedTurnId =
         latestTurnId !== startingTurnId
@@ -371,6 +452,7 @@ export function useManagedRecovery(
       if (next.turnId !== expectedTurnId) return;
       const decision = accept(next);
       latestAcceptedOrderRef.current = querySeq;
+      latestAcceptedTurnRef.current = queryTurn;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);

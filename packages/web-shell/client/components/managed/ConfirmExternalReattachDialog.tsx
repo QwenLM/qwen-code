@@ -177,13 +177,6 @@ export function ConfirmExternalReattachDialog({
 
   const handleReasonChange = useCallback((nextValue: string) => {
     setReason(nextValue);
-    const nextNormalized = normalizeExternalReattachReason(nextValue);
-    if (
-      pendingKeyRef.current &&
-      pendingKeyRef.current.normalizedReason !== nextNormalized
-    ) {
-      pendingKeyRef.current = undefined;
-    }
     setSubmitError((current) => {
       if (!current) return current;
       if (
