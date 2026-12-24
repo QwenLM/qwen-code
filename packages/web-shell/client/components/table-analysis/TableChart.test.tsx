@@ -404,6 +404,18 @@ describe('chart point', () => {
     },
   );
 
+  it('does not add twice while the chart is closing', async () => {
+    await render();
+    await open();
+    clickMark(0);
+    const button = add()!;
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(draft).toHaveBeenCalledOnce();
+  });
+
   it('keeps the original message and escaped raw text, handing focus back only after close', async () => {
     const onAdded = vi.fn();
     const raw = '!@team <b>`$';
