@@ -1660,4 +1660,40 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       .set(AUTH);
     expect(getA.status).toBe(404);
   });
+
+  it('serializes task deletion against concurrent webhook creation without leaving orphan records', async () => {
+    const { app } = buildApp();
+    const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhooksFilePath(primaryWorkspace),
+    );
+    for (let i = 0; i < 5; i += 1) {
+      const created = await request(app)
+        .post('/scheduled-tasks')
+        .set(AUTH)
+        .send({
+          name: `Delete race ${i}`,
+          cron: '0 9 * * *',
+          prompt: 'Delete race prompt.',
+          recurring: true,
+          sessionMode: 'persistent',
+        });
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      const [deleteRes, putRes] = await Promise.all([
+        request(app).delete(`/scheduled-tasks/${id}`).set(AUTH),
+        request(app)
+          .put(`/scheduled-tasks/${id}/webhook`)
+          .set(AUTH)
+          .send({ enabled: true, authMode: 'bearer' }),
+      ]);
+      expect(deleteRes.status).toBe(200);
+      expect([200, 404]).toContain(putRes.status);
+      const config = await fsp.readFile(webhookPath, 'utf8').then(
+        (raw) => JSON.parse(raw) as { webhooks: Array<{ taskId: string }> },
+        () => ({ webhooks: [] as Array<{ taskId: string }> }),
+      );
+      expect(config.webhooks.some((entry) => entry.taskId === id)).toBe(false);
+    }
+  });
 });

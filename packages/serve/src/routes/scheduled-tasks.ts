@@ -2321,91 +2321,121 @@ function registerScheduledTaskCrudRoutes(
         sessionId: string | null;
         webhookId: string;
       }> = [];
-      try {
-        webhookSnapshot = await runWithScheduledTaskTarget(target, () =>
-          loadScheduledTaskWebhooks(workspaceCwd),
-        );
-      } catch (error) {
-        writeStderrLine(
-          `qwen serve: DELETE ${base}/${id} failed to snapshot webhook records: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-      try {
-        await runWithScheduledTaskTarget(target, async () => {
+      const applyDelete = async (): Promise<boolean> => {
+        try {
+          webhookSnapshot = await runWithScheduledTaskTarget(target, () =>
+            loadScheduledTaskWebhooks(workspaceCwd),
+          );
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed to snapshot webhook records: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        try {
+          await runWithScheduledTaskTarget(target, async () => {
+            try {
+              await access(getCronFilePath(workspaceCwd));
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+              throw error;
+            }
+            await updateCronTasks(
+              workspaceCwd,
+              (tasks) => {
+                const selection = findScheduledTaskIndex(
+                  tasks,
+                  id,
+                  expectedOwner,
+                );
+                if (selection.ambiguous) {
+                  ambiguousId = true;
+                  return tasks;
+                }
+                const idx = selection.index;
+                if (idx === -1) return tasks; // not found → no write
+                const match = tasks[idx]!.sessionId;
+                if (typeof match === 'string' && match.length > 0) {
+                  boundSessionId = match;
+                  sessionOwnedByTask = tasks[idx]!.sessionOwnedByTask !== false;
+                }
+                removed = true;
+                rollbackBefore = tasks;
+                rollbackAfter = tasks.filter((_, i) => i !== idx);
+                return rollbackAfter;
+              },
+              {
+                assertCanCommit: target.assertGenerationOpen,
+                // Rejected owners and ambiguous ids cannot veto restoration.
+                // A bound-owner intent also records a consumed task's deletion.
+                deletionIds: () =>
+                  ambiguousId
+                    ? []
+                    : [scheduledTaskDeletionGuardId(id, expectedOwner)],
+              },
+            );
+          });
+        } catch (err) {
+          if (sendActivityGateError(res, err)) return false;
+          if (sendGenerationClosedError(res, err)) return false;
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          res.status(500).json({
+            error: 'Failed to delete scheduled task',
+            code: 'scheduled_tasks_write_failed',
+          });
+          return false;
+        }
+        if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return false;
+        if (rollbackBefore && rollbackAfter) {
           try {
-            await access(getCronFilePath(workspaceCwd));
+            target.assertGenerationOpen?.();
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            await rollbackCronMutation(
+              target,
+              rollbackBefore,
+              rollbackAfter,
+              `DELETE ${base}/${id}`,
+            );
+            if (sendGenerationClosedError(res, error)) return false;
             throw error;
           }
-          await updateCronTasks(
-            workspaceCwd,
-            (tasks) => {
-              const selection = findScheduledTaskIndex(
-                tasks,
-                id,
-                expectedOwner,
-              );
-              if (selection.ambiguous) {
-                ambiguousId = true;
-                return tasks;
-              }
-              const idx = selection.index;
-              if (idx === -1) return tasks; // not found → no write
-              const match = tasks[idx]!.sessionId;
-              if (typeof match === 'string' && match.length > 0) {
-                boundSessionId = match;
-                sessionOwnedByTask = tasks[idx]!.sessionOwnedByTask !== false;
-              }
-              removed = true;
-              rollbackBefore = tasks;
-              rollbackAfter = tasks.filter((_, i) => i !== idx);
-              return rollbackAfter;
-            },
-            {
-              assertCanCommit: target.assertGenerationOpen,
-              // Rejected owners and ambiguous ids cannot veto restoration.
-              // A bound-owner intent also records a consumed task's deletion.
-              deletionIds: () =>
-                ambiguousId
-                  ? []
-                  : [scheduledTaskDeletionGuardId(id, expectedOwner)],
-            },
-          );
-        });
-      } catch (err) {
-        if (sendActivityGateError(res, err)) return;
-        if (sendGenerationClosedError(res, err)) return;
-        writeStderrLine(
-          `qwen serve: DELETE ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        res.status(500).json({
-          error: 'Failed to delete scheduled task',
-          code: 'scheduled_tasks_write_failed',
-        });
-        return;
-      }
-      if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
-      if (rollbackBefore && rollbackAfter) {
-        try {
-          target.assertGenerationOpen?.();
-        } catch (error) {
-          await rollbackCronMutation(
-            target,
-            rollbackBefore,
-            rollbackAfter,
-            `DELETE ${base}/${id}`,
-          );
-          if (sendGenerationClosedError(res, error)) return;
-          throw error;
         }
-      }
-      if (!removed) {
-        res
-          .status(404)
-          .json({ error: 'Task not found', code: 'task_not_found' });
-        return;
-      }
+        if (!removed) {
+          res
+            .status(404)
+            .json({ error: 'Task not found', code: 'task_not_found' });
+          return false;
+        }
+        const removedWebhookIds = webhookSnapshot
+          .filter(
+            (record) =>
+              record.taskId === id &&
+              record.sessionId === (boundSessionId ?? null),
+          )
+          .map((record) => record.webhookId);
+        await runWithScheduledTaskTarget(target, () =>
+          cascadeDeleteScheduledTaskWebhookRecord(
+            workspaceCwd,
+            id,
+            boundSessionId ?? null,
+            removedWebhookIds.length > 0
+              ? { webhookIds: removedWebhookIds }
+              : undefined,
+          ),
+        ).catch((error) => {
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed to clean up webhook records: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        return true;
+      };
+      const deleted = await withScheduledTaskWebhookTaskLock(
+        workspaceCwd,
+        id,
+        applyDelete,
+      );
+      if (!deleted) return;
       // Remove the now-orphaned live session only after its child confirms that
       // no background work still owns it. The idle reaper retries after holds
       // clear; the transcript remains on disk as history either way.
@@ -2428,27 +2458,6 @@ function registerScheduledTaskCrudRoutes(
           id,
         );
       }
-      const removedWebhookIds = webhookSnapshot
-        .filter(
-          (record) =>
-            record.taskId === id &&
-            record.sessionId === (boundSessionId ?? null),
-        )
-        .map((record) => record.webhookId);
-      await runWithScheduledTaskTarget(target, () =>
-        cascadeDeleteScheduledTaskWebhookRecord(
-          workspaceCwd,
-          id,
-          boundSessionId ?? null,
-          removedWebhookIds.length > 0
-            ? { webhookIds: removedWebhookIds }
-            : undefined,
-        ),
-      ).catch((error) => {
-        writeStderrLine(
-          `qwen serve: DELETE ${base}/${id} failed to clean up webhook records: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
       res.status(200).json({ deleted: true, id });
     }),
   );

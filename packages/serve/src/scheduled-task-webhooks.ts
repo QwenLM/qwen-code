@@ -207,7 +207,7 @@ export async function withScheduledTaskWebhookTaskLock<T>(
   taskId: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const key = `${getScheduledTaskWebhooksFilePath(workspaceCwd)}\0${taskId}`;
+  const key = `${path.resolve(workspaceCwd)}\0${taskId}`;
   return withKeyedLock(taskTransitionChains, key, fn);
 }
 
