@@ -14,6 +14,7 @@ import type {
   HookLifecycleSummary,
   HookTurnPage,
 } from '@qwen-code/sdk/daemon';
+import { useWebShellCustomization } from '../../customization';
 import { useI18n } from '../../i18n';
 import { useTrajectoryLiveSnapshot } from '../../trajectory/trajectory-live-context';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -316,6 +317,7 @@ function HookStatisticsDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const { showHookStatisticsManageButton = true } = useWebShellCustomization();
   const [page, setPage] = useState<HookTurnPage>();
   const [rows, setRows] = useState<HookExecutionEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -428,7 +430,7 @@ function HookStatisticsDialog({
               </Button>
             )}
           </div>
-          {manage && (
+          {manage && showHookStatisticsManageButton && (
             <Button
               variant="outline"
               size="sm"

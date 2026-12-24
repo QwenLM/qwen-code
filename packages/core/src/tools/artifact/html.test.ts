@@ -164,6 +164,42 @@ describe('artifact html helpers', () => {
       expect(html).toContain('viewport');
     });
 
+    it.each([
+      '<p>Hi</p>',
+      '<html><body>Hi</body></html>',
+      '<head><title>Hi</title></head>',
+    ])('keeps the published header stable on reimport of %s', (input) => {
+      const html = wrapArtifactHtml(input, 'Report');
+      expect(wrapArtifactHtml(html, 'Report')).toBe(html);
+    });
+
+    it.each([895, 900])(
+      'keeps a generated head after a %i-byte preamble stable on reimport',
+      (length) => {
+        const prefix = '<!doctype html><html><!--';
+        const preamble = prefix.padEnd(length - '-->'.length, 'x') + '-->';
+        const html = wrapArtifactHtml(
+          preamble + '<body>Report</body></html>',
+          'Report',
+        );
+        expect(html.startsWith(preamble + '<head>')).toBe(true);
+        expect(html).toContain(ARTIFACT_META_CSP);
+        expect(wrapArtifactHtml(html, 'Report')).toBe(html);
+      },
+    );
+
+    it('still inserts the policy before a script when a later tag matches', () => {
+      const policy = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
+      const html = wrapArtifactHtml(
+        `<head><script>run()</script>
+<meta charset="utf-8">
+${policy}</head>`,
+        'Report',
+      );
+      expect(html.indexOf(policy)).toBeGreaterThan(0);
+      expect(html.indexOf(policy)).toBeLessThan(html.indexOf('<script>'));
+    });
+
     it('adds a meta-enforceable CSP that blocks network egress without ignored directives', () => {
       const html = wrapArtifactHtml('<p>x</p>', 'My Page');
       expect(html).toContain(

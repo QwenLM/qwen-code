@@ -85,3 +85,8 @@ export interface DaemonModelConnectionTestResult {
   envKey?: string;
   message: string;
 }
+
+export interface DaemonModelCatalog {
+  models: DaemonModelConfiguration[];
+  modelCatalogWarning?: string;
+}

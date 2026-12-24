@@ -273,9 +273,11 @@ provider cost, and exact external billing limits are not a recovery guarantee.
 Recovery retains the absolute deadline already committed in
 `input.accepted.deadline`; preparing a replacement request does not start a new
 `deadlineMs` interval. If admission committed but no prepared-request snapshot
-did, the first model slice retains refusal. Covering that earlier window would
-require a separately durable initial-turn preparation plan and is not implied
-by request snapshots.
+did, this step retains refusal, because request snapshots do not cover that
+earlier window.
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)
+closes it later, without a separately durable preparation plan: it starts the
+Turn again when the journal proves that nothing beyond its input took effect.
 
 ### 5.2 Reissue only the saved unfinished request
 
@@ -633,6 +635,8 @@ Prepared-request capture hands the Hosted publisher a borrowed view of the live 
 ## Review correction: request intent and cleanup liveness (2026-10-12)
 
 Prepared requests now carry an optional boolean `allowPersistentRetry` that records primary versus fallback retry eligibility. Replay also requires the current unattended-retry opt-in; it does not persist credentials or enable persistent retries for a fallback. The TS and Java readers accept the legacy six-field prepared shape and the new seven-field shape, with a boolean type check and rejection of unknown fields. Legacy snapshots retain bounded retries because they contain no evidence of primary eligibility. This changes the unmerged G3 nested codec; it does not establish compatibility with earlier revisions of this PR or relax the released G2 reader-floor gate.
+
+A prepared request holds the conversation twice: `history` restores the chat state, and `request.contents` is what the model receives. The second is derived from the first and nearly always repeats its entries, so the saved form replaces each entry of `contents` that equals an entry of `history` with the index of that entry. Entries that differ are saved whole. The request digest covers the saved form, and the reader restores the full contents after checking it. The reader also accepts requests saved without indexes. The Java Store checks only that `contents` is an array. A Harness from before this change refuses a request with indexes as invalid content, so during a rolling update it cannot resume a Turn whose request was saved by a newer Harness.
 
 A history containing externalized image references depends on an in-memory payload table that is absent from the durable snapshot. Its ordinary online request keeps the existing image reattachment behavior, but the capture callback marks the snapshot unsupported. The cold reader and direct prepared replay also decline earlier unsafe image-reference snapshots before inference. A completed, committed final answer may still receive terminal-only compensation; this is not image-history restoration.
 

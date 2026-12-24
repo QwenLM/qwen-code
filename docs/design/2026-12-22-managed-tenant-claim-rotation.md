@@ -2,7 +2,7 @@
 
 [English](2026-12-22-managed-tenant-claim-rotation.md) | [简体中文](2026-12-22-managed-tenant-claim-rotation.zh-CN.md)
 
-Status: proposed and implemented in the same change, 2026-12-22. Measured locally (§6); the SDK Java full tier is pending. Current-state claims are checked against `main` at `222b3a85c0`. This is step 2 of #21906 for cold claims only. It amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation, freshness and fencing rules of that design and its amendments unchanged.
+Status: proposed and implemented in the same change, 2026-12-22. Measured locally (§6) and [in the cloud](https://github.com/QwenLM/qwen-code/issues/21906#issuecomment-7972809537). Current-state claims are checked against `main` at `222b3a85c0`. This is step 2 of #21906 for cold claims only. It amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation, freshness and fencing rules of that design and its amendments unchanged.
 
 ## 1. Problem and current state
 
@@ -150,7 +150,7 @@ In a fourth two-replica run with rotation, a sampler ran both forms 62 times aga
 - Total completion rate drops by at most 5%. Met: §6.
 - While the small tenants stay within their share of the pool, they wait at most 10 s for a first claim. Met: at most 6.4 s with one replica and 4.3 s with two. This criterion replaced "first text within 10 s" after the measurements. First text also depends on how loaded the Harness is, and it missed that bound.
 - Racing replicas and a lost Harness never run a Turn twice. Met in §6 and §8.
-- The SDK Java full tier passes. Pending.
+- The SDK Java full tier passes. Met: every test passed; two jobs failed only while uploading their artifacts.
 
 ### Open questions
 
