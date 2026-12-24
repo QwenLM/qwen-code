@@ -174,6 +174,7 @@ import {
   type RecoveredPendingNotification,
   type SubSessionTaskRegistry,
 } from './sub-session-task-registry.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export type {
   OutgoingSubSessionStatus,
@@ -3056,7 +3057,7 @@ export function createSubSessionLauncher(
                       },
                     }
                   : scheduled
-                    ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
+                    ? { _meta: { [META_KEYS.followupSuggestionCount]: 0 } }
                     : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
               dispatchSignal ??
