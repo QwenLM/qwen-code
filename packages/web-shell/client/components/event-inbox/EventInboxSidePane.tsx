@@ -467,7 +467,9 @@ export function EventInboxSidePane({
       data-session-id={card?.sessionId}
       data-event-id={item.id}
     >
-      <header className={styles.header}>
+      <header
+        className={`${styles.header} ${narrow ? styles.headerNarrow : ''}`}
+      >
         <div className={styles.headerTop}>
           {narrow ? (
             <Button

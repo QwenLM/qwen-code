@@ -634,6 +634,23 @@ describe('InboxUndoToast keyboard guards', () => {
     expect(onDismiss).toHaveBeenCalledWith(9);
   });
 
+  it('renders nothing when the stored deadline has already passed', () => {
+    const onDismiss = vi.fn();
+    const entry = {
+      id: 7,
+      message: 'Marked done',
+      onUndo: vi.fn(),
+      expiresAt: Date.now() - 1,
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast entry={entry} onDismiss={onDismiss} />
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
+    expect(onDismiss).toHaveBeenCalledWith(7);
+  });
+
   it('blocks Z inside terminal, dialog, menu, and listbox targets while allowing plain targets', () => {
     const onUndo = vi.fn();
     const onDismiss = vi.fn();
@@ -795,6 +812,9 @@ describe('EventInboxPanel module CSS', () => {
     );
     expect(sidePaneCss).toMatch(
       /\.bodyNarrow \[data-testid='chat-pane'\]\s*\{[^}]*overflow-y:\s*auto/,
+    );
+    expect(sidePaneCss).toMatch(
+      /\.headerNarrow \.metaRow\s*\{[^}]*max-height:\s*44px[^}]*overflow-y:\s*auto/,
     );
   });
 });

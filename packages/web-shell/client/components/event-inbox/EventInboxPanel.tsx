@@ -694,7 +694,6 @@ export function EventInboxPanel({
     undefined,
   );
   const selectionRevisionRef = useRef(0);
-  const suppressSelectionRevisionRef = useRef(false);
   // Keep a snapshot of the selected event so auto-resolution never yanks an
   // active ChatPane away while the user is reading or typing in it.
   const [selectedSnapshot, setSelectedSnapshot] = useState<
@@ -856,9 +855,7 @@ export function EventInboxPanel({
 
   const selectEventById = useCallback(
     (eventId: string | undefined) => {
-      if (!suppressSelectionRevisionRef.current) {
-        selectionRevisionRef.current += 1;
-      }
+      selectionRevisionRef.current += 1;
       setActionError(null);
       setSelectedEventId(eventId);
       if (!eventId) {
@@ -906,12 +903,7 @@ export function EventInboxPanel({
         advanceSelected,
       );
       if (advanced) {
-        suppressSelectionRevisionRef.current = true;
-        try {
-          selectEventById(nextSelectionId);
-        } finally {
-          suppressSelectionRevisionRef.current = false;
-        }
+        selectEventById(nextSelectionId);
       }
       const afterSelectionRevision = selectionRevisionRef.current;
       const message =

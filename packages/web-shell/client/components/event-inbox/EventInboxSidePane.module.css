@@ -58,6 +58,12 @@
   min-width: 0;
 }
 
+.headerNarrow .metaRow {
+  max-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .metaPill {
   display: inline-flex;
   align-items: center;
@@ -158,10 +164,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.bodyNarrow {
-  overflow-y: auto;
 }
 
 .bodyNarrow [data-testid='chat-pane'] {
