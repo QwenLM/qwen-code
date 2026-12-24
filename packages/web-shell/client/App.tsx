@@ -538,8 +538,9 @@ import {
   buildUnifiedChangesTab,
   dedupeRestoredChangesTabs,
   parseLegacyChangeOverviewTab,
-  restoreUncommittedChangesTab,
+  prepareRestoredReviewTab,
 } from './components/changes/unified-changes-scopes';
+import { useEffectiveTurnOutputKinds } from './components/changes/use-effective-turn-outputs';
 import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
@@ -5688,14 +5689,9 @@ export function App({
     latestReviewChanges,
     scheduledTasksByTurn,
   };
-  const effectiveMessageTurnOutputs = useMemo(
-    () =>
-      turnFileOutputsAllowed
-        ? messageTurnOutputs
-        : (messageTurnOutputs ?? TURN_OUTPUT_KINDS).filter(
-            (kind) => kind !== 'file',
-          ),
-    [messageTurnOutputs, turnFileOutputsAllowed],
+  const effectiveMessageTurnOutputs = useEffectiveTurnOutputKinds(
+    messageTurnOutputs,
+    turnFileOutputsAllowed,
   );
   const visibleTurnOutputKinds = useMemo(
     () =>
@@ -8455,58 +8451,23 @@ export function App({
                 case 'turn_calls':
                   return { ...tab, sessionId: connection.sessionId };
                 case 'review': {
-                  if (
-                    tab.initialScope === 'uncommitted' &&
-                    !tab.sourceTurnId &&
-                    !tab.sourceToolCallIds?.length
-                  ) {
-                    if (!rightPanelItems.includes('changeOverview'))
-                      return undefined;
-                    const cwd = tab.workspaceCwd ?? connection.workspaceCwd;
-                    const workspaceId =
-                      tab.workspaceId ??
-                      resolveArtifactWorkspaceOwner(workspace.capabilities, cwd)
-                        ?.id;
-                    return restoreUncommittedChangesTab({
-                      id: tab.id,
-                      title: tab.title,
-                      workspaceCwd: cwd,
-                      workspaceId,
-                      sessionId: tab.sourceSessionId ?? connection.sessionId,
-                      latestReviewChanges: restoreInputs.latestReviewChanges,
-                    });
-                  }
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;
+                  const prepared = prepareRestoredReviewTab({
+                    tab,
+                    changeOverviewEnabled:
+                      rightPanelItems.includes('changeOverview'),
+                    fallbackWorkspaceCwd: connection.workspaceCwd,
+                    resolveWorkspaceId: (cwd) =>
+                      resolveArtifactWorkspaceOwner(workspace.capabilities, cwd)
+                        ?.id,
+                    sessionId: reviewSessionId,
+                    latestReviewChanges: restoreInputs.latestReviewChanges,
+                  });
+                  if (prepared.handled) return prepared.tab;
                   if (!reviewSessionId) return undefined;
-                  const normalizedScope =
-                    tab.initialScope === 'uncommitted' &&
-                    !rightPanelItems.includes('changeOverview')
-                      ? undefined
-                      : tab.initialScope;
-                  const uncommittedFallback =
-                    normalizedScope === 'uncommitted' &&
-                    rightPanelItems.includes('changeOverview')
-                      ? (() => {
-                          const cwd =
-                            tab.workspaceCwd ?? connection.workspaceCwd;
-                          if (!cwd) return undefined;
-                          return restoreUncommittedChangesTab({
-                            id: tab.id,
-                            title: tab.title,
-                            workspaceCwd: cwd,
-                            workspaceId:
-                              tab.workspaceId ??
-                              resolveArtifactWorkspaceOwner(
-                                workspace.capabilities,
-                                cwd,
-                              )?.id,
-                            sessionId: reviewSessionId,
-                            latestReviewChanges:
-                              restoreInputs.latestReviewChanges,
-                          });
-                        })()
-                      : undefined;
+                  const normalizedScope = prepared.normalizedScope;
+                  const uncommittedFallback = prepared.uncommittedFallback;
                   if (reviewSessionId === connection.sessionId) {
                     const cwd =
                       connection.workspaceCwd ||

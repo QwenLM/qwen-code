@@ -196,6 +196,77 @@ export function parseLegacyChangeOverviewTab(tab: Record<string, unknown>) {
   };
 }
 
+export interface PreparedRestoredReviewTab<
+  TChange,
+  TTab extends RestorableChangesTabLike = RestorableChangesTabLike,
+> {
+  handled: boolean;
+  tab?: ReturnType<typeof restoreUncommittedChangesTab<TChange>>;
+  normalizedScope?: 'turn' | 'uncommitted';
+  uncommittedFallback?: ReturnType<
+    typeof restoreUncommittedChangesTab<TChange>
+  >;
+  sourceTab?: TTab;
+}
+
+export function prepareRestoredReviewTab<
+  TChange,
+  TTab extends RestorableChangesTabLike & {
+    title: string;
+    workspaceCwd?: string;
+    workspaceId?: string;
+    sourceSessionId?: string;
+  },
+>({
+  tab,
+  changeOverviewEnabled,
+  fallbackWorkspaceCwd,
+  resolveWorkspaceId,
+  sessionId,
+  latestReviewChanges,
+}: {
+  tab: TTab;
+  changeOverviewEnabled: boolean;
+  fallbackWorkspaceCwd?: string;
+  resolveWorkspaceId: (workspaceCwd?: string) => string | undefined;
+  sessionId?: string;
+  latestReviewChanges: readonly TChange[];
+}): PreparedRestoredReviewTab<TChange, TTab> {
+  const restoreUncommitted = (workspaceCwd?: string) =>
+    restoreUncommittedChangesTab({
+      id: tab.id,
+      title: tab.title,
+      workspaceCwd,
+      workspaceId: tab.workspaceId ?? resolveWorkspaceId(workspaceCwd),
+      sessionId,
+      latestReviewChanges,
+    });
+  if (
+    tab.initialScope === 'uncommitted' &&
+    !tab.sourceTurnId &&
+    !tab.sourceToolCallIds?.length
+  ) {
+    return {
+      handled: true,
+      tab: changeOverviewEnabled
+        ? restoreUncommitted(tab.workspaceCwd ?? fallbackWorkspaceCwd)
+        : undefined,
+    };
+  }
+  const normalizedScope =
+    tab.initialScope === 'uncommitted' && !changeOverviewEnabled
+      ? undefined
+      : tab.initialScope;
+  return {
+    handled: false,
+    normalizedScope,
+    uncommittedFallback:
+      normalizedScope === 'uncommitted' && changeOverviewEnabled
+        ? restoreUncommitted(tab.workspaceCwd ?? fallbackWorkspaceCwd)
+        : undefined,
+  };
+}
+
 export function restoreUncommittedChangesTab<TChange>({
   id = 'review',
   title,
