@@ -7,50 +7,25 @@
 import { describe, expect, it } from 'vitest';
 import type { BridgeEvent } from '../eventBus.js';
 import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import {
+  backgroundTurn,
+  descriptorChangeCases,
+  makeTextChunk,
+  makeThoughtChunk,
+  makeTurnComplete,
+} from './compactionEngine.test-helpers.js';
 
-const backgroundTurn = {
-  turnId: 'background-a',
-  taskId: 'task-a',
-  kind: 'shell',
-  sourceTurnId: 'source-a',
-  startedAt: 1000,
-} as const;
+const chunkKinds = [
+  ['message', makeTextChunk],
+  ['thought', makeThoughtChunk],
+] as const;
 
-function makeTextChunk(id: number, text: string): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'session_update',
-    data: {
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text },
-      },
-    },
-  };
-}
-
-function makeThoughtChunk(id: number, text: string): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'session_update',
-    data: {
-      update: {
-        sessionUpdate: 'agent_thought_chunk',
-        content: { type: 'text', text },
-      },
-    },
-  };
-}
-
-function makeTurnComplete(id: number): BridgeEvent {
-  return {
-    id,
-    v: 1,
-    type: 'turn_complete',
-    data: { stopReason: 'end_turn' },
-  };
+function withMeta(
+  event: BridgeEvent,
+  meta: Record<string, unknown>,
+): BridgeEvent {
+  (event.data as { update: Record<string, unknown> }).update['_meta'] = meta;
+  return event;
 }
 
 function withBackgroundTurn(
@@ -58,11 +33,10 @@ function withBackgroundTurn(
   descriptor: unknown,
   parentToolCallId?: string,
 ): BridgeEvent {
-  (event.data as { update: Record<string, unknown> }).update['_meta'] = {
+  return withMeta(event, {
     backgroundTurn: descriptor,
     ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
-  };
-  return event;
+  });
 }
 
 type ReplayedChunk = { text: string; backgroundTurn: unknown };
@@ -94,11 +68,8 @@ function replayCompletedTurn(chunks: BridgeEvent[]): ReplayedChunk[] {
     });
 }
 
-describe('completed-turn replay of background-turn text chunks', () => {
-  it.each([
-    ['message', makeTextChunk],
-    ['thought', makeThoughtChunk],
-  ] as const)(
+describe('completed-turn replay of background-turn chunks', () => {
+  it.each(chunkKinds)(
     'coalesces %s chunks that repeat one descriptor',
     (_kind, makeChunk) => {
       const replayed = replayCompletedTurn(
@@ -113,53 +84,58 @@ describe('completed-turn replay of background-turn text chunks', () => {
     },
   );
 
-  it.each([
-    {
-      name: 'a first-chunk-only toolUseId',
-      firstTurn: { ...backgroundTurn, toolUseId: 'tool-1' },
-      secondTurn: backgroundTurn,
-    },
-    {
-      name: 'a different taskId',
-      firstTurn: backgroundTurn,
-      secondTurn: { ...backgroundTurn, taskId: 'task-b' },
-    },
-    {
-      name: 'a different kind',
-      firstTurn: backgroundTurn,
-      secondTurn: { ...backgroundTurn, kind: 'agent' },
-    },
-    {
-      name: 'a different startedAt',
-      firstTurn: backgroundTurn,
-      secondTurn: { ...backgroundTurn, startedAt: 1001 },
-    },
-    {
-      name: 'a first-chunk-only sourceTurnId',
-      firstTurn: backgroundTurn,
-      secondTurn: {
-        turnId: 'background-a',
-        taskId: 'task-a',
-        kind: 'shell',
-        startedAt: 1000,
-      },
-    },
-    {
-      name: 'a first-chunk-only label',
-      firstTurn: { ...backgroundTurn, label: 'Background task' },
-      secondTurn: backgroundTurn,
-    },
-    {
-      name: 'a different turnId',
-      firstTurn: backgroundTurn,
-      secondTurn: { ...backgroundTurn, turnId: 'background-b' },
-    },
-  ])(
-    'keeps each chunk on its own event when a descriptor changes: $name',
-    ({ firstTurn, secondTurn }) => {
+  it.each(chunkKinds)(
+    'coalesces %s chunks of one background turn under one parent',
+    (_kind, makeChunk) => {
       const replayed = replayCompletedTurn([
-        withBackgroundTurn(makeTextChunk(1, 'first'), firstTurn),
-        withBackgroundTurn(makeTextChunk(2, 'second'), secondTurn),
+        withBackgroundTurn(makeChunk(1, 'first '), backgroundTurn, 'tool-a'),
+        withBackgroundTurn(makeChunk(2, 'second'), backgroundTurn, 'tool-a'),
+      ]);
+
+      expect(replayed).toEqual([{ text: 'first second', backgroundTurn }]);
+    },
+  );
+
+  it.each(chunkKinds)(
+    'keeps a background-turn %s chunk apart from the plain chunk after it',
+    (_kind, makeChunk) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'first'), backgroundTurn),
+        makeChunk(2, 'second'),
+      ]);
+
+      expect(replayed).toEqual([
+        { text: 'first', backgroundTurn },
+        { text: 'second', backgroundTurn: undefined },
+      ]);
+    },
+  );
+
+  it.each(chunkKinds)(
+    'keeps a background-turn %s chunk apart from the plain chunk before it',
+    (_kind, makeChunk) => {
+      const replayed = replayCompletedTurn([
+        makeChunk(1, 'first'),
+        withBackgroundTurn(makeChunk(2, 'second'), backgroundTurn),
+      ]);
+
+      expect(replayed).toEqual([
+        { text: 'first', backgroundTurn: undefined },
+        { text: 'second', backgroundTurn },
+      ]);
+    },
+  );
+
+  it.each(
+    chunkKinds.flatMap(([kind, makeChunk]) =>
+      descriptorChangeCases.map((changes) => ({ kind, makeChunk, ...changes })),
+    ),
+  )(
+    'keeps each $kind chunk on its own event when a descriptor changes: $name',
+    ({ makeChunk, firstTurn, secondTurn }) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'first'), firstTurn),
+        withBackgroundTurn(makeChunk(2, 'second'), secondTurn),
       ]);
 
       expect(replayed).toEqual([
@@ -188,29 +164,62 @@ describe('completed-turn replay of background-turn text chunks', () => {
     ]);
   });
 
-  it('keeps a chunk whose descriptor does not validate as its own event', () => {
-    const invalid = { turnId: 'background-a' };
+  it.each(chunkKinds)(
+    'keeps a %s chunk whose descriptor does not validate as its own event',
+    (_kind, makeChunk) => {
+      const invalid = { turnId: 'background-a' };
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'first'), invalid),
+        withBackgroundTurn(makeChunk(2, 'second'), invalid),
+      ]);
+
+      expect(replayed).toEqual([
+        { text: 'first', backgroundTurn: invalid },
+        { text: 'second', backgroundTurn: invalid },
+      ]);
+    },
+  );
+
+  it.each(chunkKinds)(
+    'keeps a %s chunk whose descriptor carries an unmodeled field as its own event',
+    (_kind, makeChunk) => {
+      const unmodeled = { ...backgroundTurn, extension: 'retain-me' };
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'first'), unmodeled),
+        withBackgroundTurn(makeChunk(2, 'second'), backgroundTurn),
+      ]);
+
+      expect(replayed).toEqual([
+        { text: 'first', backgroundTurn: unmodeled },
+        { text: 'second', backgroundTurn },
+      ]);
+    },
+  );
+
+  it.each(chunkKinds)(
+    "keeps arrival order when a raw %s chunk splits one parent's stream",
+    (_kind, makeChunk) => {
+      const unmodeled = { ...backgroundTurn, extension: 'retain-me' };
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'A'), backgroundTurn, 'tool-a'),
+        withBackgroundTurn(makeChunk(2, 'B'), unmodeled, 'tool-a'),
+        withBackgroundTurn(makeChunk(3, 'C'), backgroundTurn, 'tool-a'),
+      ]);
+
+      expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
+    },
+  );
+
+  it("keeps arrival order when a hook lifecycle notice splits one parent's message stream", () => {
     const replayed = replayCompletedTurn([
-      withBackgroundTurn(makeTextChunk(1, 'first'), invalid),
-      withBackgroundTurn(makeTextChunk(2, 'second'), invalid),
+      withBackgroundTurn(makeTextChunk(1, 'A'), backgroundTurn, 'tool-a'),
+      withMeta(makeTextChunk(2, 'B'), {
+        parentToolCallId: 'tool-a',
+        hookLifecycle: { executionId: 'hook', phase: 'started' },
+      }),
+      withBackgroundTurn(makeTextChunk(3, 'C'), backgroundTurn, 'tool-a'),
     ]);
 
-    expect(replayed).toEqual([
-      { text: 'first', backgroundTurn: invalid },
-      { text: 'second', backgroundTurn: invalid },
-    ]);
-  });
-
-  it('keeps a chunk whose descriptor carries an unmodelled field as its own event', () => {
-    const unmodelled = { ...backgroundTurn, extension: 'retain-me' };
-    const replayed = replayCompletedTurn([
-      withBackgroundTurn(makeTextChunk(1, 'first'), unmodelled),
-      withBackgroundTurn(makeTextChunk(2, 'second'), backgroundTurn),
-    ]);
-
-    expect(replayed).toEqual([
-      { text: 'first', backgroundTurn: unmodelled },
-      { text: 'second', backgroundTurn },
-    ]);
+    expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
   });
 });

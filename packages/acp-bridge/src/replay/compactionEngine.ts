@@ -741,9 +741,9 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
           hasDiscreteMessageMeta(data?.update?._meta) ||
           meta?.['executionLifecycle'] !== undefined ||
           meta?.['hookLifecycle'] !== undefined ||
-          hasUnmodelledBackgroundTurnMeta(meta)
+          hasUnmodeledBackgroundTurnMeta(meta)
         ) {
-          this.slots.push({ kind: 'misc', event });
+          this.pushRawTextChunk(event, meta);
           break;
         }
         this.mergeTextSlot('text', event, data);
@@ -752,9 +752,9 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       case 'agent_thought_chunk': {
         if (
           hasDiscreteMessageMeta(data?.update?._meta) ||
-          hasUnmodelledBackgroundTurnMeta(data?.update?._meta)
+          hasUnmodeledBackgroundTurnMeta(data?.update?._meta)
         ) {
-          this.slots.push({ kind: 'misc', event });
+          this.pushRawTextChunk(event, data?.update?._meta);
           break;
         }
         this.mergeTextSlot('thought', event, data);
@@ -826,6 +826,18 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         break;
       }
     }
+  }
+
+  // A subagent's raw chunk stays a verbatim event, so it also closes that
+  // subagent's open text and thought slots: a later chunk would otherwise
+  // join the slot before it and replay out of arrival order.
+  private pushRawTextChunk(event: BridgeEvent, meta: unknown): void {
+    const parent = extractParentToolCallIdFromMeta(meta);
+    if (parent) {
+      this.textSlotIndex.text.delete(parent);
+      this.textSlotIndex.thought.delete(parent);
+    }
+    this.slots.push({ kind: 'misc', event });
   }
 
   private mergeTextSlot(
@@ -1455,10 +1467,10 @@ function hasOnlyTimestampEnvelopeMeta(meta: unknown): boolean {
 }
 
 // A background-turn descriptor the replay cannot model: one that fails
-// validation, or carries a field outside the modelled set. Merging replaces
+// validation, or carries a field outside the modeled set. Merging replaces
 // the earlier chunk's descriptor with the later one's, so such a chunk has
 // to stay a raw event on both replay surfaces.
-function hasUnmodelledBackgroundTurnMeta(meta: unknown): boolean {
+function hasUnmodeledBackgroundTurnMeta(meta: unknown): boolean {
   if (typeof meta !== 'object' || meta === null) return false;
   if (!Object.hasOwn(meta, 'backgroundTurn')) return false;
   const descriptor = (meta as Record<string, unknown>)['backgroundTurn'];
@@ -1501,7 +1513,7 @@ function hasUnmodeledTextMeta(meta: unknown): boolean {
       continue;
     }
     if (key === 'backgroundTurn') {
-      if (hasUnmodelledBackgroundTurnMeta(record)) return true;
+      if (hasUnmodeledBackgroundTurnMeta(record)) return true;
       continue;
     }
     if (key === META_KEYS.transcript) {
