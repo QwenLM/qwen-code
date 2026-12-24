@@ -617,6 +617,7 @@ import {
   SESSION_LOAD_UPDATES_METHOD,
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
@@ -7945,8 +7946,8 @@ class QwenAgent implements Agent {
     const suppliedChannelOutputMode = meta[CHANNEL_OUTPUT_MODE_META_KEY];
     const suppliedChannelWorkflowOrigin =
       meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
-    const suppliedGoalProposalApproval = meta['qwen.goalProposalApproval'];
-    if (!this.isTrustedManagedParent()) delete meta['qwen.asyncUserQuestions'];
+    const suppliedGoalProposalApproval = meta[META_KEYS.goalProposalApproval];
+    if (!this.isTrustedManagedParent()) delete meta[META_KEYS.asyncQuestions];
     const suppliedChannelDelivery = meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     delete meta[INVOCATION_CONTEXT_META_KEY];
     delete meta[DAEMON_MODEL_PROMPT_META_KEY];
@@ -7970,12 +7971,12 @@ class QwenAgent implements Agent {
     delete meta[CHANNEL_PROMPT_META_KEY];
     delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
     delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
-    delete meta['qwen.goalProposalApproval'];
+    delete meta[META_KEYS.goalProposalApproval];
     if (
       this.privateParentState === 'trusted' &&
       suppliedGoalProposalApproval === true
     ) {
-      meta['qwen.goalProposalApproval'] = true;
+      meta[META_KEYS.goalProposalApproval] = true;
     }
     delete meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     // The user-facing display projection is caller-controlled metadata; honor
@@ -17017,7 +17018,7 @@ class QwenAgent implements Agent {
                 .sendUpdate({
                   sessionUpdate: 'agent_message_chunk',
                   content: { type: 'text', text: reasoningError },
-                  _meta: { qwenDiscreteMessage: true },
+                  _meta: { [META_KEYS.discreteMessage]: true },
                 })
                 .catch((error) =>
                   debugLogger.warn('Reasoning notice delivery failed', error),
@@ -17907,7 +17908,7 @@ class QwenAgent implements Agent {
       },
     };
     const mcpAppHostSupported =
-      this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true;
+      this.clientCapabilities?._meta?.[META_KEYS.mcpAppHost] === true;
     const readGeneratedUiStartupSetting =
       mcpAppHostSupported &&
       this.isTrustedManagedParent() &&
@@ -18104,16 +18105,14 @@ class QwenAgent implements Agent {
     config.setArtifactSnapshotsEnabled(
       !agentHostReadOnly && this.isTrustedManagedParent(),
     );
-    if (
-      !agentHostReadOnly &&
-      this.clientCapabilities?._meta?.['qwen.goalProposals'] === true
-    ) {
+    const clientMeta = this.clientCapabilities?._meta;
+    if (!agentHostReadOnly && clientMeta?.[META_KEYS.goalProposals] === true) {
       config.setGoalProposalHostSupported(true);
     }
     if (
       !agentHostReadOnly &&
       this.isTrustedManagedParent() &&
-      this.clientCapabilities?._meta?.['qwen.asyncUserQuestions'] === true
+      clientMeta?.[META_KEYS.asyncQuestions] === true
     ) {
       config.setAsyncUserQuestionHostSupported(true);
     }
