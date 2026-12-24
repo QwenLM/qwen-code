@@ -36,7 +36,6 @@
 .dependencies dt,
 .dependencies dd,
 .dependencyLink,
-.dependencyNumber,
 .deliverables strong,
 .deliverables p,
 .linkedAgents h3,
@@ -418,6 +417,10 @@
   border-radius: var(--radius-sm, 4px);
   color: var(--muted-foreground);
   background: var(--muted);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
