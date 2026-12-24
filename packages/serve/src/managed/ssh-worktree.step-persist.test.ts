@@ -720,5 +720,145 @@ describe.skipIf(process.platform === 'win32')(
       await gen2.result;
       expect(await fs.readFile(gen2Result, 'utf8')).toBe('ok');
     });
+    it('keeps the lease exclusive while a stop proof is paused past the old lock expiry', async () => {
+      const rawBase = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-ssh-lease-pause-'),
+      );
+      const base = await fs.realpath(rawBase);
+      tempDirs.push(base);
+      const containerDir = path.join(base, '.qwen-managed-worktrees');
+      await fs.mkdir(containerDir, { recursive: true, mode: 0o700 });
+      const worktreeId = 'wt_lease_pause_01';
+      await fs.mkdir(
+        path.join(containerDir, `${worktreeId}.lease-mutex.lock`),
+        {
+          recursive: true,
+        },
+      );
+      const step1 = {
+        operationId: worktreeId,
+        generation: 1,
+        execution: 'exec-gen1',
+      };
+      const step2 = {
+        operationId: worktreeId,
+        generation: 2,
+        execution: 'exec-gen2',
+      };
+      const record1 = stepRecordPath(containerDir, worktreeId, step1);
+      const leaseFile = stepLeasePath(containerDir, worktreeId);
+      const dead = {
+        version: 1,
+        state: 'active',
+        worktreeId,
+        operationId: worktreeId,
+        generation: 1,
+        execution: step1.execution,
+        pid: 99999999,
+        bootId: null,
+        processStart: null,
+        gitState: 'idle',
+        gitPid: null,
+        gitPgid: null,
+        gitStart: null,
+      };
+      await fs.writeFile(record1, JSON.stringify(dead));
+      await fs.writeFile(leaseFile, JSON.stringify(dead));
+      const stepSource = new URL('./ssh-worktree-step.ts', import.meta.url)
+        .href;
+      const entry = path.join(base, 'step-entry.mjs');
+      await fs.writeFile(
+        entry,
+        `import { readFileSync, writeFileSync, existsSync } from 'node:fs';\nimport { register } from ${JSON.stringify(tsxApi)};\nregister({tsconfig:${JSON.stringify(tsconfig)}});\nconst mod = await import(${JSON.stringify(stepSource)});\nconst req = JSON.parse(readFileSync(0,'utf8'));\nif (req.mode==='stop') { process.stdout.write(JSON.stringify(await mod.evaluateWorktreeStopProof(req.options))); }\nelse { try { await mod.withWorktreeStepLease(req.containerDir, req.worktreeId, req.step, (code, message) => Object.assign(new Error(message), { code }), async () => { writeFileSync(req.entered, '1'); const deadline = Date.now() + 15000; while (!existsSync(req.gate) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20)); return 'held'; }); writeFileSync(req.result, 'ok'); } catch (error) { writeFileSync(req.result, JSON.stringify({ code: error?.code ?? 'error' })); } }\n`,
+      );
+      const pausedMarker = path.join(base, 'paused');
+      const preload = path.join(base, 'pause-unlink.mjs');
+      await fs.writeFile(
+        preload,
+        `import { createRequire, syncBuiltinESMExports } from 'node:module';\nconst req = createRequire(import.meta.url);\nconst fs = req('node:fs'); const fsp = req('node:fs/promises');\nconst orig = fsp.unlink; let paused = false;\nfsp.unlink = async function(file, ...args) { if (!paused && String(file) === ${JSON.stringify(leaseFile)}) { paused = true; fs.writeFileSync(${JSON.stringify(pausedMarker)}, '1'); process.kill(process.pid, 'SIGSTOP'); } return orig.call(fsp, file, ...args); };\nsyncBuiltinESMExports();\n`,
+      );
+      const clockPreload = path.join(base, 'clock.mjs');
+      await fs.writeFile(
+        clockPreload,
+        `const realNow = Date.now; Date.now = () => realNow() + 60000;\n`,
+      );
+      const stopOptions = {
+        containerDir,
+        worktreeId,
+        step: step1,
+        nodeId: 'n1',
+        hostId: 'h1',
+      };
+      const queryA = spawnBootstrap(
+        entry,
+        { mode: 'stop', options: stopOptions },
+        {},
+        pathToFileURL(preload).href,
+      );
+      await waitForFile(pausedMarker);
+      const queryB = spawnBootstrap(
+        entry,
+        { mode: 'stop', options: stopOptions },
+        {},
+        pathToFileURL(clockPreload).href,
+      );
+      const gen2Entered = path.join(base, 'gen2.entered');
+      const gen2Gate = path.join(base, 'gen2.gate');
+      const gen2Result = path.join(base, 'gen2.result');
+      const gen2 = spawnBootstrap(
+        entry,
+        {
+          mode: 'hold',
+          containerDir,
+          worktreeId,
+          step: step2,
+          entered: gen2Entered,
+          gate: gen2Gate,
+          result: gen2Result,
+        },
+        {},
+        pathToFileURL(clockPreload).href,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await expectAbsent(gen2Entered);
+      expect(await readJson(leaseFile)).toMatchObject({
+        generation: 1,
+        execution: step1.execution,
+      });
+      process.kill(queryA.child.pid!, 'SIGCONT');
+      expect(
+        JSON.parse((await queryA.result).stdout) as Record<string, unknown>,
+      ).toMatchObject({ stopped: true });
+      await waitForFile(gen2Entered);
+      await queryB.result;
+      expect(await readJson(leaseFile)).toMatchObject({
+        state: 'active',
+        worktreeId,
+        operationId: worktreeId,
+        generation: 2,
+        execution: step2.execution,
+      });
+      let gen3Entered = false;
+      await expect(
+        withWorktreeStepLease(
+          containerDir,
+          worktreeId,
+          { operationId: worktreeId, generation: 3, execution: 'exec-gen3' },
+          (code, message) => Object.assign(new Error(message), { code }),
+          async () => {
+            gen3Entered = true;
+            return 'unexpected';
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'worktree_git_busy' });
+      expect(gen3Entered).toBe(false);
+      expect(await readJson(leaseFile)).toMatchObject({
+        generation: 2,
+        execution: step2.execution,
+      });
+      await fs.writeFile(gen2Gate, '');
+      await gen2.result;
+      expect(await fs.readFile(gen2Result, 'utf8')).toBe('ok');
+    });
   },
 );

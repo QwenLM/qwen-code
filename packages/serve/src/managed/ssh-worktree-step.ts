@@ -10,13 +10,10 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import lockfile from 'proper-lockfile';
 
-const LEASE_LOCK_OPTIONS = {
-  realpath: false,
-  stale: 30_000,
-  retries: { retries: 400, minTimeout: 10, maxTimeout: 50, factor: 1 },
-};
+const LEASE_MUTEX_SUFFIX = '.lease-mutex-candidate.';
+const LEASE_MUTEX_WAIT_MS = 3_000;
+const LEASE_MUTEX_RETRY_MS = 25;
 
 const execFileAsync = promisify(execFile);
 // libuv truncates process.kill pid arguments to signed int32: 2**32 wraps to 0
@@ -114,19 +111,151 @@ export function stepLeasePath(
   return path.join(containerDir, `${worktreeId}.step`);
 }
 
+interface LeaseMutexOwner {
+  pid: number;
+  bootId: string | null;
+  processStart: string | null;
+  order: string | null;
+}
+
+async function readLeaseMutexOwner(file: string): Promise<{
+  present: boolean;
+  owner: LeaseMutexOwner | null;
+}> {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
+      return { present: true, owner: null };
+    }
+    const value = JSON.parse(await fs.readFile(file, 'utf8')) as Partial<
+      Record<keyof LeaseMutexOwner, unknown>
+    >;
+    if (!value || typeof value !== 'object' || !isValidPid(value.pid)) {
+      return { present: true, owner: null };
+    }
+    const rawOrder = value.order;
+    if (
+      rawOrder !== undefined &&
+      rawOrder !== null &&
+      (typeof rawOrder !== 'string' || !/^[0-9]+$/.test(rawOrder))
+    ) {
+      return { present: true, owner: null };
+    }
+    return {
+      present: true,
+      owner: {
+        pid: value.pid,
+        bootId: typeof value.bootId === 'string' ? value.bootId : null,
+        processStart:
+          typeof value.processStart === 'string' ? value.processStart : null,
+        order: typeof rawOrder === 'string' ? rawOrder : null,
+      },
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { present: false, owner: null };
+    }
+    return { present: true, owner: null };
+  }
+}
+
+// Mutual exclusion must outlast a paused holder: liveness comes from the
+// holder's process identity, never from elapsed time. A file owned by a live
+// process is never removed; only a provably dead owner's candidate is.
+// Candidates are ranked by a host-wide monotonic timestamp, so a live holder
+// or earlier waiter is never outranked by a newly arriving contender.
+async function leaseMutexContended(
+  containerDir: string,
+  prefix: string,
+  ownName: string,
+  ownOrder: bigint,
+  bootId: string | null,
+): Promise<boolean> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(containerDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw error;
+    return true;
+  }
+  for (const name of entries) {
+    if (name === ownName || !name.startsWith(prefix)) continue;
+    const candidate = path.join(containerDir, name);
+    const read = await readLeaseMutexOwner(candidate);
+    if (!read.present) continue;
+    if (read.owner === null) return true;
+    const { pid, bootId: ownerBootId, processStart, order } = read.owner;
+    const hostChanged =
+      bootId !== null &&
+      ownerBootId !== null &&
+      ownerBootId.length > 0 &&
+      bootId !== ownerBootId;
+    if (hostChanged || !(await singleProcessAlive(pid, processStart))) {
+      await removeIfPresent(candidate);
+      continue;
+    }
+    if (order === null) return true;
+    // Equal ranks are never ordered by a name a later publisher could choose;
+    // both wait instead of risking two winners.
+    if (BigInt(order) <= ownOrder) return true;
+  }
+  return false;
+}
+
 async function withLeaseMutex<T>(
   containerDir: string,
   worktreeId: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const release = await lockfile.lock(
-    path.join(containerDir, `${worktreeId}.lease-mutex`),
-    LEASE_LOCK_OPTIONS,
+  const prefix = `${worktreeId}${LEASE_MUTEX_SUFFIX}`;
+  const ownName = `${prefix}${process.pid}.${randomBytes(8).toString('hex')}`;
+  const ownPath = path.join(containerDir, ownName);
+  const bootId = await currentBootId();
+  const identity = {
+    pid: process.pid,
+    bootId,
+    processStart: processStartTimeSync(process.pid),
+  };
+  writeFileAtomicExclusiveSync(
+    ownPath,
+    JSON.stringify({ ...identity, order: null } satisfies LeaseMutexOwner),
+  );
+  // Publish before ranking: any contender ranking earlier has already made its
+  // placeholder visible, so it cannot appear after this process decides.
+  const ownOrder = process.hrtime.bigint();
+  writeFileAtomicReplaceSync(
+    ownPath,
+    JSON.stringify({ ...identity, order: ownOrder.toString() }),
   );
   try {
-    return await run();
+    const deadline = Date.now() + LEASE_MUTEX_WAIT_MS;
+    for (;;) {
+      if (
+        !(await leaseMutexContended(
+          containerDir,
+          prefix,
+          ownName,
+          ownOrder,
+          bootId,
+        ))
+      ) {
+        return await run();
+      }
+      if (Date.now() >= deadline) {
+        throw Object.assign(
+          new Error('Another live process holds the step lease mutex.'),
+          { code: 'ELOCKED' },
+        );
+      }
+      await new Promise((resolve) =>
+        setTimeout(
+          resolve,
+          LEASE_MUTEX_RETRY_MS + Math.floor(Math.random() * 15),
+        ),
+      );
+    }
   } finally {
-    await release();
+    await removeIfPresent(ownPath);
   }
 }
 
