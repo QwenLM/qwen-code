@@ -257,6 +257,12 @@ export class PoolEntry {
     private readonly opts: PoolEntryOptions,
     private readonly onClosed: (id: ConnectionId) => void,
     private readonly aggregateStatusByName: (name: string) => MCPServerStatus,
+    /**
+     * True only when this entry was registered by the bundled
+     * generated-ui provider. Session-injected same-name servers leave
+     * this false so workspace status does not mislabel them as bundled.
+     */
+    readonly bundledGeneratedUi: boolean = false,
   ) {
     // Capture rather than recompute from the caller-owned config object: a
     // later in-place mutation must not make an old transport appear current.
@@ -565,6 +571,27 @@ export class PoolEntry {
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** A new listing after the server reported a change to its tools. */
+  private applyListedTools(tools: DiscoveredMCPTool[]): void {
+    this.toolsSnapshot = tools;
+    for (const [sid, view] of this.subscribers) {
+      try {
+        view.refreshTools(tools);
+      } catch (err) {
+        debugLogger.error(
+          `Tool refresh fan-out to view ${sid}/${this.serverName} failed: ${redactMcpServerError(this.serverName, String(err))}`,
+        );
+      }
+    }
+    this.emit({
+      kind: 'toolsChanged',
+      serverName: this.serverName,
+      snapshot: this.toolsSnapshot,
+      generation: this._generation,
+    });
   }
 
   /**
@@ -1164,6 +1191,7 @@ export class PoolEntry {
     this.localStatus = MCPServerStatus.CONNECTED;
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
+    this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
     this.emit({
       kind: 'reconnected',
       serverName: this.serverName,

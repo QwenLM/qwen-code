@@ -27,6 +27,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModelsR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptionsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSearchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellStreamRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSubmitRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTask;
@@ -136,6 +138,15 @@ public class WebShellAgentController {
                         : request.limit(), request.archiveState(), request.titleQuery());
     }
 
+    @PostMapping("/sessions/search")
+    public WebShellSessionSearchResponse search(TenantContext tenant,
+            @RequestBody WebShellSessionSearchRequest request) {
+        return service.searchWebShellSessions(tenant.tenantId(),
+                tenant.actorId(), request.query(), request.archiveState(),
+                request.workspaceId(), request.unassignedOnly(),
+                request.limit() == null ? 20 : request.limit());
+    }
+
     @PostMapping("/sessions/export/query")
     public ApiModels.WebShellExportPage export(TenantContext tenant,
             @Valid @RequestBody ApiModels.WebShellExportRequest request) {
@@ -232,7 +243,7 @@ public class WebShellAgentController {
             throw WorkspaceToolProfiles.unsupportedApprovalMode(
                     "Approval mode selection requires a bound Workspace.", List.of());
         }
-        if (selection == null && request.modelId() != null) {
+        if (selection == null && (request.modelId() != null || request.reasoningEffort() != null)) {
             throw new ManagedAgentException(400, "unsupported_feature",
                     "Model selection requires a bound Workspace.");
         }
@@ -264,7 +275,7 @@ public class WebShellAgentController {
                         request.agentId(), null, request.title(), null, request.input(), selection,
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
                         SessionModelConfig.parse(request.modelConfig()),
-                        request.memoryStoreId(), request.toolProfile()));
+                        request.memoryStoreId(), request.toolProfile(), null, request.reasoningEffort()));
         return ResponseEntity.accepted().body(admission);
     }
 
@@ -374,7 +385,8 @@ public class WebShellAgentController {
             HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
         RequestIdFilter.useClientId(httpRequest, httpResponse, request.requestId());
         return service.changeWebShellSessionModel(tenant.tenantId(), tenant.actorId(), request.sessionId(),
-                request.idempotencyKey(), request.modelId(), request.expectedRevision());
+                request.idempotencyKey(), request.modelId(), request.expectedRevision(),
+                request.reasoningEffort());
     }
 
     private ResponseEntity<WebShellCommandOperation> operation(

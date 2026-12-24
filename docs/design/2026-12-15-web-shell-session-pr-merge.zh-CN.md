@@ -85,8 +85,7 @@
 1. **动作工厂**（`session-pr-actions.ts`）：
    - 在 `SessionPrActionHandlers` 上新增可选 `merge` 子句柄（`getMergeInfo`、`merge`、`enableAutoMerge`、`disableAutoMerge`），独立按 `session_pr_merge` 能力位门控。
 2. **入口呈现**（`SessionPrActionControls.tsx`）：
-   - **行尾 `···` 溢出菜单**：当 `prActions.merge` 可用且 PR 为 open GitHub PR 时展示 `Merge / Auto-merge…`。
-   - **上下文内联按钮**：仅当 `attention.isMergeReady && !attention.isDraft && !attention.hasConflict` 时内联展示 `Merge…` 主按钮，未就绪的 PR 不增加常驻视觉占位，同时仍可经溢出菜单开启/取消 Auto-merge。
+   - **直出内联按钮（移除溢出菜单）**：当 `prActions.merge` 可用且 PR 为非 Draft 的 open GitHub PR 时，直接在单 PR 快捷动作行展示 `Merge…`（Draft PR 按 GitHub 规则隐藏）。仅在 `attention.isMergeReady && !attention.isDraft && !attention.hasConflict` 时采用 `default` 主按钮强调；在阻塞、检查中、`unstable`、`behind`、无快照或冲突态下采用轻量 `outline` 次要按钮并附 `合并 / 自动合并…` 提示，一步直达 `MergePrDialog` 完成合并或开启/取消 Auto-merge。
 3. **合并 / 自动合并确认弹窗**（`MergePrDialog.tsx`）：
    - 复用共享居中 `Dialog`、`useWebShellPortalRoot()`、Popover 层级 z-index（`z-[calc(var(--web-shell-popover-z-index,1000)+1)]`）、移动端 `44 px` 触控高度与悬停保活（`data-web-shell-session-pr-action-open="true"`）。
    - 打开时实时请求 `getMergeInfo(pr)`，完整覆盖加载、失败重试与终态只读视图。

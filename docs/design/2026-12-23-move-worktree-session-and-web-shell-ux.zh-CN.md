@@ -42,17 +42,19 @@
 ### 2. Core 存储层支持（`packages/core`）
 
 - 扩展 `SessionMoveErrorReason`，新增 `'worktree_conflict'` 与 `'worktree_occupied'`。
-- 为 `SessionService.moveSessionToProject` 和 `assertSessionMoveSupported` 增加可选参数：
-  - `allowWorktree?: boolean`（默认 `false`，保持现有调用方拒绝行为不变）；
-  - `targetCwd?: string`（默认 `target.projectRoot`，同仓库搬迁时写入目标 worktree 路径）；
-  - `targetWorktreeSession?: WorktreeSession | null`（非空时在目标端原子写入新的 `<sessionId>.worktree.json`；为 `null` 或省略且 `allowWorktree: true` 时，不在目标端写 worktree sidecar，并在目标发布成功后删除源端 `<sessionId>.worktree.json`）。
+- 为 `SessionMoveOptions`（`moveSessionToProject` 与多会话 `moveSessionsToProject` 共用）增加 `relocations?: ReadonlyMap<string, SessionMoveRelocation>`，每条为 `{ cwd: string; worktreeSession: WorktreeSession | null }`：
+  - `cwd` 写入会话转录首条记录与 cwd sidecar（默认 `target.projectRoot`）；
+  - `worktreeSession` 非空时在删除源文件前于目标端写入新的 `<sessionId>.worktree.json`；为 `null` 时不在目标端写 worktree sidecar，并在发布成功后删除源端 sidecar；当源/目标 chats 目录相同（共享存储）时原地改写或删除 sidecar；
+  - map 中没有条目的会话维持原有 worktree 拒绝（`worktree`）并落在目标根目录。
+- `assertSessionMoveSupported(..., { allowWorktree })` 允许跳过被 relocation 覆盖会话的 worktree sidecar 拒绝检查。
+- 目标 worktree sidecar 在提交同步阶段写入；若目标发布回滚，则同步清理 sidecar，保证转录与 worktree 绑定原子一致。
 
-### 3. Daemon worktree 搬迁协调（`packages/cli/src/serve/server/session-move-worktree.ts`）
+### 3. Daemon worktree 搬迁协调（`packages/serve/src/server/session-move-worktree.ts`）
 
-当 `moveDaemonSession` 读到合法的 `<sessionId>.worktree.json` 时：
+`moveDaemonSession` 已按会话组搬迁（`sessionIds`：请求根会话及其后代），并带逐会话忙碌/渠道守卫。worktree 搬迁对组内每个持有合法 `<sessionId>.worktree.json` 的会话执行：
 
 1. **源 worktree 已删除或磁盘不存在**（`sidecar.worktreeRemoved !== undefined` 或 `worktreePath` 不存在）：
-   - 仅搬迁对话到目标 workspace 根目录（`targetCwd = target.projectRoot`、`targetWorktreeSession = null`），返回 `worktreeOutcome: 'detached_missing_source'`。
+   - 仅搬迁对话到目标 workspace 根目录（`relocation.cwd = target.projectRoot`、`worktreeSession = null`），返回 `worktreeOutcome: 'detached_missing_source'`。
 2. **活跃源 worktree**：
    - 检查 worktree session marker（`readWorktreeSessionMarkerStrict`）：若被其他会话占用，拒绝并返回 `worktree_occupied`（`409`）。
    - 通过 `getRegisteredWorktreeBranch` 获取真实分支与 `headCommit`，并检查是否存在未解决合并冲突（`git ls-files -u`）：若存在 unmerged index，拒绝并返回 `worktree_conflict`（`409`）。
@@ -65,7 +67,7 @@
      - 基于 `headCommit` 以 `detached: true` + `carryDirtyState: true` + `dirtyStateSource: sourceWorktreeReal` 创建目标 worktree；若失败则源端毫发无损。
      - 在目标 worktree 写入独占 session marker。
      - 构造新的 `WorktreeSession` sidecar（`slug`、`worktreePath`、`worktreeBranch`、`originalCwd` 为目标仓顶层目录、`workspaceCwd` 为目标 workspace 根目录、`originalBranch`、`originalHeadCommit`、`worktreeBase`）。
-     - 调用 `source.moveSessionToProject(..., { allowWorktree: true, targetCwd: targetWorktreePath, targetWorktreeSession })` 原子发布目标会话与 sidecar。
+     - 通过 `source.moveSessionsToProject(persisted, target, { relocations })` 原子发布整组会话与 sidecar（组内所有 worktree 会话先全部 stage，再一起 finalize）。
      - 若 `sourceBranch` 非空：先将源 worktree detach 释放分支引用，核验 `refs/heads/<sourceBranch>` 仍指向 `headCommit`，再用 `git symbolic-ref HEAD refs/heads/<sourceBranch>` 原子挂到目标 worktree，完全保留工作区与暂存区。
      - 尽力移除源 worktree 目录（不删已迁移分支），返回 `worktree` 与 `worktreeOutcome: 'migrated'`。
    - **同仓库（`separate_clone`）**：
@@ -74,11 +76,12 @@
      - 在目标 workspace 创建 detached worktree，通过 `git diff --cached --binary HEAD`（`git apply --index`）与 `git diff --binary`（`git apply`）分别保真迁入暂存区与工作区改动，同时处理文件删改为目录以及受限路径内的 untracked 文件复制；若需命名分支则通过 `git branch` + `git symbolic-ref` 挂载。
      - 写 marker、发布目标会话与 sidecar、尽力清理源 worktree 目录（不强删非托管用户分支），返回 `worktree` 与 `worktreeOutcome: 'migrated'`。
    - **跨不同仓库（`different_repo`）**：
-     - 仅搬迁对话到目标 workspace 根目录（`targetCwd = target.projectRoot`、`targetWorktreeSession = null`）。
+     - 仅搬迁对话到目标 workspace 根目录（`relocation.cwd = target.projectRoot`、`worktreeSession = null`）。
      - 检查源 worktree 是否存在未提交改动（`hasWorktreeChanges`）或相对 `worktreeBase ?? originalHeadCommit` 的未合并提交（`hasUnmergedWorktreeCommits`）。
      - 源 worktree 干净：尽力移除源 worktree，返回 `worktreeOutcome: 'detached_cleaned_source'`。
      - 源 worktree 有改动或独占提交（或状态无法确认）：仅移除 session marker、完整保留源目录，返回 `worktreeOutcome: 'detached_kept_source'` 与 `preservedWorktreePath`。
-   - **失败回滚**：若会话发布失败，自动清理新建的目标 worktree（及独立克隆中新建的目标分支），保证源会话和源 worktree 完好无损。
+   - **失败回滚**：若会话发布失败，按逆序自动清理组内全部新建的目标 worktree（及独立克隆中新建的目标分支），保证所有源会话和源 worktree 完好无损。
+   - **聚合响应**：组搬迁保留 `movedSessionIds`，并在任意会话存在 worktree 处置时补充请求根会话的 `worktree` / `worktreeOutcome` 及首个 `preservedWorktreePath`（优先根会话）。
 
 ### 4. Web Shell 体验增强（`packages/web-shell`）
 
@@ -87,8 +90,8 @@
   - 顶部新增搜索输入框，按 workspace 显示名或路径实时过滤；
   - 支持单会话与批量会话标题/计数提示、跳过数量说明（例如已在目标 workspace 的会话）以及 worktree 搬迁行为说明。
 - 侧栏（`WebShellSidebar`）：
-  - 在 `session_move_worktree_v1` 开启时对 worktree 会话放开「移动到 workspace…」；
-  - 在多选底部栏新增批量「移动」按钮，串行执行搬迁、保留失败项、刷新受影响的源与目标 workspace，若当前会话被移走则自动切换并重载。
+  - 在 `session_move_worktree_v1` 开启时对 worktree 会话放开「移动到 workspace…」，并保留 main 引入的拖拽搬迁与 `movedSessionIds` 跟踪；
+  - 在多选底部栏新增批量「移动」按钮，串行执行搬迁、保留失败项、刷新受影响的源与目标 workspace，若当前会话被移走则自动切换并重载（单条与批量共享后代会话跟踪与 daemon 身份守卫）。
 - 总览页（`SessionOverviewPanel`、`OverviewMobileList`、`OverviewMobileBatchBar`）：
   - 桌面端行操作与移动端行操作抽屉补齐单会话「移动到 workspace…」；
   - 桌面端批量栏与移动端批量抽屉补齐批量「移动到 workspace…」；

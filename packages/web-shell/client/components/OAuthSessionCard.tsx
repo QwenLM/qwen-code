@@ -3,12 +3,13 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useDaemonAvailability } from '../daemon/availability-context.js';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
+import type { PublicOAuthProviderType } from '../utils/oauth-login-url.js';
 import { Button } from './ui/button';
 
 export interface OAuthSessionItem {
   id: string;
   providerId: string;
-  providerType: 'github' | 'oidc';
+  providerType: PublicOAuthProviderType;
   subject: string;
   displayName: string;
   createdAt: number;

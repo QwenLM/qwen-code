@@ -84,12 +84,21 @@ public interface ManagedDeliverableStore {
             String obsoleteObjectKey) {
     }
 
+    public record ContentProvenance(
+            String turnId,
+            String source,
+            String toolName,
+            String toolCallId,
+            String hookEventName) {
+    }
+
     public record AttachContentCommand(
             Long expectedRevision,
             String objectKey,
             String sha256,
             long sizeBytes,
-            String mimeType) {
+            String mimeType,
+            ContentProvenance provenance) {
     }
 
     public record AttachContentOutcome(

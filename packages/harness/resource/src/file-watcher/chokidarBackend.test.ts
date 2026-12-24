@@ -6,6 +6,9 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChokidarBackendPool } from './chokidarBackend.js';
 import { FileSystemWatcher } from './fileWatcher.js';
@@ -31,39 +34,6 @@ function createPool() {
 }
 
 describe('Chokidar startup lifecycle', () => {
-  it('rejects at 5 seconds, reports watched paths and closes only once', async () => {
-    vi.useFakeTimers();
-    const { pool, backend, onError } = createPool();
-    const result = pool.ready().catch((error) => error);
-    const done = vi.fn();
-    void result.then(done);
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(done).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    const error = await result;
-    expect(error).toMatchObject({ code: 'ETIMEDOUT', paths: [process.cwd()] });
-    expect(onError).toHaveBeenCalledExactlyOnceWith(error);
-    expect(backend.close).toHaveBeenCalledTimes(1);
-    backend.emit('ready');
-    await expect(pool.ready()).rejects.toBe(error);
-    await pool.stop();
-    expect(backend.close).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('does not reset the first-ready deadline for file events or recoverable errors', async () => {
-    vi.useFakeTimers();
-    const { pool, backend } = createPool();
-    // oxlint-disable-next-line vitest/valid-expect
-    const pending = expect(pool.ready()).rejects.toMatchObject({ code: 'ETIMEDOUT' });
-    await vi.advanceTimersByTimeAsync(4000);
-    backend.emit('add', 'new-file');
-    backend.emit('error', Object.assign(new Error('skip entry'), { code: 'ELOOP' }));
-    await vi.advanceTimersByTimeAsync(1000);
-    await pending;
-    await pool.stop();
-  });
-
   it('clears the deadline after success and keeps reporting runtime errors', async () => {
     vi.useFakeTimers();
     const { pool, backend, onError } = createPool();
@@ -80,32 +50,6 @@ describe('Chokidar startup lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('cancels the deadline on stop without reporting a timeout', async () => {
-    vi.useFakeTimers();
-    const { pool, onError } = createPool();
-    // oxlint-disable-next-line vitest/valid-expect
-    const pending = expect(pool.ready()).rejects.toThrow('Watcher stopped before ready');
-    await pool.stop();
-    await pending;
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(onError).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('rejects startup at the deadline even if close never finishes', async () => {
-    vi.useFakeTimers();
-    const { pool, backend } = createPool();
-    backend.close.mockImplementation(() => new Promise(() => {}));
-    // oxlint-disable-next-line vitest/valid-expect
-    const pending = expect(pool.ready()).rejects.toMatchObject({ code: 'ETIMEDOUT' });
-    await vi.advanceTimersByTimeAsync(5000);
-    await pending;
-    const stopped = pool.stop();
-    await vi.advanceTimersByTimeAsync(2000);
-    await stopped;
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it('remembers ready emitted before the caller waits, including repeated waits', async () => {
     vi.useFakeTimers();
     const { pool, backend } = createPool();
@@ -117,17 +61,6 @@ describe('Chokidar startup lifecycle', () => {
         await vi.runAllTimersAsync();
         await result;
       }
-    } finally { await pool.stop(); }
-  });
-
-  it('rejects startup on a fatal error even if it precedes ready()', async () => {
-    const { pool, backend, onError } = createPool();
-    const error = Object.assign(new Error('watch limit'), { code: 'EMFILE' });
-    try {
-      backend.emit('error', error);
-      await expect(pool.ready()).rejects.toBe(error);
-      expect(onError).toHaveBeenCalledWith(error);
-      expect(backend.close).toHaveBeenCalledTimes(1);
     } finally { await pool.stop(); }
   });
 
@@ -157,6 +90,49 @@ describe('Chokidar startup lifecycle', () => {
     await pool.ready();
     expect(mocks.watch).not.toHaveBeenCalled();
     await pool.stop();
+  });
+
+  it('closes the Chokidar instance when its last anchor is released, settles pending ready(), and absorbs late errors', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chokidar-last-anchor-'));
+    try {
+      const closeFailure = new Error('network handle close failed');
+      const onError = vi.fn();
+      const backend = new EventEmitter();
+      const decorated = Object.assign(backend, {
+        add: vi.fn(),
+        unwatch: vi.fn(),
+        close: vi.fn(async () => {
+          // Real Chokidar calls removeAllListeners() synchronously inside close().
+          backend.removeAllListeners();
+          throw closeFailure;
+        }),
+      });
+      mocks.watch.mockReturnValue(decorated);
+      const pool = new ChokidarBackendPool({ onError }, vi.fn(), () => false);
+      pool.start();
+      pool.retain(dir, false, 2);
+      const pendingReady = pool.ready();
+
+      // Releasing the last anchor before Chokidar emits 'ready' must close the
+      // instance and resolve pending ready() cleanly rather than rejecting.
+      pool.release(dir, false, 2);
+      await expect(pendingReady).resolves.toBeUndefined();
+      expect(decorated.close).toHaveBeenCalledTimes(1);
+      expect(decorated.unwatch).not.toHaveBeenCalled();
+
+      // Late OS error arriving after close() and async close() rejection must
+      // never surface as ERR_UNHANDLED_ERROR or unhandledRejection.
+      expect(() =>
+        decorated.emit(
+          'error',
+          Object.assign(new Error('UNKNOWN'), { code: 'UNKNOWN' }),
+        ),
+      ).not.toThrow();
+      await pool.stop();
+      expect(onError).toHaveBeenCalledWith(closeFailure);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

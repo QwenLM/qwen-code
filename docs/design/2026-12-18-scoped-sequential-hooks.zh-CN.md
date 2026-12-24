@@ -261,7 +261,7 @@ flowchart LR
   - 所有并发单元结束后（若有 rejected 仍按现状重抛第一个错误）：
     - `results = orderedResults.filter((r): r is HookExecutionResult => r !== undefined)`（严格按 `plan.hooks` 规范顺序）。
     - `inputLimitExceeded = plan.refusedInputDigest !== undefined || groupOutcomes.some((o) => o.inputLimitExceeded)`。
-    - `refusalInput = groupOutcomes.find((o) => o.malformedInput !== undefined)?.malformedInput ?? planInput`（按各分组首次出现的规范顺序检查，确保某一分组产生的非法 Shell 输入绝不会被另一并发分组的合法替换掩盖）。
+    - 校验 Shell 输入时，将 `refusalInput` 设为按规范顺序找到的首个非法输入，避免其他并发分组的修复掩盖错误。若没有非法输入，使用首个串行分组的最终输入以保留修复；没有串行分组时才回退到 `planInput`。
     - 返回 `cancelled ? cancelledResult().output : inputLimitExceeded ? byteLimitOutput(event) : shellRefusalOutput(this.aggregateOutput(results, event), refusalInput, event)`。
   - **`settleSavedMarker` 对应 `plan.sequentialScope === 'group'` 分支**：
     - 调用同一个 `partitionHostedPlanHooks(plan.hooks)` 进行划分。

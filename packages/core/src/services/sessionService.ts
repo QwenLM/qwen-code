@@ -7,6 +7,8 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
+  stageTranscriptRecency,
+  captureTranscriptIdentity,
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyOutcomeAsync,
@@ -43,6 +45,7 @@ import {
   type SessionCreationMetadata,
 } from './session-creation-metadata.js';
 import {
+  readSessionRecencyHead,
   readSessionReferenceHead,
   readSessionReferencePageRecords,
 } from './session-reference-service.js';
@@ -71,6 +74,7 @@ import {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 } from './session-errors.js';
+import { publishSessionMoves, type SessionMove } from './session-move.js';
 
 export {
   SessionArtifactLibraryError,
@@ -90,6 +94,7 @@ import {
   copyTranscriptWithCwd,
   findFirstMaintainableRecord,
 } from './session-move-helpers.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { removeWorktreeSidecarsAndSnapshotsSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
@@ -102,6 +107,7 @@ import {
   validateWorktreeRoot,
 } from '../utils/worktree-root.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { isBunRuntime } from '../utils/runtime-info.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -180,6 +186,7 @@ import {
   acquireSessionArchiveWriteLock,
   withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
+  replaceSessionsForWorkspaceMove,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
   type SessionArchiveReadIdentity,
@@ -222,6 +229,7 @@ import {
   parseSessionCursor,
   prepareRustCatalogEntries,
 } from './session-cursor-utils.js';
+import { lookupCachedSessionIdInChatsDirs } from './session-dir-index-cache.js';
 export {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
@@ -251,6 +259,7 @@ import {
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
@@ -264,6 +273,11 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
+import {
+  moveSessionFollowupSidecar,
+  removeSessionFollowupSidecar,
+  sessionFollowupSidecarPath,
+} from './session-followup-sidecar.js';
 import {
   moveSessionBookmarksForSession,
   reconcileSessionBookmarksSidecar,
@@ -282,6 +296,13 @@ import {
   type SessionLiveRestoreProjection,
   type SessionRestoreProjection,
 } from './session-transcript-reader.js';
+import {
+  readOwnedPersistedSession,
+  readPersistedSessionContext,
+  readPersistedSessionGoal,
+  verifyPersistedSessionOwnership,
+  type PersistedTranscriptReadDeps,
+} from './session-transcript-context.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import {
   getSessionWriterLockPath,
@@ -446,6 +467,8 @@ export interface SessionTranscriptParentIdentity {
  * Pagination options for listing sessions.
  */
 export interface ListSessionsOptions {
+  /** Apply per-request visibility before consuming a page or search slot. */
+  includeSession?: (sessionId: string) => Promise<boolean>;
   /**
    * Cursor for pagination, as returned by {@link ListSessionsResult.nextCursor}.
    * Either the composite `"<mtime>|<name>"` form, or the legacy numeric mtime
@@ -554,6 +577,27 @@ export interface ArchiveSessionsOptions {
   assertCanMutate?: () => void;
   assertCleanupOwned?: () => void;
 }
+
+/**
+ * Per-session target for moving a worktree-bound session into another
+ * workspace. A non-null replacement sidecar binds the moved session to its
+ * new worktree; `null` detaches it to the target workspace root.
+ */
+export interface SessionMoveRelocation {
+  cwd: string;
+  worktreeSession: WorktreeSession | null;
+}
+
+export type SessionMoveOptions = Omit<
+  ArchiveSessionsOptions,
+  'knownLocation' | 'resolveConflicts'
+> & {
+  /**
+   * Relocation overrides for worktree-bound sessions. Sessions without an
+   * entry keep the default worktree refusal and land at the target root.
+   */
+  relocations?: ReadonlyMap<string, SessionMoveRelocation>;
+};
 
 export interface UnarchiveSessionsResult {
   unarchived: string[];
@@ -1010,7 +1054,7 @@ export class SessionService {
   private readonly transcriptReader: SessionTranscriptReader;
   private sessionPrBoundCallback?: (
     sessionId: string,
-    pr: { number: number; url: string },
+    pr: { number: number; url: string; action?: 'bind' | 'unbind' },
   ) => void;
   private sessionGoalChangedCallback?: (sessionId: string) => void;
 
@@ -1396,7 +1440,10 @@ export class SessionService {
    */
   setSessionPrBoundCallback(
     callback:
-      | ((sessionId: string, pr: { number: number; url: string }) => void)
+      | ((
+          sessionId: string,
+          pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+        ) => void)
       | undefined,
   ): void {
     this.sessionPrBoundCallback = callback;
@@ -1407,14 +1454,17 @@ export class SessionService {
    * can carry it onto the replacement service when it resets this one.
    */
   getSessionPrBoundCallback():
-    | ((sessionId: string, pr: { number: number; url: string }) => void)
+    | ((
+        sessionId: string,
+        pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+      ) => void)
     | undefined {
     return this.sessionPrBoundCallback;
   }
 
   emitSessionPrBound(
     sessionId: string,
-    pr: { number: number; url: string },
+    pr: { number: number; url: string; action?: 'bind' | 'unbind' },
   ): void {
     this.sessionPrBoundCallback?.(sessionId, pr);
   }
@@ -1506,24 +1556,29 @@ export class SessionService {
    */
   async sessionPrSidecarBelongsToCurrentProject(
     sessionId: string,
-    archiveState: SessionArchiveState,
+    state: SessionArchiveState,
   ): Promise<boolean> {
-    let records: ChatRecord[];
     try {
-      records = await jsonl.readLines<ChatRecord>(
-        this.getSessionFilePath(sessionId, archiveState),
-        1,
-      );
+      return (await this.readSessionHeadOwnership(sessionId, state)) ?? true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.warn(
-          `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
-        );
-      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.warn(
+        `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
+      );
       return true;
     }
-    const head = records[0];
-    if (!head || typeof head.cwd !== 'string') return true;
+  }
+
+  /** Missing or unreadable ownership evidence is inconclusive. */
+  async readSessionHeadOwnership(
+    sessionId: string,
+    archiveState: SessionArchiveState,
+  ): Promise<boolean | undefined> {
+    const [head] = await jsonl.readLines<ChatRecord>(
+      this.getSessionFilePath(sessionId, archiveState),
+      1,
+    );
+    if (typeof head?.cwd !== 'string') return undefined;
     return this.sessionBelongsToCurrentProject(sessionId, head.cwd);
   }
 
@@ -1988,7 +2043,17 @@ export class SessionService {
    */
   async findSessionIdIgnoringCase(
     sessionId: string,
+    locate = this.getSessionLocation.bind(this),
   ): Promise<string | undefined> {
+    const cachedLookup = await lookupCachedSessionIdInChatsDirs(
+      this.getChatsDirForState('active'),
+      this.getChatsDirForState('archived'),
+      sessionId,
+      locate,
+    );
+    if (cachedLookup.kind === 'resolved') {
+      return cachedLookup.sessionId;
+    }
     const expectedFileName = `${sessionId}.jsonl`.toLowerCase();
     const candidates = new Map<string, Set<SessionArchiveState>>();
     for (const state of ['active', 'archived'] as const) {
@@ -2019,7 +2084,7 @@ export class SessionService {
       state: SessionArchiveState;
     }> = [];
     for (const candidateSessionId of candidates.keys()) {
-      const location = await this.getSessionLocation(candidateSessionId);
+      const location = await locate(candidateSessionId);
       if (location === 'conflict') {
         throw new SessionIdCaseConflictError(sessionId, candidateSessionId);
       }
@@ -2310,6 +2375,9 @@ export class SessionService {
       sessionTelemetrySidecarPath(droppedDir, sessionId),
     );
     removeSessionCwdSidecar(sessionCwdSidecarPath(droppedDir, sessionId));
+    removeSessionFollowupSidecar(
+      sessionFollowupSidecarPath(droppedDir, sessionId),
+    );
     reconcileSessionBookmarksSidecar(
       this.getChatsDirForState(keptState),
       this.getChatsDirForState(droppedState),
@@ -2522,6 +2590,12 @@ export class SessionService {
           : undefined,
       ),
     );
+    moveOptionalSidecar('followup sidecar', () =>
+      moveSessionFollowupSidecar(
+        sessionFollowupSidecarPath(srcChatsDir, sessionId),
+        sessionFollowupSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
     moveOptionalSidecar('bookmarks sidecar', () =>
       moveSessionBookmarksForSession(
         from.getChatsDirForState(sourceState),
@@ -2532,7 +2606,7 @@ export class SessionService {
   }
 
   private sessionFileMoveError(
-    action: 'archive' | 'unarchive' | 'move',
+    action: 'archive' | 'unarchive',
     error: unknown,
   ): Error {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
@@ -3194,7 +3268,11 @@ export class SessionService {
     const matchingNames = fileNames.filter((name) =>
       SESSION_FILE_PATTERN.test(name),
     );
-    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+    if (
+      forCatalog &&
+      !options.includeSession &&
+      matchingNames.length >= getRustSessionScanMinFiles()
+    ) {
       const rustResult = await this.listSessionsWithRustCatalog({
         ...options,
         chatsDir,
@@ -3337,7 +3415,13 @@ export class SessionService {
         }
         throw error;
       }
-      if (item) items.push(item);
+      if (
+        item &&
+        (!options.includeSession ||
+          (file.name === item.sessionId + '.jsonl' &&
+            (await options.includeSession(item.sessionId))))
+      )
+        items.push(item);
     }
     signal?.throwIfAborted();
     if (isArchived) await this.archiveMeta.all(items, signal);
@@ -3777,7 +3861,25 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
-    const item = await this.getSessionListItem(sessionId, state, false);
+    const transcript = this.getSessionFilePath(sessionId, state);
+    const staged = isBunRuntime() && lookup.kind === 'missing';
+    // Captured before the reads below; stageTranscriptRecency fences on it.
+    const observed = staged
+      ? await captureTranscriptIdentity(transcript)
+      : undefined;
+    const head =
+      staged && observed
+        ? await readSessionRecencyHead(
+            transcript,
+            sessionId,
+            MAX_PROMPT_SCAN_LINES,
+            signal,
+            (cwd) =>
+              this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+          )
+        : undefined;
+    const item =
+      head ?? (await this.getSessionListItem(sessionId, state, false));
     signal?.throwIfAborted();
     if (!item) return undefined;
     const opts = { signal, allowSidecarWrite };
@@ -3788,7 +3890,17 @@ export class SessionService {
       item.startTime,
       prompt,
       options,
-      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
+      (fallback) =>
+        staged
+          ? stageTranscriptRecency(
+              file,
+              fallback,
+              transcript,
+              this.getSessionFilePath(sessionId, 'active'),
+              observed,
+              signal,
+            )
+          : this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 
@@ -4332,6 +4444,47 @@ export class SessionService {
       mtimeMs: identity.mtimeMs,
       ctimeMs: identity.ctimeMs,
     };
+  }
+
+  private readPersisted<T>(
+    sessionId: string,
+    reader: (deps: PersistedTranscriptReadDeps) => Promise<T>,
+  ) {
+    return readOwnedPersistedSession({
+      findSessionIdIgnoringCase: () =>
+        this.findSessionIdIgnoringCase(sessionId, (c) =>
+          this.getMaintainableSessionLocation(c),
+        ),
+      isCaseConflict: (e) => e instanceof SessionIdCaseConflictError,
+      getLocation: (id) => this.getMaintainableSessionLocation(id),
+      read: (id, loc) =>
+        this.transcriptReader.readPersistedWith(
+          id,
+          loc,
+          (rec) =>
+            rec.sessionId.toLowerCase() === sessionId.toLowerCase() &&
+            this.sessionBelongsToCurrentProject(rec.sessionId, rec.cwd),
+          reader,
+        ),
+    });
+  }
+
+  async readPersistedSessionContext(sessionId: string) {
+    const r = await this.readPersisted(sessionId, readPersistedSessionContext);
+    return !r || r === 'conflict' ? r : r.value;
+  }
+
+  async readPersistedSessionGoal(sessionId: string) {
+    const r = await this.readPersisted(sessionId, readPersistedSessionGoal);
+    return !r || r === 'conflict' ? r : r.value;
+  }
+
+  async resolveOwnedPersistedSessionId(sessionId: string) {
+    const r = await this.readPersisted(
+      sessionId,
+      verifyPersistedSessionOwnership,
+    );
+    return !r || r === 'conflict' ? r : r.value ? r.storedId : undefined;
   }
 
   async readSessionArtifactSnapshot(sessionId: string) {
@@ -5374,12 +5527,29 @@ export class SessionService {
       removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
     );
     removeSidecar((d) =>
+      removeSessionFollowupSidecar(sessionFollowupSidecarPath(d, sessionId)),
+    );
+    removeSidecar((d) =>
       removeSessionBookmarksSidecar(sessionBookmarksSidecarPath(d, sessionId)),
     );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
     assertCleanupOwned?.();
     this.removeFileHistoryBackups(sessionId);
+    assertCleanupOwned?.();
+    const videoRoot = path.join(this.storage.getProjectDir(), 'video-tasks');
+    if (fs.lstatSync(videoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+      const videoJobs = path.join(
+        videoRoot,
+        Storage.sanitizePlanSessionId(sessionId),
+      );
+      Storage.assertPathWithinDirectory(
+        videoJobs,
+        videoRoot,
+        'Invalid video task directory.',
+      );
+      fs.rmSync(videoJobs, { recursive: true, force: true });
+    }
     assertCleanupOwned?.();
     fs.rmSync(
       managedSessionResourceRoot(this.storage.getRuntimeBaseDir(), sessionId),
@@ -5581,17 +5751,16 @@ export class SessionService {
     sessionId: string,
     target: SessionService,
   ): void {
-    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const sourceName = `${sessionId}.jsonl`;
+    if (!SESSION_FILE_PATTERN.test(sourceName)) {
       throw new SessionMoveError(sessionId, 'not_found');
     }
-    const sourceSubagents = path.join(
-      this.storage.getProjectDir(),
-      'subagents',
-    );
-    const targetSubagents = path.join(
-      target.storage.getProjectDir(),
-      'subagents',
-    );
+    const sourceDir = this.storage.getProjectDir();
+    const targetDir = target.storage.getProjectDir();
+    const shared =
+      sourceDir === targetDir && this.projectHash !== target.projectHash;
+    const sourceSubagents = path.join(sourceDir, 'subagents');
+    const targetSubagents = path.join(targetDir, 'subagents');
     const hasSourceSubagents =
       fs.lstatSync(path.join(sourceSubagents, sessionId), {
         throwIfNoEntry: false,
@@ -5604,7 +5773,7 @@ export class SessionService {
       throw new SessionMoveError(sessionId, 'cross_device');
     }
 
-    const filename = `${sessionId}.jsonl`.toLowerCase();
+    const filename = sourceName.toLowerCase();
     for (const state of ['active', 'archived'] as const) {
       let entries: string[];
       try {
@@ -5613,11 +5782,14 @@ export class SessionService {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
-      if (entries.some((entry) => entry.toLowerCase() === filename)) {
+      for (const entry of entries) {
+        if (entry.toLowerCase() !== filename) continue;
+        if (shared && state === 'active' && entry === sourceName) continue;
         throw new SessionMoveError(sessionId, 'target_exists');
       }
     }
     if (
+      !shared &&
       fs.lstatSync(path.join(targetSubagents, sessionId), {
         throwIfNoEntry: false,
       })
@@ -5707,193 +5879,278 @@ export class SessionService {
   }
 
   /**
-   * Moves an active session into `target`'s project storage. Project
-   * membership is decided by the transcript's first record `cwd`, so the
-   * moved copy gets the target root (or target worktree path) there; the
-   * rest of the transcript is copied byte for byte. The target copy is in
-   * place before the source is removed, so a crash can leave a duplicate
-   * but never lose the session.
+   * Moves an active session into `target`'s project storage.
+   * Project membership is decided by the transcript's first record `cwd`,
+   * so the moved copy gets the target root (or a relocation's target path)
+   * there; the rest of the transcript is copied byte for byte. The target
+   * copy is in place before the source is removed, so a crash can leave a
+   * duplicate but never lose the session.
    */
-  async moveSessionToProject(
+  moveSessionToProject(
     sessionId: string,
     target: SessionService,
-    options: Omit<
-      ArchiveSessionsOptions,
-      'knownLocation' | 'resolveConflicts'
-    > & {
-      allowWorktree?: boolean;
-      targetCwd?: string;
-      targetWorktreeSession?: WorktreeSession | null;
-    } = {},
+    options?: SessionMoveOptions,
   ): Promise<void> {
-    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
-      throw new SessionMoveError(sessionId, 'not_found');
-    }
-    const sourcePath = this.getSessionFilePath(sessionId, 'active');
-    const targetPath = target.getSessionFilePath(sessionId, 'active');
-    const targetDirectory = path.dirname(targetPath);
-    const lock = await this.acquireArchiveWriteLock(sourcePath);
-    if (!lock) throw new SessionMoveError(sessionId, 'not_found');
-    let targetLock:
-      | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-      | undefined;
-    let targetWriter: SessionWriterLease | undefined;
+    return this.moveSessionsToProject([sessionId], target, options);
+  }
+
+  /** The caller holds the whole group's source writer leases until return. */
+  async moveSessionsToProject(
+    sessionIds: readonly string[],
+    target: SessionService,
+    options: SessionMoveOptions = {},
+  ): Promise<void> {
+    if (!sessionIds.length) return;
+    const moves: Array<
+      SessionMove & {
+        snapshot: MaintainableSessionSnapshot;
+        runtimeStatus: string;
+      }
+    > = [];
+    const locks: Array<
+      Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+    > = [];
+    const writers: SessionWriterLease[] = [];
+    const targetDirectory = target.getChatsDir();
+    const shared = this.getChatsDir() === targetDirectory;
+    const targetCwdFor = (sessionId: string): string =>
+      options.relocations?.get(sessionId)?.cwd ?? target.projectRoot;
+    let createdDirectory: string | undefined;
+    let releaseError: unknown;
     const assertCleanupOwned = () => {
       options.assertCleanupOwned?.();
-      targetWriter?.assertCleanupOwned();
+      for (const lock of locks) lock.assertHeld();
+      for (const writer of writers) writer.assertCleanupOwned();
+    };
+    const assertReady = () => {
+      options.assertCanMutate?.();
+      assertCleanupOwned();
+      for (const { sessionId, snapshot } of moves) {
+        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+      }
     };
     try {
-      const snapshot = await this.resolveMaintainableSessionSnapshot(sessionId);
-      if (snapshot.location === undefined) {
-        throw new SessionMoveError(sessionId, 'not_found');
-      }
-      await this.assertStoredSessionMoveSupported(
-        sessionId,
-        target,
-        snapshot.location,
-        { allowWorktree: options.allowWorktree },
-      );
-      const effectiveTargetCwd =
-        options.targetCwd !== undefined &&
-        (await target.sessionBelongsToCurrentProject(
+      for (const sessionId of [...new Set(sessionIds)].sort()) {
+        if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+          throw new SessionMoveError(sessionId, 'not_found');
+        }
+        const sourcePath = this.getSessionFilePath(sessionId, 'active');
+        const targetPath = target.getSessionFilePath(sessionId, 'active');
+        const lock = await this.acquireArchiveWriteLock(sourcePath);
+        if (!lock) throw new SessionMoveError(sessionId, 'not_found');
+        locks.push(lock);
+        const snapshot =
+          await this.resolveMaintainableSessionSnapshot(sessionId);
+        if (snapshot.location === undefined) {
+          throw new SessionMoveError(sessionId, 'not_found');
+        }
+        const relocation = options.relocations?.get(sessionId);
+        await this.assertStoredSessionMoveSupported(
           sessionId,
-          options.targetCwd,
-        ))
-          ? options.targetCwd
-          : target.projectRoot;
-      const createdDirectory = fs.mkdirSync(targetDirectory, {
-        recursive: true,
-      });
-      targetLock = await acquireSessionArchiveWriteLock(targetPath);
-      this.assertSessionMoveStorageCompatible(sessionId, target);
-      if (
-        !shareSessionWriterDirectory(
-          this.storage.getRuntimeBaseDir(),
-          target.storage.getRuntimeBaseDir(),
+          target,
+          snapshot.location,
+          { allowWorktree: relocation !== undefined },
+        );
+        if (
+          relocation !== undefined &&
+          relocation.cwd !== target.projectRoot &&
+          !(await target.sessionBelongsToCurrentProject(
+            sessionId,
+            relocation.cwd,
+          ))
+        ) {
+          throw new SessionMoveError(sessionId, 'worktree');
+        }
+        if (!moves.length) {
+          createdDirectory = fs.mkdirSync(targetDirectory, { recursive: true });
+        }
+        if (!shared) {
+          locks.push(await acquireSessionArchiveWriteLock(targetPath));
+        }
+        this.assertSessionMoveStorageCompatible(sessionId, target);
+        if (
+          !shareSessionWriterDirectory(
+            this.storage.getRuntimeBaseDir(),
+            target.storage.getRuntimeBaseDir(),
+            sessionId,
+          )
+        ) {
+          // Reserve the target without binding its not-yet-published transcript.
+          writers.push(
+            await target.acquireSessionMaintenanceLease(sessionId, {
+              processKind: 'daemon',
+              reclaimPolicy: 'never',
+            }),
+          );
+        }
+        const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
+        moves.push({
           sessionId,
-        )
-      ) {
-        // Reserve the target writer lock without binding its transcript: this
-        // operation creates or rolls back that path while holding the lock.
-        targetWriter = await target.acquireSessionMaintenanceLease(sessionId, {
-          processKind: 'daemon',
-          reclaimPolicy: 'never',
+          sourcePath,
+          targetPath,
+          tempPath,
+          snapshot,
+          runtimeStatus: this.storage.getRuntimeStatusPath(sessionId),
         });
       }
-
-      const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
-      const targetWorktreePath = target.getWorktreeSessionPath(sessionId);
-      let targetPublished = false;
-      let targetWorktreeWritten = false;
-      try {
-        await copyTranscriptWithCwd(sourcePath, tempPath, effectiveTargetCwd);
-        await options.assertStorageUnchanged?.();
-        options.assertCanMutate?.();
-        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        lock.assertHeld();
-        targetLock.assertHeld();
-        targetWriter?.assertCleanupOwned();
+      for (const { sessionId, sourcePath, tempPath } of moves) {
+        await copyTranscriptWithCwd(
+          sourcePath,
+          tempPath,
+          targetCwdFor(sessionId),
+        );
+      }
+      await options.assertStorageUnchanged?.();
+      assertReady();
+      for (const { sessionId } of moves) {
         this.assertSessionMoveStorageCompatible(sessionId, target);
-        try {
-          fs.linkSync(tempPath, targetPath);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-            throw new SessionMoveError(sessionId, 'target_exists');
+      }
+      if (shared) {
+        replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
+        // Moving sidecars onto themselves could unlink them. Only update
+        // the cwd markers once the entire group has changed ownership.
+        for (const { sessionId } of moves) {
+          this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+          const relocation = options.relocations?.get(sessionId);
+          const marker = sessionCwdSidecarPath(targetDirectory, sessionId);
+          if (!writeSessionCwdSidecar(marker, targetCwdFor(sessionId))) {
+            removeSessionCwdSidecar(marker);
+            this.warn(`Failed to update cwd marker for ${sessionId}`);
           }
-          throw error;
+          if (relocation) {
+            const worktreePath = target.getWorktreeSessionPath(sessionId);
+            if (relocation.worktreeSession) {
+              await writeWorktreeSession(
+                worktreePath,
+                relocation.worktreeSession,
+              );
+            } else {
+              this.removeFileIfExists(worktreePath);
+            }
+          }
         }
-        targetPublished = true;
-        this.removeFileIfExists(tempPath);
-        if (options.targetWorktreeSession) {
-          await writeWorktreeSession(
-            targetWorktreePath,
-            options.targetWorktreeSession,
-          );
-          targetWorktreeWritten = true;
+        await fsyncDirectoryBestEffort(targetDirectory);
+        for (const { sessionId } of moves) {
+          await this.removeSessionOrganization(sessionId, assertCleanupOwned);
         }
-        // Sync both the transcript's new directory entry and any directories
-        // created to reach it before deleting the only durable copy.
-        const existingParent = createdDirectory
-          ? path.dirname(createdDirectory)
-          : targetDirectory;
-        for (
-          let directory = targetDirectory;
-          ;
-          directory = path.dirname(directory)
-        ) {
-          await fsyncDirectoryBestEffort(directory);
-          if (directory === existingParent) break;
-        }
-        await options.assertStorageUnchanged?.();
-        options.assertCanMutate?.();
-        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        lock.assertHeld();
-        targetLock.assertHeld();
-        targetWriter?.assertCleanupOwned();
-        advanceSessionArchiveGeneration(sourcePath);
-        try {
-          fs.unlinkSync(sourcePath);
-        } catch (error) {
-          throw this.sessionFileMoveError('move', error);
-        }
+        return;
+      }
+      const writtenWorktreeSidecars: string[] = [];
+      try {
+        await publishSessionMoves(
+          moves,
+          async () => {
+            // Sync every new directory entry before removing any durable source.
+            const existingParent = createdDirectory
+              ? path.dirname(createdDirectory)
+              : targetDirectory;
+            for (
+              let directory = targetDirectory;
+              ;
+              directory = path.dirname(directory)
+            ) {
+              await fsyncDirectoryBestEffort(directory);
+              if (directory === existingParent) break;
+            }
+            await options.assertStorageUnchanged?.();
+            assertReady();
+            for (const { sessionId } of moves) {
+              const relocation = options.relocations?.get(sessionId);
+              if (!relocation?.worktreeSession) continue;
+              assertCleanupOwned();
+              const worktreePath = target.getWorktreeSessionPath(sessionId);
+              await writeWorktreeSession(
+                worktreePath,
+                relocation.worktreeSession,
+              );
+              writtenWorktreeSidecars.push(worktreePath);
+            }
+          },
+          assertCleanupOwned,
+          (message) => this.warn(message),
+        );
       } catch (error) {
-        if (targetWorktreeWritten) {
-          assertCleanupOwned();
-          this.removeFileIfExists(targetWorktreePath);
+        for (const worktreePath of writtenWorktreeSidecars) {
+          try {
+            assertCleanupOwned();
+            this.removeFileIfExists(worktreePath);
+          } catch (cleanupError) {
+            this.warn(
+              `Failed to remove moved worktree sidecar ${worktreePath}: ${cleanupError}`,
+            );
+          }
         }
-        if (targetPublished) {
-          assertCleanupOwned();
-          targetLock.assertHeld();
-          // A legacy recorder can have observed the temporary published copy
-          // while waiting for the archive lock. Fence it before removing it.
-          advanceSessionArchiveGeneration(targetPath);
-          this.removeFileIfExists(targetPath);
-        }
-        this.removeFileIfExists(tempPath);
         throw error;
       }
-      this.transcriptReader.invalidateLastUserPromptAt(sessionId);
 
-      const handleWorktreeExplicitly =
-        options.allowWorktree === true ||
-        options.targetWorktreeSession !== undefined;
-      await this.moveSessionSidecars(
-        sessionId,
-        'move',
-        { service: this, state: 'active' },
-        { service: target, state: 'active' },
-        assertCleanupOwned,
-        {
-          skipWorktreeSidecar: handleWorktreeExplicitly,
-          targetCwd: effectiveTargetCwd,
-        },
-      );
-      if (handleWorktreeExplicitly) {
+      for (const { sessionId, runtimeStatus } of moves) {
+        this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+        const relocation = options.relocations?.get(sessionId);
+
+        await this.moveSessionSidecars(
+          sessionId,
+          'move',
+          { service: this, state: 'active' },
+          { service: target, state: 'active' },
+          assertCleanupOwned,
+          {
+            skipWorktreeSidecar: relocation !== undefined,
+            targetCwd: targetCwdFor(sessionId),
+          },
+        );
+        if (relocation !== undefined) {
+          assertCleanupOwned();
+          this.removeFileIfExists(this.getWorktreeSessionPath(sessionId));
+        }
+        // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
+        // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
+        try {
+          assertCleanupOwned();
+          this.moveOptionalFile(
+            path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+            path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+          );
+        } catch (error) {
+          assertCleanupOwned();
+          this.warn(
+            `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
+          );
+        }
         assertCleanupOwned();
-        this.removeFileIfExists(this.getWorktreeSessionPath(sessionId));
+        await clearRuntimeStatus(runtimeStatus);
+        await this.removeSessionOrganization(sessionId, assertCleanupOwned);
       }
-      // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
-      // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
       try {
         assertCleanupOwned();
-        this.moveOptionalFile(
-          path.join(this.storage.getProjectDir(), 'subagents', sessionId),
-          path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+        await migrateSessionWorkflowArtifacts(
+          this.storage,
+          target.storage,
+          moves.map(({ sessionId }) => sessionId),
+          {
+            assertCleanupOwned,
+            warn: (message) => this.warn(`moveSessions: ${message}`),
+          },
         );
       } catch (error) {
         assertCleanupOwned();
-        this.warn(
-          `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
-        );
+        this.warn(`moveSessions: failed to move workflow artifacts: ${error}`);
       }
-      assertCleanupOwned();
-      await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
-      await this.removeSessionOrganization(sessionId, assertCleanupOwned);
     } finally {
-      await targetLock?.release();
-      await lock.release();
-      await targetWriter?.release();
+      try {
+        for (const { tempPath } of moves) this.removeFileIfExists(tempPath);
+      } finally {
+        // Releasing a writer opens its directory. Bound descriptor use even
+        // for large trees and attempt every release if one fails.
+        for (const lock of [...locks, ...writers]) {
+          try {
+            await lock.release();
+          } catch (error) {
+            releaseError ??= error;
+          }
+        }
+      }
     }
+    if (releaseError !== undefined) throw releaseError;
   }
 
   /**

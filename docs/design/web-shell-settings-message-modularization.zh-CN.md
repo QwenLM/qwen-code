@@ -8,7 +8,7 @@
 
 `SettingsMessage.tsx` 在拆分起点已膨胀至 2,470 行，当前 `main` 上为 2,684 行（超过 `scripts/ts-file-size-ratchet.mjs` 的 2,000 行软上限），把纯格式化、输入基元、分类导航、工具栏与行渲染都混在一个文件里。每次设置改动都要触碰同一文件，评审成本高，并行切片也极易冲突。
 
-相关的静态审计还指出 `settings.ts` 的 4 个 alias（`setting:code-mode-only`、`setting:unified-agent-loop`、`setting:event-bus-agent-loop`、`setting:streaming-tool-dispatch`）对应已下线的 schema key。但在当前基线上核查发现，这 4 个 key 仍定义在共享设置 schema 中（`TOOL_MODE_SETTINGS.mode`、`AGENT_LOOP_EXPERIMENTAL_SETTINGS.unifiedAgentLoop`、`eventBusAgentLoop`、`streamingToolDispatch`）且 `showInDialog: true`；daemon 会下发它们，Web Shell 也会渲染其本地化标签与选项。因此它们及其翻译都是活文案，本变更不删除任何 alias 或翻译词条；alias 继续作为公开 `WebShellSettingItemId` 兼容契约保留。
+相关的静态审计还指出 `settings.ts` 的 4 个 alias（`setting:code-mode-only`、`setting:unified-agent-loop`、`setting:event-bus-agent-loop`、`setting:streaming-tool-dispatch`）对应已下线的 schema key。但在当前基线上核查发现，这 4 个 key 仍定义在共享设置 schema 中（`TOOL_MODE_SETTINGS.mode`、`AGENT_LOOP_EXPERIMENTAL_SETTINGS.unifiedAgentLoop`、`eventBusAgentLoop`、`streamingToolDispatch`）且 `showInDialog: true`；daemon 会下发它们，Web Shell 也会渲染其本地化标签与选项。因此它们及其翻译都是活文案，本变更不删除任何 alias 或翻译词条；alias 继续作为公开 `WebShellSettingItemId` 兼容契约保留。#17045 的 K 块之后从 schema 中删除了 `unifiedAgentLoop` 和 `eventBusAgentLoop`，这两个 alias 及其翻译也随之删除。
 
 ### 目标
 

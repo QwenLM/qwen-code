@@ -8,6 +8,7 @@ import { DaemonAvailabilityContext } from '../daemon/availability-context';
 import type {
   DaemonAvailability,
   DaemonAvailabilityState,
+  DaemonUnavailableReason,
 } from '../daemon/availability';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { DaemonConnectionBanner } from './DaemonConnectionBanner';
@@ -19,12 +20,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createAvailability(initial: DaemonAvailabilityState) {
+function createAvailability(
+  initial: DaemonAvailabilityState,
+  initialReason?: DaemonUnavailableReason,
+) {
   let state = initial;
+  let reason = initialReason;
   const listeners = new Set<() => void>();
   const check = vi.fn(async () => {});
   const controller = {
     getSnapshot: () => state,
+    getReason: () => reason,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -39,8 +45,12 @@ function createAvailability(initial: DaemonAvailabilityState) {
   return {
     controller,
     check,
-    setState(next: DaemonAvailabilityState) {
+    setState(
+      next: DaemonAvailabilityState,
+      nextReason?: DaemonUnavailableReason,
+    ) {
       state = next;
+      reason = next === 'available' ? undefined : nextReason;
       for (const listener of listeners) listener();
     },
   };
@@ -323,6 +333,64 @@ describe('DaemonConnectionBanner OAuth session expiry recovery', () => {
       '登录会话已过期或已被吊销，请重新登录以继续。',
     );
     expect(buttonByText('重新登录')).toBeTruthy();
+    expect(buttonByText('重试连接')).toBeTruthy();
+  });
+
+  it('navigates directly to DingTalk OAuth login on 401 when DingTalk is the sole provider', async () => {
+    window.history.replaceState(null, '', '/session/dt-42');
+    const calls = { count: 0 };
+    vi.stubGlobal(
+      'fetch',
+      configFetch(calls, () =>
+        jsonResponse({
+          enabled: true,
+          providers: [{ id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' }],
+        }),
+      ),
+    );
+    const onStartOAuth = vi.fn();
+    const availability = createAvailability('auth-required');
+
+    await mountBanner(availability.controller, { onStartOAuth });
+
+    const relogin = buttonByText('Sign in again');
+    expect(relogin).toBeTruthy();
+    await act(async () => {
+      relogin!.click();
+    });
+    expect(onStartOAuth).toHaveBeenCalledWith(
+      `${window.location.origin}/auth/oauth/login/dingtalk?returnTo=${encodeURIComponent('/session/dt-42')}`,
+    );
+  });
+
+  it('shows clear offline copy in English and Chinese when unavailable due to offline reason and updates dynamically', async () => {
+    const availability = createAvailability('unavailable', 'offline');
+    await mountBanner(availability.controller, { language: 'en' });
+
+    const banner = container.querySelector(
+      '[data-testid="daemon-connection-banner"]',
+    );
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('data-reason')).toBe('offline');
+    expect(container.textContent).toContain(
+      'You are currently offline. Connection will resume automatically once you are back online.',
+    );
+
+    await act(async () => {
+      availability.setState('unavailable', 'unreachable');
+    });
+    expect(container.textContent).toContain(
+      'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+    );
+    expect(banner?.getAttribute('data-reason')).toBe('unreachable');
+
+    await act(async () => {
+      availability.setState('unavailable', 'offline');
+    });
+    await mountBanner(availability.controller, { language: 'zh-CN' });
+    expect(container.textContent).toContain(
+      '当前网络已离线，恢复连接后将自动重连。',
+    );
     expect(buttonByText('重试连接')).toBeTruthy();
   });
 });

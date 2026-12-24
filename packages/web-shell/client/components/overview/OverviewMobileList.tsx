@@ -128,6 +128,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':
@@ -960,6 +961,9 @@ export function OverviewMobileList({
                               <SessionPrBadge
                                 prs={card.prs ?? []}
                                 sessionId={card.sessionId}
+                                workspaceCwd={
+                                  isStandalone ? undefined : card.workspaceCwd
+                                }
                                 watchIconOnly
                               />
                             </span>

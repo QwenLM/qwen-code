@@ -62,6 +62,19 @@ describe('parseGitConfigHooksPath', () => {
     ).toEqual({ kind: 'found', value: '/abs/path with space/hooks' });
 
     expect(
+      parseGitConfigHooksPath('[core]\n\thooksPath = " hooks "\n'),
+    ).toEqual({ kind: 'found', value: ' hooks ' });
+
+    expect(parseGitConfigHooksPath('[core]\n\thooksPath = " "\n')).toEqual({
+      kind: 'found',
+      value: ' ',
+    });
+
+    expect(parseGitConfigHooksPath('[core]\n\thooksPath = ""\n')).toEqual({
+      kind: 'unset',
+    });
+
+    expect(
       parseGitConfigHooksPath(
         '[core]\n\thooksPath = first\n[branch "main"]\n\tremote = origin\n[core]\n\thooksPath = second ; comment\n',
       ),
@@ -152,8 +165,7 @@ describe('configureHooksPath fast path and standby prefix helpers', () => {
     });
 
     const fast = await readLocalGitHooksPathFast(wtPath);
-    expect(fast.value).toBe(customHooks);
-    expect(fast.commonDir).toBe(path.join(repo, '.git'));
+    expect(fast).toBe(customHooks);
 
     const loadSpy = vi.spyOn(simpleGitLoader, 'loadSimpleGit');
     const service = new GitWorktreeService(repo);
@@ -166,6 +178,36 @@ describe('configureHooksPath fast path and standby prefix helpers', () => {
       { cwd: wtPath, encoding: 'utf8' },
     ).trim();
     expect(effective).toBe(customHooks);
+  });
+
+  it('preserves quoted leading/trailing whitespace in core.hooksPath without spawning git', async () => {
+    const repo = await makeTempGitRepo();
+    execFileSync('git', ['config', '--local', 'core.hooksPath', ' hooks '], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+
+    const wtPath = path.join(repo, '.qwen', 'worktrees', 'quoted-ws-check');
+    await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '--detach', wtPath, 'HEAD'], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+
+    const fast = await readLocalGitHooksPathFast(wtPath);
+    expect(fast).toBe(' hooks ');
+
+    const loadSpy = vi.spyOn(simpleGitLoader, 'loadSimpleGit');
+    const service = new GitWorktreeService(repo);
+    await service.configureHooksPath(wtPath);
+
+    expect(loadSpy).not.toHaveBeenCalled();
+    const rawEffective = execFileSync(
+      'git',
+      ['config', '--local', '--get', 'core.hooksPath'],
+      { cwd: wtPath, encoding: 'utf8' },
+    ).replace(/\r?\n$/, '');
+    expect(rawEffective).toBe(' hooks ');
   });
 
   it('falls back to git config when local config contains [include] and still preserves existing local hooksPath', async () => {
@@ -192,7 +234,7 @@ describe('configureHooksPath fast path and standby prefix helpers', () => {
     });
 
     const fast = await readLocalGitHooksPathFast(wtPath);
-    expect(fast.value).toBeNull();
+    expect(fast).toBeNull();
 
     const loadSpy = vi.spyOn(simpleGitLoader, 'loadSimpleGit');
     const service = new GitWorktreeService(repo);

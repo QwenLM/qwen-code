@@ -58,8 +58,6 @@ const agentTelemetry = vi.hoisted(() => ({
     writeToSpan: ReturnType<typeof vi.fn>;
   }>,
 }));
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
 // Records every LoopTickResolver construction's deps so a test can assert what
 // Session computed (e.g. the home confinement root) without a private-field peek.
 const loopTickResolverDepsSpy = vi.hoisted(() => vi.fn());
@@ -362,20 +360,6 @@ function createFailingStream(message: string, beforeThrow?: () => void) {
   })();
 }
 
-function expectCompressBeforeSend(
-  compressMock: ReturnType<typeof vi.fn>,
-  sendMock: ReturnType<typeof vi.fn>,
-  callIndex: number,
-) {
-  expect(compressMock.mock.invocationCallOrder.length).toBeGreaterThan(
-    callIndex,
-  );
-  expect(sendMock.mock.invocationCallOrder.length).toBeGreaterThan(callIndex);
-  expect(compressMock.mock.invocationCallOrder[callIndex]).toBeLessThan(
-    sendMock.mock.invocationCallOrder[callIndex],
-  );
-}
-
 let mockChat: LlmChat;
 let mockConfig: Config;
 type SessionTestClient = AgentSideConnection & {
@@ -595,7 +579,16 @@ function mockConfirmingTool(
         title: name,
         questions:
           type === 'ask_user_question'
-            ? [{ header: 'Continue?', question: 'Continue?' }]
+            ? [
+                {
+                  header: 'Continue?',
+                  question: 'Continue?',
+                  options: [
+                    { label: 'Yes', description: 'Continue' },
+                    { label: 'No', description: 'Stop' },
+                  ],
+                },
+              ]
             : undefined,
         onConfirm,
       }),
@@ -832,14 +825,6 @@ const allowOutput = (decision: object = {}) => ({
 });
 
 /**
- * Runs this case on ACP's legacy loop: it still depends on that loop, and
- * moves onto the shared loop or is deleted with the legacy code.
- */
-function pinLegacyLoop(): void {
-  mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
-}
-
-/**
  * Has the mocked chat count a user-content push for each send, as LlmChat
  * pushes each request's message into history: the shared loop tells a sent
  * message from an unsent one, and one response from the next, by that count.
@@ -918,7 +903,6 @@ export {
   deleteWorkflowSnapshotSpy,
   listWorkflowSnapshotsSpy,
   agentTelemetry,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   loopTickResolverDepsSpy,
   structuredErrorCauses,
   runAcpToolBatchSpy,
@@ -931,7 +915,6 @@ export {
   createPreparationResponse,
   createOpenStream,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -966,7 +949,6 @@ export {
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
   sharedLlmClient,
@@ -1385,6 +1367,9 @@ export function setupSessionTests() {
       getAllConfiguredModels: vi.fn().mockReturnValue([]),
       reloadModelProvidersConfig: vi.fn(),
       setImageModel: vi.fn(),
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),
@@ -1435,9 +1420,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),
@@ -1495,13 +1477,10 @@ export function setupSessionTests() {
       unstable_createElicitation: vi.fn().mockResolvedValue({
         action: 'decline',
       }),
-      extMethod: vi
-        .fn()
-        .mockImplementation(async (method: string) =>
-          method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD
-            ? { claimed: true, hasQueuedPrompt: false }
-            : { messages: [], hasQueuedPrompt: false },
-        ),
+      extMethod: vi.fn().mockImplementation(async () => ({
+        messages: [],
+        hasQueuedPrompt: false,
+      })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;
 
@@ -1532,6 +1511,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 

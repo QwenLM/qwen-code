@@ -47,8 +47,9 @@ export interface SidebarMoveFollowState {
     ) => (targetWorkspaceId?: string) => void;
     holdSessionForMove: (
       sessionId: string,
-    ) => ((commit: boolean) => boolean) | undefined;
+    ) => ((follow: boolean) => boolean) | undefined;
   };
+  readonly currentSessionId: string | undefined;
   readonly currentSessionIdentity: string | null;
   readonly lockedWorkspaceCwd?: string;
   readonly handleLoadSession: (
@@ -85,6 +86,11 @@ export interface UseSidebarBulkMoveOptions {
   readonly getSessionWorkspaceCwd: (
     session: DaemonSessionSummary,
   ) => string | undefined;
+  readonly getSessionIdentity: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+  ) => string;
+  readonly getDaemonBaseUrl: () => string;
   readonly getMoveTargets: (
     session: DaemonSessionSummary,
   ) => readonly SessionMoveTarget[];
@@ -101,11 +107,15 @@ export async function executeSidebarSingleMove(params: {
   moveFollowStateRef: RefObject<SidebarMoveFollowState>;
   sidebarMountedRef: RefObject<boolean>;
   sidebarRef: RefObject<HTMLElement | null>;
-  getIdentityForSession: (session: DaemonSessionSummary) => string;
   getSessionWorkspaceCwd: (session: DaemonSessionSummary) => string | undefined;
+  getSessionIdentity: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+  ) => string;
+  getDaemonBaseUrl: () => string;
   setMoveSubmitting: (submitting: boolean) => void;
   setMoveError: (error: string | undefined) => void;
-  clearMoveCandidate: () => void;
+  setMoveCandidate: (session: DaemonSessionSummary | null) => void;
   bumpWorkspaceReload: () => void;
   refreshWorkspace: (cwd: string) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -117,11 +127,12 @@ export async function executeSidebarSingleMove(params: {
     moveFollowStateRef,
     sidebarMountedRef,
     sidebarRef,
-    getIdentityForSession,
     getSessionWorkspaceCwd,
+    getSessionIdentity,
+    getDaemonBaseUrl,
     setMoveSubmitting,
     setMoveError,
-    clearMoveCandidate,
+    setMoveCandidate,
     bumpWorkspaceReload,
     refreshWorkspace,
     t,
@@ -131,19 +142,16 @@ export async function executeSidebarSingleMove(params: {
   const {
     client,
     navigation,
+    currentSessionId: startingId,
     currentSessionIdentity: startingIdentity,
   } = moveFollowStateRef.current;
-  const sourceIdentity = getIdentityForSession(session);
-  const wasCurrent = startingIdentity === sourceIdentity;
-  const source = workspaces.find((entry) => entry.cwd === sourceCwd);
-  const recordMove = source
-    ? navigation?.trackSessionMove(
-        sessionId,
-        source.primary ? undefined : source.id,
-      )
-    : undefined;
-  const releaseSource = wasCurrent
-    ? navigation?.holdSessionForMove(sessionId)
+  const daemon = getDaemonBaseUrl();
+  // The daemon can close an open descendant before reporting which IDs moved.
+  const openInSource =
+    startingId &&
+    startingIdentity === getSessionIdentity(startingId, sourceCwd);
+  const releaseSource = openInSource
+    ? navigation?.holdSessionForMove(startingId)
     : undefined;
   setMoveSubmitting(true);
   setMoveError(undefined);
@@ -152,7 +160,7 @@ export async function executeSidebarSingleMove(params: {
       targetCwd,
       ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
     });
-    clearMoveCandidate();
+    setMoveCandidate(null);
     if (result.preservedWorktreePath) {
       const root = sidebarRef.current?.closest('[data-web-shell-root]');
       requestToast(
@@ -164,30 +172,38 @@ export async function executeSidebarSingleMove(params: {
       );
     }
     const current = moveFollowStateRef.current;
-    if (recordMove && current.client === client) {
-      const target = workspaces.find(
-        (entry) => entry.cwd === result.workspaceCwd,
-      );
-      if (target) recordMove(target.primary ? undefined : target.id);
+    if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
+    const movedIds = result.movedSessionIds ?? [sessionId];
+    const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+    const target = workspaces.find(
+      (entry) => entry.cwd === result.workspaceCwd,
+    );
+    if (navigation && source && target) {
+      const from = source.primary ? undefined : source.id;
+      const to = target.primary ? undefined : target.id;
+      for (const id of movedIds) {
+        navigation.trackSessionMove(id, from)(to);
+      }
     }
     if (
-      wasCurrent &&
+      openInSource &&
+      movedIds.includes(startingId) &&
       sidebarMountedRef.current &&
       !current.lockedWorkspaceCwd &&
-      current.client === client &&
       current.navigation?.historyRevision === navigation?.historyRevision &&
-      (current.currentSessionIdentity === sourceIdentity ||
-        current.currentSessionIdentity === null) &&
+      (current.currentSessionIdentity === startingIdentity ||
+        !current.currentSessionId) &&
       (releaseSource === undefined || releaseSource(true))
     ) {
       current.handleLoadSession(
-        sessionId,
+        startingId,
         result.workspaceCwd,
         undefined,
         releaseSource ? 'replace' : undefined,
       );
     }
   } catch (err) {
+    setMoveCandidate(session);
     const body = (err as { body?: { code?: unknown } } | null)?.body;
     setMoveError(
       body?.code === 'session_busy'
@@ -227,6 +243,8 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
     moveFollowStateRef,
     getIdentityForSession,
     getSessionWorkspaceCwd,
+    getSessionIdentity,
+    getDaemonBaseUrl,
     getMoveTargets,
     bumpWorkspaceReload,
     refreshWorkspace,
@@ -309,8 +327,10 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       const {
         client,
         navigation,
+        currentSessionId: startingId,
         currentSessionIdentity: startingIdentity,
       } = moveFollowStateRef.current;
+      const daemon = getDaemonBaseUrl();
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
       const preservedPaths: string[] = [];
@@ -327,16 +347,11 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             movedIdentities.add(identity);
             continue;
           }
-          const wasCurrent = startingIdentity === identity;
-          const source = workspaces.find((entry) => entry.cwd === sourceCwd);
-          const recordMove = source
-            ? navigation?.trackSessionMove(
-                session.sessionId,
-                source.primary ? undefined : source.id,
-              )
-            : undefined;
-          const releaseSource = wasCurrent
-            ? navigation?.holdSessionForMove(session.sessionId)
+          const openInSource =
+            startingId &&
+            startingIdentity === getSessionIdentity(startingId, sourceCwd);
+          const releaseSource = openInSource
+            ? navigation?.holdSessionForMove(startingId)
             : undefined;
           try {
             const result = await client.moveSession(session.sessionId, {
@@ -350,27 +365,34 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
               preservedPaths.push(result.preservedWorktreePath);
             }
             const current = moveFollowStateRef.current;
-            if (recordMove && current.client === client) {
-              const targetEntry = workspaces.find(
-                (entry) => entry.cwd === result.workspaceCwd,
-              );
-              if (targetEntry) {
-                recordMove(targetEntry.primary ? undefined : targetEntry.id);
+            if (current.client !== client || getDaemonBaseUrl() !== daemon) {
+              continue;
+            }
+            const movedIds = result.movedSessionIds ?? [session.sessionId];
+            const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+            const targetEntry = workspaces.find(
+              (entry) => entry.cwd === result.workspaceCwd,
+            );
+            if (navigation && source && targetEntry) {
+              const from = source.primary ? undefined : source.id;
+              const to = targetEntry.primary ? undefined : targetEntry.id;
+              for (const id of movedIds) {
+                navigation.trackSessionMove(id, from)(to);
               }
             }
             if (
-              wasCurrent &&
+              openInSource &&
+              movedIds.includes(startingId) &&
               sidebarMountedRef.current &&
               !current.lockedWorkspaceCwd &&
-              current.client === client &&
               current.navigation?.historyRevision ===
                 navigation?.historyRevision &&
-              (current.currentSessionIdentity === identity ||
-                current.currentSessionIdentity === null) &&
+              (current.currentSessionIdentity === startingIdentity ||
+                !current.currentSessionId) &&
               (releaseSource === undefined || releaseSource(true))
             ) {
               current.handleLoadSession(
-                session.sessionId,
+                startingId,
                 result.workspaceCwd,
                 undefined,
                 releaseSource ? 'replace' : undefined,
@@ -449,7 +471,9 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       bumpWorkspaceReload,
       candidate,
       exitSelection,
+      getDaemonBaseUrl,
       getIdentityForSession,
+      getSessionIdentity,
       getSessionWorkspaceCwd,
       moveFollowStateRef,
       refreshWorkspace,

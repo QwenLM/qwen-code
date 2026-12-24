@@ -745,4 +745,47 @@ describe('ManagedRightPanel', () => {
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.getAttribute('data-vaul-drawer-direction')).toBe('left');
   });
+
+  it('cancels an unspent trajectory jump when the Trajectory tab is closed', async () => {
+    const consume = vi.fn();
+    provider = {
+      storageKey: 'java:panel-close',
+      toolResults: reader,
+      getTranscript: vi.fn(async () => ({
+        events: [],
+        lastEventId: 0,
+        history: 'items' as const,
+      })),
+    } as unknown as ManagedAgentProvider;
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            key="session-1"
+            reader={reader}
+            provider={provider}
+            running={false}
+            sessionId="session-1"
+            clientId="client"
+            initialKind="trajectory"
+            trajectoryNavigation={{
+              sessionId: 'session-1',
+              target: { records: ['item_tool_1'] },
+              consume,
+              locate: () => true,
+            }}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    const close = buttonByName('Close Trajectory');
+    expect(close).toBeTruthy();
+    await act(async () => {
+      close!.click();
+      await flush();
+    });
+    expect(consume).toHaveBeenCalledTimes(1);
+  });
 });

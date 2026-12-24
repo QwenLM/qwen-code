@@ -8,6 +8,113 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Videokontingent oder Guthaben aufgebraucht. Guthaben und Abrechnung prüfen.',
+  'Reopen this session to resume tracking.':
+    'Zum Fortsetzen der Überwachung Sitzung erneut öffnen.',
+  'Reopen this session to resume downloading.':
+    'Zum Fortsetzen des Downloads Sitzung erneut öffnen.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Ungültige Antwort zum Videostatus. Basis-URL und Videoprotokoll prüfen, dann Sitzung erneut öffnen.',
+  'Video task {{taskId}} completed.': 'Videoaufgabe {{taskId}} abgeschlossen.',
+  'Video task {{taskId}} partially completed.':
+    'Videoaufgabe {{taskId}} teilweise abgeschlossen.',
+  'Video task {{taskId}} failed.': 'Videoaufgabe {{taskId}} fehlgeschlagen.',
+  'Browse files with /artifacts.': 'Dateien mit /artifacts anzeigen.',
+  'Video file': 'Videodatei',
+  'Last frame': 'Letztes Bild',
+  'No failed video download to retry.':
+    'Keine fehlgeschlagenen Videodownloads zum Wiederholen.',
+  'Video download retry started.': 'Videodownload erneut gestartet.',
+  'Could not retry the video download.':
+    'Videodownload konnte nicht wiederholt werden.',
+  'No background tasks.': 'Keine Hintergrundaufgaben.',
+  'Background tasks ({{count}} total)':
+    'Hintergrundaufgaben (insgesamt {{count}})',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Tipp: Bei leerem Eingabefeld mit ↓ die Hintergrundaufgaben unten auswählen und mit Enter Details und Live-Updates anzeigen.',
+  videos: 'Videos',
+  'text to video': 'Text zu Video',
+  'frames to video': 'Einzelbilder zu Video',
+  'reference to video': 'Referenz zu Video',
+  'video editing': 'Videobearbeitung',
+  'video extension': 'Videoverlängerung',
+  submitting: 'wird gesendet',
+  submission_unknown: 'Sendestatus unbekannt',
+  queued: 'in Warteschlange',
+  running: 'läuft',
+  downloading: 'wird heruntergeladen',
+  download_failed: 'Download fehlgeschlagen',
+  publishing: 'wird veröffentlicht',
+  partial: 'teilweise abgeschlossen',
+  completed: 'abgeschlossen',
+  failed: 'fehlgeschlagen',
+  unavailable: 'nicht verfügbar',
+  paused: 'pausiert',
+  pending: 'ausstehend',
+  saved: 'gespeichert',
+  registered: 'registriert',
+  '1 task done': '1 Aufgabe erledigt',
+  '{{count}} tasks done': '{{count}} Aufgaben erledigt',
+  'Video generation failed or was canceled.':
+    'Videogenerierung fehlgeschlagen oder abgebrochen.',
+  'Remote video task is no longer available.':
+    'Die entfernte Videoaufgabe ist nicht mehr verfügbar.',
+  'Video saved. Last frame unavailable.':
+    'Video gespeichert. Letztes Bild nicht verfügbar.',
+  'Last frame saved. Video unavailable.':
+    'Letztes Bild gespeichert. Video nicht verfügbar.',
+  'Some generated files could not be downloaded.':
+    'Einige erzeugte Dateien konnten nicht heruntergeladen werden.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Videoüberwachung pausiert. Sitzung für einen neuen Versuch erneut öffnen.',
+  'Restore the original video route and credentials to resume.':
+    'Zum Fortfahren ursprüngliche Videoverbindung und Zugangsdaten wiederherstellen.',
+  'Restore video service authorization to resume.':
+    'Zum Fortfahren Videodienst erneut autorisieren.',
+  'Status temporarily unavailable. Retrying.':
+    'Status vorübergehend nicht verfügbar. Neuer Versuch läuft.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'Datei gespeichert. Sitzung erneut öffnen, um das Artefakt erneut zu registrieren.',
+  'Saved output is missing or has changed.':
+    'Gespeicherte Datei fehlt oder wurde geändert.',
+  'File saved. Retrying artifact registration.':
+    'Datei gespeichert. Registrierung des Artefakts wird wiederholt.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Übermittlung unbestätigt. Keine Aufgaben-ID vom Anbieter erhalten. Hintergrundüberwachung inaktiv. Erst nach Prüfung beim Anbieter erneut senden.',
+  Artifacts: 'Artefakte',
+  'Browse files produced across workspace sessions':
+    'Erstellte Dateien aus allen Sitzungen des Arbeitsbereichs durchsuchen',
+  'Current session': 'Aktuelle Sitzung',
+  'Previous sessions': 'Frühere Sitzungen',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Auswählen · Enter Öffnen · Leertaste Vorschau · Esc Schließen',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Auswählen · Enter Öffnen · Esc Zurück',
+  'Esc Back': 'Esc Zurück',
+  'Loading artifacts…': 'Artefakte werden geladen…',
+  'No matching artifacts': 'Keine passenden Artefakte',
+  'No artifacts in this workspace': 'Keine Artefakte in diesem Arbeitsbereich',
+  'Some sessions could not be read.':
+    'Einige Sitzungen konnten nicht gelesen werden.',
+  'Artifacts are unavailable in this workspace.':
+    'Artefakte sind in diesem Arbeitsbereich nicht verfügbar.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Datei geändert oder nicht verfügbar. Ursprünglichen Pfad und Dateityp prüfen.',
+  'Opening files requires a local desktop.':
+    'Zum Öffnen ist ein lokaler Desktop erforderlich.',
+  'Could not open this file. Check the path and default application.':
+    'Datei konnte nicht geöffnet werden. Pfad und Standardanwendung prüfen.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG-Vorschau nicht verfügbar. Zum lokalen Öffnen Esc und dann Enter drücken.',
+  'toolDisplayName.VideoGen': 'Videogenerierung',
+  Usage: 'Verbrauch',
+  Account: 'Konto',
+  'Subscription plan': 'Abonnement',
+  'Remaining credits': 'Verbleibendes Guthaben',
+  'Credits exhausted': 'Guthaben aufgebraucht',
+  'Estimated weekly reset': 'Voraussichtlicher Reset',
+  'Weekly reset': 'Wöchentlicher Reset',
   user: 'Benutzer',
   assistant: 'Assistent',
   thinking: 'Überlegung',
@@ -130,7 +237,6 @@ export default {
   Auth: 'Authentifizierung',
   Model: 'Modell',
   'Fast Model': 'Schnelles Modell',
-  'Agent Loop': 'Agent-Loop',
   Sandbox: 'Sandbox',
   'Session ID': 'Sitzungs-ID',
   'Base URL': 'Base URL',
@@ -223,6 +329,8 @@ export default {
     'Zu einem komprimierten Turn kann nicht zurückgespult werden. Bitte einen aktuelleren Turn versuchen.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Die Unterhaltung kann nicht zu diesem Turn zurückgespult werden: Er passt nicht mehr zum Modellverlauf (z. B. nach einem erneuten Versuch). Bitte einen aktuelleren Turn versuchen.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '{{files}} kann nicht sicher wiederhergestellt werden. Die Dateien wurden geändert oder ihr Verlauf ist unvollständig.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'Datei-Wiederherstellung ist für diesen Turn nicht verfügbar (keine erfassten Dateiänderungen, oder dieser Turn liegt vor der aktuellen Sitzung).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1065,11 +1173,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr <number | url>': 'Verwendung: /pr <Nummer | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Ungültiger PR-Verweis. Verwendung: /pr <Nummer | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1080,6 +1189,14 @@ export default {
     'PR #{{number}} konnte nicht gebunden werden.',
   'Failed to bind PR #{{number}}: {{message}}':
     'PR #{{number}} konnte nicht gebunden werden: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'Bindung von PR #{{number}} an diese Sitzung gelöst: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} ist nicht an diese Sitzung gebunden.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} ist in dieser Sitzung an eine andere URL gebunden: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Bindung von PR #{{number}} konnte nicht gelöst werden: {{message}}',
   'Could not read the PR bindings for this session.':
     'Die PR-Bindungen dieser Sitzung konnten nicht gelesen werden.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1953,8 +2070,10 @@ export default {
   'to expand details': 'zum Erweitern der Details',
   'Switch to plan mode or exit plan mode':
     'In den Plan-Modus wechseln oder den Plan-Modus verlassen',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Legt fest, wie intensiv schlussfolgerungsfähige Modelle denken ({{tiers}}); je nach Anbieter zugeordnet und begrenzt.',
+  'Set the reasoning effort for the current model.':
+    'Die Denkintensität des aktuellen Modells festlegen.',
+  'The current model does not expose reasoning effort tiers.':
+    'Beim aktuellen Modell lässt sich die Denkintensität nicht auswählen.',
   'Exited plan mode. Previous approval mode restored.':
     'Plan-Modus verlassen. Vorheriger Genehmigungsmodus wiederhergestellt.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
