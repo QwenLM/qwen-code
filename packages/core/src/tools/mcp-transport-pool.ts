@@ -18,11 +18,7 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
-import {
-  redactMcpServerError,
-  removeMCPServerStatus,
-  updateMCPServerStatus,
-} from './mcp-status.js';
+import { redactMcpServerError, removeMCPServerStatus } from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -129,7 +125,6 @@ export class McpTransportPool {
   private readonly entries = new Map<ConnectionId, PoolEntry>();
   private readonly unpooledIds = new Set<ConnectionId>();
   private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
-  private readonly sdkClients = new Map<string, Set<McpClient>>();
   /** Reverse index for O(refs) `releaseSession`. */
   private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
   /**
@@ -183,57 +178,19 @@ export class McpTransportPool {
     return this.opts.budget;
   }
 
-  // SDK transports stay in their session, but share the workspace slot by name.
-  trackSdkClient(
-    serverName: string,
-    client: McpClient,
-    isRuntimeServer: boolean,
-  ): boolean {
-    const reservation = isRuntimeServer
-      ? this.reserveBudget(serverName, 'sdk')
-      : undefined;
-    let clients = this.sdkClients.get(serverName);
-    if (!clients) {
-      clients = new Set();
-      this.sdkClients.set(serverName, clients);
-    }
-    clients.add(client);
-    return (
-      reservation === 'reserved' &&
-      this.opts.budget?.getMode() !== 'off' &&
-      this.opts.budget?.getBudget() !== undefined
-    );
-  }
-
-  untrackSdkClient(
-    serverName: string,
-    client: McpClient,
-    keepReservation = false,
-  ): void {
-    const clients = this.sdkClients.get(serverName);
-    if (!clients?.delete(client)) return;
-    if (clients.size === 0) this.sdkClients.delete(serverName);
-    if (!keepReservation) this.cleanupUnusedName(serverName, false);
-
-    const status = this.aggregateStatusByName(serverName);
-    if (status !== MCPServerStatus.DISCONNECTED) {
-      updateMCPServerStatus(serverName, status);
-    }
-  }
-
-  cleanupUnusedName(serverName: string, clearStatus: boolean): void {
+  cleanupCancelledAcquire(serverName: string, clearStatus: boolean): void {
     if (this.hasNameSibling(serverName)) return;
     this.opts.budget?.release(serverName);
     if (clearStatus) removeMCPServerStatus(serverName);
   }
 
   /**
-   * Check whether any pool entry, in-flight spawn, or SDK client shares
+   * Check whether any pool entry (live OR currently spawning) shares
    * the given `serverName`. Used by the close-callback and spawn-
    * failure rollback to decide whether the budget slot for `name`
    * should still be held — slot ownership is per-NAME, so the slot
-   * stays reserved as long as at least one connection or pending spawn
-   * for the name exists.
+   * stays reserved as long as at least one entry / spawn for the
+   * name exists.
    *
    * `spawnInFlight` keys have the form `${name}::${fingerprint}`.
    * Pre-fix used `startsWith(`${name}::`)`
@@ -248,7 +205,6 @@ export class McpTransportPool {
    * can't crash the rollback path.
    */
   private hasNameSibling(serverName: string): boolean {
-    if (this.sdkClients.has(serverName)) return true;
     for (const e of this.entries.values()) {
       if (e.serverName === serverName) return true;
     }
@@ -406,10 +362,23 @@ export class McpTransportPool {
     // a phantom release of a slot this acquire never reserved,
     // drifting the budget counter (false-positive
     // `BudgetExhaustedError` refusals or under-counted over-spawn).
-    const reservationResult = this.reserveBudget(
-      serverName,
-      mcpTransportOf(cfg),
-    );
+    let reservationResult: 'reserved' | 'already_held' | undefined;
+    if (this.opts.budget !== undefined) {
+      const reservation = this.opts.budget.tryReserve(serverName);
+      if (reservation === 'refused') {
+        const transport = mcpTransportOf(cfg);
+        this.opts.budget.recordRefusal(serverName, transport);
+        throw new BudgetExhaustedError(
+          serverName,
+          this.opts.budget.getBudget() ?? 0,
+          this.opts.budget.getReservedCount(),
+        );
+      }
+      // 'reserved' or 'already_held' both proceed — `already_held`
+      // means same-name divergent-fingerprint or a reconnect-after-
+      // drain. Either way no slot is newly consumed.
+      reservationResult = reservation;
+    }
 
     // SDK MCP / non-pooled HTTP go through the per-session bypass.
     if (!poolable) {
@@ -781,7 +750,7 @@ export class McpTransportPool {
   }
 
   /**
-   * Aggregate the local statuses of entries and SDK clients that share `name`,
+   * Aggregate the local statuses of all entries that share `name`,
    * collapsing to a single MCPServerStatus per the "any-CONNECTED
    * wins" rule. Called by individual `PoolEntry` instances
    * via the callback wired in their constructor.
@@ -793,12 +762,6 @@ export class McpTransportPool {
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;
-    }
-    for (const client of this.sdkClients.get(serverName) ?? []) {
-      const status = client.getStatus();
-      if (status === MCPServerStatus.CONNECTED)
-        return MCPServerStatus.CONNECTED;
-      if (status === MCPServerStatus.CONNECTING) sawConnecting = true;
     }
     return sawConnecting
       ? MCPServerStatus.CONNECTING
@@ -934,24 +897,6 @@ export class McpTransportPool {
   }
 
   // ---------- internals ----------
-
-  private reserveBudget(
-    serverName: string,
-    transport: McpTransportKind,
-  ): 'reserved' | 'already_held' | undefined {
-    const budget = this.opts.budget;
-    if (!budget) return undefined;
-    const reservation = budget.tryReserve(serverName);
-    if (reservation === 'refused') {
-      budget.recordRefusal(serverName, transport);
-      throw new BudgetExhaustedError(
-        serverName,
-        budget.getBudget() ?? 0,
-        budget.getReservedCount(),
-      );
-    }
-    return reservation;
-  }
 
   /**
    * shared
@@ -1235,7 +1180,7 @@ export class McpTransportPool {
       }
       this.entries.delete(id);
       try {
-        await client.disconnect({ suppressStatusUpdate: true });
+        await client.disconnect();
       } catch {
         /* best effort */
       }
