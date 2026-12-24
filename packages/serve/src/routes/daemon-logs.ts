@@ -944,7 +944,25 @@ function isEscapedCredentialSlot(
   tokenStart: number,
 ): boolean {
   let i = tokenStart - 1;
-  while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) i -= 1;
+  let trailingSpace = false;
+  while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+    i -= 1;
+    trailingSpace = true;
+  }
+  if (i >= segmentStart + 1 && 'tnrf'.includes(line[i]!)) {
+    let backslashes = 0;
+    let j = i - 1;
+    while (j >= segmentStart && line[j] === '\\') {
+      j -= 1;
+      backslashes += 1;
+    }
+    if (backslashes === 1 || (backslashes > 1 && !trailingSpace)) {
+      i = j;
+      while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+        i -= 1;
+      }
+    }
+  }
   let tokenEnd = i + 1;
   for (;;) {
     while (i >= segmentStart && line[i] !== ' ' && line[i] !== '\t') i -= 1;

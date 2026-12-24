@@ -583,6 +583,10 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer a}b \\\"Zq9BraceSecret\\\"\"}`,
         String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"xBearer \\\"Zq9NoBoundarySecret\\\"\"}`,
         String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\\\"Zq9NoSpaceSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\t\"Zq9EscTabSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Basic\t\"Zq9EscTabBasicSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\t\\\"Zq9EscTabRun3Secret\\\"\"}`,
+        String.raw`raw="{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\\t\\\"Zq9DoubleEscTabSecret\\\"\"}" upstream rejected`,
       ].join('\n'),
     );
     for (const secret of [
@@ -594,15 +598,27 @@ describe('daemon log redaction escape boundaries', () => {
       'Zq9BraceSecret',
       'Zq9NoBoundarySecret',
       'Zq9NoSpaceSecret',
+      'Zq9EscTabSecret',
+      'Zq9EscTabBasicSecret',
+      'Zq9EscTabRun3Secret',
+      'Zq9DoubleEscTabSecret',
     ]) {
       expect(slotBoundaryFixtures).not.toContain(secret);
     }
     const cookieWhitespaceSemi =
-      'Cookie: sid=fixture' + ' '.repeat(32000) + 'x=1; y=2';
+      'Cookie: sid=fixture' + ' '.repeat(131072) + 'x=1; y=2';
     const cookieWhitespaceSemiStart = performance.now();
     const cookieWhitespaceSemiOut = redactDaemonLogText(cookieWhitespaceSemi);
     expect(performance.now() - cookieWhitespaceSemiStart).toBeLessThan(500);
     expect(cookieWhitespaceSemiOut).toContain('Cookie: [REDACTED]');
+    const cookieWhitespaceSemiTabs =
+      'Cookie: sid=fixture' + '\t'.repeat(131072) + 'x=1; y=2';
+    const cookieWhitespaceSemiTabsStart = performance.now();
+    const cookieWhitespaceSemiTabsOut = redactDaemonLogText(
+      cookieWhitespaceSemiTabs,
+    );
+    expect(performance.now() - cookieWhitespaceSemiTabsStart).toBeLessThan(500);
+    expect(cookieWhitespaceSemiTabsOut).toContain('Cookie: [REDACTED]');
     const cookieWhitespaceTabs =
       'Cookie: sid=fixture' + '\t'.repeat(32000) + 'prose words';
     const cookieWhitespaceTabsStart = performance.now();
