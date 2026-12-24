@@ -370,6 +370,39 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         } finally {
           await chmod(readOnlyDir, 0o755);
         }
+        const writeOnlyDb = path.join(root, 'writeonly.db');
+        await writeFile(writeOnlyDb, '');
+        await chmod(writeOnlyDb, 0o200);
+        for (const dbPath of [writeOnlyDb, `file:${writeOnlyDb}?mode=rw`]) {
+          expect(() =>
+            resolveManagedLocalWorkerGatewayConfig({
+              enabled: true,
+              entryPath: process.execPath,
+              dbPath,
+            }),
+          ).toThrow(/dbPath target is not writable/);
+        }
+        const actualDir = path.join(root, 'alias-actual');
+        await mkdir(actualDir);
+        const actualDb = path.join(actualDir, 'gateway.db');
+        await writeFile(actualDb, '');
+        await chmod(actualDb, 0o600);
+        const aliasDb = path.join(root, 'alias.db');
+        await symlink(actualDb, aliasDb);
+        await chmod(actualDir, 0o555);
+        try {
+          for (const dbPath of [aliasDb, `file:${aliasDb}?mode=rw`]) {
+            expect(() =>
+              resolveManagedLocalWorkerGatewayConfig({
+                enabled: true,
+                entryPath: process.execPath,
+                dbPath,
+              }),
+            ).toThrow(/dbPath parent is not writable/);
+          }
+        } finally {
+          await chmod(actualDir, 0o755);
+        }
       }
       for (const invalidModeUri of [
         `file:${path.join(root, 'upper.db')}?mode=MEMORY`,

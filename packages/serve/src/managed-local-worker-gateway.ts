@@ -6,7 +6,14 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
@@ -432,7 +439,9 @@ function assertWorkerGatewayDbPathWritable(
   try {
     accessSync(
       targetPath,
-      kind === 'parent' ? constants.W_OK | constants.X_OK : constants.W_OK,
+      kind === 'parent'
+        ? constants.W_OK | constants.X_OK
+        : constants.R_OK | constants.W_OK,
     );
   } catch {
     throw new Error(
@@ -561,8 +570,10 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
       );
     }
     assertWorkerGatewayDbPathWritable(resolved, rawPath, 'target', resolved);
+    const realTarget = realpathSync(resolved);
+    assertWorkerGatewayDbPathWritable(realTarget, rawPath, 'target', resolved);
     assertWorkerGatewayDbPathWritable(
-      path.dirname(resolved),
+      path.dirname(realTarget),
       rawPath,
       'parent',
       resolved,

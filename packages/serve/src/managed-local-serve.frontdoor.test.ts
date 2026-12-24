@@ -489,6 +489,7 @@ describe('runManagedLocalServe front-door parity', () => {
     const dataDirectory = await mkdtemp(
       path.join(os.tmpdir(), 'managed-local-dbpath-preflight-'),
     );
+    let restoreAliasDir: (() => Promise<void>) | undefined;
     try {
       const dbDirectory = path.join(dataDirectory, 'db-as-directory');
       await mkdir(dbDirectory);
@@ -560,6 +561,40 @@ describe('runManagedLocalServe front-door parity', () => {
             expected: /dbPath target is not writable/,
           },
         );
+        const writeOnlyDb = path.join(dataDirectory, 'writeonly.db');
+        await writeFile(writeOnlyDb, '');
+        await chmod(writeOnlyDb, 0o200);
+        scenarios.push(
+          {
+            dbPath: writeOnlyDb,
+            expected: /dbPath target is not writable/,
+          },
+          {
+            dbPath: `file:${writeOnlyDb}?mode=rw`,
+            expected: /dbPath target is not writable/,
+          },
+        );
+        const actualDir = path.join(dataDirectory, 'alias-actual');
+        await mkdir(actualDir);
+        const actualDb = path.join(actualDir, 'gateway.db');
+        await writeFile(actualDb, '');
+        await chmod(actualDb, 0o600);
+        const aliasDb = path.join(dataDirectory, 'alias.db');
+        await symlink(actualDb, aliasDb);
+        await chmod(actualDir, 0o555);
+        restoreAliasDir = async () => {
+          await chmod(actualDir, 0o755);
+        };
+        scenarios.push(
+          {
+            dbPath: aliasDb,
+            expected: /dbPath parent is not writable/,
+          },
+          {
+            dbPath: `file:${aliasDb}?mode=rw`,
+            expected: /dbPath parent is not writable/,
+          },
+        );
       }
       for (const scenario of scenarios) {
         vi.clearAllMocks();
@@ -585,6 +620,7 @@ describe('runManagedLocalServe front-door parity', () => {
         expect(mocks.spawn).not.toHaveBeenCalled();
       }
     } finally {
+      await restoreAliasDir?.();
       await rm(dataDirectory, { recursive: true, force: true });
     }
   });

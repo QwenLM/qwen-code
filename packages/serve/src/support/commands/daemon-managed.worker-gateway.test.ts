@@ -284,6 +284,7 @@ describe('daemon-managed worker-gateway wiring', () => {
         `file:${existingDb}?mode=rwc&immutable=1`,
         `file:${path.join(dbRoot, 'immutable.db')}?mode=rwc&immutable=true`,
       ];
+      let restoreAliasDir: (() => Promise<void>) | undefined;
       if (process.platform !== 'win32') {
         const dangling = path.join(dbRoot, 'dangling.db');
         await symlink('missing/target.db', dangling);
@@ -294,6 +295,22 @@ describe('daemon-managed worker-gateway wiring', () => {
         await writeFile(readOnlyDb, '');
         await chmod(readOnlyDb, 0o444);
         dbPaths.push(readOnlyDb, `file:${readOnlyDb}?mode=rw`);
+        const writeOnlyDb = path.join(dbRoot, 'writeonly.db');
+        await writeFile(writeOnlyDb, '');
+        await chmod(writeOnlyDb, 0o200);
+        dbPaths.push(writeOnlyDb, `file:${writeOnlyDb}?mode=rw`);
+        const actualDir = path.join(dbRoot, 'alias-actual');
+        await mkdir(actualDir);
+        const actualDb = path.join(actualDir, 'gateway.db');
+        await writeFile(actualDb, '');
+        await chmod(actualDb, 0o600);
+        const aliasDb = path.join(dbRoot, 'alias.db');
+        await symlink(actualDb, aliasDb);
+        await chmod(actualDir, 0o555);
+        restoreAliasDir = async () => {
+          await chmod(actualDir, 0o755);
+        };
+        dbPaths.push(aliasDb, `file:${aliasDb}?mode=rw`);
       }
       for (const dbPath of dbPaths) {
         invalidEnvs.push({
@@ -325,6 +342,7 @@ describe('daemon-managed worker-gateway wiring', () => {
           expect(run).not.toHaveBeenCalled();
         }
       } finally {
+        await restoreAliasDir?.();
         stderrSpy.mockRestore();
       }
     });
