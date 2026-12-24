@@ -48,7 +48,9 @@ function fixture(...cwds: string[]) {
     .mockResolvedValue({ sessions: [] });
   const options: SessionActionCatalogOptions = {
     client: {
-      listWorkspaceSessionsPage: list,
+      workspaceByCwd: (cwd: string) => ({
+        listWorkspaceSessionsPage: list.bind(null, cwd),
+      }),
       listStandaloneSessionsPage: independent,
     } as unknown as DaemonClient,
     enabled: true,
@@ -79,6 +81,19 @@ afterEach(() => {
 });
 
 describe('useSessionActionCatalog', () => {
+  it('drops confirmed deletions without rescanning or hiding other owners', async () => {
+    const { options, list } = fixture('/a', '/b');
+    list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));
+    await render(options);
+    expect(result.entries).toHaveLength(2);
+    const store = getSessionCatalogStore(options.client);
+    act(() => store.markSessionsDeleted(['same'], '/b'));
+    expect(result.entries.map((entry) => entry.workspaceCwd)).toEqual(['/a']);
+    act(() => store.markSessionsDeleted(['same']));
+    expect(result.entries).toEqual([]);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('does no work while disabled and applies authorization to inputs and reads', async () => {
     const { options, list, independent } = fixture('/a', '/b', '/a');
     options.workspaces = [...options.workspaces, { cwd: '/c', trusted: false }];
@@ -100,12 +115,39 @@ describe('useSessionActionCatalog', () => {
     expect(result.entries).toHaveLength(3);
   });
 
+  it('never inherits a legacy head or its cursor for a qualified scan', async () => {
+    const { options, list } = fixture('/a');
+    const legacy = vi.fn().mockResolvedValue({
+      sessions: [row('legacy')],
+      nextCursor: 'legacy-tail',
+    });
+    Object.assign(options.client, { listWorkspaceSessionsPage: legacy });
+    await getSessionCatalogStore(options.client).loadOnce({
+      routeKind: 'legacy',
+      workspaceCwd: '/a',
+      options: { pageSize: 100 },
+    });
+    list
+      .mockResolvedValueOnce({ sessions: [row('head')], nextCursor: 'tail' })
+      .mockResolvedValueOnce({ sessions: [row('child')] });
+    await render(options);
+    expect(legacy).toHaveBeenCalledOnce();
+    expect(list.mock.calls.map(([, page]) => page.cursor)).toEqual([
+      undefined,
+      'tail',
+    ]);
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'head',
+      'child',
+    ]);
+  });
+
   it('reuses the shared head but walks the unfiltered tail and standalone pages', async () => {
     const { options, list, independent } = fixture('/a', '/b');
     options.includeStandalone = true;
     list.mockResolvedValueOnce({ sessions: [row('same')], nextCursor: 'next' });
     await getSessionCatalogStore(options.client).loadOnce({
-      routeKind: 'legacy',
+      routeKind: 'qualified',
       workspaceCwd: '/a',
       options: { archiveState: 'active', pageSize: 100 },
     });
@@ -161,6 +203,125 @@ describe('useSessionActionCatalog', () => {
     expect(result.partial).toBe(false);
   });
 
+  it('orders sources independently of worker completion and keeps pages together', async () => {
+    const { options, list } = fixture('/b', '/a');
+    const tail = Promise.withResolvers<DaemonSessionListPage>();
+    list.mockImplementation(async (cwd, page) => {
+      if (cwd === '/b') return { sessions: [row('b', cwd)] };
+      if (page.cursor) return tail.promise;
+      return { sessions: [row('a')], nextCursor: 'tail' };
+    });
+    await render(options);
+    await act(async () => tail.resolve({ sessions: [row('child')] }));
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'a',
+      'child',
+      'b',
+    ]);
+  });
+
+  it('retains only incomplete sources on retry and replaces them on success', async () => {
+    const { options, list, independent } = fixture('/a', '/b');
+    options.includeStandalone = true;
+    list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));
+    independent.mockResolvedValueOnce({ sessions: [standalone('x')] });
+    await render(options);
+    const original = result.entries;
+    const pending = Promise.withResolvers<DaemonSessionListPage>();
+    list.mockImplementation(async (cwd) =>
+      cwd === '/a' ? pending.promise : { sessions: [] },
+    );
+    independent.mockResolvedValueOnce({
+      sessions: [standalone('y')],
+      truncated: true,
+    });
+    await render({ ...options, refreshKey: 1 });
+    expect(result.loading).toBe(true);
+    expect(result.entries).toEqual(original);
+    await act(async () => pending.reject(new Error('offline')));
+    expect(result.partial).toBe(true);
+    expect(result.entries).toEqual([
+      original[0],
+      original[2],
+      { session: standalone('y'), workspaceCwd: undefined },
+    ]);
+    list.mockResolvedValue({ sessions: [] });
+    await render({ ...options, refreshKey: 2 });
+    expect(result).toEqual({ entries: [], loading: false, partial: false });
+  });
+
+  it('remembers an archive while the tail is pending, until newer activity or a scope change', async () => {
+    const { options, list, independent } = fixture('/a');
+    options.includeStandalone = true;
+    const old = { ...row('same'), updatedAt: '2026-01-01' };
+    const archived = { ...old, updatedAt: '2026-01-02', isArchived: true };
+    const tail = Promise.withResolvers<DaemonSessionListPage>();
+    list
+      .mockResolvedValueOnce({ sessions: [old], nextCursor: 'tail' })
+      .mockReturnValueOnce(tail.promise)
+      .mockResolvedValue({ sessions: [old] });
+    independent.mockResolvedValue({ sessions: [standalone('same')] });
+    await render(options);
+    expect(list.mock.calls[1]?.[1].cursor).toBe('tail');
+    await render({ ...options, sessions: [archived] });
+    await render(options);
+    await act(async () => tail.resolve({ sessions: [] }));
+    const other = { workspaceCwd: undefined, session: standalone('same') };
+    expect(result.entries).toEqual([other]);
+    await render({ ...options, refreshKey: 1 });
+    expect(result.entries).toEqual([other]);
+    const restored = { ...old, updatedAt: '2026-01-03' };
+    await render({ ...options, refreshKey: 1, sessions: [restored] });
+    expect(result.entries[0]?.session).toBe(restored);
+    await render({ ...options, refreshKey: 1 });
+    expect(result.entries).toHaveLength(2);
+    await render({
+      ...options,
+      refreshKey: 1,
+      sessions: [{ ...archived, updatedAt: '2026-01-04' }],
+    });
+    await render({ ...options, refreshKey: 1 });
+    expect(result.entries).toEqual([other]);
+    await render({ ...options, scopeKey: 'next' });
+    expect(result.entries).toEqual([
+      { workspaceCwd: '/a', session: old },
+      other,
+    ]);
+  });
+
+  it('does not revive archived rows on later failed retries', async () => {
+    const { options, list } = fixture('/a');
+    list.mockResolvedValueOnce({ sessions: [row('archived'), row('keep')] });
+    await render(options);
+    list.mockRejectedValue(new Error('offline'));
+    await render({
+      ...options,
+      refreshKey: 1,
+      sessions: [{ ...row('archived'), isArchived: true }],
+    });
+    await render({ ...options, refreshKey: 2 });
+    expect(result.entries).toEqual([
+      { workspaceCwd: '/a', session: row('keep') },
+    ]);
+  });
+
+  it.each([
+    { scopeKey: 'other' },
+    { sortBy: 'recencyAt' as const },
+    { enabled: false },
+    { lockedWorkspaceCwd: '/a' },
+  ])('drops retry rows on scope change %o', async (change) => {
+    const { options, list } = fixture('/a', '/b');
+    list.mockResolvedValueOnce({ sessions: [row('old')] });
+    await render(options);
+    expect(result.entries).toHaveLength(1);
+    list.mockRejectedValue(new Error('offline'));
+    await render({ ...options, ...change, refreshKey: 1 });
+    expect(result.entries).toEqual([]);
+    await render({ ...options, refreshKey: 2 });
+    expect(result.entries).toEqual([]);
+  });
+
   it('shares an organized in-flight head but never carries it across authorization epochs', async () => {
     const { options, list } = fixture('/a');
     options.organizationEnabled = true;
@@ -168,7 +329,7 @@ describe('useSessionActionCatalog', () => {
     const pending = Promise.withResolvers<DaemonSessionListPage>();
     list.mockReturnValueOnce(pending.promise);
     const loading = getSessionCatalogStore(options.client).loadOnce({
-      routeKind: 'legacy',
+      routeKind: 'qualified',
       workspaceCwd: '/a',
       options: {
         archiveState: 'active',

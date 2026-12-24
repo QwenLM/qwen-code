@@ -2679,11 +2679,13 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: DaemonSessionListPageOptions,
     maxAgeMs: number,
+    routeKind?: SessionCatalogRouteKind,
   ): DaemonSessionListPage | undefined {
     const now = Date.now();
     let bestPage: DaemonSessionListPage | undefined;
     let bestUpdatedAt = -1;
     for (const entry of this.entries.values()) {
+      if (routeKind && entry.query.routeKind !== routeKind) continue;
       if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
         continue;
       }
@@ -2726,11 +2728,18 @@ export class SessionCatalogStore {
     options: DaemonSessionListPageOptions,
     maxAgeMs: number,
     signal?: AbortSignal,
+    routeKind?: SessionCatalogRouteKind,
   ): Promise<DaemonSessionListPage | undefined> {
-    const fresh = this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    const fresh = this.getFreshWorkspacePage(
+      workspaceCwd,
+      options,
+      maxAgeMs,
+      routeKind,
+    );
     if (fresh !== undefined) return fresh;
     let pending: Promise<void> | undefined;
     for (const entry of this.entries.values()) {
+      if (routeKind && entry.query.routeKind !== routeKind) continue;
       if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
         continue;
       }
@@ -2753,7 +2762,12 @@ export class SessionCatalogStore {
       });
     });
     if (signal?.aborted) return undefined;
-    return this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    return this.getFreshWorkspacePage(
+      workspaceCwd,
+      options,
+      maxAgeMs,
+      routeKind,
+    );
   }
 
   private removeVisibilityListener(): void {

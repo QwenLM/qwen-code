@@ -123,17 +123,22 @@ function prAction(
       .map((snapshot) => ({ ...snapshot, headSha: head })),
   );
   if (activity && head) {
-    const observedAt = Date.parse(activity.observedAt);
-    let freshest = -Infinity;
+    let freshest = Date.parse(activity.observedAt);
+    const polls: typeof sameHead = [];
     for (const snapshot of sameHead) {
       const at = Date.parse(snapshot.commentsObservedAt ?? '');
-      if (!Number.isFinite(at) || at < observedAt || at <= freshest) continue;
+      if (!Number.isFinite(at) || at < freshest) continue;
+      if (at > freshest) polls.length = 0;
       freshest = at;
-      activity.commentsObservedAt = snapshot.commentsObservedAt;
-      activity.latestComment = snapshot.latestComment;
-      activity.unresolvedReviewThreads = snapshot.unresolvedReviewThreads;
+      polls.push(snapshot);
+    }
+    const comments = mergePrActivitySnapshots(polls);
+    if (comments) {
+      activity.commentsObservedAt = comments.commentsObservedAt;
+      activity.latestComment = comments.latestComment;
+      activity.unresolvedReviewThreads = comments.unresolvedReviewThreads;
       activity.unresolvedReviewThreadsTruncated =
-        snapshot.unresolvedReviewThreadsTruncated;
+        comments.unresolvedReviewThreadsTruncated;
     }
   }
   const watch =

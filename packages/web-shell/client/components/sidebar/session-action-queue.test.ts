@@ -156,6 +156,83 @@ describe('buildSessionActionQueue', () => {
       ]),
     ).toMatchObject([{ reasons: ['conflict', 'verify'] }]);
   });
+  it.each([true, false])(
+    'keeps simultaneous comment facts with fixer first: %s',
+    (fixerFirst) => {
+      const fixer = {
+        ...session(pr({ checks: 'passing' }, { role: 'fix' })),
+        sessionId: 'fix',
+      };
+      const reviewer = session(
+        pr({ latestComment, unresolvedReviewThreads: 2 }),
+      );
+      const stale = session(pr({ observedAt: old, checks: 'failing' }));
+      const rows = fixerFirst
+        ? [fixer, reviewer, stale]
+        : [stale, reviewer, fixer];
+      expect(build(rows, { newCommentIds })).toMatchObject([
+        {
+          session: fixer,
+          reasons: ['threads', 'comment'],
+          pr: {
+            activity: {
+              checks: 'passing',
+              latestComment,
+              unresolvedReviewThreads: 2,
+            },
+          },
+        },
+      ]);
+      const cleared = session(
+        pr({
+          observedAt: old,
+          commentsObservedAt: '2026-12-24T02:00:00Z',
+          checks: 'failing',
+        }),
+      );
+      expect(
+        build(fixerFirst ? [...rows, cleared] : [cleared, ...rows], {
+          newCommentIds,
+        }),
+      ).toEqual([]);
+    },
+  );
+  it.each([true, false])(
+    'merges tied newer polls on older snapshots with comment first: %s',
+    (commentFirst) => {
+      const current = session(pr({ checks: 'passing' }));
+      const poll = {
+        observedAt: old,
+        commentsObservedAt: '2026-12-24T02:00:00Z',
+      };
+      const comment = session(
+        pr({ ...poll, latestComment, checks: 'failing' }),
+      );
+      const threads = session(
+        pr({ ...poll, unresolvedReviewThreads: 2, verification }),
+      );
+      const rows = commentFirst
+        ? [current, comment, threads]
+        : [threads, comment, current];
+      expect(build(rows, { newCommentIds })).toMatchObject([
+        {
+          reasons: ['threads', 'comment'],
+          pr: {
+            activity: {
+              observedAt: now,
+              checks: 'passing',
+              latestComment,
+              unresolvedReviewThreads: 2,
+            },
+          },
+        },
+      ]);
+      const cleared = session(
+        pr({ observedAt: old, commentsObservedAt: '2026-12-24T03:00:00Z' }),
+      );
+      expect(build([...rows, cleared], { newCommentIds })).toEqual([]);
+    },
+  );
   it('takes only comments and threads from the freshest same-head poll', () => {
     const current = session(pr({ commentsObservedAt: old }));
     const poll = session(

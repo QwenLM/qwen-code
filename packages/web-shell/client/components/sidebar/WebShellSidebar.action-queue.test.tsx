@@ -2,7 +2,10 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionLiveState,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
 import {
   DAEMON_APPROVAL_MODES,
   createSidebarMocks,
@@ -62,10 +65,14 @@ vi.mock('../../live/live-presence', () => ({ useLivePresence: () => null }));
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
 installSidebarDomShims();
-const {
-  listWorkspaceSessionsPage: list,
-  listStandaloneSessionsPage: standalone,
-} = mocks.workspace.client;
+const { listStandaloneSessionsPage: standalone, workspaceByCwd } =
+  mocks.workspace.client;
+const list = vi.fn().mockResolvedValue({ sessions: [] });
+const workspace = workspaceByCwd.getMockImplementation()!;
+workspaceByCwd.mockImplementation((cwd: string) => ({
+  ...workspace(cwd),
+  listWorkspaceSessionsPage: list.bind(null, cwd),
+}));
 const workspaces = [
   { cwd: '/tmp/project', id: 'a', primary: true, trusted: true },
   { cwd: '/b', id: 'b', primary: false, trusted: true },
@@ -185,6 +192,126 @@ it('scans authorized pages on demand, retains partial results and routes a child
   await click('All');
   expect(queue()).toBeNull();
 });
+
+it.each([false, true])(
+  'tracks secondary live waits and turn errors on Home without rescanning (summary error: %s)',
+  async (summaryError) => {
+    vi.useFakeTimers();
+    const capabilities = mocks.connection.capabilities!;
+    mocks.connection.capabilities = {
+      ...capabilities,
+      features: [...capabilities.features!, 'workspace_session_live_state'],
+      workspaces,
+    };
+    const client = mocks.workspace.client as typeof mocks.workspace.client & {
+      getWorkspaceSessionLiveState?: ReturnType<typeof vi.fn>;
+    };
+    let live: Partial<DaemonSessionLiveState> | undefined;
+    client.getWorkspaceSessionLiveState = vi.fn(async (cwd: string) => ({
+      v: 1,
+      catalogVersion: { generation: 'gen', revision: 1 },
+      sessions:
+        cwd === '/b' && live
+          ? [
+              {
+                sessionId: 'same',
+                clientCount: 1,
+                hasActivePrompt: false,
+                ...live,
+              },
+            ]
+          : [],
+    }));
+    list.mockImplementation(async (cwd: string) => ({
+      sessions: [
+        makeSidebarSession('same', {
+          workspaceCwd: cwd,
+          displayName: cwd === '/b' ? 'Secondary' : 'Primary',
+          hasTurnError: cwd === '/b' && summaryError,
+          isWaitingForPermission: cwd === '/b' && !summaryError,
+        }),
+      ],
+    }));
+    async function tick(next?: typeof live) {
+      live = next;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+    }
+    try {
+      await mount();
+      await tick();
+      expect(client.getWorkspaceSessionLiveState).toHaveBeenCalledWith('/b');
+      expect(list).not.toHaveBeenCalled();
+      await click('Needs me');
+      const fallback = summaryError ? 'Secondary' : 'No matching sessions';
+      expect(queue().textContent).toContain(fallback);
+      const { getSessionCatalogStore } = await import(
+        '../../session-catalog/session-catalog-store'
+      );
+      const store = getSessionCatalogStore(
+        client as unknown as import('@qwen-code/sdk/daemon').DaemonClient,
+      );
+      act(() => store.markWorkspaceLiveStateUnavailable('/b'));
+      expect(queue().textContent).toContain(fallback);
+      await tick({});
+      expect(queue().textContent).toContain(fallback);
+      for (const reason of [
+        'isWaitingForPermission',
+        'isWaitingForUserQuestion',
+      ]) {
+        await tick({ hasActivePrompt: true, [reason]: true });
+        expect(queue().textContent).toContain('Secondary');
+        expect(queue().textContent).not.toContain('Primary');
+        expect(queue().textContent).toContain('Human input needed');
+        await tick();
+        expect(queue().textContent).toContain(fallback);
+      }
+      await tick({ hasTurnError: true });
+      expect(queue().textContent).toContain('Secondary');
+      expect(queue().textContent).not.toContain('Primary');
+      await tick({ hasTurnError: true, hasActivePrompt: true });
+      expect(queue().textContent).toContain('No matching sessions');
+      await tick({ hasTurnError: true, activeWorkState: 'active' });
+      expect(queue().textContent).toContain('No matching sessions');
+      await tick({ hasTurnError: true });
+      expect(queue().textContent).toContain('Secondary');
+      const { id, fingerprint } = sessionErrorInboxKey(
+        '/b\0same',
+        undefined,
+        '2026-01-01T00:00:00.000Z',
+      );
+      act(() =>
+        writeInboxAckMap({ [id]: { fingerprint, ackedAt: Date.now() } }),
+      );
+      expect(queue().textContent).toContain('No matching sessions');
+      await tick({ hasTurnError: true, updatedAt: '2026-01-02T00:00:00.000Z' });
+      expect(queue().textContent).toContain('Secondary');
+      await tick({
+        hasTurnError: false,
+        updatedAt: '2026-01-03T00:00:00.000Z',
+      });
+      expect(queue().textContent).toContain('No matching sessions');
+      act(() => writeInboxAckMap({}));
+      await tick();
+      expect(queue().textContent).toContain('No matching sessions');
+      act(() => store.markWorkspaceLiveStateUnavailable('/b'));
+      expect(store.getWorkspaceLiveSessions('/b')).toBeUndefined();
+      expect(queue().textContent).toContain('No matching sessions');
+      await tick({ hasTurnError: true, updatedAt: '2026-01-04T00:00:00.000Z' });
+      expect(queue().textContent).toContain('Secondary');
+      await tick();
+      expect(queue().textContent).toContain('Secondary');
+      await click('All');
+      await tick({ isWaitingForPermission: true });
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.connection.capabilities = capabilities;
+      delete client.getWorkspaceSessionLiveState;
+      vi.useRealTimers();
+    }
+  },
+);
 
 it('honors a lock even with a persisted view and standalone navigation', async () => {
   localStorage.setItem('qwen.sidebar.actionQueue:https://host.test', 'todo');

@@ -14,7 +14,7 @@ The result contains `entries`, `loading` and `partial`. Navigate by each entry's
 
 ## Reads and consistency
 
-When enabled, reuse compatible fresh (1,500 ms) or in-flight workspace heads from the shared catalog, then use the SDK for missing active pages (100 rows). Follow opaque cursors serially per source with at most four sources in flight including standalone. Do not apply family, source or visibility filters. Preserve successful pages on failure. Report `partial` for errors, ownership mismatches, truncation, live merge failures or cursor cycles.
+Use the qualified workspace route for every workspace page, including cached heads and retries. Never carry a legacy cursor into a qualified walk. When enabled, reuse compatible fresh (1,500 ms) or in-flight workspace heads from the shared catalog, then use the SDK for missing active pages (100 rows). Follow opaque cursors serially per source with at most four sources in flight including standalone. Do not apply family, source or visibility filters. Preserve successful pages on failure. Report `partial` for errors, ownership mismatches, truncation, live merge failures or cursor cycles.
 
 Abort on cleanup and hide results from a different generation during render. Overlay current sidebar summaries on the walk rather than capturing them when requests start; newer activity wins and current inputs win ties, including archive changes. This is not an atomic snapshot. Increment `refreshKey` after membership changes or to retry; there is no timer or independent live feed for tail pages.
 

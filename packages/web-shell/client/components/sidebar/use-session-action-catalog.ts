@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { SessionSort } from './session-family-time';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
@@ -24,6 +31,18 @@ export interface SessionActionCatalogEntry {
 
 const PAGE_OPTIONS = { archiveState: 'active', pageSize: 100 } as const;
 const CONCURRENCY = 4;
+
+type SourceRows = Map<string, DaemonSessionSummary>;
+
+function add(rows: SourceRows, session: DaemonSessionSummary) {
+  const previous = rows.get(session.sessionId);
+  if (
+    previous &&
+    Date.parse(previous.updatedAt ?? '') > Date.parse(session.updatedAt ?? '')
+  )
+    return;
+  rows.set(session.sessionId, session);
+}
 
 export function useSessionActionCatalog({
   enabled,
@@ -58,7 +77,6 @@ export function useSessionActionCatalog({
       scopeKey,
       standalone,
       cwds: new Set(JSON.parse(workspaceKey) as string[]),
-      refreshKey,
       workspaceOptions: {
         ...PAGE_OPTIONS,
         ...(organizationEnabled
@@ -67,19 +85,12 @@ export function useSessionActionCatalog({
         ...(sortBy ? { sortBy } : {}),
       },
     }),
-    [
-      client,
-      scopeKey,
-      standalone,
-      workspaceKey,
-      refreshKey,
-      organizationEnabled,
-      sortBy,
-    ],
+    [client, scopeKey, standalone, workspaceKey, organizationEnabled, sortBy],
   );
   const [result, setResult] = useState<{
     scope: typeof scope;
-    entries: SessionActionCatalogEntry[];
+    refreshKey?: number;
+    rows: Map<string | undefined, SourceRows>;
     partial: boolean;
   }>();
   const active = standalone || scope.cwds.size > 0;
@@ -100,24 +111,27 @@ export function useSessionActionCatalog({
     const sources: Array<string | undefined> = [...scope.cwds];
     if (scope.standalone) sources.push(undefined);
     const queue = sources.values();
-    const entries: SessionActionCatalogEntry[] = [];
-    let partial = false;
+    const pages = new Map<string | undefined, DaemonSessionSummary[]>();
+    const incomplete = new Set<string | undefined>();
 
     async function worker() {
       for (const workspaceCwd of queue) {
         if (signal.aborted) return;
+        const entries: DaemonSessionSummary[] = [];
+        pages.set(workspaceCwd, entries);
         const seen = new Set<string>();
         let cursor: string | undefined;
         try {
           do {
             // The shared reuse lookup matches heads only, even given a cursor.
             const head =
-              workspaceCwd && !cursor && sameOwner && !scope.refreshKey
+              workspaceCwd && !cursor && sameOwner && !refreshKey
                 ? await store.getFreshOrInFlightWorkspacePage(
                     workspaceCwd,
                     scope.workspaceOptions,
                     1_500,
                     signal,
+                    'qualified',
                   )
                 : undefined;
             if (signal.aborted) return;
@@ -128,16 +142,15 @@ export function useSessionActionCatalog({
             const page =
               head ??
               (await (workspaceCwd
-                ? scope.client.listWorkspaceSessionsPage(
-                    workspaceCwd,
-                    options,
-                    { signal },
-                  )
+                ? scope.client
+                    .workspaceByCwd(workspaceCwd)
+                    .listWorkspaceSessionsPage(options, { signal })
                 : scope.client.listStandaloneSessionsPage(options, {
                     signal,
                   })));
             if (signal.aborted) return;
-            if (page.truncated || page.liveMergeFailed) partial = true;
+            if (page.truncated || page.liveMergeFailed)
+              incomplete.add(workspaceCwd);
             for (const session of page.sessions) {
               if (
                 workspaceCwd
@@ -145,66 +158,108 @@ export function useSessionActionCatalog({
                     session.sourceType === 'standalone'
                   : session.sourceType !== 'standalone'
               ) {
-                partial = true;
+                incomplete.add(workspaceCwd);
                 continue;
               }
-              entries.push({ workspaceCwd, session });
+              entries.push(session);
             }
             cursor = page.nextCursor;
             if (cursor && seen.has(cursor)) {
-              partial = true;
+              incomplete.add(workspaceCwd);
               break;
             }
             if (cursor) seen.add(cursor);
           } while (cursor);
         } catch {
-          partial = true;
+          incomplete.add(workspaceCwd);
         }
       }
     }
     void Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, sources.length) }, worker),
     ).then(() => {
-      if (!signal.aborted) setResult({ scope, entries, partial });
+      if (signal.aborted) return;
+      setResult((previous) => {
+        const rows = new Map<string | undefined, SourceRows>();
+        for (const [cwd, page] of pages) {
+          const retain = previous?.scope === scope && incomplete.has(cwd);
+          const source = new Map(retain ? previous.rows.get(cwd) : undefined);
+          for (const session of page) add(source, session);
+          rows.set(cwd, source);
+        }
+        return { scope, refreshKey, rows, partial: incomplete.size > 0 };
+      });
     });
     return () => controller.abort();
-  }, [active, scope]);
+  }, [active, scope, refreshKey]);
 
   const current = result?.scope === scope ? result : undefined;
-  const entries = useMemo(() => {
-    if (!active) return [];
-    const rows = new Map<string, SessionActionCatalogEntry>();
-    function add(entry: SessionActionCatalogEntry) {
-      const { workspaceCwd, session } = entry;
-      const key = JSON.stringify([workspaceCwd, session.sessionId]);
-      const previous = rows.get(key)?.session;
-      if (
-        previous &&
-        Date.parse(previous.updatedAt ?? '') >
-          Date.parse(session.updatedAt ?? '')
-      )
-        return;
-      rows.set(key, entry);
+  // A sidebar archive can disappear before even the first walk completes.
+  const [archives, setArchives] = useState<{
+    scope: typeof scope;
+    entries: SessionActionCatalogEntry[];
+  }>();
+  const merged = useMemo(() => {
+    const rows = new Map<string | undefined, SourceRows>();
+    for (const cwd of scope.cwds)
+      rows.set(cwd, new Map(current?.rows.get(cwd)));
+    if (scope.standalone)
+      rows.set(undefined, new Map(current?.rows.get(undefined)));
+    function overlay(cwd: string | undefined, session: DaemonSessionSummary) {
+      const source = rows.get(cwd);
+      if (source) add(source, session);
     }
-    for (const entry of current?.entries ?? []) add(entry);
+    const previous = archives?.scope === scope ? archives.entries : [];
+    for (const { workspaceCwd, session } of previous)
+      overlay(workspaceCwd, session);
     for (const session of sessions ?? []) {
-      if (
-        scope.cwds.has(session.workspaceCwd) &&
-        session.sourceType !== 'standalone'
-      ) {
-        add({ session, workspaceCwd: session.workspaceCwd });
+      if (session.workspaceCwd && session.sourceType !== 'standalone')
+        overlay(session.workspaceCwd, session);
+    }
+    for (const session of standaloneSessions ?? []) {
+      if (session.sourceType === 'standalone') overlay(undefined, session);
+    }
+    const entries: SessionActionCatalogEntry[] = [];
+    const archived: SessionActionCatalogEntry[] = [];
+    for (const [workspaceCwd, source] of rows) {
+      for (const session of source.values()) {
+        (session.isArchived ? archived : entries).push({
+          workspaceCwd,
+          session,
+        });
       }
     }
-    if (scope.standalone) {
-      for (const session of standaloneSessions ?? []) {
-        if (session.sourceType === 'standalone') add({ session });
-      }
-    }
-    return [...rows.values()].filter(({ session }) => !session.isArchived);
-  }, [active, current, scope, sessions, standaloneSessions]);
+    const changed =
+      archived.length !== previous.length ||
+      previous.some(({ workspaceCwd, session }) => {
+        const latest = rows.get(workspaceCwd)?.get(session.sessionId);
+        return !latest?.isArchived || latest.updatedAt !== session.updatedAt;
+      });
+    return { entries, archived, changed };
+  }, [archives, current, scope, sessions, standaloneSessions]);
+  useEffect(() => {
+    if (merged.changed) setArchives({ scope, entries: merged.archived });
+    else if (archives && archives.scope !== scope) setArchives(undefined);
+  }, [archives, scope, merged]);
+  const store = getSessionCatalogStore(client);
+  const revision = useSyncExternalStore(
+    useCallback(
+      (notify) => (active ? store.subscribeCatalog(notify) : () => {}),
+      [active, store],
+    ),
+    () => (active ? store.getCatalogRevision() : 0),
+    () => 0,
+  );
+  const entries = useMemo(() => {
+    void revision;
+    return merged.entries.filter(
+      ({ session, workspaceCwd }) =>
+        !store.isSessionDeleted(session.sessionId, workspaceCwd),
+    );
+  }, [merged.entries, store, revision]);
   return {
     entries,
-    loading: active && !current,
+    loading: active && (!current || current.refreshKey !== refreshKey),
     partial: current?.partial ?? false,
   };
 }

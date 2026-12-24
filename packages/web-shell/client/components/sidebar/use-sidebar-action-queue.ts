@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionLiveState,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { isAbsolutePath } from './WorkspaceSection';
 import {
   derivePrAttention,
@@ -97,20 +101,25 @@ export function useSidebarActionQueue({
     visible && (authorized.length > 0 || catalog.includeStandalone);
   const enabled = available && view.enabled;
   if (!available && view.open) view.setOpen(false);
+  const scopeKey = JSON.stringify([
+    daemonScope,
+    authorized.map((ws) => ws.id).sort(),
+  ]);
   const { entries, loading, partial } = useSessionActionCatalog({
     ...catalog,
     enabled,
-    scopeKey: JSON.stringify([
-      daemonScope,
-      authorized.map((ws) => ws.id).sort(),
-    ]),
+    scopeKey,
     workspaces: authorized,
     refreshKey: (catalog.refreshKey ?? 0) + retry,
   });
-  const [ackVersion, setAckVersion] = useState(0);
+  const store = getSessionCatalogStore(catalog.client);
+  const [version, setVersion] = useState(0);
   useEffect(() => {
     if (!enabled) return;
-    const update = () => setAckVersion((version) => version + 1);
+    const update = () => setVersion((value) => value + 1);
+    const liveSubscriptions = authorized.map(({ cwd }) =>
+      store.subscribeLiveSessions(cwd, update),
+    );
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === ACK_STORAGE_KEY) update();
     };
@@ -119,18 +128,41 @@ export function useSidebarActionQueue({
     window.addEventListener('storage', onStorage);
     return () => {
       unsubscribe();
+      for (const stop of liveSubscriptions) stop();
       window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, update);
       window.removeEventListener('storage', onStorage);
     };
-  }, [enabled]);
+  }, [enabled, authorized, store]);
+  // A missing live row clears waits, not errors. Keep that distinction when
+  // the live feed later drops its snapshot, without retaining old summaries.
+  const turnStates = useMemo(
+    () =>
+      new WeakMap<
+        SessionActionItem['session'],
+        DaemonSessionLiveState | undefined
+      >(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- discard even reused summaries on authorization or view changes
+    [store, scopeKey, enabled, catalog.lockedWorkspaceCwd],
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    for (const { session, workspaceCwd } of entries) {
+      if (!workspaceCwd) continue;
+      const snapshot = store.getWorkspaceLiveSessions(workspaceCwd);
+      if (!snapshot) continue;
+      const live = snapshot.get(session.sessionId);
+      if (live?.hasTurnError !== undefined || !turnStates.has(session))
+        turnStates.set(session, live);
+    }
+  }, [enabled, entries, store, turnStates, version]);
   const rows = useMemo(() => {
     const result = new Map<
       SessionActionQueueRow,
       SessionActionItem['session']
     >();
     if (!enabled) return result;
-    // Both acknowledgement stores can change independently of the catalog.
-    void ackVersion;
+    // Live waits and acknowledgements change independently of the paged scan.
+    void version;
     const labels = new Map(
       disambiguateWorkspaceLabels(
         authorized.map((ws) => ({ cwd: ws.cwd, label: workspaceLabel(ws) })),
@@ -149,9 +181,47 @@ export function useSidebarActionQueue({
           )
         : undefined;
     const items = buildSessionActionQueue(
-      entries.map(({ session, workspaceCwd }) =>
-        workspaceCwd ? session : { ...session, workspaceCwd: '' },
-      ),
+      entries.map(({ session, workspaceCwd }) => {
+        if (!workspaceCwd) return { ...session, workspaceCwd: '' };
+        const snapshot = store.getWorkspaceLiveSessions(workspaceCwd);
+        const live = snapshot?.get(session.sessionId);
+        if (!snapshot && !turnStates.has(session)) return session;
+        const isWaitingForPermission = live?.isWaitingForPermission ?? false;
+        const isWaitingForUserQuestion =
+          live?.isWaitingForUserQuestion ?? false;
+        const hasActivePrompt = live?.hasActivePrompt ?? false;
+        const activeWorkState = live?.activeWorkState;
+        const turn =
+          live?.hasTurnError !== undefined ? live : turnStates.get(session);
+        const hasTurnError = turn?.hasTurnError ?? session.hasTurnError;
+        // Advance the Inbox error fingerprint only for newer live activity.
+        const activity = live?.updatedAt ?? turn?.updatedAt;
+        const updatedAt =
+          activity &&
+          Date.parse(activity) >
+            (Date.parse(session.updatedAt ?? session.createdAt ?? '') || 0)
+            ? activity
+            : session.updatedAt;
+        if (
+          Boolean(session.isWaitingForPermission) === isWaitingForPermission &&
+          Boolean(session.isWaitingForUserQuestion) ===
+            isWaitingForUserQuestion &&
+          session.hasActivePrompt === hasActivePrompt &&
+          session.activeWorkState === activeWorkState &&
+          session.hasTurnError === hasTurnError &&
+          session.updatedAt === updatedAt
+        )
+          return session;
+        return {
+          ...session,
+          isWaitingForPermission,
+          isWaitingForUserQuestion,
+          hasActivePrompt,
+          activeWorkState,
+          hasTurnError,
+          updatedAt,
+        };
+      }),
       {
         watchIndex,
         inboxAcks: readInboxAckMap(),
@@ -211,7 +281,9 @@ export function useSidebarActionQueue({
     catalog.lockedWorkspaceCwd,
     currentIdentity,
     t,
-    ackVersion,
+    store,
+    turnStates,
+    version,
   ]);
   if (!available) return undefined;
   return {
