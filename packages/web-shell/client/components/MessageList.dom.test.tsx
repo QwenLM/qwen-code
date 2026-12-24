@@ -489,6 +489,7 @@ function rerenderMessages(
   container: HTMLElement,
   messages: Message[],
   opts: {
+    frozenViewport?: boolean;
     loadingTranscript?: boolean;
     catchingUp?: boolean;
     isResponding?: boolean;
@@ -510,6 +511,7 @@ function rerenderMessages(
             <TranscriptRenderModeProvider value={entry.transcriptRenderMode}>
               <MessageList
                 messages={messages}
+                frozenViewport={opts.frozenViewport}
                 pendingApproval={null}
                 loadingTranscript={opts.loadingTranscript}
                 catchingUp={opts.catchingUp}
@@ -1414,6 +1416,26 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(isCollapsed(c, 'g1')).toBe(false);
     expect(isCollapsed(c, 'g2')).toBe(true);
     expect(isCollapsed(c, 'g3')).toBe(false);
+  });
+
+  it('keeps retained turns stable when newer history evicts the first page', () => {
+    const turns = (...ids: string[]) =>
+      ids.flatMap((id) => [
+        userMsg(id),
+        toolMsg('tool-' + id),
+        asstMsg('a-' + id),
+      ]);
+    const opts = { frozenViewport: true };
+    const c = mount(turns('a', 'b', 'c'), undefined, opts);
+    expect(isCollapsed(c, 'tool-b')).toBe(true);
+    expect(isCollapsed(c, 'tool-c')).toBe(false);
+    rerenderMessages(c, turns('b', 'c', 'd'), opts);
+    expect(isCollapsed(c, 'tool-b')).toBe(true);
+    expect(isCollapsed(c, 'tool-c')).toBe(false);
+    expect(isCollapsed(c, 'tool-d')).toBe(false);
+    click(toggleRow(c, 'c'));
+    rerenderMessages(c, turns('c', 'd', 'e'), opts);
+    expect(isCollapsed(c, 'tool-c')).toBe(true);
   });
 
   it('never reloads or follows the bottom in a frozen viewport', async () => {
@@ -3015,7 +3037,8 @@ describe('MessageList — turn collapse (DOM)', () => {
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
         const rowKey = this.getAttribute('data-message-row-key');
-        const shift = shifted ? 600 : 0;
+        const shift =
+          (shifted ? 600 : 0) - (this.parentElement?.scrollTop ?? 0);
         if (rowKey === 'msg:summary-t1') return rect(800, 50, 100);
         if (rowKey === 'msg:u1') return rect(800, 50, 100 + shift);
         if (rowKey === 'msg:summary-t0') return rect(800, 50, 150 + shift);
@@ -8598,7 +8621,6 @@ describe('MessageList — turn collapse (DOM)', () => {
 
     let scrollHeight = 1200;
     let scrollTop = 40;
-    let prepended = false;
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
       get: () => scrollHeight,
@@ -8628,7 +8650,11 @@ describe('MessageList — turn collapse (DOM)', () => {
       .mockImplementation(function (this: HTMLElement) {
         const rowKey = this.getAttribute('data-message-row-key');
         if (rowKey === 'msg:anc-bg-3') {
-          return rect(800, 50, prepended ? 420 : 120);
+          // The old DOM is still visible during getSnapshotBeforeUpdate.
+          const prepended = this.parentElement?.querySelector(
+            '[data-message-row-key="bgr:anc-bg-1"]',
+          );
+          return rect(800, 50, (prepended ? 460 : 160) - scrollTop);
         }
         if (this.hasAttribute('data-web-shell-message-list')) {
           return rect(800, 600, 100);
@@ -8668,7 +8694,6 @@ describe('MessageList — turn collapse (DOM)', () => {
 
       // Older page prepends rounds 1 and 2, growing the run to 4 rounds so
       // rounds 1..3 fold and hide msg:anc-bg-3.
-      prepended = true;
       scrollHeight = 1800;
       rerenderMessages(c, [...makeRound(1), ...makeRound(2), ...initial], {
         hasOlderHistory: false,
@@ -8743,7 +8768,6 @@ describe('MessageList — turn collapse (DOM)', () => {
     }
 
     let scrollTop = 40;
-    let prepended = false;
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
       value: 1600,
@@ -8773,7 +8797,10 @@ describe('MessageList — turn collapse (DOM)', () => {
       .mockImplementation(function (this: HTMLElement) {
         const rowKey = this.getAttribute('data-message-row-key');
         if (rowKey === 'msg:vb-bg-6') {
-          return rect(800, 50, prepended ? 340 : 140);
+          const prepended = this.parentElement?.querySelector(
+            '[data-message-row-key="bgr:vb-bg-1"]',
+          );
+          return rect(800, 50, (prepended ? 380 : 180) - scrollTop);
         }
         if (this.hasAttribute('data-web-shell-message-list')) {
           return rect(800, 600, 100);
@@ -8844,7 +8871,6 @@ describe('MessageList — turn collapse (DOM)', () => {
 
       // Prepend rounds 1 and 2: bgr:vb-bg-3 re-keys to bgr:vb-bg-1, while
       // msg:vb-bg-6 stays mounted and shifts from top 140 to top 340.
-      prepended = true;
       renderVirtual([...makeRound(1), ...makeRound(2), ...initial], false);
 
       await act(async () => {

@@ -449,7 +449,7 @@ describe('EventInboxPanel integrated decisions workbench', () => {
     expect(mockClient.listInboxCases).toHaveBeenCalledTimes(2);
   });
 
-  it('shows a retryable failure instead of an empty decision list after a 503', async () => {
+  it('keeps the previous decision list when revalidation fails after a 503', async () => {
     const active = makeCase('active', { title: 'Active decision' });
     const done = makeCase('done', {
       title: 'Finished work',
@@ -482,12 +482,16 @@ describe('EventInboxPanel integrated decisions workbench', () => {
       await screen.findByRole('button', { name: /Finished work/ }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
-    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    await waitFor(() => expect(awaitingCalls).toBe(2));
+    expect(
+      await screen.findByRole('button', { name: /Active decision/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('No cases in this view')).toBeNull();
   });
 
-  it('recovers the shared snapshot when a tab switch revalidates a failed decision load', async () => {
+  it('recovers the shared snapshot when a tab switch revalidates a failed initial load', async () => {
     const active = makeCase('active', { title: 'Recovered decision' });
     const done = makeCase('done', {
       title: 'Finished work',
@@ -499,7 +503,7 @@ describe('EventInboxPanel integrated decisions workbench', () => {
       async (query: { state?: string }) => {
         if (query.state === 'awaiting_user') {
           awaitingCalls += 1;
-          if (awaitingCalls === 2) {
+          if (awaitingCalls === 1) {
             throw Object.assign(new Error('unavailable'), { status: 503 });
           }
           return { items: [active] };
@@ -531,29 +535,20 @@ describe('EventInboxPanel integrated decisions workbench', () => {
         </>,
       );
     });
-    expect(
-      await screen.findByRole('button', { name: /Recovered decision/ }),
-    ).toBeTruthy();
-    expect(screen.getByTestId('snapshot-count').textContent).toBe('1');
-    fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
-    expect(
-      await screen.findByRole('button', { name: /Finished work/ }),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
-    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    await waitFor(() =>
+      expect(mockClient.listInboxCases).toHaveBeenCalledTimes(1),
+    );
     expect(screen.getByTestId('snapshot-count').textContent).toBe(
       'unavailable',
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Needs my decision' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Inbox Agent' }));
     expect(
       await screen.findByRole('button', { name: /Recovered decision/ }),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId('snapshot-count').textContent).toBe('1'),
+    );
     expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
-    expect(screen.getByTestId('snapshot-count').textContent).toBe('1');
-    fireEvent.click(screen.getByRole('button', { name: 'All events' }));
-    expect(
-      await screen.findByRole('button', { name: 'Needs my decision' }),
-    ).toBeTruthy();
   });
 
   it('returns an auto-opened workbench to raw events when the scheduler is confirmed off', async () => {

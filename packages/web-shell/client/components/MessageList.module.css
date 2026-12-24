@@ -603,6 +603,11 @@
   pointer-events: auto;
 }
 
+.sessionTimelinePreview.turnBookmarkPreview {
+  width: min(350px, calc(100vw - 2rem));
+  pointer-events: auto;
+}
+
 @keyframes sessionTimelineDetailsIn {
   from {
     opacity: 0;

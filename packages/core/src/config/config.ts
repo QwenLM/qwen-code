@@ -227,7 +227,11 @@ import { resolveVideoGenerationModel } from '../models/video-generation-capabili
 import { VideoTaskManager } from '../services/video-task-manager.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
-import { WorkflowRunRegistry } from '../agents/workflow-run-registry.js';
+import {
+  isActiveWorkflowStatus,
+  WorkflowRunRegistry,
+} from '../agents/workflow-run-registry.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import {
   isWorkflowSizeGuideline,
@@ -1200,7 +1204,10 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
-  /** Host policy: read model streams in batches; the host shows text in windows. */
+  /**
+   * Host policy: read model streams in batches and join text that is already
+   * decoded; the host shows text in windows.
+   */
   streamReadBatching?: boolean;
   /**
    * Host policy: do not save the history of each finished turn for suggestions,
@@ -1352,6 +1359,8 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
+  /** Experimental: enable persistent session-scoped goal stage tracking. */
+  goalStagesEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -3068,6 +3077,7 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
+  private readonly goalStagesEnabled: boolean = false;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3585,6 +3595,7 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
+    this.goalStagesEnabled = params.goalStagesEnabled ?? false;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -8207,6 +8218,32 @@ export class Config {
       }
       throw error;
     }
+    try {
+      const activeRunIds = new Set<string>([
+        ...this.workflowRunRegistry
+          .list()
+          .filter((entry) => isActiveWorkflowStatus(entry.status))
+          .map((entry) => entry.runId),
+        ...this.workflowRunRegistry.listStartingRunIds(),
+      ]);
+      await migrateSessionWorkflowArtifacts(
+        oldStorage,
+        newStorage,
+        [this.sessionId],
+        {
+          activeRunIds,
+          warn: (message) =>
+            this.debugLogger.warn(
+              `Failed to migrate workflow artifacts during directory relocation: ${message}`,
+            ),
+        },
+      );
+    } catch (error) {
+      this.debugLogger.warn(
+        'Failed to migrate workflow artifacts during directory relocation',
+        error,
+      );
+    }
   }
 
   async relocateWorkingDirectory(
@@ -11057,6 +11094,11 @@ export class Config {
     // Agent team is experimental and opt-in: enabled via settings or env var
     if (process.env['QWEN_CODE_ENABLE_AGENT_TEAM'] === '1') return true;
     return this.agentTeamEnabled;
+  }
+
+  isGoalStagesEnabled(): boolean {
+    if (this.shellExecutionSandbox) return false;
+    return this.goalStagesEnabled;
   }
 
   isStreamingToolDispatchEnabled(): boolean {
@@ -14590,6 +14632,12 @@ export class Config {
           return new RequestShutdownTool(this);
         });
       }
+    }
+
+    if (
+      this.isAgentTeamEnabled() ||
+      (this.isGoalStagesEnabled() && !options?.forSubAgent)
+    ) {
       await registerLazy(ToolNames.TASK_CREATE, async () => {
         const { TaskCreateTool } = await import('../tools/task-create.js');
         return new TaskCreateTool(this);
