@@ -189,6 +189,7 @@
   ],
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.22.1",
+    "@qwen-code/acp-protocol": "file:../acp-protocol",
     "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {
