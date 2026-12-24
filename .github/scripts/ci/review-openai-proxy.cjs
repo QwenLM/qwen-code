@@ -398,10 +398,13 @@ function buildAttemptOrder() {
       cooling.push(idx);
     }
   }
+  if (ready.length > 0) {
+    return ready;
+  }
   cooling.sort(
     (a, b) => upstreams[a].cooldownUntil - upstreams[b].cooldownUntil,
   );
-  return [...ready, ...cooling];
+  return cooling.slice(0, 1);
 }
 
 function parseRetryAfterMs(headerValue) {
@@ -565,6 +568,7 @@ const server = http.createServer(async (req, res) => {
         upstream.status < 300
       ) {
         stickyIndex = idx;
+        slot.cooldownUntil = 0;
       }
 
       const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
@@ -624,12 +628,14 @@ const server = http.createServer(async (req, res) => {
       return;
     } catch {
       clearTimeout(timer);
-      if (upstreams.length > 1 && hasNext && !clientClosed) {
+      if (upstreams.length > 1 && !clientClosed) {
         slot.cooldownUntil = Date.now() + cooldownMs;
-        console.error(
-          `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'} upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cooldownMs}`,
-        );
-        continue;
+        if (hasNext) {
+          console.error(
+            `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'} upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cooldownMs}`,
+          );
+          continue;
+        }
       }
       const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
       console.error(

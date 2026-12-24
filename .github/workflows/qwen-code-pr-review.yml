@@ -1501,6 +1501,7 @@ jobs:
           # override below refuses that shape and keeps the default cohort.
           REVIEW_BASE_URL_CANARY: '${{ vars.QWEN_PR_REVIEW_BASE_URL_CANARY }}'
           REVIEW_API_KEY_CANARY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY_CANARY || '' }}"
+          REVIEW_OPENAI_POOL_ENABLED: '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}'
           REVIEW_OPENAI_POOL_JSON: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}"
           REVIEW_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_OPENAI_POOL_WEIGHTS }}'
           # Runner class gates the canary endpoint override below: the canary
@@ -2408,7 +2409,8 @@ jobs:
           export OPENAI_MODEL OPENAI_BASE_URL OPENAI_API_KEY
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
           use_openai_pool='false'
-          if [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ] &&
+          if [ "${REVIEW_OPENAI_POOL_ENABLED:-}" = 'true' ] &&
+             [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ] &&
              { [ "$OPENAI_BASE_URL" != "${REVIEW_BASE_URL_CANARY:-}" ] ||
                [ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]; }; then
             use_openai_pool='true'
@@ -2460,7 +2462,7 @@ jobs:
             fi
             OPENAI_BASE_URL="http://127.0.0.1:${OPENAI_PROXY_PORT}"
             OPENAI_API_KEY="${PROXY_TOKEN}"
-            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY REVIEW_OPENAI_POOL_JSON REVIEW_OPENAI_POOL_WEIGHTS
+            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY REVIEW_OPENAI_POOL_ENABLED REVIEW_OPENAI_POOL_JSON REVIEW_OPENAI_POOL_WEIGHTS
             export OPENAI_API_KEY OPENAI_BASE_URL
           fi
           # The run's own record of which cohort served this review: the model
@@ -2616,7 +2618,7 @@ jobs:
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
               -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_CACHE_URL -u ACTIONS_RUNTIME_URL
               -u REVIEW_API_KEY_CANARY -u REVIEW_BASE_URL_CANARY
-              -u REVIEW_OPENAI_POOL_JSON -u REVIEW_OPENAI_POOL_WEIGHTS
+              -u REVIEW_OPENAI_POOL_ENABLED -u REVIEW_OPENAI_POOL_JSON -u REVIEW_OPENAI_POOL_WEIGHTS
               -u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN
             )
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
