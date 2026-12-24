@@ -1,4 +1,4 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionStatsStatus } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
@@ -51,6 +51,22 @@ function statsFor(
     },
     files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
   };
+}
+
+async function expectReadingFits(button: Locator) {
+  const metrics = await button.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      whiteSpace: style.whiteSpace,
+      fontSize: parseFloat(style.fontSize),
+      height: el.getBoundingClientRect().height,
+    };
+  });
+  expect(metrics.whiteSpace).toBe('nowrap');
+  expect(metrics.height).toBeLessThanOrEqual(metrics.fontSize * 1.5 + 4 + 0.5);
+  expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
 }
 
 for (const { width, language, theme } of [
@@ -119,14 +135,10 @@ for (const { width, language, theme } of [
       useInnerText: true,
     });
     await expect(button).toHaveAccessibleName(/92%/);
-    expect(
-      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
+    await expectReadingFits(button);
     await bar.evaluate((el) => (el.style.width = '220px'));
     await expect(button).toHaveText(primary, { useInnerText: true });
-    expect(
-      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
+    await expectReadingFits(button);
     await bar.evaluate((el) => el.style.removeProperty('width'));
 
     // A usage update from a model response reads the stats again.
@@ -165,9 +177,7 @@ for (const { width, language, theme } of [
           : '123456 turns · 987.65M tok total',
         { useInnerText: true },
       );
-      expect(
-        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-      ).toBe(true);
+      await expectReadingFits(button);
     }
     for (const [size, font] of [
       [200, 12],
@@ -183,9 +193,7 @@ for (const { width, language, theme } of [
       await expect(button).toHaveText('#123456 · 987.65M tok', {
         useInnerText: true,
       });
-      expect(
-        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-      ).toBe(true);
+      await expectReadingFits(button);
     }
     await bar.evaluate((el) => {
       el.style.width = '200px';
@@ -194,18 +202,14 @@ for (const { width, language, theme } of [
       useInnerText: true,
     });
     await expect(button).toHaveAccessibleName(/123456.*987\.65M/);
-    expect(
-      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
+    await expectReadingFits(button);
     await bar.evaluate((el) => {
       el.style.width = '240px';
     });
     await expect(button).toHaveText('#123456 · 987.65M tok', {
       useInnerText: true,
     });
-    expect(
-      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
+    await expectReadingFits(button);
     await bar.evaluate((el) => {
       el.style.width = '130px';
       el.style.fontSize = '12px';
@@ -213,9 +217,7 @@ for (const { width, language, theme } of [
     await expect(button).toHaveText('#123456 · 987.65M', {
       useInnerText: true,
     });
-    expect(
-      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
+    await expectReadingFits(button);
     await bar.evaluate((el) => el.removeAttribute('style'));
     await button.click();
     const panel = page.getByTestId('token-usage-panel');
@@ -283,9 +285,7 @@ for (const language of ['ru', 'ar']) {
         [width, font],
       );
       expect((await button.innerText()).startsWith('#')).toBe(compact);
-      expect(
-        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-      ).toBe(true);
+      await expectReadingFits(button);
     }
     if (language === 'ar') {
       await bar.evaluate((el) => {
@@ -293,16 +293,12 @@ for (const language of ['ru', 'ar']) {
         el.style.fontSize = '12px';
       });
       expect(await button.innerText()).not.toContain('%');
-      expect(
-        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-      ).toBe(true);
+      await expectReadingFits(button);
       await bar.evaluate((el) => {
         el.style.width = '480px';
       });
       expect(await button.innerText()).toContain('%');
-      expect(
-        await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
-      ).toBe(true);
+      await expectReadingFits(button);
     }
   });
 }
