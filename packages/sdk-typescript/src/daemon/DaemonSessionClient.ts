@@ -90,6 +90,8 @@ import type {
   GoalStateResponse,
   DaemonSessionGoalStageAckRequest,
   DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1743,6 +1745,10 @@ export class DaemonSessionClient {
 
   goalStages(): Promise<DaemonSessionGoalStagesResponse> {
     return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
+    return this.client.sessionTeam(this.sessionId, query, this.clientId);
   }
 
   acknowledgeGoalStage(

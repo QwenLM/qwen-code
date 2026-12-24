@@ -16,7 +16,10 @@ import { GatewayError, isGatewayError } from './errors.js';
 import {
   filterOutgoingHeaders,
   flattenIncomingHeaders,
+  isLoopbackHost,
+  isValidConnectionId,
   parseBearerToken,
+  parseReplyStatus,
   readBoundedBody,
   readJsonObjectBody,
   requireStrictOrigin,
@@ -276,20 +279,6 @@ function decodePathSegment(segment: string): string {
   } catch {
     throw new GatewayError(400, 'invalid_path', 'Malformed URL path encoding.');
   }
-}
-
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase();
-  if (
-    normalized === 'localhost' ||
-    normalized === '::1' ||
-    normalized === '[::1]'
-  ) {
-    return true;
-  }
-  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
-    normalized,
-  );
 }
 
 export async function createWorkerGateway(
@@ -615,7 +604,18 @@ export async function createWorkerGateway(
         allowEmpty: true,
         tooLargeCode: 'personal_worker_payload_too_large',
       });
-      const connectionId = asString(body['connectionId']).trim();
+      const rawConnectionId = asString(body['connectionId']);
+      const connectionId = rawConnectionId.trim();
+      if (
+        !isValidConnectionId(rawConnectionId) ||
+        !isValidConnectionId(connectionId)
+      ) {
+        throw new GatewayError(
+          400,
+          'invalid_connection_id',
+          'connectionId must be 1..64 printable characters.',
+        );
+      }
       workerService.recordHeartbeat(worker, {
         connectionId,
         agentBootId: asOptionalString(body['agentBootId']),
@@ -703,7 +703,7 @@ export async function createWorkerGateway(
         requestId,
         connId,
         {
-          status: asInt(body['status'], 200),
+          status: parseReplyStatus(body['status']),
           headers: asStringRecord(body['headers']),
           ...(typeof body['body'] === 'string' ? { body: body['body'] } : {}),
           ...(typeof body['errorCode'] === 'string'

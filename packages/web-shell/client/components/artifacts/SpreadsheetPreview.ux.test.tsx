@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import SpreadsheetPreview from './SpreadsheetPreview';
+import { TableComposerProvider } from '../table-selection/TableSelectionAction';
 import type {
   ExcelPreviewResult,
   ExcelPreviewSheet,
@@ -280,6 +281,371 @@ describe('SpreadsheetPreview UX upgrades', () => {
     });
     expect(Number.parseInt(cols[2]!.style.width, 10)).toBe(startWidth + 60);
   });
+
+  it('adds the merged master and sheet version but never the formula, adjacent cells or an uncalculated value', async () => {
+    const editor = {
+      addTags: vi.fn(),
+      getText: () => '',
+      isShellMode: () => false,
+      focus: vi.fn(),
+    };
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <TableComposerProvider
+            value={{
+              scope: 's',
+              editor: { current: editor },
+              enabled: true,
+              isCurrent: () => true,
+            }}
+          >
+            <SpreadsheetPreview
+              data={new NodeBlob(['xlsx']) as unknown as Blob}
+              workspacePath="sales.xlsx"
+              artifactVersion="rev"
+            />
+          </TableComposerProvider>
+        </I18nProvider>,
+      ),
+    );
+    const worker = workers.at(-1)!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['Figures'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'Figures',
+            columns: 3,
+            truncated: true,
+            merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
+            rows: [
+              [
+                { text: '42', formula: 'SECRET()', style: {} },
+                null,
+                {
+                  text: 'unknown',
+                  formula: 'PENDING()',
+                  uncalculated: true,
+                  style: {},
+                },
+              ],
+            ],
+          },
+        },
+      }),
+    );
+    const first = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index] td',
+    )!;
+    act(() => first.click());
+    const add = () =>
+      act(() =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === 'Add to chat')!
+          .click(),
+      );
+    add();
+    const tag = editor.addTags.mock.lastCall![0][0];
+    expect(tag.value).toContain('Figures · A1:B1');
+    expect(tag.serialized).toContain('"values":["42"]');
+    expect(tag.serialized).toContain('"previewTruncated":true');
+    expect(tag.serialized).toContain('"version":"rev"');
+    expect(tag.serialized).not.toMatch(/SECRET|PENDING|unknown/);
+    act(() => {
+      first.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    add();
+    const next = editor.addTags.mock.lastCall![0][0];
+    expect(next.value).toContain('C1');
+    expect(next.serialized).toContain('"uncalculated":true');
+    expect(next.serialized).not.toMatch(/SECRET|PENDING|unknown|42/);
+  });
+
+  it('moves downward out of a small merge instead of staying on its master', async () => {
+    await renderWithSheet({
+      name: 'Figures',
+      columns: 3,
+      truncated: false,
+      merges: [{ top: 0, left: 0, bottom: 1, right: 1 }],
+      rows: [
+        [{ text: 'Total', style: {} }, null, null],
+        [null, null, null],
+        [{ text: 'Below', style: {} }, { text: 'Right', style: {} }, null],
+      ],
+    });
+    const from = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="0"] td[data-col="0"]',
+    )!;
+    const below = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="2"] td[data-col="0"]',
+    )!;
+    act(() => {
+      from.focus();
+      from.click();
+      from.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(below);
+    expect(below.dataset.selected).toBe('true');
+    expect(
+      container.querySelector('[data-web-shell-spreadsheet-inspector]')
+        ?.textContent,
+    ).toContain('A3');
+  });
+
+  it('leaves a merge taller than the virtual window, mounts the destination, and references it', async () => {
+    const editor = {
+      addTags: vi.fn(),
+      getText: () => '',
+      isShellMode: () => false,
+      focus: vi.fn(),
+    };
+    const rows = Array.from({ length: 500 }, (_, index) => [
+      index === 0
+        ? { text: 'Merged', style: {} }
+        : index < 100
+          ? null
+          : { text: `row ${index + 1}`, style: {} },
+      { text: `B${index + 1}`, style: {} },
+    ]);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <TableComposerProvider
+            value={{
+              scope: 's',
+              editor: { current: editor },
+              enabled: true,
+              isCurrent: () => true,
+            }}
+          >
+            <SpreadsheetPreview
+              data={new NodeBlob(['xlsx']) as unknown as Blob}
+              workspacePath="metrics.xlsx"
+            />
+          </TableComposerProvider>
+        </I18nProvider>,
+      );
+    });
+    const worker = workers.at(-1)!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['Tall'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'Tall',
+            columns: 2,
+            truncated: false,
+            merges: [{ top: 0, left: 0, bottom: 99, right: 0 }],
+            rows,
+          },
+        },
+      }),
+    );
+    const scroller = container.querySelector<HTMLDivElement>(
+      '[data-web-shell-excel-scroll]',
+    )!;
+    Object.defineProperty(scroller, 'clientHeight', {
+      configurable: true,
+      value: 600,
+    });
+    Object.defineProperty(scroller, 'scrollHeight', {
+      configurable: true,
+      value: 29 * 501,
+    });
+    Object.defineProperty(scroller, 'scrollTo', {
+      configurable: true,
+      value: ({ top }: { top: number }) => {
+        Object.defineProperty(scroller, 'scrollTop', {
+          configurable: true,
+          writable: true,
+          value: top,
+        });
+        scroller.dispatchEvent(new Event('scroll'));
+      },
+    });
+    const first = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="0"] td[data-col="0"]',
+    )!;
+    expect(first.rowSpan).toBeLessThan(100);
+    act(() => {
+      first.focus();
+      first.click();
+    });
+    const down = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      first.dispatchEvent(down);
+      await Promise.resolve();
+    });
+    expect(down.defaultPrevented).toBe(true);
+    const destination = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="100"] td[data-col="0"]',
+    );
+    expect(destination).not.toBeNull();
+    expect(document.activeElement).toBe(destination);
+    expect(destination!.dataset.selected).toBe('true');
+    const inspector = container.querySelector(
+      '[data-web-shell-spreadsheet-inspector]',
+    )!;
+    expect(inspector.textContent).toContain('A101');
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-table-add]')!.click(),
+    );
+    const tag = editor.addTags.mock.lastCall![0][0];
+    expect(tag.value).toContain('A101');
+    expect(tag.serialized).toContain('"row":101');
+    expect(tag.serialized).toContain('row 101');
+    act(() => {
+      destination!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowUp',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const selected = container.querySelector<HTMLTableCellElement>(
+      'td[data-selected="true"]',
+    );
+    expect(selected?.textContent).toBe('Merged');
+    expect(document.activeElement).toBe(selected);
+    expect(inspector.textContent).toContain('A1:A100');
+  });
+
+  it('drops the selected cell when the composer scope changes', async () => {
+    const editor = {
+      addTags: vi.fn(),
+      getText: () => '',
+      isShellMode: () => false,
+      focus: vi.fn(),
+    };
+    const data = new NodeBlob(['xlsx']) as unknown as Blob;
+    const renderScope = async (scope: string) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <TableComposerProvider
+              value={{
+                scope,
+                editor: { current: editor },
+                enabled: true,
+                isCurrent: () => true,
+              }}
+            >
+              <SpreadsheetPreview data={data} workspacePath="metrics.xlsx" />
+            </TableComposerProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    await renderScope('one');
+    const worker = workers.at(-1)!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['Figures'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'Figures',
+            columns: 2,
+            truncated: false,
+            merges: [],
+            rows: [
+              [
+                { text: '42', style: {} },
+                { text: 'other', style: {} },
+              ],
+            ],
+          },
+        },
+      }),
+    );
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index] td',
+    )!;
+    act(() => cell.click());
+    expect(cell.dataset.selected).toBe('true');
+    expect(container.querySelector('[data-table-add]')).not.toBeNull();
+
+    await renderScope('two');
+    expect(container.querySelector('[data-selected="true"]')).toBeNull();
+    expect(container.querySelector('[data-table-add]')).toBeNull();
+  });
+
+  it.each([
+    [0, 2, 'ArrowLeft'],
+    [1, 2, 'ArrowLeft'],
+    [2, 1, 'ArrowUp'],
+    [2, 0, 'ArrowUp'],
+  ] as const)(
+    'moves from (%i, %i) into a covered cell with %s',
+    async (row, col, key) => {
+      await renderWithSheet({
+        name: 'Figures',
+        columns: 3,
+        truncated: false,
+        merges: [{ top: 0, left: 0, bottom: 1, right: 1 }],
+        rows: [
+          [{ text: 'Total', style: {} }, null, null],
+          [null, null, null],
+          [null, null, null],
+        ],
+      });
+      const cell = (r: number, c: number) =>
+        container.querySelector<HTMLTableCellElement>(
+          `tr[data-index="${r}"] td[data-col="${c}"]`,
+        )!;
+      const from = cell(row, col);
+      act(() => {
+        from.focus();
+        from.click();
+      });
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        from.dispatchEvent(event);
+      });
+      expect(document.activeElement).toBe(cell(0, 0));
+      expect(event.defaultPrevented).toBe(true);
+      expect(cell(0, 0).dataset.selected).toBe('true');
+      expect(
+        container.querySelector('[data-web-shell-spreadsheet-inspector]')
+          ?.textContent,
+      ).toContain('A1:B2');
+    },
+  );
 
   it('displays selected formula, computed value, merged range, copy actions and detail dialog', async () => {
     await renderWithSheet({

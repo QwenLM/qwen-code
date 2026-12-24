@@ -2,7 +2,7 @@
 
 [English](2026-12-24-acp-protocol-package.md) | [简体中文](2026-12-24-acp-protocol-package.zh-CN.md)
 
-Status: proposal, tracked by [#21209](https://github.com/QwenLM/qwen-code/issues/21209), not implemented yet.
+Status: in progress, tracked by [#21209](https://github.com/QwenLM/qwen-code/issues/21209).
 
 Baseline: upstream `main` at `ab9567c5da5` (2026-12-24). Every line number and count refers to this commit.
 
@@ -80,7 +80,7 @@ packages/acp-protocol/
 - **What goes in.** `as const` name tables, types, and the version numbers and limits that appear on the wire. Pure functions that both ends must compute identically, such as clamping the heartbeat interval, may go in. Other functions do not: parsing, defaults and error classes are the behavior of one end and stay where they are.
 - **How the boundary is enforced.** The repository root has the old core and other packages under `node_modules/@qwen-code/` [verified], so an undeclared import still resolves and the manifest alone does not stop it. Two checks are added. `eslint.config.js` gets a `no-restricted-imports` block for `packages/acp-protocol/src/**` that forbids `@qwen-code/*` and `node:*`; the file already has several blocks of this kind. A test in `scripts/tests/` asserts that the manifest's `dependencies` is empty and that `peerDependencies` holds only the ACP SDK; `cross-package-contracts.test.js` in the same directory is the precedent.
 - **Build and test wiring.** The package builds with `scripts/build_package.js`, and `pnpm -r run build` orders it before its consumers by dependency. The consumers (`acp-bridge`, `cli`, `serve`) read it from source, as they read `acp-bridge`: through `paths` in each `tsconfig.json`, the aliases in `vitest.config.ts`, the loader that `scripts/dev.js` generates, and `integration-tests/tsconfig.json`. esbuild reads the CLI's `tsconfig.json`, so the bundle holds one copy. The package's own `test` script runs only the type-level tests, the dependency checks and the meta-test described below, and needs no build output.
-- **Wiring to check in the first pull request.** [assumption] About 40 configuration files, scripts and workflows outside `src` mention `acp-bridge`; the first pull request goes through all of them. Two are known to need a change. The SDK's type bundling (`packages/sdk-typescript/scripts/build.js`) inlines private workspace packages with `dts-bundle-generator` and asserts on line 588 that the output has no leftover `@qwen-code/(sdk-protocol|acp-bridge|qwen-code-core)`; the new package joins both the inline list and that assertion. `check:serve-fast-path-bundle` compares the bundle's inputs, which gain one file once the name tables leave `status.ts`.
+- **Wiring to check in the first pull request.** [assumption] About 40 configuration files, scripts and workflows outside `src` mention `acp-bridge`; the first pull request goes through all of them. Two are known to need a change. The SDK's type bundling (`packages/sdk-typescript/scripts/build.js`) asserts on line 588 that the output has no leftover `@qwen-code/(sdk-protocol|acp-bridge|qwen-code-core)`, and the new package joins that assertion. The inline list of `dts-bundle-generator` does not hold `acp-bridge`, so the new package does not need to be in it either. `check:serve-fast-path-bundle` compares the bundle's inputs, which gain one file once the name tables leave `status.ts`.
 
 ### Inventory and ownership
 
@@ -260,14 +260,14 @@ conformance.daemonToChildRequest(
 
 // cases/turn.conformance.ts
 conformance.childToDaemonNotification(
-  CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+  CHILD_NOTIFICATIONS.lastUserPrompt,
   async ({ daemon, model }) => {
     model.script([reply('ok')]);
     const { sessionId } = await daemon.newSession();
     await daemon.prompt(sessionId, 'hello');
 
     const params = await daemon.nextNotification(
-      CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+      CHILD_NOTIFICATIONS.lastUserPrompt,
     );
     // As strict as the bridge: it drops a notification that fails these checks.
     expect(params).toMatchObject({ v: 1, sessionId });
