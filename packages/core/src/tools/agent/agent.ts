@@ -152,10 +152,7 @@ import {
   validateMaxSessionTurns,
   type Config,
 } from '../../config/config.js';
-import {
-  isTeammate,
-  runOutsideTeammateIdentity,
-} from '../../agents/team/identity.js';
+import { isTeammate } from '../../agents/team/identity.js';
 import { isSubagentLikeExecutionContext } from '../../agents/runtime/subagent-plan-tool-policy.js';
 import {
   buildAgentTranscriptAttach,
@@ -885,8 +882,7 @@ function trackPendingToolTimeouts(
 
 /**
  * Agent tool that enables primary agents to delegate tasks to specialized agents.
- * The tool dynamically loads available agents and includes them in its description
- * for the model to choose from.
+ * Main sessions receive the live roster through user-role reminders.
  */
 export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   static readonly Name: string = ToolNames.AGENT;
@@ -914,7 +910,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   // list_agents is excluded for subagents and teammates, whose registries can
   // still list it. Decided once for the context that builds this instance, so
   // a refresh fired from another scope cannot flip the description.
-  private readonly listAgentsReachable = isTopLevelSession() && !isTeammate();
+  private readonly mainSession = isTopLevelSession() && !isTeammate();
 
   constructor(private readonly config: Config) {
     // Initialize with a basic schema first
@@ -1005,7 +1001,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     super(
       AgentTool.Name,
       ToolDisplayNames.AGENT,
-      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.\n\nAvailable agent types and the tools they have access to:\n`,
+      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.`,
       Kind.Agent,
       initialSchema,
       true, // isOutputMarkdown
@@ -1040,15 +1036,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
       this.availableSubagents = BuiltinAgentRegistry.getBuiltinAgents();
       this.updateDescriptionAndSchema();
     } finally {
-      // Update the client with the new tools. A teammate's derived Config
-      // resolves to the leader's client, and a schema such as send_message's
-      // reads the ambient teammate scope, so rebuilding here inside a
-      // teammate's context would write the teammate view into the leader's
-      // declarations.
-      const llmClient = this.config.getLlmClient();
-      if (llmClient) {
-        await runOutsideTeammateIdentity(() => llmClient.setTools());
-      }
+      await this.config.getLlmClient()?.setTools();
     }
   }
 
@@ -1056,8 +1044,11 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
    * Updates the tool's description and schema based on available subagents.
    */
   private updateDescriptionAndSchema(): void {
-    let subagentDescriptions = '';
-    if (this.availableSubagents.length === 0) {
+    let subagentDescriptions: string;
+    if (this.mainSession && !this.config.getExecutionEnvironment?.()) {
+      subagentDescriptions =
+        'Choose a named subagent_type from the current Agent roster in system reminders.';
+    } else if (this.availableSubagents.length === 0) {
       subagentDescriptions =
         'No subagents are currently configured. You can create subagents using the /agents command.';
     } else {
@@ -1093,7 +1084,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     );
     const registry = this.config.getToolRegistry?.();
     const rosterDiscovery =
-      this.listAgentsReachable &&
+      this.mainSession &&
       registry &&
       isDirectToolBridgeAvailable(registry) &&
       registry.getAllToolNames().includes(ToolNames.LIST_AGENTS)
@@ -1102,7 +1093,6 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     const baseDescription = `${AGENT_DESCRIPTION_FIRST_LINE}
 The Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
 
-Available agent types and the tools they have access to:
 ${subagentDescriptions}
 
 When using the Agent tool, specify a subagent_type to select which agent type to use. If omitted, the general-purpose agent is used. Top-level regular subagents use \`agents.defaultBackground\` unless the call or definition overrides it: \`true\` runs in the background with completion notifications; \`false\` waits and returns the result inline. A fork (\`subagent_type: "fork"\`) inherits the parent conversation context. A background fork's result arrives through a completion notification. Forks inherit the full parent conversation by default; set \`fork_turns\` to a positive integer string to limit inheritance to that many recent real user turns. Set \`fork_tools\` to restrict which of the still-visible parent tools the fork may execute, or \`fork_profile\` to load the same restriction from a project profile.
@@ -1111,7 +1101,7 @@ When NOT to use the Agent tool:
 - If you want to read a specific file path, use the ${ToolNames.READ_FILE} tool or the ${ToolNames.GLOB} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
 - If you are searching for a specific class definition like "class Foo", use the ${ToolNames.GREP} tool instead, to find the match more quickly
 - If you are searching for code within a specific file or set of 2-3 files, use the ${ToolNames.READ_FILE} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
-- Other tasks that are not related to the agent descriptions above
+- Other tasks that are not related to the available agents' descriptions
 
 ${teamGuidance}
 

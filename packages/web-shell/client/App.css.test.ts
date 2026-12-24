@@ -144,7 +144,12 @@ describe('Chat layout relayout boundary CSS contracts', () => {
 
   it('makes non-empty .chatViewWrap an isolated Blink relayout boundary', () => {
     const wrapRules = findRules(appCss, '.chatViewWrap');
-    expect(wrapRules).toHaveLength(1);
+    expect(wrapRules).toHaveLength(2);
+    expect([...wrapRules[1]!.keys()].sort()).toEqual([
+      '--chat-gutter',
+      '--chat-regular-shell-width',
+      '--chat-shell-width',
+    ]);
     expect(wrapRules[0]?.get('position')).toBe('absolute');
     expect(wrapRules[0]?.get('inset')).toBe('0');
     expect(wrapRules[0]?.get('contain')).toBe('layout size style');
@@ -406,7 +411,7 @@ describe('Collapsed composer FAB contract', () => {
       );
       if (
         normalized.includes(
-          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not(:has([data-web-shell-mobile-collapse-composer]))",
+          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not([data-has-collapse-composer='true'])",
         )
       ) {
         welcomeHideIdleActions.push(declarations(rule));

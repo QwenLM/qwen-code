@@ -1,4 +1,13 @@
-export { applyCareModeAttribute } from './care-mode.js';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export {
+  CARE_MODE_MIN_FONT_SCALE,
+  applyCareModeAttribute,
+} from './care-mode.js';
 export {
   useCareMode,
   type UseCareModeOptions,

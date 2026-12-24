@@ -59,6 +59,20 @@
   line-height: 1.45;
 }
 
+/* Keep legacy unscoped and default dialog colors. A customized shell
+   already copies the owning instance's palette to its portal root. */
+:global([data-web-shell-custom-colors]) :is(.themeLight, .themeDark) {
+  --background: inherit;
+  --foreground: inherit;
+  --muted: inherit;
+  --muted-foreground: inherit;
+  --secondary: inherit;
+  --secondary-foreground: inherit;
+  --border: inherit;
+  --tool-card-bg: inherit;
+  --agent-blue-500: inherit;
+}
+
 .themeDark :global([data-slot='dialog-title']),
 .themeLight :global([data-slot='dialog-title']) {
   font-size: var(

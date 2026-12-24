@@ -19,9 +19,10 @@
   )[data-web-shell-care-mode='true']
   :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
   /* Compose with Slice 1's --web-shell-font-scale without cyclic references
-     or double scaling: honors larger explicit user scales (>= 1.2857) while
-     guaranteeing ~18px body text (14px * 1.2857) when Care Mode runs solo. */
-  --web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.2857);
+     or double scaling: aligns with CARE_MODE_MIN_FONT_SCALE (1.3 / xlarge,
+     18.2px body) so Care Mode CSS and FontScaleProvider stay in lockstep while
+     honoring larger explicit user scales (e.g. 1.5x). */
+  --web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.3);
 
   --background: #ffffff;
   --foreground: #000000;
@@ -195,10 +196,19 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  [data-web-shell-context-usage]:not(
-    :has([data-level='warning'], [data-level='error'])
-  ) {
+  [data-web-shell-context-usage] {
   opacity: 0.78;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-context-usage]:has(
+    [data-level='warning'],
+    [data-level='error']
+  ) {
+  opacity: 1;
 }
 
 /* ==========================================================================
@@ -418,9 +428,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer],
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
+    [data-web-shell-message-row] [data-web-shell-message-actions]
   ) {
   opacity: 1;
   visibility: visible;
@@ -447,10 +455,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer] button,
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
-      > button
+    [data-web-shell-message-row] [data-web-shell-message-actions] button
   ) {
   min-width: 44px;
   min-height: 44px;
@@ -470,11 +475,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer] button svg,
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
-      > button
-      svg
+    [data-web-shell-message-row] [data-web-shell-message-actions] button svg
   ) {
   width: 20px;
   height: 20px;

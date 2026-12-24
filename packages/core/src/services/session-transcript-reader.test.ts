@@ -1181,6 +1181,27 @@ describe('SessionTranscriptReader', () => {
       'session-transcript-cursor-key',
     );
 
+  it('keeps rejected input visible but out of full and indexed model history', async () => {
+    const rejected = { ...record('u1', null, 'blocked'), promptId: 'p1' };
+    const next = { ...record('u2', 'r1', '1+1'), promptId: 'p2' };
+    await writeRecords([
+      rejected,
+      sys('r1', 'u1', 'input_rejected', undefined, { promptId: 'p1' }),
+      next,
+      sys('r2', 'u2', 'input_rejected', undefined, { promptId: 'p1' }),
+    ]);
+    const service = svc();
+    const loaded = await service.loadSession(sessionId);
+    const history = buildApiHistoryFromConversation(loaded!.conversation);
+    expect(history.map(getApiHistoryPromptId)).toEqual(['p2']);
+    const restored = await service.readRestoreProjection(sessionId, all(false));
+    expect(restored?.runtime.apiHistory).toEqual(history);
+    expect(restored?.runtime.recording.rejectedPromptIds).toEqual(['p1']);
+    expect(restored?.replay?.records).toContainEqual(
+      expect.objectContaining({ uuid: 'u1', message: rejected.message }),
+    );
+  });
+
   it.each([false, true])(
     'restores completed slash commands consistently with compression=%s',
     async (compressed) => {
@@ -1501,6 +1522,36 @@ describe('SessionTranscriptReader', () => {
       expect(await reader.getLastUserPromptAt(sessionId)).toBe(next.timestamp);
       expect(await reader.getLastUserPromptAt(sessionId)).toBe(next.timestamp);
     });
+
+    it.each(['older first', 'older last', 'older fails last'])(
+      'preserves the latest prompt time across overlapping writes (%s)',
+      async (order) => {
+        const first = record('u1', null, 'first');
+        const next = record('u2', first.uuid, 'next');
+        const stat = { path: await writeRecords([first, next]), call: 1 };
+        const reader = newReader();
+        const notify = (row: ChatRecord) =>
+          reader.setLastUserPromptAt(sessionId, row.timestamp);
+        if (order === 'older first') {
+          // Hold the second stat until the first write runs its cleanup.
+          statFault.pauseNext = notify(first);
+          await notify(next);
+        } else {
+          statFault.beforeCall = { ...stat, action: () => notify(next) };
+          if (order === 'older fails last') {
+            statFault.failOnCall = { ...stat, code: 'EMFILE' };
+            await expect(notify(first)).rejects.toThrow('EMFILE');
+          } else {
+            await notify(first);
+          }
+        }
+        const cached = await reader.getLastUserPromptAt(sessionId, 'active', {
+          preferCache: true,
+        });
+        expect(cached).toBe(next.timestamp);
+        expect(statFault.pathCalls.get(stat.path)).toBe(2);
+      },
+    );
 
     it('recovers instead of retaining an old time after a notified update fails', async () => {
       const first = record('u1', null, 'first');

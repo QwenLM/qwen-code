@@ -19,7 +19,7 @@ import {
   deferred,
   hangingPromptFactory,
 } from './internal/bridge-test-helpers.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
 
 /**
  * `enqueueMidTurnMessage` backs the web-shell mid-turn drain: the browser
@@ -711,7 +711,11 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
         { clientId: session.clientId },
         'client-mid-late',
       ),
-    ).toEqual({ accepted: true, messageId: 'client-mid-late' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'client-mid-late',
+      duplicate: true,
+    });
     expect(bridge.getPendingPrompts(session.sessionId)).toEqual([
       expect.objectContaining({
         promptId: 'client-mid-late',

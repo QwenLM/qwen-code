@@ -135,6 +135,7 @@ function translateForkError(
   t: (key: string, vars?: Record<string, string | number>) => string,
   error: unknown,
   fallbackKey: string,
+  maxAllowedBytes = DEFAULT_MAX_ALLOWED_BYTES,
 ): string {
   if (error instanceof ManagedLocalForkRequestError) {
     switch (error.code) {
@@ -154,7 +155,7 @@ function translateForkError(
         return t('forkToManaged.errorManagedUnavailable');
       case 'handoff_too_large':
         return t('forkToManaged.byteLimitExceeded', {
-          limit: formatByteSize(DEFAULT_MAX_ALLOWED_BYTES),
+          limit: formatByteSize(maxAllowedBytes),
         });
       default:
         return error.message || t(fallbackKey);
@@ -416,7 +417,12 @@ export const ForkToManagedDialog = React.forwardRef<
         idempotencyRef.current = null;
       }
       setSubmitError(
-        translateForkError(t, error, 'forkToManaged.errorSubmitFailed'),
+        translateForkError(
+          t,
+          error,
+          'forkToManaged.errorSubmitFailed',
+          preview.stats.maxAllowedBytes,
+        ),
       );
     } finally {
       if (aliveRef.current) {

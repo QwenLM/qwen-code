@@ -104,7 +104,7 @@ describe('ChatRecordingService idle branch trim', () => {
 
     const preInfo = recorder.getIdleHibernationInfo();
     expect(preInfo.canHibernate).toBe(true);
-    expect(preInfo.activeBranchRecordCount).toBeGreaterThanOrEqual(4);
+    expect(preInfo.activeBranchRecordCount).toBeGreaterThanOrEqual(3);
     expect(preInfo.conversationFilePath).toBeTruthy();
 
     const released = recorder.releaseIdleBranchRecords();

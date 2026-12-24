@@ -372,6 +372,37 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
   }
 });
 
+test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async () => {
+  const drain = async (args) => {
+    const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
+      .spec.template;
+    return {
+      grace: spec.terminationGracePeriodSeconds,
+      limit: env(spec.containers[0]).QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS
+        ?.value,
+    };
+  };
+
+  for (const args of [[], ['--set', 'harness.drainTimeoutSeconds=null']])
+    assert.deepEqual(await drain(args), { grace: 60, limit: undefined });
+  assert.deepEqual(await drain(['--set', 'harness.drainTimeoutSeconds=600']), {
+    grace: 615,
+    limit: '600000',
+  });
+
+  for (const [flag, value] of [
+    ['--set', '0'],
+    ['--set', '1.5'],
+    ['--set', '1000000'],
+    ['--set-string', '600'],
+  ]) {
+    await assert.rejects(
+      render([flag, `harness.drainTimeoutSeconds=${value}`]),
+      /Set harness\.drainTimeoutSeconds to an integer between 1 and 999999, or leave it empty\./,
+    );
+  }
+});
+
 test('generates a CA-signed internal TLS Secret with cluster DNS SANs and supports existingSecret', async () => {
   const objects = await render();
   const tlsSecret = find(objects, 'Secret', 'fixture-internal-tls');

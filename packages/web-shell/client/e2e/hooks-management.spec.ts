@@ -22,7 +22,7 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   });
   await expect(sessionCard).toContainText('Script not found');
   await expect(sessionCard.locator('[role="switch"]')).toHaveCount(0);
-  await expect(dialog.locator('[role="switch"]')).toHaveCount(5);
+  await expect(dialog.locator('[role="switch"]')).toHaveCount(6);
   await expect(dialog).toContainText(
     'Session hooks are not settings entries; the bulk action leaves them untouched.',
   );
@@ -40,6 +40,34 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   });
   await confirm.getByRole('button', { name: 'Cancel' }).click();
   await expect(confirm).toBeHidden();
+
+  const warningsSwitch = dialog.getByRole('switch', {
+    name: 'Show legacy timeout warnings',
+  });
+  const warning = dialog.getByText('Timeout looks like legacy milliseconds', {
+    exact: true,
+  });
+  await dialog.getByRole('button', { name: 'Disabled', exact: true }).click();
+  await expect(warningsSwitch).toBeChecked();
+  await expect(warning).toBeInViewport();
+  await page.screenshot({
+    path: testInfo.outputPath('hooks-legacy-timeout-warning-shown.png'),
+  });
+  await warningsSwitch.press('Space');
+  await expect(warningsSwitch).not.toBeChecked();
+  await expect(warning).toHaveCount(0);
+  await expect(dialog.getByText('echo done', { exact: true })).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath('hooks-legacy-timeout-warning-hidden.png'),
+  });
+  await dialog.getByRole('button', { name: 'All', exact: true }).click();
+  await expect(sessionCard).toContainText('Script not found');
+
+  await page.reload();
+  await expect(warningsSwitch).not.toBeChecked();
+  await expect(warning).toHaveCount(0);
+  await warningsSwitch.click();
+  await expect(warning).toBeVisible();
 });
 
 test('hooks management dialog zh-CN @smoke', async ({ page }, testInfo) => {

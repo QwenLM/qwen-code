@@ -229,6 +229,7 @@ jobs:
     with:
       ref: '${{ needs.scope.outputs.sha }}'
       tier: '${{ needs.scope.outputs.tier }}'
+      linux_only: true
 
   # Approval runs have their own context so a background result cannot
   # replace the PR's fast gate. Keep no-op reviews distinct for deduplication.
@@ -266,6 +267,8 @@ jobs:
             echo "No suite selected for coverage '${COVERAGE}'."
             exit 0
           fi
+          printf 'SDK Java %s tier (Linux only): %s. macOS and Windows are validated separately.\n' \
+            "${TIER}" "${SUITE_RESULT}" >> "${GITHUB_STEP_SUMMARY}"
           if [[ "${SUITE_RESULT}" != 'success' ]]; then
             echo "::error::The ${TIER} tier ${SUITE_RESULT}."
             exit 1
