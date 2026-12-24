@@ -56,6 +56,7 @@ import {
   PUBLISH_VIDEO_ARTIFACT_METHOD,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   parseBackgroundNotificationTurn,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -460,11 +461,10 @@ function pendingInteractionFromRequest(
   const options = pendingInteractionOptions(
     Array.isArray(params.options) ? params.options : [],
   );
-  const isUserQuestion = meta?.['qwenInteractionKind'] === 'user_question';
-
-  if (isUserQuestion) {
-    const rawQuestions = Array.isArray(meta?.['qwenQuestions'])
-      ? meta['qwenQuestions']
+  if (meta?.[META_KEYS.interactionKind] === 'user_question') {
+    const questions = meta[META_KEYS.questions];
+    const rawQuestions = Array.isArray(questions)
+      ? questions
       : isRecord(rawInput) && Array.isArray(rawInput['questions'])
         ? rawInput['questions']
         : [];
@@ -1191,7 +1191,7 @@ export class BridgeClient implements Client {
     const backgroundWorkflowApproval =
       !appClientId &&
       params.toolCall?._meta?.['workflowApproval'] === true &&
-      params.toolCall._meta?.['backgroundWorkflowApproval'] === true;
+      params.toolCall._meta?.[META_KEYS.backgroundApproval] === true;
     const explicitBackgroundTurn = backgroundWorkflowApproval
       ? undefined
       : parseBackgroundNotificationTurn(params._meta?.['backgroundTurn']);
@@ -1419,7 +1419,7 @@ export class BridgeClient implements Client {
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
-      update._meta?.['backgroundWorkflowApproval'] === true &&
+      update._meta?.[META_KEYS.backgroundApproval] === true &&
       (update.status === 'completed' || update.status === 'failed')
     ) {
       this.mediator.cancelWorkflowApproval(entry.sessionId, update.toolCallId);
@@ -1457,7 +1457,7 @@ export class BridgeClient implements Client {
   ): PreparedSessionUpdateFrames {
     const executionMeta = params.update._meta;
     const backgroundWorkflowApproval =
-      executionMeta?.['backgroundWorkflowApproval'] === true;
+      executionMeta?.[META_KEYS.backgroundApproval] === true;
     const outsideTurn =
       executionMeta?.['source'] === 'background_task_completed' ||
       backgroundWorkflowApproval;
@@ -1870,7 +1870,7 @@ export class BridgeClient implements Client {
             content: { type: 'text', text: turn.label ?? turn.taskId },
             _meta: {
               source: 'background_notification_turn_started',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
               backgroundTurn: turn,
             },
           },

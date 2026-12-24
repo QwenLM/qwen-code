@@ -5770,6 +5770,7 @@ export class AcpDispatcher {
                 coordinator: this.archiveCoordinator,
                 resolveConflicts,
                 requireIdle,
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
               }),
           );
