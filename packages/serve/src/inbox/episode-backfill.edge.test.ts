@@ -78,6 +78,8 @@ function writePrSidecar(
   return prPath;
 }
 
+const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
+
 describe('episode-backfill edge cases', () => {
   it('blocks disabled backfill before any runtime lookup', async () => {
     const dir = makeTempDir('backfill-disabled-');
@@ -581,11 +583,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 7,
       maxSessions: 10,
     });
-    expect(blocked).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(blocked).toEqual(ZERO);
     chmodSync(auditFilePath, 0o600);
     chmodSync(caseFilePath, 0o600);
     const allowed = await backfill({
@@ -795,11 +793,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 1,
       maxSessions: 10,
     };
-    expect(await backfill(request)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(await backfill(request)).toEqual(ZERO);
     second = caseStore.decide(second.id, {
       revision: second.revision,
       choice: 'reject',

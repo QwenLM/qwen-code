@@ -143,6 +143,8 @@ function setup() {
   return { http: request(app), state, learning, store };
 }
 
+const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
+
 describe('inbox-agent-learning-episodes routes', () => {
   it('enforces strictGate, primary credential, and Cache-Control: no-store on every route', async () => {
     const { http } = setup();
@@ -236,11 +238,7 @@ describe('inbox-agent-learning-episodes routes', () => {
       .send({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 })
       .expect(200)
       .expect('Cache-Control', 'no-store');
-    expect(res1.body).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(res1.body).toEqual(ONE);
 
     const res2 = await http
       .post(`${base}/backfill`)

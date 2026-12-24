@@ -156,6 +156,9 @@ function auditBackfill(
   };
 }
 
+const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
+const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
+
 describe('episode-backfill', () => {
   it('blocks when learning is disabled, workspace is unauthorized/untrusted/internal, or request is invalid', async () => {
     const dir = makeTempDir('backfill-gates-');
@@ -616,11 +619,7 @@ describe('episode-backfill', () => {
       { version: 1, entries: [auditEntry('a', 'too-large', 'Unread')] },
       { padTo: DEFAULT_INBOX_AUDIT_FILE_BYTES + 1 },
     );
-    expect(await fixture.run()).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(await fixture.run()).toEqual(ZERO);
     expect(fixture.store.list().items).toEqual([]);
   });
   it('maps autopilot archive successes to humanAction none while keeping manual archives and undos', async () => {
@@ -913,11 +912,7 @@ describe('episode-backfill', () => {
           sinceDays: 7,
           maxSessions: 1,
         }),
-      ).toEqual({
-        scannedSessions: 1,
-        addedEpisodes: 1,
-        skippedDuplicates: 0,
-      });
+      ).toEqual(ONE);
       expect(headSpy).not.toHaveBeenCalled();
       expect(cwdSpy).not.toHaveBeenCalled();
     } finally {

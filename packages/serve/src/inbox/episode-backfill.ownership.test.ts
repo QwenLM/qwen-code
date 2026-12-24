@@ -80,6 +80,41 @@ function writePrSidecar(
   return prPath;
 }
 
+function createOwnershipFixture(
+  storeFile: string,
+  learning: InboxAgentLearningSettings,
+  nowMs: number,
+  runtimeA: BackfillTrustedRuntime,
+  runtimeB: BackfillTrustedRuntime,
+  registry: true | false | BackfillWorkspaceDirectory[] = true,
+) {
+  const store = createInboxEpisodeStore({
+    file: storeFile,
+    visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
+    learning: () => learning,
+    now: () => nowMs,
+  });
+  const backfill = createInboxEpisodeBackfill({
+    store,
+    learning: () => learning,
+    isWorkspaceAuthorized: (ws) => ws === 'ws-a' || ws === 'ws-b',
+    resolveTrustedRuntime: (ws) =>
+      ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
+    resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+    ...(registry === false
+      ? {}
+      : {
+          listWorkspaceDirectories: () =>
+            registry === true ? [runtimeA, runtimeB] : registry,
+        }),
+    now: () => nowMs,
+  });
+  return { store, backfill };
+}
+
+const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
+const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
+
 describe('episode-backfill ownership', () => {
   it('attributes shared-chatsDir sidecars by recorded cwd and skips ambiguous conflicts', async () => {
     const dir = makeTempDir('backfill-owner-');
@@ -115,41 +150,22 @@ describe('episode-backfill ownership', () => {
     const createFixture = (
       storeFile: string,
       registry: true | false | BackfillWorkspaceDirectory[] = true,
-    ) => {
-      const store = createInboxEpisodeStore({
-        file: storeFile,
-        visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
-        learning: () => learning,
-        now: () => nowMs,
-      });
-      const backfill = createInboxEpisodeBackfill({
-        store,
-        learning: () => learning,
-        isWorkspaceAuthorized: (ws) => ws === 'ws-a' || ws === 'ws-b',
-        resolveTrustedRuntime: (ws) =>
-          ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
-        resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
-        ...(registry === false
-          ? {}
-          : {
-              listWorkspaceDirectories: () =>
-                registry === true ? [runtimeA, runtimeB] : registry,
-            }),
-        now: () => nowMs,
-      });
-      return { store, backfill };
-    };
+    ) =>
+      createOwnershipFixture(
+        storeFile,
+        learning,
+        nowMs,
+        runtimeA,
+        runtimeB,
+        registry,
+      );
     const request = {
       workspaceIds: ['ws-a', 'ws-b'],
       sinceDays: 7,
       maxSessions: 10,
     };
     const owned = createFixture(join(dir, 'episodes-owned.json'));
-    expect(await owned.backfill(request)).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await owned.backfill(request)).toEqual(ONE);
     expect(owned.store.list().items).toHaveLength(1);
     expect(owned.store.list().items[0]!.workspaceId).toBe('ws-b');
     writeFileSync(
@@ -161,19 +177,11 @@ describe('episode-backfill ownership', () => {
       { mode: 0o600 },
     );
     const worktree = createFixture(join(dir, 'episodes-worktree.json'));
-    expect(await worktree.backfill(request)).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await worktree.backfill(request)).toEqual(ONE);
     expect(worktree.store.list().items[0]!.workspaceId).toBe('ws-b');
     rmSync(cwdPath);
     const ambiguous = createFixture(join(dir, 'episodes-ambiguous.json'));
-    expect(await ambiguous.backfill(request)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    expect(await ambiguous.backfill(request)).toEqual(ZERO);
     expect(ambiguous.store.list().items).toEqual([]);
     for (const workspaceId of ['ws-a', 'ws-b']) {
       const split = createFixture(
@@ -181,11 +189,7 @@ describe('episode-backfill ownership', () => {
       );
       expect(
         await split.backfill({ ...request, workspaceIds: [workspaceId] }),
-      ).toEqual({
-        scannedSessions: 0,
-        addedEpisodes: 0,
-        skippedDuplicates: 0,
-      });
+      ).toEqual(ZERO);
       expect(split.store.list().items).toEqual([]);
     }
     const noRegistry = createFixture(
@@ -194,11 +198,7 @@ describe('episode-backfill ownership', () => {
     );
     expect(
       await noRegistry.backfill({ ...request, workspaceIds: ['ws-a'] }),
-    ).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    });
+    ).toEqual(ZERO);
     expect(noRegistry.store.list().items).toEqual([]);
     const emptyRegistry: BackfillWorkspaceDirectory[] = [];
     const incompleteRegistry: BackfillWorkspaceDirectory[] = [
@@ -225,11 +225,7 @@ describe('episode-backfill ownership', () => {
         );
         expect(
           await fixture.backfill({ ...request, workspaceIds: [workspaceId] }),
-        ).toEqual({
-          scannedSessions: 0,
-          addedEpisodes: 0,
-          skippedDuplicates: 0,
-        });
+        ).toEqual(ZERO);
         expect(fixture.store.list().items).toEqual([]);
       }
     }
@@ -273,35 +269,24 @@ describe('episode-backfill ownership', () => {
       symlinkSync(projectDirA, projectDirB, 'dir');
     }
     const learning = enabledLearning();
-    const createFixture = (storeFile: string) => {
-      const store = createInboxEpisodeStore({
-        file: storeFile,
-        visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
-        learning: () => learning,
-        now: () => nowMs,
-      });
-      const backfill = createInboxEpisodeBackfill({
-        store,
-        learning: () => learning,
-        isWorkspaceAuthorized: (ws) => ws === 'ws-a' || ws === 'ws-b',
-        resolveTrustedRuntime: (ws) =>
-          ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
-        resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
-        listWorkspaceDirectories: () => [runtimeA, runtimeB],
-        now: () => nowMs,
-      });
-      return { store, backfill };
-    };
+    const createFixture = (
+      storeFile: string,
+      registry: true | false | BackfillWorkspaceDirectory[] = true,
+    ) =>
+      createOwnershipFixture(
+        storeFile,
+        learning,
+        nowMs,
+        runtimeA,
+        runtimeB,
+        registry,
+      );
     const request = {
       workspaceIds: ['ws-a', 'ws-b'],
       sinceDays: 7,
       maxSessions: 10,
     };
-    const zeros = {
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 0,
-    };
+    const zeros = ZERO;
     for (const workspaceIds of [['ws-a'], ['ws-b'], ['ws-a', 'ws-b']]) {
       const fixture = createFixture(
         join(dir, `episodes-${workspaceIds.join('-')}.json`),
@@ -319,18 +304,127 @@ describe('episode-backfill ownership', () => {
     const ownedB = createFixture(join(dir, 'episodes-owned-b.json'));
     expect(
       await ownedB.backfill({ ...request, workspaceIds: ['ws-b'] }),
-    ).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    ).toEqual(ONE);
     expect(ownedB.store.list().items[0]!.workspaceId).toBe('ws-b');
     const ownedCombined = createFixture(join(dir, 'episodes-owned-all.json'));
-    expect(await ownedCombined.backfill(request)).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await ownedCombined.backfill(request)).toEqual(ONE);
     expect(ownedCombined.store.list().items[0]!.workspaceId).toBe('ws-b');
+  });
+  it('treats a symlinked archive chats directory as shared across workspaces', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTempDir('backfill-archive-alias-');
+    const nowMs = Date.now();
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    const projectB = join(dir, 'project-b');
+    mkdirSync(projectA, { recursive: true });
+    mkdirSync(projectB, { recursive: true });
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
+    const runtimeB = makeRuntime('ws-b', projectB, runtimeBaseDir);
+    const sessionId = '44444444-4444-4444-8444-444444444444';
+    const prPath = writePrSidecar(
+      runtimeB,
+      sessionId,
+      'archived',
+      [
+        {
+          number: 204,
+          url: 'https://github.com/org/repo-a/pull/204',
+          createdAt: new Date(nowMs - 3600_000).toISOString(),
+          state: 'merged',
+          source: 'create',
+        },
+      ],
+      nowMs - 1000,
+    );
+    const serviceA = new SessionService(projectA, { runtimeBaseDir });
+    const serviceB = new SessionService(projectB, { runtimeBaseDir });
+    const activeA = serviceA.getChatsDirForArchiveState('active');
+    mkdirSync(activeA, { recursive: true });
+    symlinkSync(
+      serviceB.getChatsDirForArchiveState('archived'),
+      serviceA.getChatsDirForArchiveState('archived'),
+      'dir',
+    );
+    const learning = enabledLearning();
+    const createFixture = (
+      storeFile: string,
+      registry: true | false | BackfillWorkspaceDirectory[] = true,
+    ) =>
+      createOwnershipFixture(
+        storeFile,
+        learning,
+        nowMs,
+        runtimeA,
+        runtimeB,
+        registry,
+      );
+    const zeros = ZERO;
+    for (const workspaceIds of [['ws-a'], ['ws-b'], ['ws-a', 'ws-b']]) {
+      const fixture = createFixture(
+        join(dir, `episodes-${workspaceIds.join('-')}.json`),
+      );
+      expect(
+        await fixture.backfill({
+          workspaceIds,
+          sinceDays: 7,
+          maxSessions: 10,
+        }),
+      ).toEqual(zeros);
+      expect(fixture.store.list().items).toEqual([]);
+    }
+    rmSync(serviceA.getChatsDirForArchiveState('archived'));
+    mkdirSync(serviceA.getChatsDirForArchiveState('archived'), {
+      recursive: true,
+    });
+    for (const [workspaceIds, expected] of [
+      [['ws-a'], zeros],
+      [['ws-b'], ONE],
+    ] as const) {
+      const fixture = createFixture(
+        join(dir, `episodes-independent-${workspaceIds.join('-')}.json`),
+      );
+      expect(
+        await fixture.backfill({
+          workspaceIds: [...workspaceIds],
+          sinceDays: 7,
+          maxSessions: 10,
+        }),
+      ).toEqual(expected);
+    }
+    writeFileSync(
+      join(dirname(prPath), `${sessionId}.cwd.json`),
+      JSON.stringify({ version: 1, cwd: projectB }),
+      { mode: 0o600 },
+    );
+    for (const [workspaceIds, expected, workspaceId] of [
+      [['ws-a'], zeros, undefined],
+      [
+        ['ws-b'],
+        { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 },
+        'ws-b',
+      ],
+      [
+        ['ws-a', 'ws-b'],
+        { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 },
+        'ws-b',
+      ],
+    ] as const) {
+      const fixture = createFixture(
+        join(dir, `episodes-owned-${workspaceIds.join('-')}.json`),
+      );
+      expect(
+        await fixture.backfill({
+          workspaceIds: [...workspaceIds],
+          sinceDays: 7,
+          maxSessions: 10,
+        }),
+      ).toEqual(expected);
+      if (workspaceId) {
+        expect(fixture.store.list().items[0]!.workspaceId).toBe(workspaceId);
+      } else {
+        expect(fixture.store.list().items).toEqual([]);
+      }
+    }
   });
 });

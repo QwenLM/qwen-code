@@ -13,7 +13,7 @@ import {
   readSync,
   statSync,
 } from 'node:fs';
-import { sep } from 'node:path';
+import { dirname, sep } from 'node:path';
 import {
   readSessionCwdSidecar,
   sessionCwdSidecarPath,
@@ -465,10 +465,6 @@ function collectSidecarCandidates(
   const service = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
-  const chatsDirIdentity = filesystemIdentity(
-    service.getChatsDirForArchiveState('active'),
-    'directory',
-  );
   const bySession = new Map<string, SidecarCandidate>();
   for (const archiveState of ['active', 'archived'] as const) {
     let sessionIds: string[];
@@ -512,7 +508,7 @@ function collectSidecarCandidates(
           runtime,
           sessionId,
           prPath,
-          chatsDirIdentity,
+          chatsDirIdentity: filesystemIdentity(dirname(prPath), 'directory'),
           fileIdentity: filesystemIdentity(prPath, 'file'),
           mtimeMs,
           owned,
@@ -847,9 +843,9 @@ function scanCaseJournal(
   return { episodes, consumedUndoKeys };
 }
 
-function resolveWorkspaceChatsDir(
+function resolveWorkspaceChatsDirIdentities(
   directory: BackfillWorkspaceDirectory,
-): string | undefined {
+): string[] | undefined {
   try {
     const service = new SessionService(
       directory.workspaceCwd,
@@ -857,7 +853,25 @@ function resolveWorkspaceChatsDir(
         ? { runtimeBaseDir: directory.sessionRuntimeBaseDir }
         : undefined,
     );
-    return service.getChatsDirForArchiveState('active');
+    const activeIdentity = filesystemIdentity(
+      service.getChatsDirForArchiveState('active'),
+      'directory',
+    );
+    if (!activeIdentity) return undefined;
+    const identities = [activeIdentity];
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    try {
+      const archivedStat = statSync(archivedDir, { bigint: true });
+      if (archivedStat.isDirectory()) {
+        const archivedIdentity = filesystemIdentity(archivedDir, 'directory');
+        if (!archivedIdentity) return undefined;
+        identities.push(archivedIdentity);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+    }
+    return identities;
   } catch {
     return undefined;
   }
@@ -923,27 +937,30 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     const registryEntries = deps.listWorkspaceDirectories?.();
     let registryComplete = registryEntries !== undefined;
     const registryChatsDirs = new Map<string, Set<string>>();
-    const registryChatsDirByWorkspace = new Map<string, string>();
+    const registryChatsDirByWorkspace = new Map<string, Set<string>>();
     for (const entry of registryEntries ?? []) {
       if (!entry.sessionRuntimeBaseDir) {
         registryComplete = false;
         continue;
       }
-      const chatsDir = resolveWorkspaceChatsDir(entry);
-      const chatsDirIdentity = chatsDir
-        ? filesystemIdentity(chatsDir, 'directory')
-        : undefined;
-      if (!chatsDirIdentity) {
+      const identities = resolveWorkspaceChatsDirIdentities(entry);
+      if (!identities) {
         registryComplete = false;
         continue;
       }
-      const ids = registryChatsDirs.get(chatsDirIdentity) ?? new Set<string>();
-      ids.add(entry.workspaceId);
-      registryChatsDirs.set(chatsDirIdentity, ids);
-      registryChatsDirByWorkspace.set(
-        JSON.stringify([entry.workspaceId, entry.workspaceCwd]),
-        chatsDirIdentity,
-      );
+      const workspaceKey = JSON.stringify([
+        entry.workspaceId,
+        entry.workspaceCwd,
+      ]);
+      const workspaceIdentities =
+        registryChatsDirByWorkspace.get(workspaceKey) ?? new Set<string>();
+      for (const identity of identities) {
+        const ids = registryChatsDirs.get(identity) ?? new Set<string>();
+        ids.add(entry.workspaceId);
+        registryChatsDirs.set(identity, ids);
+        workspaceIdentities.add(identity);
+      }
+      registryChatsDirByWorkspace.set(workspaceKey, workspaceIdentities);
     }
     const sharedChatsDirs = new Set(
       [...registryChatsDirs.entries()]
@@ -973,9 +990,14 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
           sidecar.chatsDirIdentity !== undefined &&
           sidecar.fileIdentity !== undefined &&
           !sharedChatsDirs.has(sidecar.chatsDirIdentity) &&
-          registryChatsDirByWorkspace.get(
-            JSON.stringify([sidecar.workspaceId, sidecar.runtime.workspaceCwd]),
-          ) === sidecar.chatsDirIdentity &&
+          registryChatsDirByWorkspace
+            .get(
+              JSON.stringify([
+                sidecar.workspaceId,
+                sidecar.runtime.workspaceCwd,
+              ]),
+            )
+            ?.has(sidecar.chatsDirIdentity) === true &&
           sidecarsByPath.get(sidecar.fileIdentity) === 1),
     );
     eligibleSidecars.sort(
