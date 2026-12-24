@@ -14,24 +14,34 @@ import {
 } from './pr-suggestion-runtime';
 
 describe('pr-suggestion-runtime', () => {
-  it('tries origin/<baseRef> first and falls back to bare <baseRef> on base_ref_not_found', async () => {
-    const getGitConflictPreflight = vi
-      .fn()
-      .mockResolvedValueOnce({
-        status: 'unavailable',
-        reason: 'base_ref_not_found',
-      })
-      .mockResolvedValueOnce({
-        status: 'conflicting',
-        baseRef: 'main',
-        behindCount: 404,
-        conflictedFiles: ['packages/web-shell/client/App.tsx'],
-        totalConflictedFiles: 2,
-        truncated: false,
-      });
+  it('resolves the base ref from the Git remote matching the PR repository', async () => {
+    const getGitConflictPreflight = vi.fn().mockResolvedValueOnce({
+      status: 'conflicting',
+      baseRef: 'upstream/main',
+      behindCount: 404,
+      conflictedFiles: ['packages/web-shell/client/App.tsx'],
+      totalConflictedFiles: 2,
+      truncated: false,
+    });
+    const workspaceGitRemotes = vi.fn(async () => ({
+      available: true,
+      remotes: [
+        {
+          name: 'origin',
+          fetchUrl: 'git@github.com:wenshao/qwen-code.git',
+        },
+        {
+          name: 'upstream',
+          fetchUrl: 'https://github.com/QwenLM/qwen-code.git',
+        },
+      ],
+    }));
     const clientRef = {
       current: {
-        workspaceByCwd: vi.fn(() => ({ getGitConflictPreflight })),
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes,
+        })),
       } satisfies WorkspaceConflictPreflightCapableClient,
     };
 
@@ -44,14 +54,91 @@ describe('pr-suggestion-runtime', () => {
       baseRef: 'main',
     });
 
-    expect(getGitConflictPreflight).toHaveBeenNthCalledWith(1, {
+    expect(workspaceGitRemotes).toHaveBeenCalledWith('/repo/qwen-code');
+    expect(getGitConflictPreflight).toHaveBeenCalledTimes(1);
+    expect(getGitConflictPreflight).toHaveBeenCalledWith({
       sessionId: 'sess-1',
-      baseRef: 'origin/main',
+      baseRef: 'refs/remotes/upstream/main',
     });
-    expect(getGitConflictPreflight).toHaveBeenNthCalledWith(2, {
+    expect(result?.status).toBe('conflicting');
+  });
+
+  it('omits local hints when no Git remote matches the PR base repository', async () => {
+    const getGitConflictPreflight = vi.fn();
+    const clientRef = {
+      current: {
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes: vi.fn(async () => ({
+            available: true,
+            remotes: [
+              {
+                name: 'origin',
+                fetchUrl: 'git@github.com:someone-else/qwen-code.git',
+              },
+            ],
+          })),
+        })),
+      } satisfies WorkspaceConflictPreflightCapableClient,
+    };
+
+    const fetcher = createWorkspaceConflictPreflightFetcher(clientRef);
+    expect(
+      await fetcher({
+        workspaceCwd: '/repo/qwen-code',
+        sessionId: 'sess-1',
+        prNumber: 21894,
+        prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+        baseRef: 'main',
+      }),
+    ).toBeNull();
+    expect(getGitConflictPreflight).not.toHaveBeenCalled();
+  });
+
+  it('tries matching remotes in order when the first ref is not fetched', async () => {
+    const getGitConflictPreflight = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        reason: 'base_ref_not_found',
+      })
+      .mockResolvedValueOnce({
+        status: 'conflicting',
+        baseRef: 'upstream/main',
+        behindCount: 1,
+        conflictedFiles: ['a.ts'],
+      });
+    const clientRef = {
+      current: {
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes: vi.fn(async () => ({
+            available: true,
+            remotes: [
+              {
+                name: 'origin',
+                fetchUrl: 'https://github.com/QwenLM/qwen-code',
+              },
+              {
+                name: 'upstream',
+                fetchUrl: 'ssh://git@github.com/QwenLM/qwen-code.git',
+              },
+            ],
+          })),
+        })),
+      } satisfies WorkspaceConflictPreflightCapableClient,
+    };
+    const fetcher = createWorkspaceConflictPreflightFetcher(clientRef);
+    const result = await fetcher({
+      workspaceCwd: '/repo/qwen-code',
       sessionId: 'sess-1',
+      prNumber: 21894,
+      prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
       baseRef: 'main',
     });
+    expect(
+      getGitConflictPreflight.mock.calls.map(([arg]) => arg.baseRef),
+    ).toEqual(['refs/remotes/origin/main', 'refs/remotes/upstream/main']);
     expect(result?.status).toBe('conflicting');
   });
 

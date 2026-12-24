@@ -7,6 +7,7 @@
 
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -53,7 +54,7 @@ function Harness({
   language,
   options,
 }: {
-  session: DaemonSessionSummary;
+  session: DaemonSessionSummary | undefined;
   language: WebShellLanguage;
   options: PrSuggestionOptions;
 }) {
@@ -346,10 +347,86 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       <Harness session={otherSession} language="en" options={options} />,
     );
 
-    resolveCompact();
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      resolveCompact();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('dispatches once after precompress when a busy poll hides the bar', async () => {
+    let resolveCompact!: () => void;
+    const compactSession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCompact = resolve;
+        }),
+    );
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      commit?.();
+      return true;
+    });
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+      sessionTarget: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+      },
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+    const { rerender } = render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(<Harness session={undefined} language="en" options={options} />);
+    await act(async () => {
+      resolveCompact();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(submit).not.toHaveBeenCalled();
+
+    rerender(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(compactSession.mock.invocationCallOrder[0]!).toBeLessThan(
+      submit.mock.invocationCallOrder[0]!,
+    );
+    expect(String(submit.mock.calls[0]?.[0])).toContain(
+      'Resolve conflicts & push',
+    );
   });
 
   it('precompresses non-read-only changes requested fix actions before dispatch', async () => {

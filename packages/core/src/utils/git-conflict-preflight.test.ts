@@ -170,6 +170,13 @@ describe('parseMergeTreeConflictedFiles & classifyMergeTreeFailure', () => {
     expect(classifyMergeTreeFailure(128, 'fatal: bad object', false)).toBe(
       'error',
     );
+    expect(
+      classifyMergeTreeFailure(
+        128,
+        'warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch 5626abf0 from promisor remote',
+        false,
+      ),
+    ).toBe('missing_objects');
   });
 });
 
@@ -260,6 +267,51 @@ describe('preflightMergeConflicts (real git repositories)', () => {
 
     // Zero working tree side effects.
     expect(git(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  it('does not lazily fetch missing promisor blobs during preflight', async () => {
+    const upstream = initRepo('main');
+    git(upstream, 'config', 'uploadpack.allowfilter', 'true');
+    writeAndCommit(upstream, { 'a.txt': 'base\n' }, 'base');
+    git(upstream, 'checkout', '-b', 'feature');
+    writeAndCommit(
+      upstream,
+      { 'a.txt': 'feature\n', 'b.txt': 'feature\n' },
+      'feature',
+    );
+    git(upstream, 'checkout', 'main');
+    writeAndCommit(upstream, { 'a.txt': 'main\n', 'c.txt': 'main\n' }, 'main2');
+
+    const cloneParent = mkTempDir('git-conflict-partial-');
+    const cloneDir = path.join(cloneParent, 'clone');
+    git(
+      cloneParent,
+      'clone',
+      '--filter=blob:none',
+      '--no-single-branch',
+      pathToFileURL(upstream).href,
+      cloneDir,
+    );
+    git(cloneDir, 'checkout', '-q', '-b', 'feature', 'origin/feature');
+    const missingBlobs = () =>
+      git(cloneDir, 'rev-list', '--objects', '--missing=print', '--all')
+        .split('\n')
+        .filter((line) => line.startsWith('?')).length;
+    const missingBefore = missingBlobs();
+    expect(missingBefore).toBeGreaterThan(0);
+
+    const result = await preflightMergeConflicts(cloneDir, {
+      baseRef: 'origin/main',
+    });
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      reason: 'missing_objects',
+      baseRef: 'origin/main',
+      partialCloneFilter: 'blob:none',
+      conflictedFiles: [],
+      truncated: false,
+    });
+    expect(missingBlobs()).toBe(missingBefore);
   });
 
   it('detects shallow_unrelated_histories and partialCloneFilter in a real shallow-clone repo with disconnected history', async () => {

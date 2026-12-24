@@ -29,6 +29,7 @@ export type GitConflictPreflightUnavailableReason =
   | 'shallow_unrelated_histories'
   | 'unrelated_histories'
   | 'git_too_old'
+  | 'missing_objects'
   | 'timeout'
   | 'aborted'
   | 'error';
@@ -136,6 +137,15 @@ export function parseMergeTreeConflictedFiles(
  * Classifies non-clean, non-conflict `git merge-tree` failures into structured
  * preflight unavailability reasons.
  */
+function isMissingPromisorObjectFailure(stderr: string | undefined): boolean {
+  return (
+    typeof stderr === 'string' &&
+    /lazy fetching disabled|could not fetch .*from promisor remote|promisor remote/i.test(
+      stderr,
+    )
+  );
+}
+
 export function classifyMergeTreeFailure(
   exitCode: number | undefined,
   stderr: string,
@@ -144,9 +154,13 @@ export function classifyMergeTreeFailure(
   | 'shallow_unrelated_histories'
   | 'unrelated_histories'
   | 'git_too_old'
+  | 'missing_objects'
   | 'error' {
   if (/unrelated histories/i.test(stderr)) {
     return isShallow ? 'shallow_unrelated_histories' : 'unrelated_histories';
+  }
+  if (isMissingPromisorObjectFailure(stderr)) {
+    return 'missing_objects';
   }
   if (
     exitCode === 129 ||
@@ -460,7 +474,10 @@ export async function preflightMergeConflicts(
   cwd: string,
   options?: GitConflictPreflightOptions,
 ): Promise<GitConflictPreflightResult> {
-  const context = { cwd, env: gitEnv(options?.env) };
+  const context = {
+    cwd,
+    env: { ...gitEnv(options?.env), GIT_NO_LAZY_FETCH: '1' },
+  };
   const maxFiles = normalizeMaxFiles(options?.maxFiles);
   const timeoutMs = normalizeTimeoutMs(options?.timeoutMs);
   const signal = options?.signal;
@@ -598,6 +615,12 @@ export async function preflightMergeConflicts(
         resolvedMeta,
       );
     }
+    if (
+      mergeBaseRes.kind === 'exit' &&
+      isMissingPromisorObjectFailure(mergeBaseRes.stderr)
+    ) {
+      return unavailable('missing_objects', resolvedMeta);
+    }
     return unavailable('error', resolvedMeta);
   }
 
@@ -611,6 +634,12 @@ export async function preflightMergeConflicts(
     return unavailable(countRes.kind, resolvedMeta);
   }
   if (countRes.kind !== 'ok') {
+    if (
+      countRes.kind === 'exit' &&
+      isMissingPromisorObjectFailure(countRes.stderr)
+    ) {
+      return unavailable('missing_objects', resolvedMeta);
+    }
     return unavailable('error', resolvedMeta);
   }
   const countMatch = /^(\d+)\s+(\d+)$/.exec(countRes.stdout.trim());

@@ -6,6 +6,7 @@
 
 import { GitPullRequestIcon } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -95,9 +96,16 @@ export type PrConflictPreflightFetcher = (
   request: PrConflictPreflightRequest,
 ) => Promise<PrConflictPreflightData | null | undefined>;
 
+export interface PrSuggestionTarget {
+  readonly sessionId?: string;
+  readonly workspaceCwd?: string;
+}
+
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
   preparing?: boolean;
+  /** Actual active session/workspace, independent of PR bar visibility. */
+  readonly sessionTarget?: PrSuggestionTarget;
   fill: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
@@ -196,7 +204,8 @@ export function buildConflictPromptDetails(
   preflight?: PrConflictPreflightData | null,
 ): PrConflictPromptDetails | undefined {
   const headRefName = pr.headRefName?.trim() || preflight?.headRef?.trim();
-  const baseRefName = pr.baseRefName?.trim() || preflight?.baseRef?.trim();
+  const preflightBaseRef = preflight?.baseRef?.trim() || undefined;
+  const baseRefName = preflightBaseRef || pr.baseRefName?.trim() || undefined;
   const behindCount =
     typeof preflight?.behindCount === 'number' &&
     Number.isSafeInteger(preflight.behindCount) &&
@@ -225,6 +234,7 @@ export function buildConflictPromptDetails(
   return {
     ...(headRefName ? { headRefName } : {}),
     ...(baseRefName ? { baseRefName } : {}),
+    ...(preflightBaseRef ? { baseRefResolved: true } : {}),
     ...(behindCount !== undefined ? { behindCount } : {}),
     ...(conflictedFiles
       ? {
@@ -278,6 +288,13 @@ interface PreflightTarget {
   readonly request: PrConflictPreflightRequest;
 }
 
+interface PendingPrDispatch {
+  readonly sessionId: string;
+  readonly workspaceCwd: string;
+  readonly prompt: string;
+  readonly commit: () => void;
+}
+
 interface PrSuggestionComputation {
   barResult?: PrSuggestionBarResult;
   detailsResult?: ReactNode;
@@ -300,7 +317,7 @@ interface ComputePrSuggestionsParams {
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
-  activeSessionIdRef: MutableRefObject<string | undefined>;
+  queuePendingDispatch: (dispatch: PendingPrDispatch) => void;
   mountedRef: MutableRefObject<boolean>;
 }
 
@@ -329,7 +346,7 @@ function computePrSuggestions({
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
-  activeSessionIdRef,
+  queuePendingDispatch,
   mountedRef,
 }: ComputePrSuggestionsParams): PrSuggestionComputation {
   const { watch, submit, clear } = options;
@@ -474,6 +491,7 @@ function computePrSuggestions({
       target.url,
       attention.headSha ?? '',
       baseRefName ?? '',
+      pr.activity.observedAt ?? '',
     ]);
     const staticPreflight = lookupStaticPreflight(
       options.conflictPreflight,
@@ -551,36 +569,38 @@ function computePrSuggestions({
           onSelect={(label, edited) => {
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
-            const dispatchNow = () =>
-              submit(edited ?? action.prompt, () => {
-                if (isConflictSubmitKind(action.kind, attention.hasConflict)) {
-                  conflictOptimistic.markResolving({
-                    sessionId: session.sessionId,
-                    prNumber: target.number,
-                    headSha: attention.headSha,
-                    observedAt,
-                  });
-                } else {
-                  const value =
-                    action.kind === 'analyze' ? `analysis:${key}` : key;
-                  setHandled((previous) => new Map(previous).set(owner, value));
-                }
-                clear();
-              });
+            const prompt = edited ?? action.prompt;
+            const commit = () => {
+              if (isConflictSubmitKind(action.kind, attention.hasConflict)) {
+                conflictOptimistic.markResolving({
+                  sessionId: session.sessionId,
+                  prNumber: target.number,
+                  headSha: attention.headSha,
+                  observedAt,
+                });
+              } else {
+                const value =
+                  action.kind === 'analyze' ? `analysis:${key}` : key;
+                setHandled((previous) => new Map(previous).set(owner, value));
+              }
+              clear();
+            };
+            const dispatchNow = () => submit(prompt, commit);
             if (options.precompress && isFixSubmitKind(action.kind)) {
               if (precompressBusyRef.current) return false;
               precompressBusyRef.current = true;
-              const capturedSessionId = session.sessionId;
               const precompressInput = options.precompress;
               void runPrActionPrecompress(precompressInput)
                 .catch(() => undefined)
                 .finally(() => {
                   precompressBusyRef.current = false;
-                  if (
-                    mountedRef.current &&
-                    activeSessionIdRef.current === capturedSessionId
-                  ) {
-                    dispatchNow();
+                  if (mountedRef.current) {
+                    queuePendingDispatch({
+                      sessionId: session.sessionId,
+                      workspaceCwd: session.workspaceCwd,
+                      prompt,
+                      commit,
+                    });
                   }
                 });
               return true;
@@ -748,12 +768,20 @@ export function usePrSuggestions(
   const [preflightByKey, setPreflightByKey] = useState<
     ReadonlyMap<string, PrConflictPreflightData>
   >(() => new Map());
+  const [preflightRetryVersion, setPreflightRetryVersion] = useState(0);
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const attemptedPreflightKeysRef = useRef<Set<string>>(new Set());
   const precompressBusyRef = useRef(false);
-  const activeSessionIdRef = useRef<string | undefined>(session?.sessionId);
-  activeSessionIdRef.current = session?.sessionId;
+  const pendingDispatchRef = useRef<PendingPrDispatch | undefined>(undefined);
+  const pendingRetryTimerRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
+  const [pendingDispatchVersion, setPendingDispatchVersion] = useState(0);
   const mountedRef = useRef(true);
+  const activeSessionId =
+    options?.sessionTarget?.sessionId ?? session?.sessionId;
+  const activeWorkspaceCwd =
+    options?.sessionTarget?.workspaceCwd ?? session?.workspaceCwd;
   const activeConflictPr = session
     ? openableSessionPrs(session.prs ?? []).find(
         (pr) =>
@@ -776,12 +804,88 @@ export function usePrSuggestions(
       : undefined,
   );
 
+  const clearPendingDispatch = useCallback(() => {
+    pendingDispatchRef.current = undefined;
+    if (pendingRetryTimerRef.current !== undefined) {
+      clearTimeout(pendingRetryTimerRef.current);
+      pendingRetryTimerRef.current = undefined;
+    }
+  }, []);
+  const queuePendingDispatch = useCallback((dispatch: PendingPrDispatch) => {
+    if (pendingRetryTimerRef.current !== undefined) {
+      clearTimeout(pendingRetryTimerRef.current);
+      pendingRetryTimerRef.current = undefined;
+    }
+    pendingDispatchRef.current = dispatch;
+    setPendingDispatchVersion((version) => version + 1);
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearPendingDispatch();
     };
-  }, []);
+  }, [clearPendingDispatch]);
+
+  useEffect(() => {
+    const pending = pendingDispatchRef.current;
+    if (!pending) return;
+    if (
+      !options ||
+      activeSessionId !== pending.sessionId ||
+      activeWorkspaceCwd !== pending.workspaceCwd
+    ) {
+      clearPendingDispatch();
+    }
+  }, [activeSessionId, activeWorkspaceCwd, options, clearPendingDispatch]);
+
+  useEffect(() => {
+    const pending = pendingDispatchRef.current;
+    if (!pending || !options) return;
+    if (
+      activeSessionId !== pending.sessionId ||
+      activeWorkspaceCwd !== pending.workspaceCwd
+    ) {
+      clearPendingDispatch();
+      return;
+    }
+    if (
+      !session ||
+      session.sessionId !== pending.sessionId ||
+      session.workspaceCwd !== pending.workspaceCwd ||
+      session.hasActivePrompt ||
+      options.preparing
+    ) {
+      return;
+    }
+    let accepted = false;
+    try {
+      accepted = options.submit(pending.prompt, pending.commit);
+    } catch {
+      accepted = false;
+    }
+    if (accepted) {
+      if (pendingDispatchRef.current === pending) clearPendingDispatch();
+    } else if (
+      pendingRetryTimerRef.current === undefined &&
+      mountedRef.current
+    ) {
+      pendingRetryTimerRef.current = setTimeout(() => {
+        pendingRetryTimerRef.current = undefined;
+        if (mountedRef.current) {
+          setPendingDispatchVersion((version) => version + 1);
+        }
+      }, 500);
+    }
+  }, [
+    pendingDispatchVersion,
+    activeSessionId,
+    activeWorkspaceCwd,
+    options,
+    session,
+    clearPendingDispatch,
+  ]);
 
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -827,7 +931,7 @@ export function usePrSuggestions(
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,
-          activeSessionIdRef,
+          queuePendingDispatch,
           mountedRef,
         })
       : undefined;
@@ -857,6 +961,7 @@ export function usePrSuggestions(
     }
 
     let settled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     void probePrConflictPreflight(preflightFetcherRef.current, {
       ...target.request,
@@ -864,7 +969,18 @@ export function usePrSuggestions(
     }).then((result) => {
       if (controller.signal.aborted) return;
       settled = true;
-      if (!mountedRef.current || !result) return;
+      if (!result) {
+        attemptedKeys.delete(preflightScopeKey);
+        if (mountedRef.current) {
+          retryTimer = setTimeout(() => {
+            if (mountedRef.current) {
+              setPreflightRetryVersion((version) => version + 1);
+            }
+          }, 2000);
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
       setPreflightByKey((previous) => {
         const next = new Map(previous);
         next.set(preflightScopeKey, result);
@@ -879,11 +995,12 @@ export function usePrSuggestions(
 
     return () => {
       controller.abort();
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       if (!settled) {
         attemptedKeys.delete(preflightScopeKey);
       }
     };
-  }, [preflightScopeKey, preflightFetcher]);
+  }, [preflightScopeKey, preflightFetcher, preflightRetryVersion]);
   const activeBarScope = computation?.barResult
     ? `${computation.barResult.owner}\u0000${computation.barResult.key}`
     : '';

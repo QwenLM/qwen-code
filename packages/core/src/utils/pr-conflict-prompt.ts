@@ -18,6 +18,7 @@ export interface PrConflictPromptInput {
   readonly url?: string;
   readonly headRefName?: string;
   readonly baseRefName?: string;
+  readonly baseRefResolved?: boolean;
   readonly behindCount?: number;
   readonly conflictedFiles?: readonly string[];
   readonly conflictedFilesTotal?: number;
@@ -108,6 +109,7 @@ interface ConflictPromptLocaleCopy {
     baseRefToken: string;
     partialCloneFilter?: string;
   }) => string;
+  readonly verifyBaseRef: (baseBranch?: string) => string;
   readonly guardrails: (baseRefLabel: string) => readonly string[];
 }
 
@@ -147,6 +149,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`git fetch ${fetchFlags}\` (repeat or increase depth as needed until \`git merge-base ${baseRefToken} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
     guardrails: (baseRefLabel) => [
       `1. Fetch the latest ${baseRefLabel} and merge it into the PR head branch (re-verify the live branch state first).`,
       '2. After starting the merge, list unresolved conflicts with `git diff --name-only --diff-filter=U` — do not run a full `git status` (large merges can flood context).',
@@ -186,6 +190,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`git fetch ${fetchFlags}\`（按需加大深度直至 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
     guardrails: (baseRefLabel) => [
       `1. 先核实源分支实时状态，拉取最新 ${baseRefLabel} 并在 PR 源分支上执行合并。`,
       '2. 合并后使用 `git diff --name-only --diff-filter=U` 查看未解冲突文件，不要直接运行全量 `git status`（大跨度合并会刷屏上下文）。',
@@ -225,6 +231,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`git fetch ${fetchFlags}\`（按需加深直到 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
     guardrails: (baseRefLabel) => [
       `1. 先確認來源分支即時狀態，抓取最新 ${baseRefLabel} 並在 PR 來源分支上執行合併。`,
       '2. 合併後使用 `git diff --name-only --diff-filter=U` 檢視未解衝突檔案，不要直接執行全量 `git status`（大跨度合併會洗版上下文）。',
@@ -264,6 +272,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`git fetch ${fetchFlags}\` (при необходимости повтори, пока \`git merge-base ${baseRefToken} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
     guardrails: (baseRefLabel) => [
       `1. Проверь актуальное состояние ветки, получи свежую ${baseRefLabel} и влей её в исходную ветку PR.`,
       '2. После старта слияния смотри неразрешённые конфликты через `git diff --name-only --diff-filter=U` — не запускай полный `git status` (большое слияние переполнит контекст).',
@@ -303,6 +313,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`git fetch ${fetchFlags}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${baseRefToken} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
     guardrails: (baseRefLabel) => [
       `1. تحقق من حالة الفرع المباشرة، واجلب أحدث ${baseRefLabel} وادمجه في الفرع المصدر لطلب السحب.`,
       '2. بعد بدء الدمج، اعرض الملفات المتعارضة عبر `git diff --name-only --diff-filter=U` ولا تشغّل `git status` الكامل (الدمج الكبير يُغرق السياق).',
@@ -342,6 +354,8 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
         : '';
       return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
     },
+    verifyBaseRef: (baseBranch) =>
+      `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
     guardrails: (baseRefLabel) => [
       `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
       '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
@@ -394,11 +408,13 @@ export function buildPrConflictResolutionPrompt(
 
   const prRef = formatPrRef(numbers, url, copy.defaultPrRef);
   const resolvedBaseRef = baseRef
-    ? baseRef.startsWith('origin/') || baseRef.startsWith('refs/')
+    ? input.baseRefResolved === true ||
+      baseRef.startsWith('origin/') ||
+      baseRef.startsWith('refs/')
       ? baseRef
-      : `origin/${baseRef}`
+      : undefined
     : undefined;
-  const baseRefLabel = resolvedBaseRef ?? copy.defaultBaseRefLabel;
+  const baseRefLabel = resolvedBaseRef ?? baseRef ?? copy.defaultBaseRefLabel;
   const baseRefToken = resolvedBaseRef ?? '<base-ref>';
 
   const lines: string[] = [copy.title(prRef)];
@@ -417,6 +433,10 @@ export function buildPrConflictResolutionPrompt(
         partialCloneFilter,
       }),
     );
+  }
+
+  if (!resolvedBaseRef) {
+    lines.push(copy.verifyBaseRef(baseRef));
   }
 
   lines.push(...copy.guardrails(baseRefLabel));

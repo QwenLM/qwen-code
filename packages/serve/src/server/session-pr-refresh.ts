@@ -101,6 +101,7 @@ import {
 import {
   createSessionPrFastRefreshScheduler,
   notifyUnknownMergeableStates,
+  type ResolvedMergeableHandler,
   type ScheduleBoundSessionPrBindRefresh,
   type UnknownMergeableHandler,
 } from './session-pr-fast-refresh.js';
@@ -196,6 +197,7 @@ export interface SessionPrRefreshOptions {
     log?: (message: string) => void;
   };
   onUnknownMergeable?: UnknownMergeableHandler;
+  onMergeableResolved?: ResolvedMergeableHandler;
   /** Cancels in-flight `gh` subprocesses and skips further network fetches. */
   signal?: AbortSignal;
 }
@@ -1642,6 +1644,7 @@ export async function refreshWorkspaceSessionPrStates(
         states,
         extraForeignStates,
         options.onUnknownMergeable,
+        options.onMergeableResolved,
       );
     } catch (error) {
       // A draining daemon accepts no further session maintenance — stop the
@@ -2356,6 +2359,8 @@ export function startSessionPrRefreshTimer(deps: {
                 ? {
                     prWatch: watchSeam,
                     onUnknownMergeable: fastRefresh.unknownHandlerFor(runtime),
+                    onMergeableResolved:
+                      fastRefresh.resolvedHandlerFor(runtime),
                   }
                 : {}),
             },

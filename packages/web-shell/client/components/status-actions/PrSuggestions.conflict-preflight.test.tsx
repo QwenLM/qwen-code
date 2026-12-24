@@ -145,6 +145,24 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
     });
   });
 
+  it('uses the resolved remote base ref from preflight instead of the PR branch name', () => {
+    expect(
+      buildConflictPromptDetails(
+        { headRefName: 'feat/fork', baseRefName: 'main' },
+        {
+          status: 'conflicting',
+          baseRef: 'upstream/main',
+          behindCount: 2,
+          conflictedFiles: ['a.ts'],
+        },
+      ),
+    ).toMatchObject({
+      baseRefName: 'upstream/main',
+      baseRefResolved: true,
+      behindCount: 2,
+    });
+  });
+
   it('injects branch refs, async preflighted conflict files, and --diff-filter=U guardrails into conflict prompts', async () => {
     const now = Date.parse('2026-12-22T07:30:00Z');
     vi.useFakeTimers();
@@ -317,6 +335,84 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
       const fallbackPrompt = fill.mock.calls[0]![0];
       expect(fallbackPrompt).toContain('feat/web-shell-unified-changes-panel');
       expect(fallbackPrompt).toContain('git diff --name-only --diff-filter=U');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('reprobes on a fresh observation and retries after a failed first probe', async () => {
+    const t0 = '2026-12-22T07:30:00.000Z';
+    const t1 = '2026-12-22T07:31:00.000Z';
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(t0));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const preflightConflict = vi
+      .fn<() => Promise<PrConflictPreflightData>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        status: 'conflicting',
+        baseRef: 'origin/main',
+        headSha: 'a'.repeat(40),
+        behindCount: 1,
+        isShallow: false,
+        conflictedFiles: ['src/first.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        status: 'conflicting',
+        baseRef: 'origin/main',
+        headSha: 'a'.repeat(40),
+        behindCount: 2,
+        isShallow: false,
+        conflictedFiles: ['src/second.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      });
+
+    function Probe({ observedAt }: { observedAt: string }) {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        'en',
+        {
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          preflightConflict,
+        },
+      );
+      return <I18nProvider language="en">{result?.bar}</I18nProvider>;
+    }
+
+    try {
+      await act(async () => {
+        root.render(<Probe observedAt={t0} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(2);
+      expect(host.textContent).toContain('1 file · 1 behind');
+
+      vi.setSystemTime(Date.parse(t1));
+      await act(async () => {
+        root.render(<Probe observedAt={t1} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(preflightConflict).toHaveBeenCalledTimes(3);
+      expect(host.textContent).toContain('1 file · 2 behind');
     } finally {
       act(() => root.unmount());
       host.remove();

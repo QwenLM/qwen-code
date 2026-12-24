@@ -60,6 +60,24 @@ describe('buildPrConflictResolutionPrompt', () => {
     }
   });
 
+  it('does not assume origin for unverified base refs and accepts a resolved remote ref', () => {
+    const unverified = buildPrConflictResolutionPrompt({
+      number: 7,
+      baseRefName: 'main',
+    });
+    expect(unverified).not.toContain('origin/main');
+    expect(unverified).toContain("Verify the PR's base repository");
+
+    const resolved = buildPrConflictResolutionPrompt({
+      number: 7,
+      baseRefName: 'upstream/main',
+      baseRefResolved: true,
+    });
+    expect(resolved).toContain('upstream/main');
+    expect(resolved).not.toContain('origin/upstream/main');
+    expect(resolved).not.toContain("Verify the PR's base repository");
+  });
+
   it('requires verification before pushing and forbids auto-merge in Japanese', () => {
     const prompt = buildPrConflictResolutionPrompt({ number: 7 }, 'ja');
     expect(prompt).toContain('検証に合格した場合のみ');

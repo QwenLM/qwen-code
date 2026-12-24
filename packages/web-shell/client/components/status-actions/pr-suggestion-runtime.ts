@@ -42,19 +42,30 @@ export function hasModelSwitchSinceLastTurn(
   return false;
 }
 
+interface WorkspaceConflictPreflightClient {
+  readonly compactSession?: (
+    sessionId: string,
+    options?: { signal?: AbortSignal },
+  ) => Promise<unknown>;
+  readonly getGitConflictPreflight?: (options?: {
+    sessionId?: string;
+    baseRef?: string;
+    signal?: AbortSignal;
+  }) => Promise<PrConflictPreflightData>;
+  readonly workspaceGitRemotes?: (cwd?: string) => Promise<{
+    readonly available?: boolean;
+    readonly remotes?: readonly {
+      readonly name?: string;
+      readonly fetchUrl?: string;
+    }[];
+  }>;
+}
+
 export interface WorkspaceConflictPreflightCapableClient
   extends DaemonCompactCapableClient {
-  readonly workspaceByCwd?: (workspaceCwd: string) => {
-    readonly compactSession?: (
-      sessionId: string,
-      options?: { signal?: AbortSignal },
-    ) => Promise<unknown>;
-    readonly getGitConflictPreflight?: (options?: {
-      sessionId?: string;
-      baseRef?: string;
-      signal?: AbortSignal;
-    }) => Promise<PrConflictPreflightData>;
-  };
+  readonly workspaceByCwd?: (
+    workspaceCwd: string,
+  ) => WorkspaceConflictPreflightClient;
 }
 
 interface WorkspaceSettingsLike {
@@ -64,15 +75,116 @@ interface WorkspaceSettingsLike {
   }[];
 }
 
-function buildBaseRefCandidates(
-  rawBaseRef: string | undefined,
-): Array<string | undefined> {
-  const trimmed = rawBaseRef?.trim();
-  if (!trimmed) return [undefined];
-  if (trimmed.startsWith('origin/') || trimmed.startsWith('refs/')) {
-    return [trimmed];
+interface RepositoryIdentity {
+  readonly host: string;
+  readonly path: string;
+}
+
+function normalizeRepositoryHost(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '');
+}
+
+function parsePullRequestRepository(
+  prUrl: string,
+): RepositoryIdentity | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(prUrl);
+  } catch {
+    return undefined;
   }
-  return [`origin/${trimmed}`, trimmed];
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return undefined;
+  }
+  const match = /^\/([^/]+)\/([^/]+)\/pull\/[1-9]\d*(?:\/|$)/.exec(
+    parsed.pathname,
+  );
+  if (!match) return undefined;
+  return {
+    host: normalizeRepositoryHost(parsed.host),
+    path: `${match[1]}/${match[2]}`.toLowerCase(),
+  };
+}
+
+function parseRemoteRepository(rawUrl: string): RepositoryIdentity | undefined {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return undefined;
+  let host: string;
+  let pathname: string;
+  const scpLike = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(trimmed);
+  if (scpLike && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
+    host = scpLike[1]!;
+    pathname = scpLike[2]!;
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (!['http:', 'https:', 'ssh:', 'git:'].includes(parsed.protocol)) {
+      return undefined;
+    }
+    host = parsed.host;
+    try {
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      pathname = parsed.pathname;
+    }
+  }
+  const normalizedPath = pathname
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
+  const segments = normalizedPath.split('/').filter(Boolean);
+  if (segments.length < 2) return undefined;
+  return {
+    host: normalizeRepositoryHost(host),
+    path: segments.join('/').toLowerCase(),
+  };
+}
+
+async function buildBaseRefCandidates(
+  workspaceClient: WorkspaceConflictPreflightClient,
+  request: Parameters<PrConflictPreflightFetcher>[0],
+): Promise<string[] | null> {
+  const baseRef = request.baseRef?.trim();
+  if (!baseRef) return null;
+  const prRepository = parsePullRequestRepository(request.prUrl);
+  if (
+    !prRepository ||
+    typeof workspaceClient.workspaceGitRemotes !== 'function'
+  ) {
+    return null;
+  }
+  let remoteResult;
+  try {
+    remoteResult = await workspaceClient.workspaceGitRemotes(
+      request.workspaceCwd,
+    );
+  } catch {
+    return null;
+  }
+  if (!remoteResult || remoteResult.available === false) return null;
+  const candidates: string[] = [];
+  for (const remote of remoteResult.remotes ?? []) {
+    const name = remote?.name?.trim();
+    const fetchUrl = remote?.fetchUrl;
+    if (!name || typeof fetchUrl !== 'string') continue;
+    const remoteRepository = parseRemoteRepository(fetchUrl);
+    if (
+      !remoteRepository ||
+      remoteRepository.host !== prRepository.host ||
+      remoteRepository.path !== prRepository.path
+    ) {
+      continue;
+    }
+    candidates.push(`refs/remotes/${name}/${baseRef}`);
+  }
+  return candidates.length > 0 ? candidates : null;
 }
 
 /**
@@ -87,12 +199,13 @@ export function createWorkspaceConflictPreflightFetcher(
       request.workspaceCwd,
     );
     if (!workspaceClient?.getGitConflictPreflight) return null;
-    const candidates = buildBaseRefCandidates(request.baseRef);
+    const candidates = await buildBaseRefCandidates(workspaceClient, request);
+    if (!candidates) return null;
     for (const baseRef of candidates) {
       if (request.signal?.aborted) return null;
       const result = await workspaceClient.getGitConflictPreflight({
         sessionId: request.sessionId,
-        ...(baseRef ? { baseRef } : {}),
+        baseRef,
         ...(request.signal ? { signal: request.signal } : {}),
       });
       if (

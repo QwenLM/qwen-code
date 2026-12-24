@@ -17,6 +17,7 @@ export type DaemonGitConflictPreflightUnavailableReason =
   | 'shallow_unrelated_histories'
   | 'unrelated_histories'
   | 'git_too_old'
+  | 'missing_objects'
   | 'timeout'
   | 'aborted'
   | 'error';

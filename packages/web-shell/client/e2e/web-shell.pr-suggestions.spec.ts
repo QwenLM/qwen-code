@@ -34,6 +34,18 @@ for (const { width, lifecycle, keyboard, details } of [
     const scenario = createWebShellDaemonScenario({
       sessionId,
       workspaceCwd,
+      gitRemotes: [
+        {
+          name: 'origin',
+          fetchUrl: 'https://github.com/example/repo.git',
+          pushUrl: 'https://github.com/example/repo.git',
+          extraFetchUrls: 0,
+          extraPushUrls: 0,
+          promisor: false,
+          customRefspec: false,
+          otherSettings: 0,
+        },
+      ],
       events: [
         userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
         assistantTextEvent('Probe completed', { sessionId, id: 2 }),
@@ -52,6 +64,7 @@ for (const { width, lifecycle, keyboard, details } of [
               number: 200,
               url,
               state: 'open',
+              baseRefName: 'main',
               activity: {
                 observedAt,
                 headSha: 'b'.repeat(40),

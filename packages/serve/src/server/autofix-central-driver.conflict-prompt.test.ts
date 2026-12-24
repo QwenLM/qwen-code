@@ -43,7 +43,9 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
     expect(prompt).toContain('Reason: merge_conflict');
     expect(prompt).toContain('PR #21894');
     expect(prompt).toContain('feat/web-shell-unified-changes-panel');
-    expect(prompt).toContain('origin/main');
+    expect(prompt).toContain('main');
+    expect(prompt).not.toContain('origin/main');
+    expect(prompt).toContain("Verify the PR's base repository");
     expect(prompt).toContain('git diff --name-only --diff-filter=U');
     expect(prompt).toContain('git status');
     expect(prompt).toContain('mergeable');
@@ -112,7 +114,9 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
         expect(delivered).toHaveLength(1);
       });
       expect(delivered[0]).toContain('feat/conflict-branch');
-      expect(delivered[0]).toContain('origin/main');
+      expect(delivered[0]).toContain('main');
+      expect(delivered[0]).not.toContain('origin/main');
+      expect(delivered[0]).toContain("Verify the PR's base repository");
       expect(delivered[0]).toContain('git diff --name-only --diff-filter=U');
       expect(delivered[0]).toContain('Do not auto-merge the PR');
     } finally {

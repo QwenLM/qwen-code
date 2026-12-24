@@ -309,6 +309,32 @@ describe('createSessionPrFastRefreshScheduler', () => {
     scheduler.dispose();
   });
 
+  it('cancels a pending unknown retry when a definitive projection arrives', async () => {
+    vi.useFakeTimers();
+    const sha = 'd'.repeat(40);
+    const refreshBoundPr = vi.fn(async () =>
+      okPr(42, { mergeable: 'unknown', headSha: sha }),
+    );
+    const runtime = makeRuntime('/repo/resolved');
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.scheduleOnBind(runtime, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0]!,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+
+    scheduler.resolvedHandlerFor(runtime)('sess-1', 42);
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[1]! + 1_000,
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+    scheduler.dispose();
+  });
+
   it('stops without retry on error responses, non-open states, or rejected refreshes', async () => {
     vi.useFakeTimers();
     const runtime = makeRuntime('/repo/errors');
@@ -550,8 +576,9 @@ describe('createSessionPrFastRefreshScheduler', () => {
     scheduler.dispose();
   });
 
-  it('notifyUnknownMergeableStates only reports open/unspecified entries with mergeable=unknown', () => {
+  it('notifyUnknownMergeableStates reports unknown and definitive observations separately', () => {
     const onUnknown = vi.fn();
+    const onResolved = vi.fn();
     const states = new Map([
       [1, { state: 'open', activity: { mergeable: 'unknown', headSha: 's1' } }],
       [2, { activity: { mergeable: 'unknown', headSha: 's2' } }],
@@ -589,12 +616,18 @@ describe('createSessionPrFastRefreshScheduler', () => {
       states,
       extraForeignStates,
       onUnknown,
+      onResolved,
     );
 
     expect(onUnknown.mock.calls).toEqual([
       ['sess-1', 1, 's1'],
       ['sess-1', 2, 's2'],
       ['sess-1', 5, 's5'],
+    ]);
+    expect(onResolved.mock.calls).toEqual([
+      ['sess-1', 3],
+      ['sess-1', 4],
+      ['sess-1', 6],
     ]);
   });
 

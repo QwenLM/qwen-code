@@ -111,6 +111,10 @@ export function useStatusTail(options: Options) {
     ? {
         ...options.prOptions,
         promptLanguage: options.prOptions.promptLanguage ?? promptLanguage,
+        sessionTarget: options.prOptions.sessionTarget ?? {
+          sessionId: connection.sessionId,
+          workspaceCwd: options.workspaceCwd,
+        },
       }
     : undefined;
   const quick = usePrSuggestions(

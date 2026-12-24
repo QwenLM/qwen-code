@@ -25,6 +25,11 @@ export type UnknownMergeableHandler = (
   headSha?: string,
 ) => void;
 
+export type ResolvedMergeableHandler = (
+  sessionId: string,
+  prNumber: number,
+) => void;
+
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 
 export interface SessionPrFastRefreshDeps {
@@ -57,7 +62,13 @@ export interface SessionPrFastRefreshScheduler {
     prNumber: number,
     result: RefreshBoundSessionPrResult,
   ) => void;
+  observeResolvedMergeable: (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    prNumber: number,
+  ) => void;
   unknownHandlerFor: (runtime: WorkspaceRuntime) => UnknownMergeableHandler;
+  resolvedHandlerFor: (runtime: WorkspaceRuntime) => ResolvedMergeableHandler;
   dispose: () => void;
 }
 
@@ -77,14 +88,20 @@ export function notifyUnknownMergeableStates(
     entry: ProjectedPrStateLike;
   }>,
   onUnknownMergeable?: UnknownMergeableHandler,
+  onResolvedMergeable?: ResolvedMergeableHandler,
 ): void {
-  if (!onUnknownMergeable) return;
+  if (!onUnknownMergeable && !onResolvedMergeable) return;
   const check = (prNumber: number, entry: ProjectedPrStateLike): void => {
-    if (
-      (entry.state === undefined || entry.state === 'open') &&
-      entry.activity?.mergeable === 'unknown'
-    ) {
-      onUnknownMergeable(sessionId, prNumber, entry.activity.headSha);
+    const isOpen = entry.state === undefined || entry.state === 'open';
+    if (isOpen && entry.activity?.mergeable === 'unknown') {
+      onUnknownMergeable?.(sessionId, prNumber, entry.activity.headSha);
+      return;
+    }
+    const hasDefinitiveMergeable =
+      entry.activity?.mergeable !== undefined &&
+      entry.activity.mergeable !== 'unknown';
+    if (!isOpen || hasDefinitiveMergeable) {
+      onResolvedMergeable?.(sessionId, prNumber);
     }
   };
   for (const [prNumber, entry] of states) check(prNumber, entry);
@@ -163,6 +180,14 @@ export function createSessionPrFastRefreshScheduler(
     const handle = pendingTimers.get(key);
     if (handle !== undefined) cancelTimer(handle);
     pendingTimers.delete(key);
+  };
+
+  const resetPending = (key: string) => {
+    cancelPending(key);
+    const prefix = `${key}\0`;
+    for (const attemptKey of [...unknownAttempts.keys()]) {
+      if (attemptKey.startsWith(prefix)) unknownAttempts.delete(attemptKey);
+    }
   };
 
   function schedule(
@@ -257,14 +282,25 @@ export function createSessionPrFastRefreshScheduler(
           result.pr.activity.headSha,
         );
       } else {
-        cancelPending(makePrKey(runtime, sessionId, prNumber));
+        resetPending(makePrKey(runtime, sessionId, prNumber));
       }
+    };
+
+  const observeResolvedMergeable: SessionPrFastRefreshScheduler['observeResolvedMergeable'] =
+    (runtime, sessionId, prNumber) => {
+      if (!isValidPrNumber(prNumber)) return;
+      resetPending(makePrKey(runtime, sessionId, prNumber));
     };
 
   const unknownHandlerFor =
     (runtime: WorkspaceRuntime): UnknownMergeableHandler =>
     (sessionId, prNumber, headSha) =>
       scheduleOnUnknownMergeable(runtime, sessionId, prNumber, headSha);
+
+  const resolvedHandlerFor =
+    (runtime: WorkspaceRuntime): ResolvedMergeableHandler =>
+    (sessionId, prNumber) =>
+      observeResolvedMergeable(runtime, sessionId, prNumber);
 
   const dispose = (): void => {
     if (disposed) return;
@@ -281,7 +317,9 @@ export function createSessionPrFastRefreshScheduler(
     scheduleOnBind,
     scheduleOnUnknownMergeable,
     observeRefreshResult,
+    observeResolvedMergeable,
     unknownHandlerFor,
+    resolvedHandlerFor,
     dispose,
   };
 }

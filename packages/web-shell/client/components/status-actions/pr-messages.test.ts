@@ -63,6 +63,7 @@ function collectConflictEntries(
         partialCloneFilter: 'blob:none',
       }),
     ],
+    ['conflict.verifyBaseRef', conflict.verifyBaseRef('main')],
     ...conflict
       .guardrails('origin/main')
       .map((line, index): [string, string] => [
@@ -225,8 +226,25 @@ describe('pr-messages i18n catalog', () => {
       expect(prompt).toContain('git status');
       expect(prompt).toContain('mergeable');
       expect(prompt).toContain('mergeStateStatus');
+      expect(prompt).not.toContain('origin/main');
+      expect(prompt).toContain('Git remote');
       expect(prompt).not.toMatch(/[\r\u2028\u2029\u202e\u200b]/);
     }
+
+    const resolved = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      {
+        baseRefName: 'upstream/main',
+        baseRefResolved: true,
+        behindCount: 1,
+      },
+    );
+    expect(resolved).toContain('upstream/main');
+    expect(resolved).not.toContain('origin/upstream/main');
+    expect(resolved).not.toContain("Verify the PR's base repository");
 
     // Graceful degradation when conflictDetails is omitted.
     const minimal = prPrompt(
