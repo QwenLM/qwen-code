@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionGoalStage,
@@ -33,6 +40,8 @@ const TIMELINE_PLAY_INTERVAL_MS = 900;
 export interface GoalWorkflowLogTabProps {
   panelId: string;
   labelledById: string;
+  logQuery: string;
+  setLogQuery: Dispatch<SetStateAction<string>>;
   logEntries: readonly GoalStageLogEntry[];
   projection: SessionWorkflowProjection;
   onOpenArtifact?: (artifactId: string) => void;
@@ -42,13 +51,14 @@ export interface GoalWorkflowLogTabProps {
 export function GoalWorkflowLogTab({
   panelId,
   labelledById,
+  logQuery,
+  setLogQuery,
   logEntries,
   projection,
   onOpenArtifact,
   onSelectStage,
 }: GoalWorkflowLogTabProps) {
   const { language, t } = useI18n();
-  const [logQuery, setLogQuery] = useState('');
   const logListRef = useRef<HTMLDivElement>(null);
 
   const filteredEntries = useMemo(() => {
@@ -172,6 +182,8 @@ export function GoalWorkflowLogTab({
 export interface GoalWorkflowGraphTabProps {
   panelId: string;
   labelledById: string;
+  pinnedFrameIndex: number | null;
+  setPinnedFrameIndex: Dispatch<SetStateAction<number | null>>;
   messages: readonly Message[];
   stages: readonly DaemonSessionGoalStage[];
   todos: readonly TodoItem[];
@@ -187,6 +199,8 @@ export interface GoalWorkflowGraphTabProps {
 export function GoalWorkflowGraphTab({
   panelId,
   labelledById,
+  pinnedFrameIndex,
+  setPinnedFrameIndex,
   messages,
   stages,
   todos,
@@ -199,7 +213,7 @@ export function GoalWorkflowGraphTab({
   onExpandGraph,
 }: GoalWorkflowGraphTabProps) {
   const { t } = useI18n();
-  const [pinnedFrameIndex, setPinnedFrameIndex] = useState<number | null>(null);
+  // Playback ends when this tab unmounts, so only the pinned frame is lifted.
   const [isPlaying, setIsPlaying] = useState(false);
 
   const frames = useMemo(
@@ -236,7 +250,7 @@ export function GoalWorkflowGraphTab({
       });
     }, TIMELINE_PLAY_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [isLive, isPlaying, maxIndex]);
+  }, [isLive, isPlaying, maxIndex, setPinnedFrameIndex]);
 
   // Only derive a replay projection when scrubbing a historical frame;
   // the live frame reuses `projection` with 0 extra builds.

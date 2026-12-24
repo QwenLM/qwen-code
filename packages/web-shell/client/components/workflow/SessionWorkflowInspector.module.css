@@ -23,14 +23,23 @@
 
 /* Override UA `small` / `code` scaling and standalone empty copy */
 .stepId,
+.attentionSelectButton strong,
 .attentionSelectButton small,
 .stagePreview,
-.collapsible summary small,
-.memberGroupHeading small,
 .empty p {
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+/* The attention rows are the only text that read at the host's base size
+   before the root declaration landed, so they keep it explicitly. */
+.attention > button,
+.attentionSelectButton {
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
   );
 }
 

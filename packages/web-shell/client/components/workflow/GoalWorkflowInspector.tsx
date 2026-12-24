@@ -80,6 +80,9 @@ export function GoalWorkflowInspector({
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<GoalInspectorTab>('overview');
   const [objectiveExpanded, setObjectiveExpanded] = useState(false);
+  // Held here rather than in the tab children so switching tabs keeps them.
+  const [logQuery, setLogQuery] = useState('');
+  const [pinnedFrameIndex, setPinnedFrameIndex] = useState<number | null>(null);
   const tabIdPrefix = useId();
   const tabButtonRefs = useRef<
     Partial<Record<GoalInspectorTab, HTMLButtonElement | null>>
@@ -756,6 +759,8 @@ export function GoalWorkflowInspector({
         <GoalWorkflowLogTab
           panelId={`${tabIdPrefix}-panel-log`}
           labelledById={`${tabIdPrefix}-tab-log`}
+          logQuery={logQuery}
+          setLogQuery={setLogQuery}
           logEntries={logEntries}
           projection={projection}
           onOpenArtifact={onOpenArtifact}
@@ -767,6 +772,8 @@ export function GoalWorkflowInspector({
         <GoalWorkflowGraphTab
           panelId={`${tabIdPrefix}-panel-graph`}
           labelledById={`${tabIdPrefix}-tab-graph`}
+          pinnedFrameIndex={pinnedFrameIndex}
+          setPinnedFrameIndex={setPinnedFrameIndex}
           messages={goalContext.messages ?? []}
           stages={synthesizedStages}
           todos={todos}
