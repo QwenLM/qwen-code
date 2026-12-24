@@ -16,6 +16,7 @@ import {
   resolveSignalPath,
   type RegistrationAnchor,
 } from './anchorPlanner.js';
+import { watchPathKind } from './watchDiagnostics.js';
 
 export interface NativeSignalAnchor {
   anchor: string;
@@ -106,5 +107,13 @@ export class NativeSignalBackend {
       signal.watcher.close();
     }
     this.anchors.clear();
+  }
+
+  getDiagnostics(): { anchors: number; uncAnchors: number } {
+    let uncAnchors = 0;
+    for (const signal of this.anchors.values()) {
+      if (watchPathKind(signal.anchor) === 'unc') uncAnchors++;
+    }
+    return { anchors: this.anchors.size, uncAnchors };
   }
 }

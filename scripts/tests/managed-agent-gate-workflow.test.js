@@ -74,7 +74,8 @@ describe('Managed Agent gate scope', () => {
     'packages/acp-bridge/src/session/session-control-plane.ts',
     'packages/serve/src/support/runtime/workspace-remember-errors.ts',
     'packages/serve/src/server.ts',
-    'packages/cli/src/commands/serve.ts',
+    'packages/serve/src/support/commands/channel/managed-channel-client.ts',
+    'packages/serve/src/support/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
   ])('selects daemon checks for %s', (path) => {
@@ -99,8 +100,6 @@ describe('Managed Agent gate scope', () => {
     'scripts/run-managed-pr-watch-e2e.mjs',
     'scripts/run-managed-local-smoke.mjs',
     'packages/channels/github/src/managed-github-adapter.ts',
-    'packages/cli/src/commands/channel.ts',
-    'packages/cli/src/commands/channel/managed-channel-client.ts',
   ])('selects background coverage for %s', (path) => {
     expect(managedAgentCoverage([path])).toBe('background');
   });

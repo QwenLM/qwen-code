@@ -1839,7 +1839,7 @@ describe('McpClientManager — PR 14 guardrails', () => {
     const manager = mkManager({ config: cfg({}) });
     // Invalid values fall through to `undefined` budget + `off` mode —
     // no enforcement, no boot-time crash. Validation lives in the CLI
-    // flag handler (`packages/cli/src/commands/serve.ts`).
+    // flag handler (`packages/serve/src/support/commands/serve.ts`).
     expect(manager.getMcpClientBudget()).toBeUndefined();
     expect(manager.getMcpBudgetMode()).toBe('off');
   });

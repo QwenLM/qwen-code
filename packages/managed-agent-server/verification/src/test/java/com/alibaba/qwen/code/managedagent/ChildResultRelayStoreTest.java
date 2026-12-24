@@ -486,6 +486,8 @@ class ChildResultRelayStoreTest {
                 "key-y", "owner-b", 30_000, now);
         assertThat(taken).isNotNull();
         assertThat(taken.claimedBy()).isEqualTo("owner-b");
+        assertThat(relayStore.renew(expired, "owner-a", 30_000)).isFalse();
+        assertThat(relayStore.renew(taken, "owner-b", 30_000)).isTrue();
     }
 
     // R4-2: the accepted/consumed arm obeys the same due/lease

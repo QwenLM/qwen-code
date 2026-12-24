@@ -25,6 +25,7 @@ import {
   LocalJsonlManagedSessionJournalStore,
 } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { resetManagedRuntimeDispatchGatesForTest } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-dispatch-gate.js';
+import type { ManagedQueuedUserMessage } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
@@ -201,6 +202,12 @@ const state = vi.hoisted(() => ({
   allowUnsealedTakeover: false,
   writerLeaseAcquireSeq: 0,
   setLifecycleAuthority: vi.fn(),
+  claimUserMessages: vi.fn(
+    async (
+      _promptId: string,
+      _initialOnly?: boolean,
+    ): Promise<ManagedQueuedUserMessage[]> => [],
+  ),
   modelConfig: vi.fn(),
   memory: vi.fn(),
   authorizeLifecycle: vi.fn(async () => undefined),
@@ -433,7 +440,7 @@ vi.mock(
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
         assertWritable: state.assertWritable,
-        claimUserMessages: async () => [],
+        claimUserMessages: state.claimUserMessages,
         setLifecycleAuthority: state.setLifecycleAuthority,
         modelConfig: state.modelConfig,
         memory: state.memory,
@@ -684,6 +691,7 @@ beforeEach(({ task }) => {
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();
   state.memory.mockReset();
+  state.claimUserMessages.mockReset().mockResolvedValue([]);
   vi.spyOn(
     HostedWorkspaceBroker.prototype,
     'capabilityDigest',
@@ -778,7 +786,7 @@ function store() {
  * Parks a Turn that drove nothing durable: the model refuses before any
  * file-history prepare, leaving only the unsettled input in the journal.
  */
-async function parkBlockedTextTurn(profile: boolean) {
+async function parkBlockedTextTurn(profile: boolean, attempted = false) {
   const server = await app(true);
   const created = await headers(supertest(server).post('/session')).send({
     sessionId: SESSION_ID,
@@ -788,9 +796,10 @@ async function parkBlockedTextTurn(profile: boolean) {
   });
   expect(created.status).toBe(200);
   const clientId = created.body.clientId as string;
-  state.model.mockRejectedValueOnce(
-    new HostedToolRecoveryRequiredError(new Error('store gone')),
-  );
+  state.model.mockImplementationOnce(async ({ modelScope }) => {
+    if (attempted) await modelScope!.beginMainAttempt('fixture');
+    throw new HostedToolRecoveryRequiredError(new Error('store gone'));
+  });
   const prompt = [{ type: 'text', text: 'hello' }];
   await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
     .set('X-Qwen-Client-Id', clientId)

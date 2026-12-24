@@ -61,6 +61,7 @@ export interface InboxAgentDeps {
 }
 
 export interface InboxAgentRoutesHandle {
+  executor: ReturnType<typeof createInboxActionExecutor>;
   stop: () => Promise<void>;
   autopilot?: InboxAutopilotHandle;
 }
@@ -512,6 +513,7 @@ export function registerInboxAgentRoutes(
   );
 
   return {
+    executor,
     stop: async () => {
       await autopilot?.stop();
     },
