@@ -96,6 +96,11 @@ export interface SkillConfig {
    */
   extensionName?: string;
 
+  /** Native extension root supplied by discovery for snapshotSkillLib. */
+  sharedLibraryRoot?: string;
+  /** Reject admission if an explicitly required library cannot be pinned. */
+  requiredLibraryDirectory?: string;
+
   /** Discovery parser used for an Agent Plugins v1 Skill. */
   extensionSkillFormat?: 'agent-plugins-v1';
 
