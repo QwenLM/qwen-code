@@ -10,6 +10,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -1416,6 +1417,14 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
+  >();
+  expectTypeOf<DaemonSessionPrActivity['changesRequestedBy']>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadAuthors']
+  >().toEqualTypeOf<
+    DaemonSessionPrUnresolvedReviewThreadAuthor[] | undefined
   >();
 });
 

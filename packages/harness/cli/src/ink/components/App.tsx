@@ -10,7 +10,6 @@
 
 import { PureComponent, type ErrorInfo, type ReactNode } from 'react';
 import { updateLastInteractionTime } from '../stubs/state.js';
-import { profiler } from '../../ui/components/profiler-state.js';
 import { logForDebugging } from '../stubs/debug.js';
 import { isEnvTruthy } from '../stubs/envUtils.js';
 import { logError } from '../stubs/log.js';
@@ -423,14 +422,6 @@ export default class App extends PureComponent<Props, State> {
     }
     this.lastStdinTime = now;
 
-    // Report stdin activity to the profiler unconditionally. During a
-    // bracketed paste, data arrives in multiple chunks but intermediate
-    // chunks may not produce any parsed keys (the paste buffer is still
-    // accumulating). Without this, the profiler sees renders happening
-    // with no "action" and incorrectly classifies them as idle frames,
-    // which can trigger the debug console after 5+ idle frames/second.
-    profiler.reportAction();
-
     try {
       let chunk;
       while ((chunk = this.props.stdin.read() as string | null) !== null) {
@@ -497,7 +488,6 @@ function processKeysInBatch(
   // not engagement (would suppress idle notifications + defer housekeeping).
   if (items.some((i) => i.kind === 'key')) {
     updateLastInteractionTime();
-    profiler.reportAction();
   }
   for (const item of items) {
     // Terminal responses (DECRPM, DA1, OSC replies, etc.) are not user

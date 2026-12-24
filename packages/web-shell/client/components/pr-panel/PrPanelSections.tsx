@@ -23,6 +23,7 @@ import type {
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -480,9 +481,13 @@ interface PrPanelChangesFileListProps {
   refreshServerDiffOnFirstExpand?: boolean;
   onInitialDiffRefreshConsumed?: () => void;
   fetchFileDiff?: PrFileDiffFetcher;
+  onHeadMismatch?: () => void;
   onRefreshPr?: () => void;
   onAddToChatText?: (text: string) => void;
   fmtFile: (prNumber: number, file: DaemonGitHubPullRequestFile) => string;
+  viewedSupported?: boolean;
+  pendingViewedPaths?: ReadonlySet<string>;
+  onToggleFileViewed?: (file: DaemonGitHubPullRequestFile) => void;
 }
 
 function PrPanelChangesFileList({
@@ -494,9 +499,13 @@ function PrPanelChangesFileList({
   refreshServerDiffOnFirstExpand = false,
   onInitialDiffRefreshConsumed,
   fetchFileDiff,
+  onHeadMismatch,
   onRefreshPr,
   onAddToChatText,
   fmtFile,
+  viewedSupported = false,
+  pendingViewedPaths,
+  onToggleFileViewed,
 }: PrPanelChangesFileListProps) {
   const { t } = useI18n();
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
@@ -512,6 +521,8 @@ function PrPanelChangesFileList({
   const pendingServerRefreshRef = useRef(refreshServerDiffOnFirstExpand);
   const onInitialDiffRefreshConsumedRef = useRef(onInitialDiffRefreshConsumed);
   onInitialDiffRefreshConsumedRef.current = onInitialDiffRefreshConsumed;
+  const onHeadMismatchRef = useRef(onHeadMismatch);
+  onHeadMismatchRef.current = onHeadMismatch;
   const genRef = useRef(0);
   const fetchFileDiffRef = useRef(fetchFileDiff);
   fetchFileDiffRef.current = fetchFileDiff;
@@ -574,6 +585,7 @@ function PrPanelChangesFileList({
               });
               return next;
             });
+            onHeadMismatchRef.current?.();
             return;
           }
           setDiffByPath((prev) => {
@@ -606,6 +618,9 @@ function PrPanelChangesFileList({
             });
             return next;
           });
+          if (headMismatch) {
+            onHeadMismatchRef.current?.();
+          }
         });
     },
     [filesHeadSha],
@@ -675,6 +690,9 @@ function PrPanelChangesFileList({
         const label = t(meta.labelKey);
         const expanded = diffSupported && expandedPaths.has(file.path);
         const diffState = diffByPath.get(file.path);
+        const isViewed = file.viewedState === 'VIEWED';
+        const isDismissed = file.viewedState === 'DISMISSED';
+        const isPendingViewed = pendingViewedPaths?.has(file.path) === true;
         const rowSummary = (
           <>
             {diffSupported &&
@@ -700,6 +718,15 @@ function PrPanelChangesFileList({
               {meta.symbol}
             </span>
             <span className={styles.filePath}>{file.path}</span>
+            {isDismissed && (
+              <span
+                className={styles.fileDismissedBadge}
+                title={t('prPanel.files.dismissedTooltip')}
+                data-testid="pr-panel-file-dismissed-badge"
+              >
+                {t('prPanel.files.dismissedBadge')}
+              </span>
+            )}
             <span className={styles.fileDelta}>
               <span className={styles.statAdded}>+{file.additions}</span>
               <span className={styles.statDeleted}>−{file.deletions}</span>
@@ -712,14 +739,42 @@ function PrPanelChangesFileList({
             key={file.path}
             className={styles.fileItem}
             data-testid="pr-panel-file-row"
+            data-viewed-state={file.viewedState ?? 'unknown'}
           >
             <div
-              className={
+              className={`${
                 diffSupported
                   ? `${styles.fileRow} ${styles.fileRowInteractive}`
                   : styles.fileRow
-              }
+              } ${isViewed ? styles.fileRowViewed : ''}`}
             >
+              {viewedSupported && onToggleFileViewed && (
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isViewed}
+                  aria-busy={isPendingViewed || undefined}
+                  aria-label={t(
+                    isViewed
+                      ? 'prPanel.files.unmarkViewedAria'
+                      : 'prPanel.files.markViewedAria',
+                    { path: file.path },
+                  )}
+                  title={t(
+                    isViewed
+                      ? 'prPanel.files.viewedTooltip'
+                      : 'prPanel.files.markViewedTooltip',
+                  )}
+                  className={`${styles.fileViewedToggle} ${isViewed ? styles.fileViewedToggleChecked : ''}`}
+                  data-testid="pr-panel-file-viewed-toggle"
+                  disabled={isPendingViewed}
+                  onClick={() => onToggleFileViewed(file)}
+                >
+                  <span className={styles.fileViewedBox} aria-hidden="true">
+                    {isViewed && <CheckIcon size={11} />}
+                  </span>
+                </button>
+              )}
               {diffSupported ? (
                 <button
                   type="button"
@@ -785,9 +840,13 @@ export function PrPanelChangesSection({
   onFileFilterChange,
   onRetry,
   onRefreshPr,
+  onDiffHeadMismatch,
   fetchFileDiff,
   onAddToChatText,
   formatFileAddToChat,
+  viewedSupported = false,
+  pendingViewedPaths,
+  onToggleFileViewed,
 }: {
   prNumber: number;
   prUrl?: string;
@@ -799,12 +858,16 @@ export function PrPanelChangesSection({
   onFileFilterChange: (value: string) => void;
   onRetry: () => void;
   onRefreshPr?: () => void;
+  onDiffHeadMismatch?: () => void;
   fetchFileDiff?: PrFileDiffFetcher;
   onAddToChatText?: (text: string) => void;
   formatFileAddToChat?: (
     prNumber: number,
     file: DaemonGitHubPullRequestFile,
   ) => string;
+  viewedSupported?: boolean;
+  pendingViewedPaths?: ReadonlySet<string>;
+  onToggleFileViewed?: (file: DaemonGitHubPullRequestFile) => void;
 }) {
   const { t } = useI18n();
   const filesHeadSha =
@@ -815,6 +878,13 @@ export function PrPanelChangesSection({
 
   const hasHidden =
     filesState.kind === 'ready' && filesState.data.hiddenCount > 0;
+  const viewedCount = useMemo(
+    () =>
+      filesState.kind === 'ready'
+        ? filesState.data.files.filter((f) => f.viewedState === 'VIEWED').length
+        : 0,
+    [filesState],
+  );
   const query = fileFilterQuery.trim().toLowerCase();
   const filtered = useMemo(
     () =>
@@ -846,6 +916,24 @@ export function PrPanelChangesSection({
                   filesState.data.files.length + filesState.data.hiddenCount,
               })}
             </span>
+            {viewedCount > 0 && filesState.data.files.length > 0 && (
+              <span
+                className={styles.filesViewedSummary}
+                data-testid="pr-panel-files-viewed-count"
+              >
+                {t(
+                  filesState.data.hiddenCount > 0
+                    ? 'prPanel.files.viewedCountPartial'
+                    : 'prPanel.files.viewedCount',
+                  {
+                    viewed: viewedCount,
+                    total:
+                      filesState.data.files.length +
+                      filesState.data.hiddenCount,
+                  },
+                )}
+              </span>
+            )}
             <span className={styles.statAdded}>
               +{filesState.data.additions}
             </span>
@@ -980,9 +1068,13 @@ export function PrPanelChangesSection({
                 refreshServerDiffOnFirstExpand={refreshServerDiffOnFirstExpand}
                 onInitialDiffRefreshConsumed={onInitialDiffRefreshConsumed}
                 fetchFileDiff={fetchFileDiff}
+                onHeadMismatch={onDiffHeadMismatch}
                 onRefreshPr={onRefreshPr}
                 onAddToChatText={onAddToChatText}
                 fmtFile={fmtFile}
+                viewedSupported={viewedSupported}
+                pendingViewedPaths={pendingViewedPaths}
+                onToggleFileViewed={onToggleFileViewed}
               />
             </>
           )}

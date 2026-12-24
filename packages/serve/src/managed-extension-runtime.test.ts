@@ -118,11 +118,17 @@ describe('ManagedExtensionRuntime', () => {
     await original.prepare('root', input);
     await original.activate('root', input.operationId);
     const restarted = new ManagedExtensionRuntime(deps);
+    expect(
+      await restarted.operationStatus('root', input.operationId),
+    ).toMatchObject({ state: 'prepared', revision: 1 });
     await expect(restarted.activate('root', input.operationId)).rejects.toThrow(
       'reprepare',
     );
     await restarted.prepare('root', input);
     await restarted.activate('root', input.operationId);
+    expect(
+      await restarted.operationStatus('root', input.operationId),
+    ).toMatchObject({ state: 'active', revision: 1 });
     expect(deps.drain).toHaveBeenCalledTimes(1);
     expect(deps.install).toHaveBeenCalledTimes(2);
   });

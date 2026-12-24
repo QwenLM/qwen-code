@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   useUsageDashboard,
   type DaemonUsageRange,
   type DaemonUsageModelShare,
+  type UsageDashboardProgress,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
@@ -20,7 +21,10 @@ import {
 import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
-import { usageDashboardMessages } from './usage-dashboard-messages';
+import {
+  usageDashboardMessages,
+  type UsageDashboardMessages,
+} from './usage-dashboard-messages';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -202,6 +206,200 @@ function MiniBars({
   );
 }
 
+const INLINE_PROGRESS_DELAY_MS = 300;
+
+function useDelayedFlag(
+  active: boolean,
+  delayMs: number,
+  resetKey: string,
+): boolean {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(false);
+    if (!active) return;
+    const timer = setTimeout(() => setVisible(true), delayMs);
+    return () => clearTimeout(timer);
+  }, [active, delayMs, resetKey]);
+  return visible;
+}
+
+function useLoadingElapsedSeconds(
+  loading: boolean,
+  serverElapsedMs: number | undefined,
+  queryKey: string,
+): number {
+  const startedAtRef = useRef<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!loading) {
+      startedAtRef.current = null;
+      setElapsedSec(0);
+      return;
+    }
+    startedAtRef.current = Date.now();
+    setElapsedSec(0);
+    const timer = setInterval(() => {
+      if (startedAtRef.current === null) return;
+      setElapsedSec(
+        Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)),
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loading, queryKey]);
+
+  useEffect(() => {
+    if (!loading || serverElapsedMs === undefined || serverElapsedMs <= 0) {
+      return;
+    }
+    const serverOrigin = Date.now() - serverElapsedMs;
+    if (startedAtRef.current === null || serverOrigin < startedAtRef.current) {
+      startedAtRef.current = serverOrigin;
+    }
+    setElapsedSec((prev) => Math.max(prev, Math.floor(serverElapsedMs / 1000)));
+  }, [loading, serverElapsedMs, queryKey]);
+
+  return elapsedSec;
+}
+
+function stageLabelFor(
+  progress: UsageDashboardProgress | undefined,
+  fallbackLabel: string,
+  labels: UsageDashboardMessages,
+): string {
+  if (!progress) return fallbackLabel;
+  switch (progress.stage) {
+    case 'history':
+      return labels.stageHistory;
+    case 'ledgers':
+      return labels.stageLedgers;
+    case 'discovering':
+      return labels.stageDiscovering;
+    case 'scanning':
+      return labels.stageScanning;
+    case 'aggregating':
+      return labels.stageAggregating;
+    default:
+      return fallbackLabel;
+  }
+}
+
+function UsageLoadingProgress({
+  progress,
+  elapsedSec,
+  fallbackLabel,
+  labels,
+  compact = false,
+}: {
+  progress?: UsageDashboardProgress;
+  elapsedSec: number;
+  fallbackLabel: string;
+  labels: UsageDashboardMessages;
+  compact?: boolean;
+}) {
+  const stageLabel = stageLabelFor(progress, fallbackLabel, labels);
+
+  let determinateValue: number | undefined;
+  let determinateMax: number | undefined;
+  let percent: number | undefined;
+  if (
+    progress?.stage === 'scanning' &&
+    progress.totalFiles !== undefined &&
+    progress.totalFiles > 0
+  ) {
+    determinateMax = progress.totalFiles;
+    determinateValue = Math.min(progress.scannedFiles ?? 0, determinateMax);
+    percent = Math.min(
+      100,
+      Math.round((determinateValue / determinateMax) * 100),
+    );
+  } else if (
+    progress?.stage === 'ledgers' &&
+    progress.totalRoots !== undefined &&
+    progress.totalRoots > 1
+  ) {
+    determinateMax = progress.totalRoots;
+    determinateValue = Math.min(progress.completedRoots ?? 0, determinateMax);
+    percent = Math.min(
+      100,
+      Math.round((determinateValue / determinateMax) * 100),
+    );
+  }
+
+  const details: string[] = [];
+  if (progress) {
+    const scanned = progress.scannedFiles ?? 0;
+    if (
+      progress.totalFiles !== undefined &&
+      progress.totalFiles > 0 &&
+      (progress.stage === 'scanning' || scanned > 0)
+    ) {
+      const pct = Math.min(
+        100,
+        Math.round(
+          (Math.min(scanned, progress.totalFiles) / progress.totalFiles) * 100,
+        ),
+      );
+      details.push(labels.scannedOfTotal(scanned, progress.totalFiles, pct));
+    } else if (scanned > 0) {
+      details.push(labels.scannedCount(scanned));
+    }
+    if (progress.cachedFiles && progress.cachedFiles > 0) {
+      details.push(labels.cachedFiles(progress.cachedFiles));
+    }
+    if (progress.skippedFiles && progress.skippedFiles > 0) {
+      details.push(labels.skippedFiles(progress.skippedFiles));
+    }
+    if (progress.totalRoots !== undefined && progress.totalRoots > 1) {
+      details.push(
+        labels.workspacesProgress(
+          Math.min(progress.completedRoots ?? 0, progress.totalRoots),
+          progress.totalRoots,
+        ),
+      );
+    }
+  }
+
+  return (
+    <div className={compact ? styles.progressBanner : styles.progressCard}>
+      <div className={styles.progressHeader}>
+        <span className={styles.progressStage} role="status" aria-live="polite">
+          {stageLabel}
+        </span>
+        {elapsedSec >= 1 && (
+          <span className={styles.progressElapsed} dir="ltr" aria-hidden="true">
+            {elapsedSec}s
+          </span>
+        )}
+      </div>
+      <div
+        className={styles.progressTrack}
+        role="progressbar"
+        aria-label={stageLabel}
+        {...(determinateMax !== undefined && determinateValue !== undefined
+          ? {
+              'aria-valuemin': 0,
+              'aria-valuemax': determinateMax,
+              'aria-valuenow': determinateValue,
+            }
+          : {})}
+      >
+        <div
+          className={
+            percent !== undefined
+              ? styles.progressFill
+              : styles.progressFillIndeterminate
+          }
+          style={percent !== undefined ? { width: `${percent}%` } : undefined}
+        />
+      </div>
+      {details.length > 0 && (
+        <div className={styles.progressMeta}>{details.join(' · ')}</div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Daemon Status "统计 / Usage" tab: a Today/7D/30D period toggle over the
  * selected range's totals + breakdown, a ~12-month token heatmap, and — below
@@ -211,18 +409,31 @@ function MiniBars({
  */
 export function UsageDashboardTab() {
   const { t, language } = useI18n();
-  const labels = usageDashboardMessages[language];
+  const labels = usageDashboardMessages[language] ?? usageDashboardMessages.en;
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const [lastToday, setLastToday] = useState<string>();
   const toolbar = useRef<HTMLDivElement>(null);
-  const { dashboard, loading, error, reload } = useUsageDashboard({
+  const queryKey = `${range}:${date ?? ''}`;
+  const { dashboard, loading, error, reload, progress } = useUsageDashboard({
     range,
     date,
     heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
     autoLoad: true,
   });
+  const elapsedSec = useLoadingElapsedSeconds(
+    loading,
+    progress?.elapsedMs,
+    queryKey,
+  );
+  const delayedInlineLoading = useDelayedFlag(
+    loading && Boolean(dashboard),
+    INLINE_PROGRESS_DELAY_MS,
+    queryKey,
+  );
+  const showInlineProgress =
+    loading && (delayedInlineLoading || progress !== undefined);
 
   // Keep the daemon's calendar available while the next query loads or fails.
   const today = dashboard ? dashboard.recentDaily?.at(-1)?.date : lastToday;
@@ -314,7 +525,14 @@ export function UsageDashboardTab() {
       <div className={styles.usage}>
         {periodToggle}
         {loading ? (
-          <div className={styles.state}>{t('daemon.usage.loading')}</div>
+          <div className={styles.state}>
+            <UsageLoadingProgress
+              progress={progress}
+              elapsedSec={elapsedSec}
+              fallbackLabel={t('daemon.usage.loading')}
+              labels={labels}
+            />
+          </div>
         ) : error ? (
           <div className={styles.state}>
             <div>
@@ -418,6 +636,15 @@ export function UsageDashboardTab() {
   return (
     <div className={styles.usage} aria-busy={loading}>
       {periodToggle}
+      {showInlineProgress && (
+        <UsageLoadingProgress
+          progress={progress}
+          elapsedSec={elapsedSec}
+          fallbackLabel={t('daemon.usage.loading')}
+          labels={labels}
+          compact
+        />
+      )}
 
       <header className={styles.hero}>
         <div className={styles.heroMain}>
