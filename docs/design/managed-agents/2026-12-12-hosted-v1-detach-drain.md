@@ -55,7 +55,7 @@ flowchart TD
 
 ## Acceptance cases
 
-Existing databases apply the incremental V11 migration and retain their data. Upgrade all Broker replicas to the same version before exercising the mount lease protocol. [V11 migration](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V11__runtime_mount_leases.sql)
+Existing databases apply the incremental V12 migration and retain their data. Upgrade all Broker replicas to the same version before exercising the mount lease protocol. [V12 migration](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V12__runtime_mount_leases.sql)
 
 | Scenario                                | Expected outcome                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

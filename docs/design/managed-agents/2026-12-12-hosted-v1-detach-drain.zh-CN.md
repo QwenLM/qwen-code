@@ -55,7 +55,7 @@ flowchart TD
 
 ## 验收用例
 
-现有数据库通过 V11 增量迁移升级并保留原有数据。先将所有 Broker 副本升级至同一版本，再验证挂载租约协议。[V11 迁移](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V11__runtime_mount_leases.sql)
+现有数据库通过 V12 增量迁移升级并保留原有数据。先将所有 Broker 副本升级至同一版本，再验证挂载租约协议。[V12 迁移](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V12__runtime_mount_leases.sql)
 
 | 场景               | 预期结果                                                                                                                                                                                                                                   |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
