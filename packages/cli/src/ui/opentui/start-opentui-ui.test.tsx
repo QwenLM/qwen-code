@@ -350,7 +350,7 @@ function buildConfig(authType: 'qwen-oauth' | 'none' = 'qwen-oauth'): Config {
     getScreenReader: () => false,
     getTargetDir: () => '/tmp/project',
     getApprovalMode: () => 'default',
-    canPromptForForegroundSubagentApproval: () => true,
+    canPromptForSubagentApproval: () => true,
     isInteractive: () => false,
     getSdkMode: () => false,
     getAuthType: () => (authType === 'none' ? undefined : authType),
@@ -1542,11 +1542,11 @@ describe('startOpenTuiUI fallback contract', () => {
     expect(mocks.state.cleanups).toHaveLength(0);
   });
 
-  it('restores foreground subagent approvals when rendering falls back to Ink', async () => {
+  it('restores subagent approvals when rendering falls back to Ink', async () => {
     const config = buildConfig();
     let enabledDuringRender: boolean | undefined;
     mocks.state.root.render.mockImplementationOnce(() => {
-      enabledDuringRender = config.canPromptForForegroundSubagentApproval();
+      enabledDuringRender = config.canPromptForSubagentApproval();
       throw new Error('render failed');
     });
     expect(
@@ -1559,7 +1559,7 @@ describe('startOpenTuiUI fallback contract', () => {
       ),
     ).toBe(false);
     expect(enabledDuringRender).toBe(false);
-    expect(config.canPromptForForegroundSubagentApproval()).toBe(true);
+    expect(config.canPromptForSubagentApproval()).toBe(true);
   });
 
   it('boots, arms the teardown cleanups, and returns true on success', async () => {
@@ -1572,7 +1572,7 @@ describe('startOpenTuiUI fallback contract', () => {
       {} as InitializationResult,
     );
     expect(started).toBe(true);
-    expect(config.canPromptForForegroundSubagentApproval()).toBe(false);
+    expect(config.canPromptForSubagentApproval()).toBe(false);
     expect(mocks.state.stderrLines).toHaveLength(0);
     expect(mocks.state.cleanups.length).toBeGreaterThanOrEqual(3);
     expect(config.trackSessionRegistration).toHaveBeenCalled();

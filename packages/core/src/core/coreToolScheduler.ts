@@ -322,6 +322,7 @@ import {
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from '../agents/runtime/agent-context.js';
+import { isInForkExecution } from '../tools/agent/fork-subagent.js';
 import {
   isImagePart,
   normalizeParts,
@@ -4887,10 +4888,10 @@ export class CoreToolScheduler {
               agentId !== null &&
               !this.config.getShouldAvoidPermissionPrompts?.() &&
               (isStreamJson ||
-                (this.config.canPromptForForegroundSubagentApproval?.() ===
-                  false &&
-                  this.config.getBackgroundTaskRegistry().get(agentId)
-                    ?.isBackgrounded === false));
+                (this.config.canPromptForSubagentApproval?.() === false &&
+                  (isInForkExecution() ||
+                    this.config.getBackgroundTaskRegistry().get(agentId) !==
+                      undefined)));
             const isNonInteractiveDeny =
               isNonInteractive &&
               // A programmatic host cannot provide a human-only confirmation.
@@ -5224,7 +5225,7 @@ export class CoreToolScheduler {
             if (isNonInteractiveDeny || cannotAskSubagentApproval) {
               const subagentDenialReason = isStreamJson
                 ? 'the stream-JSON host cannot answer approval requests from subagents.'
-                : 'the client cannot answer approval requests from this foreground subagent.';
+                : 'the client cannot answer approval requests from this subagent.';
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage

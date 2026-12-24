@@ -610,7 +610,7 @@ const allowOnce = () => ({
         expect(JSON.stringify(result.requests)).toContain(
           depth === 1
             ? 'Approval fixture body.'
-            : 'the client cannot answer approval requests from this foreground subagent.',
+            : 'the client cannot answer approval requests from this subagent.',
         );
       },
       120_000,

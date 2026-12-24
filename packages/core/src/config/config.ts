@@ -13786,8 +13786,8 @@ export class Config {
     return false;
   }
 
-  /** Whether foreground subagent confirmations can reach an approval UI. */
-  canPromptForForegroundSubagentApproval(): boolean {
+  /** Whether subagent confirmations can reach an approval UI. */
+  canPromptForSubagentApproval(): boolean {
     return true;
   }
 

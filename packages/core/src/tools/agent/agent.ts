@@ -113,6 +113,7 @@ import type {
   AgentFinishEvent,
   AgentErrorEvent,
   AgentApprovalRequestEvent,
+  AgentApprovalResolvedEvent,
   AgentUsageEvent,
 } from '../../agents/runtime/agent-events.js';
 import {
@@ -1805,8 +1806,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     captureWorkflowDetails = false,
     eventEmitter = this.eventEmitter,
   ): void {
-    let pendingConfirmationCallId: string | undefined;
+    const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
     const preserveProtocolPayloads = !this.config.isInteractive();
+    const nextConfirmation = () => {
+      const next = pendingConfirmations.entries().next().value;
+      return {
+        pendingConfirmationCallId: next?.[0],
+        pendingConfirmation: next?.[1],
+      };
+    };
 
     eventEmitter.on(AgentEventType.START, () => {
       this.updateDisplay({ status: 'running' }, updateOutput);
@@ -1866,27 +1874,26 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             : {}),
         };
 
-        // When a tool result arrives for the tool that had a pending
-        // confirmation, clear the stale prompt. This handles the case where
-        // the IDE diff-tab accept resolved the tool via CoreToolScheduler's
-        // IDE confirmation handler, which bypasses the UI's onConfirm wrapper.
-        const clearPending =
-          pendingConfirmationCallId === event.callId
-            ? { pendingConfirmation: undefined }
-            : {};
-        if (pendingConfirmationCallId === event.callId) {
-          pendingConfirmationCallId = undefined;
-        }
-
+        pendingConfirmations.delete(event.callId);
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            ...clearPending,
+            ...nextConfirmation(),
           },
           updateOutput,
         );
       }
     });
+
+    eventEmitter.on(
+      AgentEventType.TOOL_APPROVAL_RESOLVED,
+      (...args: unknown[]) => {
+        const event = args[0] as AgentApprovalResolvedEvent;
+        if (pendingConfirmations.delete(event.callId)) {
+          this.updateDisplay(nextConfirmation(), updateOutput);
+        }
+      },
+    );
 
     eventEmitter.on(AgentEventType.FINISH, (...args: unknown[]) => {
       const event = args[0] as AgentFinishEvent;
@@ -1949,8 +1956,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           });
         }
 
-        // Bridge scheduler confirmation details to UI inline prompt
-        pendingConfirmationCallId = event.callId;
         const details: ToolCallConfirmationDetails = {
           ...(event.confirmationDetails as Omit<
             ToolCallConfirmationDetails,
@@ -1960,9 +1965,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             outcome: ToolConfirmationOutcome,
             payload?: ToolConfirmationPayload,
           ) => {
-            // Clear the inline prompt immediately
-            // and optimistically mark the tool as executing for proceed outcomes.
-            pendingConfirmationCallId = undefined;
+            if (pendingConfirmations.get(event.callId) !== details) return;
+            pendingConfirmations.delete(event.callId);
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -1983,28 +1987,21 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   status: 'executing',
                 };
               }
-              this.updateDisplay(
-                {
-                  toolCalls: [...this.currentToolCalls!],
-                  pendingConfirmation: undefined,
-                },
-                updateOutput,
-              );
-            } else {
-              this.updateDisplay(
-                { pendingConfirmation: undefined },
-                updateOutput,
-              );
             }
 
+            this.updateDisplay(
+              { toolCalls: [...this.currentToolCalls!], ...nextConfirmation() },
+              updateOutput,
+            );
             await event.respond(outcome, payload);
           },
         } as ToolCallConfirmationDetails;
 
+        pendingConfirmations.set(event.callId, details);
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            pendingConfirmation: details,
+            ...nextConfirmation(),
           },
           updateOutput,
         );
@@ -4857,6 +4854,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
       if (isFork) {
         const forkMonitorInputs = createLocalExternalInputQueue();
+        agentConfig.canPromptForSubagentApproval = () => false;
         subagent.setExternalMessageProvider?.(() => forkMonitorInputs.drain());
         subagent.setExternalMessageWaiter?.((waitSignal) =>
           forkMonitorInputs.wait(waitSignal),
@@ -5096,14 +5094,14 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
-      // The main session can display direct foreground prompts. A foreground
-      // parent agent cannot display another agent's prompts on its behalf.
-      const hasInlineApprovalResponder =
-        this.config.canPromptForForegroundSubagentApproval?.() !== false &&
-        (parentAgentId === null ||
+      // A registry bridge can only deliver approvals when the client has
+      // a responder. Without a bridge, only direct foreground prompts work.
+      const hasApprovalResponder =
+        this.config.canPromptForSubagentApproval?.() !== false &&
+        (cleanupNestedApprovalBridge !== undefined ||
+          parentAgentId === null ||
           registry.get(parentAgentId)?.isBackgrounded !== false);
-      agentConfig.canPromptForForegroundSubagentApproval = () =>
-        cleanupNestedApprovalBridge !== undefined || hasInlineApprovalResponder;
+      agentConfig.canPromptForSubagentApproval = () => hasApprovalResponder;
       // Without such an ancestor the prompt is answered inline in the parent
       // session. Record it on this entry too, so the live panel says the
       // agent is waiting for approval instead of showing its last activity.
