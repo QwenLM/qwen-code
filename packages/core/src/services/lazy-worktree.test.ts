@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
 import { FileDiscoveryService } from './fileDiscoveryService.js';
@@ -215,6 +216,80 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('user');
     expect(await fs.readdir(cwd)).not.toContain('space\nand newline');
   });
+  async function installHusky() {
+    const cli = fileURLToPath(
+      new URL('../../../../node_modules/husky/bin.js', import.meta.url),
+    );
+    execFileSync(process.execPath, [cli], {
+      cwd: root,
+      env: { PATH: process.env['PATH'], HOME: root, HUSKY: '1' },
+    });
+    expect(git(root, 'config', 'core.hooksPath')).toBe('.husky/_');
+    return path.join(root, '.husky');
+  }
+
+  it('invokes the exact idle Husky wrapper once like native worktree add', async () => {
+    const dir = await installHusky();
+    const log = path.join(root, '.git/probe');
+    vi.stubEnv('HUSKY', '1');
+    const bin = path.join(root, '.git/bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'sh'),
+      `#!/bin/sh
+case "$1" in */.husky/_/post-checkout)
+  printf '%s\\n' "$1|$2|$3|$4|$(pwd -P)|$(readlink /proc/self/fd/0)|$(env | sort | sed '/^PWD=/d' | sha256sum)" >> '${log}' ;;
+esac
+exec /bin/sh "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+    const service = new GitWorktreeService(root);
+    const native = await service.createUserWorktree('native', base, {
+      detached: true,
+    });
+    expect(native.success).toBe(true);
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(true);
+    await materializeLazyWorktree(cwd);
+    const records = (await fs.readFile(log, 'utf8')).trim().split('\n');
+    expect(records).toHaveLength(2);
+    expect(records[0]).toContain(
+      `${dir}/_/post-checkout|${'0'.repeat(40)}|${base}|1|${native.worktree!.path}|`,
+    );
+    expect(records[1]).toBe(records[0].replace(native.worktree!.path, cwd));
+  });
+
+  it('does not treat a linked Husky helper as an idle local wrapper', async () => {
+    const dir = await installHusky();
+    const helper = path.join(dir, '_/h');
+    const outside = path.join(root, '.git/helper');
+    await fs.rename(helper, outside);
+    await fs.symlink(outside, helper);
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(false);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+  });
+  it.each(['post-checkout', '_/h', '_/post-checkout'])(
+    'keeps Husky eager when %s has custom behavior',
+    async (name) => {
+      const dir = await installHusky();
+      await fs.appendFile(path.join(root, '.git/info/exclude'), '\n.husky/\n');
+      await fs.appendFile(
+        path.join(dir, name),
+        '\ntest -f src/a && pwd > hook-ran\n',
+      );
+      const cwd = await create();
+      expect(await isLazyWorktree(cwd)).toBe(false);
+      expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe(
+        'original',
+      );
+      if (name === 'post-checkout')
+        expect(
+          (await fs.readFile(path.join(cwd, 'hook-ran'), 'utf8')).trim(),
+        ).toBe(cwd);
+    },
+  );
   it('honors a source-only executable relative post-checkout in the target cwd', async () => {
     git(root, 'config', 'core.hooksPath', '.hooks/_');
     await fs.appendFile(path.join(root, '.git/info/exclude'), '\n.hooks/\n');

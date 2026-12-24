@@ -1910,6 +1910,7 @@ export interface WorktreeSetupConfig {
 
 export interface CreateWorktreeResult {
   success: boolean;
+  checkoutDecision?: string;
   worktree?: WorktreeInfo;
   error?: string;
   /**
@@ -4126,7 +4127,7 @@ export class GitWorktreeService {
       customExcludeRuleAdded = await this.ensureWorktreesGitignored(slug);
       signal?.throwIfAborted();
 
-      const lazy =
+      const plan =
         options?.lazy &&
         detached &&
         this.userWorktreeRoot.isDefault &&
@@ -4134,6 +4135,7 @@ export class GitWorktreeService {
         !options.dirtyStateSource
           ? await planLazyCheckout(this.sourceRepoPath, base)
           : undefined;
+      const lazy = typeof plan === 'object' ? plan : undefined;
       signal?.throwIfAborted();
       gitAddStarted = true;
       await git.raw(
@@ -4210,7 +4212,21 @@ export class GitWorktreeService {
         isActive: true,
         createdAt: Date.now(),
       };
-      return { success: true, worktree, carriedPaths, carriedEntries };
+      return {
+        success: true,
+        worktree,
+        carriedPaths,
+        carriedEntries,
+        ...(options?.lazy
+          ? {
+              checkoutDecision: lazy
+                ? lazy.huskyRoot
+                  ? 'deferred:idle-husky'
+                  : 'deferred:eligible'
+                : `eager:${plan ?? 'unsupported-options'}`,
+            }
+          : {}),
+      };
     } catch (error) {
       if (checkoutCreatedByThisCall) {
         await this.removeWorktree(

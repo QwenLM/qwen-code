@@ -67,7 +67,11 @@ import {
   isBareMode,
   isTruthy,
 } from '@qwen-code/qwen-code-core/utils/bareMode.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  runWithDebugLogSession,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { needsStartupHooks, needsMcpCheckout } from './lazy-startup.js';
 import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
@@ -1545,33 +1549,52 @@ export async function loadCliConfig(
     }
   }
 
-  if (
-    workingDir !== cwd &&
-    (await isLazyWorktree(workingDir)) &&
-    (lspEnabled ||
+  let checkoutDecision: string | undefined;
+  if (workingDir !== cwd && (await isLazyWorktree(workingDir))) {
+    const reasons: string[] = [];
+    if (lspEnabled) reasons.push('lsp');
+    if (
       settings.context?.fileName ||
       settings.context?.fileFiltering?.customIgnoreFiles ||
       settings.context?.includeDirectories?.length ||
-      argv.includeDirectories?.length ||
-      settings.memory?.mem0 ||
-      argv.mcpConfig ||
+      argv.includeDirectories?.length
+    )
+      reasons.push('context');
+    if (
       argv.extensions?.length ||
       overrideExtensions?.length ||
       (fs.existsSync(Storage.getUserExtensionsDir()) &&
         fs
           .readdirSync(Storage.getUserExtensionsDir())
-          .some((name) => name !== 'extension-enablement.json')) ||
-      fs.existsSync(path.join(cwd, '.mcp.json')) ||
-      [
-        settings.hooks,
-        hooksConfig?.projectHooks,
-        hooksConfig?.userHooks,
-        hooksConfig?.systemHooks,
-        settings.mcpServers,
-        sessionMcpServers,
-      ].some((value) => Object.keys(value ?? {}).length > 0))
-  ) {
-    await materializeLazyWorktree(workingDir);
+          .some((name) => name !== 'extension-enablement.json'))
+    )
+      reasons.push('extensions');
+    if (
+      !settings.disableAllHooks &&
+      needsStartupHooks(
+        resolveHookSettingsForConfig(
+          settings.hooks,
+          hooksConfig,
+          bareMode || safeMode,
+        ),
+      )
+    )
+      reasons.push('startup-hook');
+    if (
+      settings.memory?.mem0 ||
+      argv.mcpConfig ||
+      fs.existsSync(path.join(cwd, '.mcp.json'))
+    )
+      reasons.push('mcp-config');
+    if (
+      (!bareMode && !safeMode && needsMcpCheckout(settings.mcpServers)) ||
+      needsMcpCheckout(sessionMcpServers)
+    )
+      reasons.push('mcp-local-or-unknown');
+    checkoutDecision = reasons.length
+      ? `eager:${reasons.join(',')}`
+      : 'deferred:no-startup-dependency';
+    if (reasons.length) await materializeLazyWorktree(workingDir);
   }
 
   const fileService = provisionalWorkspace
@@ -2864,6 +2887,10 @@ export async function loadCliConfig(
   }
 
   const config = new Config(configParams);
+  if (checkoutDecision)
+    runWithDebugLogSession(config, () =>
+      debugLogger.info(`lazy-worktree: startup=${checkoutDecision}`),
+    );
   if (gateHooks && commandLineYolo) {
     // Leaving YOLO ends the exemption: gate the hooks now, not on the next
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while

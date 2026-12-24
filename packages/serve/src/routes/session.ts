@@ -2686,6 +2686,7 @@ export function registerSessionRoutes(
           baseBranch?: string;
         }
       | undefined;
+    let checkoutDecision: string | undefined;
     let worktreeBaseBranch: string | undefined;
     let worktreeBaseCommit: string | undefined;
     let worktreeRootParsed: ParsedWorktreeRoot | undefined;
@@ -3132,6 +3133,12 @@ export function registerSessionRoutes(
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
         }
+        if (wtReq['lazy'] === true) {
+          checkoutDecision =
+            'checkoutDecision' in wtResult
+              ? wtResult.checkoutDecision
+              : 'eager:ineligible-request';
+        }
         worktreeMeta = {
           slug,
           path: wtResult.worktree.path,
@@ -3336,6 +3343,10 @@ export function registerSessionRoutes(
         );
       };
       if (daemonLog) {
+        if (checkoutDecision)
+          daemonLog.info(`lazy-worktree: git=${checkoutDecision}`, {
+            sessionId: session.sessionId,
+          });
         daemonLog.info(
           session.attached ? 'session attached' : 'session spawned',
           { sessionId: session.sessionId, clientId: session.clientId },

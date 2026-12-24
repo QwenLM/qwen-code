@@ -4,14 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { gitEnv, runGit } from '../utils/git-branches.js';
-import { NO_EXEC_CONFIG, readFirstLineNoFollow } from '../utils/gitUtils.js';
+import {
+  NO_EXEC_CONFIG,
+  NO_EXEC_CONFIG_SETTINGS,
+  readFirstLineNoFollow,
+} from '../utils/gitUtils.js';
 import {
   DEFAULT_CONTEXT_FILENAME,
   AGENT_CONTEXT_FILENAME,
@@ -65,34 +71,81 @@ async function exists(file: string) {
   }
 }
 
-export async function planLazyCheckout(root: string, base: string) {
-  if (process.platform !== 'linux' || !commit.test(base)) return undefined;
+// Husky 9.1.7 exits before loading user init files when the business script is absent.
+async function idleHusky(root: string) {
+  const dir = path.join(root, '.husky/_');
+  if (
+    process.env['HUSKY'] === '2' ||
+    !process.env['PATH'] ||
+    (await runGit(root, ['rev-parse', '--git-path', 'hooks'])) !==
+      '.husky/_\n' ||
+    (await fs.realpath(dir)) !== dir ||
+    (await exists(path.join(root, '.husky/post-checkout')))
+  )
+    return false;
+  for (const [name, digest] of [
+    [
+      'post-checkout',
+      '34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2',
+    ],
+    ['h', '70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680'],
+  ]) {
+    const file = path.join(dir, name);
+    const stat = await fs.lstat(file);
+    if (
+      !stat.isFile() ||
+      stat.size > 4096 ||
+      createHash('sha256')
+        .update(await fs.readFile(file))
+        .digest('hex') !== digest
+    )
+      return false;
+  }
+  return true;
+}
+
+interface LazyPlan {
+  deferred: string[];
+  huskyRoot?: string;
+}
+
+export async function planLazyCheckout(
+  root: string,
+  base: string,
+): Promise<LazyPlan | string> {
+  if (process.platform !== 'linux' || !commit.test(base))
+    return 'platform-or-base';
   try {
     const gitDir = path.join(root, '.git');
     if (
       !(await fs.lstat(gitDir)).isDirectory() ||
       (await fs.realpath(root)) !== root
     )
-      return undefined;
+      return 'unsupported-root';
     if (
       (await exists(path.join(gitDir, 'config.worktree'))) ||
       (await exists(path.join(gitDir, 'info/attributes')))
     )
-      return undefined;
+      return 'worktree-config-or-attributes';
     const config = await runGit(root, ['config', '--list', '--name-only']);
     if (
       /^(?:core\.(?:sparsecheckout|worktree|fsmonitor|attributesfile)$|index\.sparse$|includeif\.)/m.test(
         config,
       )
     )
-      return undefined;
+      return 'git-config';
+    let huskyRoot: string | undefined;
     // worktree add finds a relative hook in the source but runs it in the new cwd.
     const hooks = (
       await runGit(root, ['rev-parse', '--git-path', 'hooks'])
     ).replace(/\n$/, '');
     if (!hooks || hooks.includes('\n') || hooks.split('/').includes('..'))
-      return undefined;
+      return 'hook-path';
     const hookDir = path.resolve(root, hooks);
+    if (path.isAbsolute(hooks) && hookDir !== path.join(gitDir, 'hooks'))
+      return 'external-hooks';
+    if ((await exists(hookDir)) && (await fs.realpath(hookDir)) !== hookDir)
+      return 'hook-path';
     const checkoutHooks = [
       'post-checkout',
       'post-index-change',
@@ -102,14 +155,22 @@ export async function planLazyCheckout(root: string, base: string) {
       const file = path.join(hookDir, hook);
       if (await exists(file)) {
         const stat = await fs.lstat(file);
-        if (!stat.isFile() || (stat.mode & 0o111) !== 0) return undefined;
+        if (!stat.isFile()) return 'hook-path';
+        if ((stat.mode & 0o111) === 0) continue;
+        if (
+          hook !== 'post-checkout' ||
+          hooks !== '.husky/_' ||
+          !(await idleHusky(root))
+        )
+          return 'git-hook';
+        huskyRoot = root;
       }
     }
     if (
       (await exists(path.join(root, '.husky'))) &&
       !/^core\.hookspath$/m.test(config)
     )
-      return undefined;
+      return 'hook-path';
     if (
       await runGit(root, [
         'status',
@@ -118,7 +179,7 @@ export async function planLazyCheckout(root: string, base: string) {
         '--ignore-submodules=none',
       ])
     )
-      return undefined;
+      return 'dirty';
     await runGit(root, ['diff-index', '--quiet', '--cached', base, '--']);
     const listing = await runGit(root, ['ls-files', '-v', '--stage', '-z']);
     const deferred: string[] = [];
@@ -128,8 +189,9 @@ export async function planLazyCheckout(root: string, base: string) {
         !/^H 100(?:644|755) [0-9a-f]+ 0\t/.test(record) ||
         record.includes('\uFFFD')
       )
-        return undefined;
+        return 'index-entry';
       const name = record.slice(record.indexOf('\t') + 1);
+      if (huskyRoot && name === '.husky/post-checkout') return 'git-hook';
       const leaf = path.basename(name);
       if (
         /(^|\/)(\.claude|\.mcp\.json|\.gitmodules|\.qwen-session|\.env)(\/|$)/.test(
@@ -141,29 +203,27 @@ export async function planLazyCheckout(root: string, base: string) {
         (checkoutHooks.includes(leaf) &&
           path.dirname(path.join(root, name)) === hookDir)
       )
-        return undefined;
+        return 'project-integration';
       if (
         leaf === '.gitattributes' &&
         !ordinaryAttributes(await runGit(root, ['show', `${base}:${name}`]))
       )
-        return undefined;
+        return 'attributes';
       if (
         (leaf === AGENT_CONTEXT_FILENAME ||
           leaf === DEFAULT_CONTEXT_FILENAME ||
           leaf === LOCAL_CONTEXT_FILENAME) &&
         /(?:^|\s)@/.test(await runGit(root, ['show', `${base}:${name}`]))
       )
-        return undefined;
+        return 'instruction-import';
       if (!startupFile(name)) deferred.push(name);
     }
-    if (
-      !deferred.length ||
-      (await runGit(root, ['rev-parse', 'HEAD'])).trim() !== base
-    )
-      return undefined;
-    return deferred;
+    if (!deferred.length) return 'no-deferred-files';
+    if ((await runGit(root, ['rev-parse', 'HEAD'])).trim() !== base)
+      return 'base-changed';
+    return { deferred, huskyRoot };
   } catch {
-    return undefined;
+    return 'probe-failed';
   }
 }
 
@@ -232,16 +292,46 @@ async function verifyCheckout(cwd: string, pending: string, base: string) {
     throw new Error('Lazy worktree identity or base changed');
 }
 
+async function runIdleHusky(root: string, cwd: string, base: string) {
+  // git hook run would look in the target and inject GIT_DIR. Match worktree add instead.
+  const execPath = (await runGit(root, ['--exec-path'])).trimEnd();
+  const env = gitEnv();
+  if (!path.isAbsolute(execPath) || !(await idleHusky(root)))
+    throw new Error('Post-checkout hook changed');
+  const child = spawn(
+    path.join(root, '.husky/_/post-checkout'),
+    ['0'.repeat(base.length), base, '1'],
+    {
+      cwd,
+      stdio: 'ignore',
+      timeout: 30000,
+      env: {
+        ...env,
+        GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS: 'true',
+        GIT_EXEC_PATH: execPath,
+        GIT_PREFIX: '',
+        PATH: `${execPath}:${env['PATH']}`,
+        GIT_CONFIG_PARAMETERS: NO_EXEC_CONFIG_SETTINGS.map(
+          (setting) => `'${setting.replace('=', "'='")}'`,
+        ).join(' '),
+      },
+    },
+  );
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new Error('Post-checkout hook failed');
+}
+
 export async function initializeLazyCheckout(
   cwd: string,
   base: string,
-  deferred: string[],
+  { deferred, huskyRoot }: LazyPlan,
 ) {
   const pending = pendingPath(cwd)!;
   await verifyCheckout(cwd, pending, base);
   await runGit(cwd, ['read-tree', base]);
   await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
   await runGit(cwd, ['checkout-index', '--all']);
+  if (huskyRoot) await runIdleHusky(huskyRoot, cwd, base);
   await fs.writeFile(pending, base, { flag: 'wx', mode: 0o600 });
 }
 

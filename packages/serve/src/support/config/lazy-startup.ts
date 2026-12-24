@@ -1,0 +1,93 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  collectDisabledHookEntries,
+  isHookDisabledByList,
+} from '@qwen-code/qwen-code-core/hooks/hook-key.js';
+import {
+  HOOKS_CONFIG_FIELDS,
+  type HookDefinition,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
+import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+
+export function needsStartupHooks({
+  systemHooks,
+  userHooks,
+  projectHooks,
+  hooks,
+}: HookSettingsForConfig): boolean {
+  const operator = collectDisabledHookEntries([systemHooks, userHooks, hooks]);
+  const project = collectDisabledHookEntries([projectHooks]);
+  for (const [scope, isProject] of [
+    [systemHooks, false],
+    [userHooks, false],
+    [projectHooks, true],
+    [hooks, false],
+  ] as const) {
+    for (const [event, definitions] of Object.entries(scope ?? {})) {
+      // ACP materializes before scheduling these hooks, including approval and failure paths.
+      if (
+        HOOKS_CONFIG_FIELDS.includes(event) ||
+        ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(event)
+      )
+        continue;
+      if (!Array.isArray(definitions)) return true;
+      for (const definition of definitions as HookDefinition[]) {
+        if (!Array.isArray(definition?.hooks)) return true;
+        for (const hook of definition.hooks) {
+          if (!hook || typeof hook !== 'object') return true;
+          if ('enabled' in hook && hook.enabled === false) continue;
+          if (isHookDisabledByList(hook, event, definition.matcher, operator))
+            continue;
+          if (
+            isProject &&
+            isHookDisabledByList(hook, event, definition.matcher, project)
+          )
+            continue;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+const remoteFields = new Set([
+  'url',
+  'httpUrl',
+  'headers',
+  'timeout',
+  'discoveryTimeoutMs',
+  'trust',
+  'description',
+  'includeTools',
+  'excludeTools',
+  'scope',
+  'alwaysLoadTools',
+]);
+
+export function needsMcpCheckout(
+  servers: Record<string, MCPServerConfig> | undefined,
+): boolean {
+  return Object.values(servers ?? {}).some((server) => {
+    if (
+      !server ||
+      Object.entries(server).some(
+        ([key, value]) => value !== undefined && !remoteFields.has(key),
+      )
+    )
+      return true;
+    const endpoint = server.httpUrl ?? server.url;
+    return (
+      (server.httpUrl !== undefined && server.url !== undefined) ||
+      typeof endpoint !== 'string' ||
+      !/^https?:\/\//.test(endpoint) ||
+      !URL.canParse(endpoint)
+    );
+  });
+}
