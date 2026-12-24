@@ -7668,18 +7668,16 @@ function getNumber(
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
-function affectsDictation(key: string, value: unknown): boolean {
-  const relevant = (name: unknown) =>
-    typeof name !== 'string' ||
-    !name ||
-    name === 'general' ||
-    name === 'general.voice' ||
-    name.startsWith('general.voice.') ||
-    name === 'voiceModel';
-  if (key !== 'settings_reloaded') return relevant(key);
-  if (!isRecord(value) || value['childReloaded'] !== true) return true;
-  const keys = value['changedKeys'];
-  return !Array.isArray(keys) || !keys.length || keys.some(relevant);
+function affectsDictation(key: string): boolean {
+  // A full reload diffs the child's last read, not the active microphone's grant.
+  return (
+    !key ||
+    key === 'settings_reloaded' ||
+    key === 'general' ||
+    key === 'general.voice' ||
+    key.startsWith('general.voice.') ||
+    key === 'voiceModel'
+  );
 }
 
 function bumpSessionEventSignals(
@@ -7743,7 +7741,7 @@ function bumpSessionEventSignals(
           }
         } else {
           settings += 1;
-          if (affectsDictation(event.key, event.value)) voiceSettings += 1;
+          if (affectsDictation(event.key)) voiceSettings += 1;
         }
         break;
       case 'workspace.mcp.budget_warning':

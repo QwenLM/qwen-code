@@ -8303,7 +8303,7 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(signals?.settingsVersion).toBe(1);
-    expect(signals?.voiceSettingsVersion).toBe(0);
+    expect(signals?.voiceSettingsVersion).toBe(1);
     expect(blocks).not.toContainEqual(
       expect.objectContaining({
         kind: 'debug',
