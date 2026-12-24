@@ -35,6 +35,7 @@ import {
   resolveEffortForModel,
   type ModelEffortCapabilities,
 } from './session-model-policy.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 type PreviewReasoningSelection = NonNullable<
   ServeWorkspaceNewSessionPolicyPreview['reasoningEffort']
@@ -276,10 +277,8 @@ function resolvePreviewReasoningEffort(
   if (values.length === 0) return undefined;
 
   const meta = isRecord(option['_meta']) ? option['_meta'] : undefined;
-  const reasoningMeta =
-    meta && isRecord(meta['qwenCode/reasoning'])
-      ? meta['qwenCode/reasoning']
-      : undefined;
+  const reasoning = meta?.[META_KEYS.reasoning];
+  const reasoningMeta = isRecord(reasoning) ? reasoning : undefined;
   const toggleOnly = reasoningMeta?.['toggleOnly'] === true;
   const canEnable = reasoningMeta?.['canEnable'] !== false;
   const enableValue =
