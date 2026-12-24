@@ -309,7 +309,7 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     expect(
       within(card).getByTestId('inbox-learning-replay-summary').textContent,
     ).toContain('Off 1');
-    // Edit & accept with 409 conflict: must refresh and NOT replay
+    // Edit & accept with 409 conflict: verify candidate replay, then refresh
     vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
       Object.assign(new Error('Conflict'), { status: 409 }),
     );
@@ -326,6 +326,7 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
     expect(inboxLearning.decideInboxProposal).toHaveBeenCalledTimes(1);
+    expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(2);
     expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
     // Switch filter to accepted and test rollback
     fireEvent.change(screen.getByLabelText('Proposal status'), {
@@ -924,6 +925,7 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         expect.any(AbortSignal),
       );
     });
+    expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(2);
   });
 
   it('updates the scheduler top bar with the committed mode after a manage apply', async () => {
