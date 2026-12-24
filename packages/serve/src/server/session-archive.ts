@@ -72,6 +72,7 @@ import {
   triggerWorktreeRetentionSweep,
   triggerWorktreeRetentionSweepForCoordinator,
 } from './worktree-retention-scheduler.js';
+import { mapBounded, mapSettledBounded } from '../concurrency.js';
 
 export interface DaemonArchiveSessionOutcome {
   applied: boolean;
@@ -102,6 +103,11 @@ export interface DaemonDeleteSessionsResult {
 }
 
 export type DaemonDeleteErrorPhase = 'close' | 'remove' | 'delete';
+
+const LIVE_SESSION_MUTATION_BLOCKED_MESSAGE =
+  'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.';
+
+export const DEFAULT_SESSION_BATCH_CONCURRENCY = 4;
 
 export class DaemonDrainingError extends Error {
   override readonly name = 'DaemonDrainingError';
@@ -892,7 +898,9 @@ export async function deleteDaemonSessions(params: {
       if (!deferCleanupLock) releaseCleanupLock();
     }
   };
-  const deletionTasks = targetSessionIds.map(async (sessionId) => {
+  const deleteOneSession = async (
+    sessionId: string,
+  ): Promise<DeleteOneResult> => {
     const isAutoDescendant = descendantIdSet.has(sessionId);
     const sessionRequireIdle = requireIdle || isAutoDescendant;
     try {
@@ -902,9 +910,7 @@ export async function deleteDaemonSessions(params: {
         if (isProtectedLiveSession?.(sessionId)) {
           return {
             kind: 'error' as const,
-            error: new Error(
-              'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.',
-            ),
+            error: new Error(LIVE_SESSION_MUTATION_BLOCKED_MESSAGE),
             mutationApplied: false,
           };
         }
@@ -998,10 +1004,15 @@ export async function deleteDaemonSessions(params: {
         mutationApplied: false,
       };
     }
-  });
+  };
   const results: DeleteOneResult[] = [];
   try {
-    const sessionResults = await Promise.allSettled(deletionTasks);
+    const sessionResults = await mapSettledBounded(
+      targetSessionIds,
+      DEFAULT_SESSION_BATCH_CONCURRENCY,
+      deleteOneSession,
+      (error) => error instanceof DaemonDrainingError,
+    );
     const releaseGroups = anchorReleaseCoordinator.pendingReleaseGroups();
     const releaseResults = await Promise.allSettled(
       releaseGroups.map((group) =>
@@ -1294,6 +1305,7 @@ export async function archiveDaemonSessions(params: {
   coordinatorLockHeld?: boolean;
   resolveConflicts?: boolean;
   requireIdle?: boolean;
+  isProtectedLiveSession?: (sessionId: string) => boolean;
   assertCanMutate?: () => void;
   assertCanMutateAfterClose?: () => void;
   verifyAfterClose?: () => Promise<void>;
@@ -1311,6 +1323,7 @@ export async function archiveDaemonSessions(params: {
     coordinatorLockHeld = false,
     resolveConflicts = false,
     requireIdle = false,
+    isProtectedLiveSession,
     assertCanMutate,
     assertCanMutateAfterClose,
     verifyAfterClose,
@@ -1325,11 +1338,21 @@ export async function archiveDaemonSessions(params: {
       coordinator.assertNotTransitioning(sessionId);
     }
   }
-  const results = await Promise.all(
-    uniqueSessionIds.map(async (sessionId) => {
+  const results = await mapBounded(
+    uniqueSessionIds,
+    DEFAULT_SESSION_BATCH_CONCURRENCY,
+    async (sessionId) => {
       try {
         const mutateSession = async () => {
           assertCanMutate?.();
+          // A Live call can start while a queued batch item is waiting.
+          if (isProtectedLiveSession?.(sessionId)) {
+            return {
+              kind: 'error' as const,
+              error: new Error(LIVE_SESSION_MUTATION_BLOCKED_MESSAGE),
+              mutationApplied: false,
+            };
+          }
           try {
             await bridge.closeSession(sessionId, undefined, {
               requireAgentClose: true,
@@ -1452,7 +1475,7 @@ export async function archiveDaemonSessions(params: {
           maintenanceError: undefined,
         };
       }
-    }),
+    },
   );
 
   const archived: string[] = [];
@@ -1808,8 +1831,10 @@ export async function unarchiveDaemonSessions(params: {
       coordinator.assertNotTransitioning(sessionId);
     }
   }
-  const results = await Promise.all(
-    uniqueSessionIds.map(async (sessionId) => {
+  const results = await mapBounded(
+    uniqueSessionIds,
+    DEFAULT_SESSION_BATCH_CONCURRENCY,
+    async (sessionId) => {
       try {
         const mutateSession = async () => {
           assertCanMutate?.();
@@ -1910,7 +1935,7 @@ export async function unarchiveDaemonSessions(params: {
           maintenanceError: undefined,
         };
       }
-    }),
+    },
   );
 
   const unarchived: string[] = [];
