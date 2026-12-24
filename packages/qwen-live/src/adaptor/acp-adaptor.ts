@@ -33,7 +33,7 @@
  * unknown update kinds remain ignored.
  *
  * Ext-method name constants are duplicated from
- * packages/acp-bridge/src/status.ts by design: qwen-live must not depend
+ * packages/acp-protocol/src/child/methods.ts by design: qwen-live must not depend
  * on acp-bridge or the channels packages.
  */
 
@@ -89,7 +89,7 @@ const KILL_GRACE_MS = 2_000;
 const MAX_PENDING_PROMPTS = 8;
 const DRAIN_BATCH = 10;
 
-// Duplicated from packages/acp-bridge/src/status.ts (see header note).
+// Duplicated from packages/acp-protocol/src/child/methods.ts (see header note).
 const DRAIN_MID_TURN_QUEUE_METHOD = 'craft/drainMidTurnQueue';
 const LIVE_CONVERSATION_METHOD = 'qwen/control/session/live-conversation';
 const SPEAK_TO_USER_METHOD = 'qwen/control/live/speak-to-user';
