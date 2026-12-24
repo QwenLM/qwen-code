@@ -86,7 +86,6 @@ export type WorktreeMovePlan =
 
 export interface StagedWorktreeMove {
   readonly plan: WorktreeMovePlan;
-  readonly allowWorktree: boolean;
   readonly targetCwd?: string;
   readonly targetWorktreeSession?: WorktreeSession | null;
   readonly targetWorktreePath?: string;
@@ -721,12 +720,11 @@ export async function stageWorktreeSessionMove(params: {
 }): Promise<StagedWorktreeMove> {
   const { sessionId, persistedSessionId, plan } = params;
   if (plan.kind === 'none') {
-    return { plan, allowWorktree: false };
+    return { plan };
   }
   if (plan.kind === 'detach_missing' || plan.kind === 'detach_cross_repo') {
     return {
       plan,
-      allowWorktree: true,
       targetWorktreeSession: null,
     };
   }
@@ -848,7 +846,6 @@ export async function stageWorktreeSessionMove(params: {
 
     return {
       plan,
-      allowWorktree: true,
       targetCwd: targetWorktreePath,
       targetWorktreeSession,
       targetWorktreePath,
