@@ -262,9 +262,6 @@ class HostedHookMessageDisplayReloadIT {
                 .isTrue();
         assertThat(placement(session)).isEqualTo("RELEASED");
 
-        // For 2 s the exited Harness's last poll can still take the claim,
-        // which then waits out its 30 s reservation.
-        Thread.sleep(3_000);
         String second = submit(session, "FG13F_TURN2");
         waitFor(() -> assertThat(turnStatus(session, second))
                 .isEqualTo("COMPLETED"));

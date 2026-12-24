@@ -692,6 +692,9 @@ describe('table chart', () => {
       ['3', '4'],
     ]);
     expect(dialog()!.querySelectorAll('bdi[title="East"]')).toHaveLength(4);
+    const baseline = dialog()!.querySelector('svg line[x2="100%"]')!;
+    expect(baseline.getAttribute('y1')).toBe('50%');
+    expect(baseline.getAttribute('y2')).toBe('50%');
     const bars = [...dialog()!.querySelectorAll('rect')];
     expect(
       bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
@@ -784,6 +787,31 @@ describe('table chart', () => {
       bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
     ).toEqual([
       ['50%', '45%'],
+      ['5%', '90%'],
+    ]);
+  });
+
+  it('draws all-negative bars down from zero at the top', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          columns: [2, 0],
+          rowCount: 2,
+          value: (i, c) => (c === 0 ? String(-1 - i) : 'East'),
+        }}
+      />,
+    );
+    const baseline = host.querySelector('svg line[x2="100%"]')!;
+    expect(baseline.getAttribute('y1')).toBe('5%');
+    expect(baseline.getAttribute('y2')).toBe('5%');
+    expect(
+      [...host.querySelectorAll('rect')].map((bar) => [
+        bar.getAttribute('y'),
+        bar.getAttribute('height'),
+      ]),
+    ).toEqual([
+      ['5%', '45%'],
       ['5%', '90%'],
     ]);
   });
@@ -1162,6 +1190,7 @@ describe('table chart', () => {
     vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
       function (this: HTMLElement) {
         if (
+          this.style.display === 'none' ||
           !this.matches('a[href], button, input, select, textarea, [tabindex]')
         )
           return [] as unknown as DOMRectList;
@@ -1196,6 +1225,13 @@ describe('table chart', () => {
       const first = tabbables[0]!;
       const last = tabbables[tabbables.length - 1]!;
       expect(first).not.toBe(last);
+      const hidden = document.createElement('button');
+      hidden.style.display = 'none';
+      const disabled = document.createElement('button');
+      disabled.disabled = true;
+      const skipped = document.createElement('button');
+      skipped.tabIndex = -1;
+      panel.prepend(hidden, disabled, skipped);
       act(() => last.focus());
       expect(shadowRoot.activeElement).toBe(last);
       const forward = new KeyboardEvent('keydown', {
