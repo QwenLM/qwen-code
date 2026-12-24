@@ -940,9 +940,31 @@ export class McpTransportPool {
       serverName,
       cfg,
     );
+    this.releaseOtherEntries(serverName, id, sessionId);
     return entry.attach(sessionId, view, {
       release: () => this.release(id, sessionId),
     });
+  }
+
+  /**
+   * A session holds one connection per server name. Registrations are removed
+   * by name, so an older one must be gone before the new one registers.
+   */
+  private releaseOtherEntries(
+    serverName: string,
+    id: ConnectionId,
+    sessionId: string,
+  ): void {
+    for (const other of [...(this.sessionToEntries.get(sessionId) ?? [])]) {
+      const entry = this.entries.get(other);
+      if (
+        other !== id &&
+        entry?.serverName === serverName &&
+        entry.refs.has(sessionId)
+      ) {
+        this.release(other, sessionId);
+      }
+    }
   }
 
   /**
@@ -1384,6 +1406,7 @@ export class McpTransportPool {
       // filtering and the per-session trust copy (fix). Release
       // callback runs `forceShutdown` directly — no pool refcount
       // accounting for unpooled entries since they're per-session.
+      this.releaseOtherEntries(serverName, id, sessionId);
       const conn = entry.attach(sessionId, view, {
         release: () => {
           this.indexDetach(sessionId, id);

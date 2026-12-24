@@ -294,6 +294,8 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       await Promise.all(adds);
 
       expect(session.hasTool()).toBe(true);
+      await settle();
+      expect(openConnections()).toBe(1);
     });
   });
 
@@ -313,6 +315,33 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
     expect([connect.mock.calls.length, openConnections()]).toEqual([1, 1]);
     expect(isConnected()).toBe(true);
   });
+
+  it.each([
+    ['replaced', 'other', false],
+    ['removed and added again', 'shared', true],
+  ])(
+    'keeps the tools when a shared server is %s in the same tick',
+    async (_, command, removed) => {
+      const [a, b, c] = [openSession('a'), openSession('b'), openSession('c')];
+      await b.add(stdio('shared'));
+      await c.add(stdio('other'));
+
+      const first = a.add(stdio('shared'));
+      first.catch(() => undefined);
+      if (removed) void a.remove();
+      await a.add(stdio(command));
+      await first.catch(() => undefined);
+      await settle();
+
+      expect(a.server()).toEqual(stdio(command));
+      expect([a.hasTool(), b.hasTool(), c.hasTool()]).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(openConnections()).toBe(2);
+    },
+  );
 
   it('keeps the shared reservation and status when a pending session stops', async () => {
     const [a, b] = [openSession('a'), openSession('b')];

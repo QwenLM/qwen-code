@@ -663,7 +663,14 @@ export class PoolEntry {
       }
     }
 
-    const handle = new PooledConnectionImpl(this, sessionId, opts?.release);
+    const handle: PooledConnectionImpl = new PooledConnectionImpl(
+      this,
+      sessionId,
+      () => {
+        // Releasing a replaced handle must not detach the newer one.
+        if (this.subscriberHandles.get(sessionId) === handle) opts?.release?.();
+      },
+    );
     this.subscriberHandles.set(sessionId, handle);
     return handle;
   }
