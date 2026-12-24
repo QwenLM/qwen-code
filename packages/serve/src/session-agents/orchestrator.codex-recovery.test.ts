@@ -153,6 +153,35 @@ it('retries a deferred Codex mention once its record lands', async () => {
   turns[1]!.finish({ outputText: 'done' });
 });
 
+it('reuses a deferred Codex run that finished before its record landed', async () => {
+  const { orchestrator, bridge, turns } = harness({
+    codexCwd: () => projectRoot,
+  });
+  bridge.busy = true;
+  const post = {
+    text: '@codex finished while deferred',
+    clientMessageId: 'replayed',
+    builtinCodex: true as const,
+  };
+  const first = await orchestrator.mention(SESSION, post);
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  turns[0]!.finish({ outputText: 'first answer' });
+  await vi.waitFor(async () => {
+    const run = (await readSessionAgents(projectRoot, SESSION)).runs.find(
+      (candidate) => candidate.id === first.runs[0]!.runId,
+    );
+    expect(run?.status).toBe('completed');
+  });
+  const replay = await orchestrator.mention(SESSION, post);
+  expect(replay.deferred).toBe(true);
+  expect(replay.runs).toMatchObject([
+    { runId: first.runs[0]!.runId, status: 'completed' },
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(turns).toHaveLength(1);
+  bridge.land();
+});
+
 it('restores Codex identity on runs adopted after a restart', async () => {
   await updateSessionAgents(projectRoot, SESSION, (file) => {
     file.runs.push({

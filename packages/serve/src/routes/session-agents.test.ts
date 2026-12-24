@@ -145,7 +145,6 @@ function setup(
     daemonLoopbackBaseUrl: () => 'http://127.0.0.1:4170/',
     sseAdmissionCaps: options.caps,
     allowLocalCodex: options.local,
-    codexOnly: !(options.enabled ?? true),
     trustedLoopbackMode: options.local,
   });
   apps.push(app);
@@ -162,6 +161,39 @@ describe('session agent routes', () => {
     ensureOrchestrator.mockClear();
     setup({ enabled: false, local: true, trusted: false });
     expect(ensureOrchestrator).not.toHaveBeenCalled();
+  });
+  it('recovers a local Codex workspace while another workspace keeps collaboration on', () => {
+    const a = {
+      workspaceId: 'a',
+      workspaceCwd: '/work/a',
+      trusted: true,
+      bridge: {},
+    };
+    const b = {
+      workspaceId: 'b',
+      workspaceCwd: '/work/b',
+      trusted: true,
+      bridge: {},
+    };
+    const app = express();
+    registerSessionAgentRoutes(app, {
+      workspaceRegistry: {
+        list: () => [
+          a as unknown as WorkspaceRuntime,
+          b as unknown as WorkspaceRuntime,
+        ],
+      } as unknown as WorkspaceRegistry,
+      mutate: () => (_req, _res, next) => next(),
+      isAgentCollaborationEnabledFor: (cwd) => cwd === '/work/a',
+      allowLocalCodex: true,
+    });
+    apps.push(app);
+    expect(ensureOrchestrator).toHaveBeenCalledTimes(2);
+    expect(
+      ensureOrchestrator.mock.calls.map(
+        ([options]) => (options as { workspaceCwd: string }).workspaceCwd,
+      ),
+    ).toEqual(['/work/a', '/work/b']);
   });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });

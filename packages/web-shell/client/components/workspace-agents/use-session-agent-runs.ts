@@ -16,11 +16,14 @@ import { useDaemonAvailabilityController } from '../../daemon/availability-conte
 import type { AgentStreamState } from './agent-events';
 import type { SessionAgentsApi } from './session-agents-api';
 
+const STREAM_PROBE_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000];
+
 export function useSessionRunStream(
   api: SessionAgentsApi | undefined,
   sessionId: string | undefined,
   collaboration: boolean,
 ) {
+  const availability = useDaemonAvailabilityController();
   const [stream, setStream] = useState<{ api: SessionAgentsApi; id: string }>();
   const activate = useCallback(
     (id: string) => {
@@ -30,17 +33,54 @@ export function useSessionRunStream(
   );
   useEffect(() => {
     if (!api || !sessionId || collaboration) return;
-    let current = true;
-    void api
-      .listRuns(sessionId)
-      .then(({ frames }) => {
-        if (current && frames?.length) activate(sessionId);
-      })
-      .catch(() => {});
-    return () => {
-      current = false;
+    let disposed = false;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
     };
-  }, [api, sessionId, collaboration, activate]);
+    const probe = () => {
+      clearRetry();
+      if (disposed) return;
+      if (availability && availability.getSnapshot() !== 'available') return;
+      void api.listRuns(sessionId).then(
+        ({ frames }) => {
+          if (disposed) return;
+          attempt = 0;
+          if (frames?.length) activate(sessionId);
+        },
+        () => {
+          if (disposed) return;
+          const delay = STREAM_PROBE_BACKOFF_MS[attempt];
+          if (delay === undefined) return;
+          attempt++;
+          retryTimer = setTimeout(probe, delay);
+        },
+      );
+    };
+    let wasAvailable = availability?.getSnapshot() === 'available';
+    const unsubscribe = availability?.subscribe(() => {
+      if (disposed) return;
+      const available = availability.getSnapshot() === 'available';
+      if (available === wasAvailable) return;
+      wasAvailable = available;
+      if (available) {
+        attempt = 0;
+        probe();
+      } else {
+        clearRetry();
+      }
+    });
+    probe();
+    return () => {
+      disposed = true;
+      clearRetry();
+      unsubscribe?.();
+    };
+  }, [api, sessionId, collaboration, activate, availability]);
   const active =
     collaboration || (stream?.api === api && stream?.id === sessionId);
   return { streamApi: active ? api : undefined, activate };

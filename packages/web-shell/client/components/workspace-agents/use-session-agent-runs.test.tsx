@@ -220,6 +220,130 @@ describe('useSessionAgentRuns', () => {
     expect(current.streamApi).toBe(api);
   });
 
+  it('retries a failed initial probe with backoff and activates on success', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue({ frames: [frame('r1')], authoritative: true });
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      expect(current.streamApi).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying after the backoff budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns).mockRejectedValue(new Error('offline'));
+      function Stream({ id }: { id: string }) {
+        useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(7);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending retries after switching sessions', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns).mockRejectedValueOnce(new Error('offline'));
+      function Stream({ id }: { id: string }) {
+        useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () => root.render(<Stream id="s1" />));
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      await act(async () => root.render(<Stream id="s2" />));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes again when the daemon recovers', async () => {
+    vi.useFakeTimers();
+    const { server, availability } = offlineDaemon();
+    try {
+      const root = createRoot(document.createElement('div'));
+      mounted.push({ root });
+      const { api } = fakeApi([]);
+      vi.mocked(api.listRuns).mockRejectedValueOnce(new Error('offline'));
+      let current!: ReturnType<typeof useSessionRunStream>;
+      function Stream({ id }: { id: string }) {
+        current = useSessionRunStream(api, id, false);
+        return null;
+      }
+      await act(async () =>
+        root.render(
+          <DaemonAvailabilityContext.Provider value={availability}>
+            <Stream id="s1" />
+          </DaemonAvailabilityContext.Provider>,
+        ),
+      );
+      expect(api.listRuns).toHaveBeenCalledTimes(1);
+      server.healthy = false;
+      await act(async () => {
+        await availability.check(true);
+      });
+      vi.mocked(api.listRuns).mockResolvedValue({
+        frames: [frame('r1')],
+        authoritative: true,
+      });
+      server.healthy = true;
+      await act(async () => {
+        await availability.check(true);
+        await availability.check(true);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
+    } finally {
+      act(() => availability.dispose());
+      vi.useRealTimers();
+    }
+  });
+
   function Probe(props: Parameters<typeof useSessionAgentRuns>[0]) {
     latest = useSessionAgentRuns(props);
     return null;

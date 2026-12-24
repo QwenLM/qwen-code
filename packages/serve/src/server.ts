@@ -4762,7 +4762,6 @@ export function createServeApp(
       mutate,
       isAgentCollaborationEnabledFor: (cwd) =>
         agentCollaborationRoutesMounted && isAgentCollaborationEnabledFor(cwd),
-      codexOnly: !agentCollaborationRoutesMounted,
       allowLocalCodex,
       trustedLoopbackMode,
       agentChainLimitFor,

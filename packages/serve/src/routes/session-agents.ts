@@ -104,7 +104,6 @@ export function ensureSessionAgentOrchestratorForRuntime(
 export interface RegisterSessionAgentRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
-  codexOnly?: boolean;
   allowLocalCodex?: boolean;
   trustedLoopbackMode?: boolean;
   /** Same per-workspace opt-in check `registerWorkspaceAgentRoutes` uses. */
@@ -392,7 +391,7 @@ export function registerSessionAgentRoutes(
           runtime.trusted &&
           !runtime.generationGuard?.closed &&
           (deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd) ||
-            (deps.codexOnly === true && deps.allowLocalCodex === true))
+            deps.allowLocalCodex === true)
         ) {
           orchestratorFor(runtime);
         }
@@ -416,10 +415,9 @@ export function registerSessionAgentRoutes(
           runtime.generationGuard !== owner.generationGuard
         ) {
           reason = 'runtime_replaced';
-        } else if (
-          owner.collaboration &&
-          !deps.isAgentCollaborationEnabledFor(workspaceCwd)
-        ) {
+        } else if (deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
+          owner.collaboration = true;
+        } else if (owner.collaboration) {
           reason = 'collaboration_disabled';
         }
       } catch {

@@ -1034,6 +1034,23 @@ export class SessionAgentOrchestrator {
           })),
       };
     }
+    // The child keeps reporting `created: true, deferred: true` for a
+    // record that has not landed yet, so a replayed request can arrive
+    // after its runs already finished. Reuse them instead of running twice.
+    const priorRuns = state.file.runs.filter((run) =>
+      run.triggerRecordIds.includes(triggerId),
+    );
+    if (priorRuns.length > 0) {
+      return {
+        recordId: record.recordId,
+        ...(record.deferred ? { deferred: true } : {}),
+        runs: priorRuns.map((run) => ({
+          runId: run.id,
+          agentId: run.agentId,
+          status: run.status,
+        })),
+      };
+    }
     if (record.deferred) {
       this.addPendingPost({
         sessionId,
