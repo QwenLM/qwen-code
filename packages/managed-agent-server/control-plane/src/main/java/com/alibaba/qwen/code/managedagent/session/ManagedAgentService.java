@@ -76,6 +76,7 @@ import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -103,7 +104,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -162,10 +168,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     private boolean externalFilesConfiguration;
 
     private BooleanSupplier sideQueriesEnabled = () -> false;
-    private BooleanSupplier terminalEnabled = () -> false;
+    private BooleanSupplier webTerminalEnabled = () -> false;
+    private BooleanSupplier externalWebTerminalEnabled = () -> false;
     private BooleanSupplier externalUserShellEnabled = () -> false;
-    private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
-    private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
+    private Predicate<SessionRecord> localTerminalPlacementCapable = session -> false;
+    private Function<SessionRecord, WorkspaceRuntimeResolver.ExternalTerminalHints>
+            externalTerminalHints = session -> new WorkspaceRuntimeResolver.ExternalTerminalHints(false, false);
+    private Predicate<SessionRecord> externalBindingPlacement = session -> false;
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -182,7 +191,9 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
-        terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        webTerminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        externalWebTerminalEnabled = () -> properties.getRuntimeBroker().isExternalWorkspaceEnabled()
+                && properties.getRuntimeBroker().isExternalWebTerminal();
         externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
     }
 
@@ -192,8 +203,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                     WorkspaceRuntimeResolver> resolvers) {
         var resolver = resolvers.getIfAvailable();
         if (resolver != null) {
-            terminalPlacementCapable = resolver::terminalCapable;
-            externalUserShellPlacementCapable = resolver::externalUserShellCapable;
+            localTerminalPlacementCapable = resolver::localTerminalCapable;
+            externalTerminalHints = resolver::externalTerminalHints;
+            externalBindingPlacement = session -> session.workspace() != null
+                    && resolver.isExternalBinding(session.workspace());
         }
     }
 
@@ -224,9 +237,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     void configureExternalFiles(ManagedAgentSettings properties) {
         externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
                 .equals(properties.getRuntimeBroker().getProvisioner());
+        externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
         externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
     }
 
+    private boolean externalWorkspaceEnabled;
     private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
@@ -619,7 +634,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (profile == null) {
             return;
         }
-        if (!externalFilesConfiguration || !harness.supportsLifecycle(profile)) {
+        if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The requested Hosted Workspace tool profile is unavailable.");
         }
@@ -2111,12 +2126,38 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
         Boolean foregroundShell = foregroundShell(session, worktree);
         boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
-        Boolean terminal = terminalEnabled.getAsBoolean()
-                ? shellAllowed && terminalPlacementCapable.test(session) : null;
-        Boolean userShell = terminal;
-        if (externalUserShellEnabled.getAsBoolean()) {
-            userShell = Boolean.TRUE.equals(terminal)
-                    || shellAllowed && externalUserShellPlacementCapable.test(session);
+        boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
+        boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
+        boolean extUserShellOn = externalUserShellEnabled.getAsBoolean();
+        boolean terminalOn = localTerminalOn || extTerminalOn;
+        boolean userShellOn = localTerminalOn || extUserShellOn;
+        Boolean terminal = terminalOn ? false : null;
+        Boolean userShell = userShellOn ? false : null;
+        if (shellAllowed && (terminalOn || userShellOn)) {
+            if (externalBindingPlacement.test(session)) {
+                if ((terminalOn && extTerminalOn) || (userShellOn && extUserShellOn)) {
+                    WorkspaceRuntimeResolver.ExternalTerminalHints hints =
+                            externalTerminalHints.apply(session);
+                    if (terminalOn && extTerminalOn) {
+                        terminal = hints.terminal();
+                    }
+                    if (userShellOn && extUserShellOn) {
+                        userShell = hints.userShell();
+                    }
+                }
+            } else {
+                Boolean terminalCapable = null;
+                if (terminalOn && localTerminalOn) {
+                    terminalCapable = localTerminalPlacementCapable.test(session);
+                    terminal = terminalCapable;
+                }
+                if (userShellOn && localTerminalOn) {
+                    if (terminalCapable == null) {
+                        terminalCapable = localTerminalPlacementCapable.test(session);
+                    }
+                    userShell = Boolean.TRUE.equals(terminalCapable);
+                }
+            }
         }
         return new WebShellSession(
                 session.sessionId(),
@@ -2450,6 +2491,41 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (session.workspace() != null && !inputPolicy.maySubmitShape(session, null)) {
             inputPolicy.requireLegacyWorkspace(session, actorId);
         }
+    }
+
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String actorId,
+            String sessionId) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        if (session.workspace() != null && !workspaces.accessOf(tenantId, actorId,
+                session.workspace().getWorkspaceId()).atLeast(WorkspaceAccess.OPERATOR)) {
+            throw new ManagedAgentException(403, "session_operation_forbidden",
+                    "Only a Workspace operator may retry its Runtime.");
+        }
+        if (session.workspace() == null || !"ACTIVE".equals(session.status())
+                || runtimeWarmer == null || !runtimeWarmer.isEnabled()) {
+            throw new ManagedAgentException(409, "runtime_retry_unavailable",
+                    "The Session does not admit a Workspace Runtime retry.");
+        }
+        // The caller's deadline must not complete the Broker's in-flight attempt.
+        return runtimeWarmer.retryInitialWorkspaceRuntime(tenantId, sessionId)
+                .toCompletableFuture().copy().orTimeout(25, TimeUnit.SECONDS)
+                .exceptionally(error -> {
+                    Throwable cause = error;
+                    while (cause instanceof CompletionException && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    if (cause instanceof TimeoutException
+                            || cause instanceof RuntimeBrokerException broker
+                                    && (broker.isRetryable() || "workspace_migrating".equals(broker.getCode()))) {
+                        throw new ManagedAgentException(503, "runtime_retry_pending",
+                                "The original Workspace Runtime is not ready yet. Retry later.", cause);
+                    }
+                    if (cause instanceof RuntimeBrokerException) {
+                        throw new ManagedAgentException(409, "runtime_retry_unavailable",
+                                "The original Workspace Runtime could not be verified for this Session.", cause);
+                    }
+                    throw new CompletionException(cause);
+                });
     }
 
     void requireRecoveryOperator(SessionRecord session, String actorId) {

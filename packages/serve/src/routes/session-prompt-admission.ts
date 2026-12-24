@@ -195,6 +195,8 @@ export function classifyPromptRequest(
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
   delete forwardedBody['suppressInputHistory'];
+  delete forwardedBody['promptLinkId'];
+  delete forwardedBody['promptLinkEdited'];
   const forwardedMeta =
     typeof forwardedBody['_meta'] === 'object' &&
     forwardedBody['_meta'] !== null &&
@@ -309,7 +311,7 @@ export interface SessionPromptAdmissionInput {
   sessionSkillEffectsChecked?: true;
   skillPromptHash?: string;
   extensionGeneration?: number;
-  onPromptAdmitted?: () => void;
+  onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
@@ -471,7 +473,7 @@ export function admitSessionPrompt(
           : {}),
         onPromptAdmitted: () => {
           promptAdmitted = true;
-          input.onPromptAdmitted?.();
+          input.onPromptAdmitted?.(promptId);
         },
       },
     );

@@ -25,6 +25,16 @@ import {
 import { flushSync } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
+import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
+import {
+  TableSelectionAction,
+  useTableSelectionScope,
+} from '../table-selection/TableSelectionAction';
+import { selectionMessages } from '../table-selection/messages';
+import {
+  markdownSelection,
+  selectWithKeyboard,
+} from '../table-selection/markdown';
 import {
   useWebShellPortalRoot,
   WebShellPortalRootContext,
@@ -177,7 +187,7 @@ interface SortState {
   direction: 'asc' | 'desc';
 }
 
-interface ColumnFilter {
+export interface ColumnFilter {
   selectedValues?: string[];
   textFilter?: {
     operator: TextFilterOperator;
@@ -367,38 +377,6 @@ function handleShadowToolbarMenuKeyDown(
   event.preventDefault();
   event.stopPropagation();
   items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
-}
-
-function handleShadowDialogTab(event: ReactKeyboardEvent<HTMLDivElement>) {
-  const panel = event.currentTarget;
-  if (
-    event.key !== 'Tab' ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.defaultPrevented ||
-    !(panel.getRootNode() instanceof ShadowRoot)
-  )
-    return;
-  // Radix checks document.activeElement, which is the shadow host.
-  const active = getShadowAwareActiveElement(panel);
-  if (!active || !panel.contains(active)) return;
-  const tabbable = Array.from(
-    panel.querySelectorAll<HTMLElement>(
-      'a[href], button, input, select, textarea, [tabindex]',
-    ),
-  ).filter(
-    (element) =>
-      element.tabIndex >= 0 &&
-      !element.matches(':disabled') &&
-      element.getClientRects().length > 0,
-  );
-  const first = tabbable[0];
-  const last = tabbable[tabbable.length - 1];
-  if (event.shiftKey ? active === first || active === panel : active === last) {
-    event.preventDefault();
-    (event.shiftKey ? last : first)?.focus();
-  }
 }
 
 function hasNativeSelection(): boolean {
@@ -1357,6 +1335,7 @@ export function EnhancedMarkdownTable({
   toolbarExtra,
 }: EnhancedMarkdownTableProps) {
   const { t } = useI18n();
+  const scope = useTableSelectionScope();
   const table = useMemo(
     () =>
       parseTable(children, (columnIndex) =>
@@ -1374,7 +1353,9 @@ export function EnhancedMarkdownTable({
     return <>{fallback ?? <table>{children}</table>}</>;
   }
 
-  return <EnhancedTable table={table} toolbarExtra={toolbarExtra} />;
+  return (
+    <EnhancedTable key={scope} table={table} toolbarExtra={toolbarExtra} />
+  );
 }
 
 interface TableOverflowTooltipData {
@@ -1865,6 +1846,13 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
                 );
                 if (!cell || isInteractiveSelectionTarget(tableTarget ?? null))
                   return;
+                // Dismissal sends a synthetic mouseover to the newly exposed cell.
+                if (suppressedPointerRef) {
+                  suppressedPointerRef.current = {
+                    x: event.clientX,
+                    y: event.clientY,
+                  };
+                }
                 // Reveal the cell before the second press of a double-click.
                 closeImmediately();
                 onCoveredCellClick(
@@ -2074,6 +2062,8 @@ export function EnhancedTable({
 }) {
   const { language, isRtl, t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
+  const scope = useTableSelectionScope();
+  const focusComposer = useRef<(() => void) | undefined>(undefined);
   const portalRoot = useWebShellPortalRoot();
   const appTheme = useTheme();
   const tableId = useId();
@@ -2166,6 +2156,7 @@ export function EnhancedTable({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overflowTooltipRef = useRef<TableOverflowTooltipHandle | null>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
+  const inlineMessageRow = useRef<string | undefined>(undefined);
   const fullscreenClickPointerRef = useRef<{ x: number; y: number } | null>(
     null,
   );
@@ -3836,8 +3827,12 @@ export function EnhancedTable({
     lastTapRef.current = null;
     setResizingColumn(null);
     fullscreenClickPointerRef.current = triggerPointer;
-    if (open)
+    if (open) {
       inlineHeightRef.current = shell?.getBoundingClientRect().height ?? 0;
+      inlineMessageRow.current = shell?.closest<HTMLElement>(
+        '[data-message-row-key]',
+      )?.dataset.messageRowKey;
+    }
     const scroller = containerRef.current;
     if (scroller) {
       scrollPositionRef.current = {
@@ -3887,6 +3882,32 @@ export function EnhancedTable({
             <TooltipContent side="top">{fullscreenLabel}</TooltipContent>
           </Tooltip>
           <span className={styles.summary}>{rowSummary}</span>
+          {import.meta.env.MODE !== 'transcript' && scope && (
+            <TableSelectionAction
+              inlineMessageRow={
+                fullscreen ? inlineMessageRow.current : undefined
+              }
+              selection={markdownSelection(
+                table,
+                visibleRows,
+                selection
+                  ? [...selectedColumnIndexSet]
+                  : orderedVisibleColumnIndexes,
+                selectionRowBounds,
+                searchQuery,
+                filters,
+                sort,
+              )}
+              onAdded={
+                fullscreen
+                  ? (focus) => {
+                      focusComposer.current = focus;
+                      changeFullscreen(false);
+                    }
+                  : undefined
+              }
+            />
+          )}
           <TableActiveFiltersClearButton
             activeFilterCount={activeFilterCount}
             onClearAllFilters={clearAllFilters}
@@ -3921,9 +3942,17 @@ export function EnhancedTable({
                     onClick={copySelection}
                     aria-label={t('markdownTable.copyTsv')}
                   >
-                    {copiedSelection
-                      ? t('code.copied')
-                      : t('markdownTable.copyTsv')}
+                    {scope &&
+                      (copiedSelection ? (
+                        <CheckIcon aria-hidden="true" />
+                      ) : (
+                        <CopyIcon aria-hidden="true" />
+                      ))}
+                    <span>
+                      {copiedSelection
+                        ? t('code.copied')
+                        : t('markdownTable.copyTsv')}
+                    </span>
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="top">
@@ -4148,6 +4177,24 @@ export function EnhancedTable({
           ref={attachScroller}
           className={styles.scroller}
           tabIndex={0}
+          aria-description={
+            import.meta.env.MODE !== 'transcript' && scope
+              ? selectionMessages[language].keys
+              : undefined
+          }
+          onKeyDown={
+            import.meta.env.MODE !== 'transcript' && scope
+              ? (event) =>
+                  selectWithKeyboard(
+                    event,
+                    selection,
+                    visibleRows.length,
+                    orderedVisibleColumnIndexes,
+                    isRtl,
+                    setSelection,
+                  )
+              : undefined
+          }
           onBlur={(event) => {
             delete event.currentTarget.dataset.pointerFocus;
           }}
@@ -4647,7 +4694,10 @@ export function EnhancedTable({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          fullscreenButtonRef.current?.focus({ preventScroll: true });
+          if (focusComposer.current) {
+            focusComposer.current();
+            focusComposer.current = undefined;
+          } else fullscreenButtonRef.current?.focus({ preventScroll: true });
         }}
         onKeyDown={handleShadowDialogTab}
         onEscapeKeyDown={(event) => {

@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react';
 import type {
   DaemonClient,
   DaemonInboxAgentSettings,
@@ -18,23 +27,77 @@ import type {
   DaemonInboxEvent,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
+import { groupInboxCases } from './inbox-case-groups';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  clearResolvedCaseWakes,
+  evaluateCaseWake,
+  isCaseAtLeastAsNew,
+  partitionSnoozedCases,
+  setCaseWake,
+  useCaseWakeMap,
+  type CaseWakeContext,
+} from './inbox-case-wake';
+import { InboxBriefingBar } from './InboxBriefingBar';
+import type { InboxBriefing } from './inbox-briefing';
+import { InboxCaseLayout } from './InboxCaseLayout';
+import { InboxCaseProgress } from './InboxCaseProgress';
+import { InboxCaseWakePicker } from './InboxCaseWakePicker';
+import { InboxDecisionCard } from './InboxDecisionCard';
+import { InboxLearningPanel } from './InboxLearningPanel';
+import { InboxManageBar } from './InboxManageBar';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
+import { isNotFound } from './inbox-error-status';
+import {
+  syncInboxDecisionCase,
+  type InboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot';
 
-const states = [
-  'awaiting_user',
-  'running',
-  'completed',
-  'pending',
-  'analyzing',
-  'ready',
-  'dispatching',
-  'verifying',
-  'deferred',
-  'cancelled',
-] as const;
-type Filter = DaemonInboxCase['state'] | '';
+const buckets = {
+  decisions: ['awaiting_user'],
+  processing: [
+    'pending',
+    'analyzing',
+    'ready',
+    'dispatching',
+    'running',
+    'verifying',
+    'deferred',
+  ],
+  done: ['completed', 'cancelled'],
+} satisfies Record<string, DaemonInboxCase['state'][]>;
+export type Bucket = keyof typeof buckets;
+type Filter = Bucket | DaemonInboxCase['state'];
+type SchedulerTab = 'cases' | 'settings' | 'learning';
+
+async function readPage(
+  client: DaemonClient,
+  signal: AbortSignal,
+  filter: Filter,
+  cursor?: string,
+): Promise<DaemonInboxCasePage> {
+  const states: DaemonInboxCase['state'][] =
+    filter === 'decisions' || filter === 'processing' || filter === 'done'
+      ? buckets[filter]
+      : [filter];
+  const seen = new Set<string>();
+  for (;;) {
+    const page = await client.listInboxCases(
+      { state: states.length === 1 ? states[0] : undefined, cursor },
+      signal,
+    );
+    signal.throwIfAborted();
+    const items = page.items.filter((item) => states.includes(item.state));
+    if (items.length || !page.nextCursor) return { ...page, items };
+    if (seen.has(page.nextCursor)) return { items: [] };
+    seen.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+}
+
 const row = 'flex flex-wrap items-center gap-1';
 
 function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
@@ -52,28 +115,92 @@ function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
   return false;
 }
 
+export function InboxViews({
+  active,
+  busy,
+  onSelect,
+  onEvents,
+}: {
+  active?: Bucket | 'events';
+  busy?: boolean;
+  onSelect: (key: Bucket) => void;
+  onEvents: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={row}>
+      {(['decisions', 'processing', 'done', 'events'] as const).map((key) => (
+        <Button
+          key={key}
+          size="xs"
+          variant={active === key ? 'secondary' : 'ghost'}
+          aria-pressed={active === key}
+          disabled={key !== 'events' && busy}
+          data-testid={`event-inbox-view-${key}`}
+          onClick={() => (key === 'events' ? onEvents() : onSelect(key))}
+        >
+          {key === 'done'
+            ? t('eventInbox.scheduler.completed')
+            : t(`eventInbox.home.${key}`)}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function InboxScheduler({
   client,
   open,
   onOpen,
   onEvents,
   events,
+  decisions,
+  start = 'decisions',
+  attention,
+  wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
+  onRefreshSessions,
+  onSelectedCaseChange,
+  onViewContextChange,
+  onStatusChange,
+  onDetailOpenChange,
+  closeDetailRef,
 }: {
+  start?: Bucket;
+  decisions?: InboxDecisionSnapshot;
+  attention?: ReactNode;
+  wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
+  onRefreshSessions?: () => void;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
   events?: DaemonInboxEvent[];
+  onDetailOpenChange?: (open: boolean) => void;
+  closeDetailRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
+  const wakeMap = useCaseWakeMap();
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
-  const [filter, setFilter] = useState<Filter>('awaiting_user');
+  const [bucket, setBucket] = useState<Bucket>(start);
+  const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
-  const [session, setSession] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [staleDetail, setStaleDetail] = useState(false);
+  const [tab, setTab] = useState<SchedulerTab>('cases');
+  const [learningAvailable, setLearningAvailable] = useState(false);
+  const [pendingProposalCount, setPendingProposalCount] = useState(0);
+  const [learningRefreshToken, setLearningRefreshToken] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
     value: DaemonInboxAgentPreview;
@@ -81,7 +208,18 @@ export function InboxScheduler({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const settingsPanel = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef(0);
+  const activeSelectionRef = useRef<number | null>(null);
+  const decisionsRef = useRef(decisions);
+  decisionsRef.current = decisions;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const closeDetail = useCallback(() => {
+    activeSelectionRef.current = null;
+    setDetail(undefined);
+    setStaleDetail(false);
+  }, []);
   const item = detail?.case;
   const proposal = item?.decision;
   const refs = item
@@ -100,39 +238,171 @@ export function InboxScheduler({
   refKeyRef.current = refKey;
   const lastRefKey = useRef(refKey);
   const visiblePreview = preview?.key === refKey ? preview.value : undefined;
-  const proposed =
-    !!item &&
+  const last = detail?.history.at(-1);
+  const lastReason = last?.reason;
+  const rejected = lastReason === 'reject' && last?.decisionId === proposal?.id;
+  const actionable =
+    item?.state === 'awaiting_user' &&
     !!proposal &&
-    item.state === 'awaiting_user' &&
-    proposal.caseRevision === item.revision;
-  const canAccept =
-    proposed &&
-    proposal?.action !== 'escalate_human' &&
-    proposal?.settingsRevision === view?.revision;
-  const canRedirect =
-    !!proposal &&
-    (item?.state === 'awaiting_user' || item?.state === 'deferred');
-  const lastReason = detail?.history.at(-1)?.reason;
+    (rejected || proposal.caseRevision === item.revision);
   const manualNotice =
     !proposal &&
     (lastReason === 'human_review' ||
       lastReason === 'pr_ready_to_merge' ||
       lastReason === 'pr_merged_cleanup');
+  const diagnosisReady =
+    item?.state === 'awaiting_user' &&
+    !proposal &&
+    lastReason === 'readonly_diagnosis_ready';
+  const unconfirmed = detail ? dispatchUnconfirmed(detail.history) : false;
   const canRetry =
     !!item &&
     !manualNotice &&
+    !diagnosisReady &&
     (item.state === 'awaiting_user' ||
       item.state === 'deferred' ||
       item.state === 'ready');
   const canCancel =
     !!item && item.state !== 'completed' && item.state !== 'cancelled';
-  const unconfirmed = detail ? dispatchUnconfirmed(detail.history) : false;
-  const showDecisions = item?.state === 'awaiting_user' && !!proposal;
-  const canAct = showDecisions || canRedirect || canRetry || canCancel;
+  const showCancelRow = canCancel && !actionable;
+  const canAct = actionable || canRetry || showCancelRow;
+  const useSnapshotDecisions = Boolean(
+    decisions?.available && bucket === 'decisions' && filter === 'decisions',
+  );
+  const onSnapshotView =
+    bucket === 'decisions' && filter === 'decisions' && page === undefined;
+  const snapshotUnavailable =
+    onSnapshotView && decisions !== undefined && !decisions.available;
+  const snapshotFailed = onSnapshotView && decisions?.reason === 'failed';
+  const snapshotBlocked =
+    snapshotUnavailable &&
+    decisions?.reason !== undefined &&
+    decisions.reason !== 'failed';
+  const hasListResult = useSnapshotDecisions || page !== undefined;
+  const wakeItem = useMemo(() => {
+    if (!item) return undefined;
+    let latest = item;
+    const consider = (candidate: DaemonInboxCase) => {
+      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
+    };
+    if (decisions?.available) {
+      for (const candidate of decisions.cases) consider(candidate);
+    }
+    if (!useSnapshotDecisions) {
+      for (const candidate of page?.items ?? []) consider(candidate);
+    }
+    return latest;
+  }, [
+    decisions?.available,
+    decisions?.cases,
+    item,
+    page?.items,
+    useSnapshotDecisions,
+  ]);
+  const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
+    const raw = useSnapshotDecisions
+      ? (decisions?.cases ?? [])
+      : (page?.items ?? []);
+    if (bucket === 'decisions' && filter === 'decisions') {
+      const partitioned = partitionSnoozedCases(raw, wakeMap, wakeContext);
+      return {
+        groups: groupInboxCases(partitioned.active),
+        allGroups: groupInboxCases(raw),
+        snoozed: partitioned.snoozed,
+        resolvedWakes: partitioned.resolvedWakes,
+      };
+    }
+    const grouped = groupInboxCases(raw);
+    return {
+      groups: grouped,
+      allGroups: grouped,
+      snoozed: [],
+      resolvedWakes: [],
+    };
+  }, [
+    bucket,
+    decisions?.cases,
+    filter,
+    page?.items,
+    useSnapshotDecisions,
+    wakeContext,
+    wakeMap,
+  ]);
 
   useEffect(() => {
-    if (panel.current) panel.current.scrollTop = 0;
-  }, [editing, item?.id, notice]);
+    if (resolvedWakes.length) {
+      clearResolvedCaseWakes(resolvedWakes);
+    }
+  }, [resolvedWakes]);
+  const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
+  const selectedGroup = useMemo(
+    () =>
+      item
+        ? allGroups.find((group) =>
+            group.items.some(
+              (member) =>
+                member.workspaceId === item.workspaceId &&
+                member.id === item.id,
+            ),
+          )
+        : undefined,
+    [allGroups, item],
+  );
+  const activeWakeEntry = useMemo(() => {
+    if (!wakeItem) return undefined;
+    const key = caseWakeKey(wakeItem.workspaceId, wakeItem.id);
+    const entry = Object.hasOwn(wakeMap, key) ? wakeMap[key] : undefined;
+    if (!entry) return undefined;
+    return evaluateCaseWake(wakeItem, entry, wakeContext).awake
+      ? undefined
+      : entry;
+  }, [wakeContext, wakeItem, wakeMap]);
+  const selectedSessionBusy = Boolean(
+    wakeItem?.sessionId &&
+      wakeContext?.getSessionStatus?.(
+        wakeItem.workspaceId,
+        wakeItem.sessionId,
+      ) === 'busy',
+  );
+
+  useEffect(() => {
+    if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
+  }, [tab, notice]);
+
+  useEffect(() => {
+    onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
+  }, [open, tab, detail, onSelectedCaseChange]);
+
+  useEffect(
+    () => () => {
+      onSelectedCaseChange?.(undefined);
+    },
+    [onSelectedCaseChange],
+  );
+
+  useEffect(() => {
+    onViewContextChange?.(bucket, groups.length);
+  }, [bucket, groups.length, onViewContextChange]);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
+
+  useLayoutEffect(() => {
+    const isOpen = open && tab === 'cases' && Boolean(detail);
+    onDetailOpenChange?.(isOpen);
+    if (closeDetailRef) {
+      closeDetailRef.current = isOpen ? closeDetail : null;
+    }
+  }, [open, tab, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
+
+  useLayoutEffect(
+    () => () => {
+      onDetailOpenChange?.(false);
+      if (closeDetailRef) closeDetailRef.current = null;
+    },
+    [onDetailOpenChange, closeDetailRef],
+  );
 
   useEffect(() => {
     if (lastRefKey.current === refKey) return;
@@ -143,6 +413,33 @@ export function InboxScheduler({
     );
   }, [refKey]);
 
+  const probeLearning = useCallback(
+    async (signal: AbortSignal) => {
+      if (!client.inboxLearning) {
+        setLearningAvailable(false);
+        setPendingProposalCount(0);
+        return;
+      }
+      try {
+        const result = await client.inboxLearning.listInboxProposals(
+          { status: 'pending' },
+          signal,
+        );
+        if (signal.aborted) return;
+        setLearningAvailable(true);
+        setPendingProposalCount(result.items.length);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isNotFound(error)) {
+          setLearningAvailable(false);
+          setPendingProposalCount(0);
+          setTab((current) => (current === 'learning' ? 'cases' : current));
+        }
+      }
+    },
+    [client],
+  );
+
   const load = useCallback(
     async (
       signal: AbortSignal,
@@ -151,44 +448,72 @@ export function InboxScheduler({
       discover = false,
       initial?: DaemonInboxAgentSettingsView,
     ) => {
-      setDetail(undefined);
-      setSession('');
+      const selection = selected ? activeSelectionRef.current : null;
+      if (selected) {
+        if (selection !== null) setStaleDetail(true);
+      } else {
+        closeDetail();
+      }
       setPreview(undefined);
+      const useSnapshot =
+        state === 'decisions' && Boolean(decisionsRef.current?.available);
       setPage(undefined);
       setStatus(undefined);
       const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
       setView(snapshot);
-      if (discover) onOpen(true);
+      if (discover && snapshot.settings.mode === 'off') {
+        await probeLearning(signal);
+        return;
+      }
       const [stats, cases] = await Promise.all([
         client.getInboxAgentStatus(signal),
-        client.listInboxCases({ state: state || undefined }, signal),
+        useSnapshot
+          ? Promise.resolve(undefined)
+          : readPage(client, signal, state),
+        probeLearning(signal),
       ]);
       if (signal.aborted) return;
+      if (discover && stats.mode !== 'off') onOpen(true);
       setStatus(stats);
-      setPage(cases);
-      if (
-        selected &&
-        snapshot.settings.workspaceIds.includes(selected.workspaceId)
-      ) {
-        const next = await client.getInboxCase(selected.id, signal);
-        if (!signal.aborted) setDetail(next);
+      if (cases) setPage(cases);
+      if (selected && selection !== null) {
+        if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
+          const next = await client.getInboxCase(selected.id, signal);
+          if (!signal.aborted && activeSelectionRef.current === selection) {
+            syncInboxDecisionCase(client, next.case);
+            setStaleDetail(false);
+            setDetail(next);
+          }
+        } else if (activeSelectionRef.current === selection) {
+          activeSelectionRef.current = null;
+          setDetail(undefined);
+          setStaleDetail(false);
+        }
       }
     },
-    [client, onOpen],
+    [client, onOpen, closeDetail, probeLearning],
   );
 
   useEffect(() => {
+    const hasSnapshot = Boolean(decisionsRef.current?.available);
+    const discover = !hasSnapshot && !openRef.current;
     setView(undefined);
+    setPage(undefined);
+    setStatus(undefined);
+    closeDetail();
     setNotice('');
-    setFilter('awaiting_user');
-    setEditing(false);
-    onOpen(false);
-    if (!client.getInboxAgentSettings) return;
+    setBucket(start);
+    setFilter(start);
+    setTab('cases');
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
+    onOpen(hasSnapshot);
+    if (!client.getInboxAgentSettings) return () => controller.current?.abort();
     controller.current = new AbortController();
     const { signal } = controller.current;
     setBusy(true);
-    void load(signal, 'awaiting_user', undefined, true)
+    void load(signal, start, undefined, discover)
       .catch((error) => {
         if (!signal.aborted && error?.status !== 404) setNotice('failed');
       })
@@ -196,7 +521,7 @@ export function InboxScheduler({
         if (!signal.aborted) setBusy(false);
       });
     return () => controller.current?.abort();
-  }, [client, load, onOpen]);
+  }, [client, load, onOpen, start, closeDetail]);
 
   async function run(
     operation: (signal: AbortSignal) => Promise<void>,
@@ -204,11 +529,13 @@ export function InboxScheduler({
       reloadOnError = false,
       reloadOnConflict = true,
       conflictNotice = 'conflict',
+      refreshDecisions = reloadOnError,
       isCurrent,
     }: {
       reloadOnError?: boolean;
       reloadOnConflict?: boolean;
       conflictNotice?: string;
+      refreshDecisions?: boolean;
       isCurrent?: () => boolean;
     } = {},
   ) {
@@ -241,28 +568,34 @@ export function InboxScheduler({
       }
       return;
     } finally {
+      if (refreshDecisions) decisionsRef.current?.refresh();
       if (!signal.aborted) setBusy(false);
     }
   }
 
   function save(settings: DaemonInboxAgentSettings) {
     if (!view) return;
-    void run(async (signal) => {
-      const saved = await client.updateInboxAgentSettings(
-        { revision: view.revision, settings },
-        signal,
-      );
-      if (signal.aborted) return;
-      setEditing(false);
-      setNotice('saved');
-      await load(signal, filter, item, false, saved);
-    });
+    void run(
+      async (signal) => {
+        const saved = await client.updateInboxAgentSettings(
+          { revision: view.revision, settings },
+          signal,
+        );
+        if (signal.aborted) return;
+        setTab('cases');
+        setNotice('saved');
+        await load(signal, filter, item, false, saved);
+      },
+      { refreshDecisions: true },
+    );
   }
-  function decide(choice: DaemonInboxCaseChoice['choice']) {
+
+  function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
     if (!item) return;
     const selected = item;
     const { id, revision } = selected;
     const submit = (request: DaemonInboxCaseChoice) => {
+      setStaleDetail(true);
       void run(
         async (signal) => {
           await client.decideInboxCase(id, request, signal);
@@ -272,12 +605,13 @@ export function InboxScheduler({
       );
     };
     if (choice === 'redirect') {
-      if (!proposal) return;
+      const target = sessionId?.trim();
+      if (!proposal || !target) return;
       submit({
         revision,
         decisionId: proposal.id,
         choice,
-        sessionId: session.trim(),
+        sessionId: target,
       });
       return;
     }
@@ -291,33 +625,340 @@ export function InboxScheduler({
     }
     if (proposal) submit({ revision, choice, decisionId: proposal.id });
   }
+
+  function openCase(id: string) {
+    const generation = ++selectionRef.current;
+    activeSelectionRef.current = generation;
+    setStaleDetail(true);
+    void run(async (signal) => {
+      const selected = await client.getInboxCase(id, signal);
+      if (!signal.aborted && activeSelectionRef.current === generation) {
+        syncInboxDecisionCase(client, selected.case);
+        setStaleDetail(false);
+        setDetail(selected);
+      }
+    });
+  }
+
+  const handleLearningUnavailable = useCallback(() => {
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
+    setTab((current) => (current === 'learning' ? 'cases' : current));
+  }, []);
+
+  const handleRefreshSettings = useCallback(
+    async (signal?: AbortSignal) => {
+      const snapshot = await client.getInboxAgentSettings(signal);
+      if (!signal?.aborted) {
+        setView(snapshot);
+        decisionsRef.current?.refresh();
+      }
+      return snapshot;
+    },
+    [client],
+  );
+
+  const handleLearningSettingsUpdated = useCallback(
+    (updated: DaemonInboxAgentSettingsView) => {
+      setView(updated);
+      decisionsRef.current?.refresh();
+    },
+    [],
+  );
+
   if (!open && !view && !notice) return null;
+
+  const caseList = (
+    <div className="space-y-2" data-testid="event-inbox-scheduler-list">
+      {groups.length === 0 && hasListResult && !snapshotFailed && (
+        <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
+      )}
+      {groups.length === 0 && snapshotFailed && (
+        <div className="space-y-1" role="alert">
+          <p>{t('eventInbox.home.loadFailed')}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            data-testid="event-inbox-scheduler-retry"
+            onClick={() =>
+              onRetryDecisions ? onRetryDecisions() : decisions?.revalidate()
+            }
+          >
+            {label('retry')}
+          </Button>
+        </div>
+      )}
+      {groups.length === 0 && snapshotBlocked && (
+        <p role="status">{t('eventInbox.home.unavailable')}</p>
+      )}
+      {groups.map((group) => {
+        const entry = group.items[0]!;
+        const extra = group.items.length - 1;
+        const active =
+          item !== undefined &&
+          group.items.some(
+            (member) =>
+              member.workspaceId === item.workspaceId && member.id === item.id,
+          );
+        return (
+          <button
+            type="button"
+            className={`block w-full min-w-0 rounded-md border p-2 text-start [overflow-wrap:anywhere] hover:bg-muted ${
+              active ? 'border-primary bg-muted/60' : ''
+            }`}
+            key={group.key}
+            aria-current={active ? 'true' : undefined}
+            disabled={busy}
+            onClick={() => openCase(entry.id)}
+          >
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <strong>{entry.title}</strong>
+              {extra > 0 && (
+                <span className="text-xs font-medium text-muted-foreground">
+                  +{extra}
+                </span>
+              )}
+              {entry.workspaceId && (
+                <span className="text-xs text-muted-foreground">
+                  · <bdi>{entry.workspaceId}</bdi>
+                </span>
+              )}
+            </div>
+            <InboxCaseProgress item={entry} />
+            {entry.summary && (
+              <p className="line-clamp-2 text-xs text-muted-foreground">
+                {entry.summary}
+              </p>
+            )}
+          </button>
+        );
+      })}
+      {hasMore && page?.nextCursor && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            void run(async (signal) => {
+              const next = await readPage(
+                client,
+                signal,
+                filter,
+                page.nextCursor,
+              );
+              if (!signal.aborted)
+                setPage({
+                  ...next,
+                  items: [...page.items, ...next.items],
+                });
+            })
+          }
+        >
+          {label('more')}
+        </Button>
+      )}
+      {snoozed.length > 0 && (
+        <details
+          className="rounded-md border p-2"
+          data-testid="event-inbox-snoozed-cases"
+        >
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+            {t('eventInbox.wake.snoozedSection')} · {snoozed.length}
+          </summary>
+          <div className="mt-2 space-y-2">
+            {snoozed.map(({ item: entry, entry: wakeEntry }) => {
+              const active =
+                item !== undefined &&
+                entry.workspaceId === item.workspaceId &&
+                entry.id === item.id;
+              return (
+                <div
+                  key={caseWakeKey(entry.workspaceId, entry.id)}
+                  className={`flex items-start justify-between gap-2 rounded-md border p-2 ${
+                    active ? 'border-primary bg-muted/60' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]"
+                    disabled={busy}
+                    onClick={() => openCase(entry.id)}
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                      <strong>{entry.title}</strong>
+                      {entry.workspaceId && (
+                        <span className="text-xs text-muted-foreground">
+                          · <bdi>{entry.workspaceId}</bdi>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {wakeEntry.condition.kind === 'until'
+                        ? t('eventInbox.wake.activeUntil')
+                        : wakeEntry.condition.kind === 'session_idle'
+                          ? t('eventInbox.wake.activeSessionIdle')
+                          : t('eventInbox.wake.activeCaseUpdated')}
+                    </p>
+                  </button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => clearCaseWake(entry.workspaceId, entry.id)}
+                  >
+                    {t('eventInbox.wake.wakeNow')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+
+  const caseDetail = detail ? (
+    <div className="mt-2 space-y-2">
+      {selectedGroup && selectedGroup.items.length > 1 && (
+        <div
+          className={`${row} min-w-0`}
+          role="group"
+          aria-label={label('cases')}
+        >
+          {selectedGroup.items.map((member) => {
+            const current =
+              member.workspaceId === detail.case.workspaceId &&
+              member.id === detail.case.id;
+            return (
+              <Button
+                key={JSON.stringify([member.workspaceId, member.id])}
+                type="button"
+                size="xs"
+                variant={current ? 'secondary' : 'outline'}
+                className="h-auto max-w-full whitespace-normal text-start [overflow-wrap:anywhere]"
+                aria-pressed={current}
+                disabled={busy || current}
+                onClick={() => openCase(member.id)}
+              >
+                {member.title}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+      {!staleDetail && (
+        <InboxDecisionCard
+          detail={detail}
+          busy={busy}
+          onDecide={decide}
+          settingsRevision={view?.revision}
+          unconfirmed={unconfirmed}
+        />
+      )}
+      {!staleDetail && (canRetry || showCancelRow) && (
+        <div className={row}>
+          {canRetry && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || unconfirmed}
+              onClick={() => decide('retry')}
+            >
+              {label('retry')}
+            </Button>
+          )}
+          {showCancelRow && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => decide('cancel')}
+            >
+              {label('cancel')}
+            </Button>
+          )}
+        </div>
+      )}
+      {!staleDetail && unconfirmed && canAct && (
+        <p role="status" className="text-xs text-destructive">
+          {label('unconfirmed')}
+        </p>
+      )}
+      <InboxCaseWakePicker
+        item={wakeItem ?? detail.case}
+        entry={activeWakeEntry}
+        sessionBusy={selectedSessionBusy}
+        onSet={(condition) => setCaseWake(wakeItem ?? detail.case, condition)}
+        onClear={() =>
+          clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
+        }
+      />
+      <InboxCaseProgress item={detail.case} history={detail.history} />
+    </div>
+  ) : undefined;
+
   return (
     <>
-      <div className={row}>
-        <Button
-          size="sm"
-          variant={open && !editing ? 'secondary' : 'ghost'}
-          disabled={busy}
-          onClick={() => {
+      <div className={`${row} shrink-0`}>
+        <InboxViews
+          active={open && tab === 'cases' ? bucket : undefined}
+          busy={busy}
+          onEvents={onEvents}
+          onSelect={(key) => {
             onOpen(true);
             setPreview(undefined);
-            setEditing(false);
+            setTab('cases');
+            if (key !== bucket || (!useSnapshotDecisions && !page)) {
+              setBucket(key);
+              setFilter(key);
+              closeDetail();
+              setPage(undefined);
+              if (
+                key === 'decisions' &&
+                (decisions?.available || decisions?.reason === 'failed')
+              ) {
+                decisions.revalidate();
+              } else {
+                void run((signal) => load(signal, key));
+              }
+            }
           }}
-        >
-          {label('cases')}
-        </Button>
+        />
         <Button
           size="sm"
-          variant={open && editing ? 'secondary' : 'ghost'}
+          variant={open && tab === 'settings' ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
             onOpen(true);
-            setEditing(true);
+            setTab('settings');
           }}
         >
           {label('settings')}
         </Button>
+        {learningAvailable && (
+          <Button
+            size="sm"
+            variant={open && tab === 'learning' ? 'secondary' : 'ghost'}
+            disabled={!view || busy}
+            data-testid="inbox-scheduler-tab-learning"
+            onClick={() => {
+              onOpen(true);
+              setPreview(undefined);
+              setTab('learning');
+            }}
+          >
+            <span>{label('learning')}</span>
+            {pendingProposalCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="ms-1 px-1.5 py-0 text-[10px]"
+              >
+                {pendingProposalCount}
+              </Badge>
+            )}
+          </Button>
+        )}
         <Button
           size="sm"
           variant={open ? 'ghost' : 'secondary'}
@@ -329,30 +970,33 @@ export function InboxScheduler({
         >
           {label('manual')}
         </Button>
-        <Button size="sm" variant="ghost" onClick={onEvents}>
-          {label('events')}
-        </Button>
       </div>
       {(open || view) && (
         <div
-          ref={panel}
           hidden={!open}
-          className="min-h-0 flex-1 space-y-2 overflow-y-auto [overflow-wrap:anywhere]"
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]"
         >
-          <div className={`${row} text-xs text-muted-foreground`}>
-            {status && (
-              <span>
-                {t(`eventInbox.schedulerSettings.${status.mode}`)} ·{' '}
-                {label('queued')} {status.queued} · {label('running')}{' '}
-                {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
-                {label('created')} {status.createdLastDay}
+          <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
+            {(view || status) && (
+              <span data-testid="inbox-scheduler-status">
+                {t(
+                  `eventInbox.schedulerSettings.${view?.settings.mode ?? status?.mode}`,
+                )}
+                {status && (
+                  <>
+                    {' '}
+                    · {label('queued')} {status.queued} · {label('running')}{' '}
+                    {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
+                    {label('created')} {status.createdLastDay}
+                  </>
+                )}
               </span>
             )}
             {view && view.settings.mode !== 'off' && (
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || editing}
+                disabled={busy || tab === 'settings'}
                 onClick={() => save({ ...view.settings, mode: 'off' })}
               >
                 {label('pause')}
@@ -362,16 +1006,36 @@ export function InboxScheduler({
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={() => void run((signal) => load(signal, filter, item))}
+              onClick={() => {
+                onRefreshSessions?.();
+                setLearningRefreshToken((n) => n + 1);
+                decisions?.refresh();
+                void run((signal) => load(signal, filter, item));
+              }}
             >
               {t('eventInbox.refresh')}
             </Button>
           </div>
-          {status?.lastError && <p role="alert">{status.lastError}</p>}
-          {notice && <p role="status">{label(notice)}</p>}
-          {busy && <p role="status">{t('common.loading')}</p>}
-          {editing && view ? (
-            <>
+          {status?.lastError && (
+            <p className="shrink-0" role="alert">
+              {status.lastError}
+            </p>
+          )}
+          {notice && (
+            <p className="shrink-0" role="status">
+              {label(notice)}
+            </p>
+          )}
+          {busy && (
+            <p className="shrink-0" role="status">
+              {t('common.loading')}
+            </p>
+          )}
+          {tab === 'settings' && view ? (
+            <div
+              ref={settingsPanel}
+              className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+            >
               <InboxSchedulerSettings
                 view={view}
                 busy={busy}
@@ -411,188 +1075,78 @@ export function InboxScheduler({
                     : label('empty')}
                 </div>
               )}
-            </>
+            </div>
+          ) : tab === 'learning' && view && learningAvailable ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <InboxLearningPanel
+                client={client}
+                view={view}
+                onSettingsUpdated={handleLearningSettingsUpdated}
+                onRefreshSettings={handleRefreshSettings}
+                onUnavailable={handleLearningUnavailable}
+                onPendingCountChange={setPendingProposalCount}
+                refreshToken={learningRefreshToken}
+              />
+            </div>
           ) : (
             <>
-              <select
-                aria-label={label('cases')}
-                className="h-8 max-w-full rounded-md border bg-background px-2"
-                value={filter}
-                disabled={busy}
-                onChange={(e) => {
-                  const state = e.target.value as Filter;
-                  setFilter(state);
-                  void run((signal) => load(signal, state));
-                }}
-              >
-                {states.map((state) => (
-                  <option key={state} value={state}>
-                    {label(state)}
-                  </option>
-                ))}
-                <option value="">{t('eventInbox.filter.all')}</option>
-              </select>
-              {item && detail && (
-                <article className="space-y-2 rounded-md border p-2">
-                  <strong>
-                    {item.title} · {label(item.state)}
-                  </strong>
-                  <p>
-                    {item.workspaceId} · {item.sessionId} ·{' '}
-                    {item.policyIds.join(', ')}
-                  </p>
-                  <p>{item.summary}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {label('evidence')}:{' '}
-                    {refs.map((r) => `${r.id} @ ${r.version}`).join(', ')}
-                  </p>
-                  {proposal && (
-                    <>
-                      <p>
-                        <strong>{proposal.action}</strong> {proposal.playbookId}{' '}
-                        {proposal.targetSessionId}
-                      </p>
-                      <p>
-                        {proposal.reason} → {proposal.expectedOutcome}
-                      </p>
-                    </>
-                  )}
-                  {canAct && (
-                    <div className={row}>
-                      {showDecisions && (
-                        <>
-                          <Button
-                            size="sm"
-                            disabled={busy || !canAccept}
-                            onClick={() => decide('accept')}
-                          >
-                            {label('accept')}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy || !proposed}
-                            onClick={() => decide('reject')}
-                          >
-                            {label('reject')}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy || !proposed}
-                            onClick={() => decide('defer')}
-                          >
-                            {label('defer')}
-                          </Button>
-                        </>
-                      )}
-                      {canRedirect && (
-                        <>
-                          <Input
-                            className="h-8 min-w-0 flex-1 basis-36"
-                            value={session}
-                            disabled={busy || unconfirmed}
-                            aria-label={label('session')}
-                            placeholder={label('session')}
-                            onChange={(e) => setSession(e.target.value)}
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy || unconfirmed || !session.trim()}
-                            onClick={() => decide('redirect')}
-                          >
-                            {label('redirect')}
-                          </Button>
-                        </>
-                      )}
-                      {canRetry && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy || unconfirmed}
-                          onClick={() => decide('retry')}
-                        >
-                          {label('retry')}
-                        </Button>
-                      )}
-                      {canCancel && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => decide('cancel')}
-                        >
-                          {label('cancel')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                  {unconfirmed && canAct && (
-                    <p role="status" className="text-xs text-destructive">
-                      {label('unconfirmed')}
-                    </p>
-                  )}
-                  <details open>
-                    <summary>{label('history')}</summary>
-                    {detail.history.map((entry, i) => (
-                      <p className="text-xs" key={i}>
-                        {new Date(entry.at).toLocaleString()} ·{' '}
-                        {label(entry.state)} · {entry.reason} {entry.decisionId}
-                      </p>
+              {bucket === 'decisions' && briefing && onDismissBriefing && (
+                <InboxBriefingBar
+                  briefing={briefing}
+                  onSelectCase={openCase}
+                  onDismiss={onDismissBriefing}
+                  busy={busy}
+                />
+              )}
+              {bucket === 'decisions' ? (
+                attention ? (
+                  <div className="shrink-0">{attention}</div>
+                ) : null
+              ) : (
+                <details className="shrink-0" key={bucket}>
+                  <summary>
+                    {t('eventInbox.home.filters')}
+                    {filter !== bucket && ` · ${label(filter)}`}
+                  </summary>
+                  <select
+                    aria-label={label('cases')}
+                    className="h-8 max-w-full rounded-md border bg-background px-2"
+                    value={filter}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const state = e.target.value as Filter;
+                      setFilter(state);
+                      void run((signal) => load(signal, state));
+                    }}
+                  >
+                    {buckets[bucket].map((state) => (
+                      <option key={state} value={state}>
+                        {label(state)}
+                      </option>
                     ))}
-                  </details>
-                </article>
+                    <option value={bucket}>{t('eventInbox.filter.all')}</option>
+                  </select>
+                </details>
               )}
-              {page?.items.length === 0 && <p>{label('empty')}</p>}
-              {page?.items.map((entry) => (
-                <button
-                  type="button"
-                  className="block w-full rounded-md border p-2 text-start hover:bg-muted"
-                  key={entry.id}
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async (signal) => {
-                      setSession('');
-                      setDetail(undefined);
-                      const selected = await client.getInboxCase(
-                        entry.id,
-                        signal,
-                      );
-                      if (!signal.aborted) setDetail(selected);
-                    })
-                  }
-                >
-                  <strong>{entry.title}</strong> · {label(entry.state)} ·{' '}
-                  {entry.workspaceId}
-                  <p className="line-clamp-2 text-xs text-muted-foreground">
-                    {entry.summary}
-                  </p>
-                </button>
-              ))}
-              {page?.nextCursor && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async (signal) => {
-                      const next = await client.listInboxCases(
-                        { state: filter || undefined, cursor: page.nextCursor },
-                        signal,
-                      );
-                      if (!signal.aborted)
-                        setPage({
-                          ...next,
-                          items: [...page.items, ...next.items],
-                        });
-                    })
-                  }
-                >
-                  {label('more')}
-                </Button>
-              )}
+              <InboxCaseLayout
+                list={caseList}
+                detail={caseDetail}
+                onBack={closeDetail}
+              />
             </>
+          )}
+          {learningAvailable && view && (
+            <InboxManageBar
+              client={client}
+              view={view}
+              onSettingsUpdated={handleLearningSettingsUpdated}
+              onApplied={() => setLearningRefreshToken((n) => n + 1)}
+              onConflictRefresh={async (signal) => {
+                setLearningRefreshToken((n) => n + 1);
+                await handleRefreshSettings(signal);
+              }}
+              onUnavailable={handleLearningUnavailable}
+            />
           )}
         </div>
       )}

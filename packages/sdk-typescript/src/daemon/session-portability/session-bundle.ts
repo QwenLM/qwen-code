@@ -14,7 +14,15 @@ const MANIFEST_NAME = 'manifest.json';
 
 function parseSummary(bytes: Uint8Array): DaemonSessionBundleSummary {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  const manifest = JSON.parse(text) as DaemonSessionBundleSummary & {
+  const manifest = JSON.parse(text) as Omit<
+    DaemonSessionBundleSummary,
+    'artifacts'
+  > & {
+    artifacts: Array<
+      DaemonSessionBundleSummary['artifacts'][number] & {
+        file?: { relativePath: string };
+      }
+    >;
     format: string;
     version: number;
     requiredFeatures?: unknown;
@@ -27,16 +35,37 @@ function parseSummary(bytes: Uint8Array): DaemonSessionBundleSummary {
         manifest.requiredFeatures.length > 0)) ||
     typeof manifest.sourceSessionId !== 'string' ||
     typeof manifest.title !== 'string' ||
-    manifest.artifactMode !== 'excluded' ||
+    !['excluded', 'complete', 'partial'].includes(manifest.artifactMode) ||
     !Array.isArray(manifest.artifacts) ||
     manifest.artifacts.length > 500 ||
-    !manifest.artifacts.every(
-      (item) =>
-        typeof item?.artifactId === 'string' &&
-        typeof item.title === 'string' &&
-        ['excluded', 'reference', 'changed'].includes(item.status) &&
-        !Object.hasOwn(item, 'file'),
-    )
+    !manifest.artifacts.every((item) => {
+      if (
+        typeof item?.artifactId !== 'string' ||
+        typeof item.title !== 'string'
+      )
+        return false;
+      if (item.status === 'included') {
+        const { file } = item;
+        return (
+          manifest.artifactMode !== 'excluded' &&
+          typeof file?.relativePath === 'string' &&
+          !!file.relativePath
+        );
+      }
+      if (Object.hasOwn(item, 'file')) return false;
+      if (manifest.artifactMode === 'complete')
+        return item.status === 'reference';
+      if (manifest.artifactMode === 'excluded')
+        return ['excluded', 'reference', 'changed'].includes(item.status);
+      return [
+        'reference',
+        'missing',
+        'denied',
+        'changed',
+        'unsupported',
+        'too_large',
+      ].includes(item.status);
+    })
   ) {
     throw new Error('Invalid or unsupported session manifest');
   }
@@ -46,10 +75,11 @@ function parseSummary(bytes: Uint8Array): DaemonSessionBundleSummary {
     title,
     sourceSessionId,
     artifactMode,
-    artifacts: artifacts.map(({ artifactId, title, status }) => ({
+    artifacts: artifacts.map(({ artifactId, title, status, file }) => ({
       artifactId,
       title,
       status,
+      ...(file && { relativePath: file.relativePath }),
     })),
   };
 }
@@ -114,6 +144,7 @@ export function previewSessionBundle(
 export async function readSessionBundle(
   response: Response,
   sessionId: string,
+  includeArtifacts: boolean,
 ): Promise<DaemonSessionBundleDownload> {
   if (
     !response.body ||
@@ -131,6 +162,11 @@ export async function readSessionBundle(
     const summary = await readSummary(preview);
     if (summary.sourceSessionId !== sessionId) {
       throw new Error('Session bundle does not match the requested session');
+    }
+    if (includeArtifacts !== (summary.artifactMode !== 'excluded')) {
+      throw new Error(
+        'Session bundle does not match the requested file selection',
+      );
     }
     const disposition = response.headers.get('content-disposition') ?? '';
     const filename =

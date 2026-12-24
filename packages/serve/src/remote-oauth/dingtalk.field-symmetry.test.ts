@@ -251,5 +251,17 @@ describe('OAuth provider-exclusive config field symmetry', () => {
         apiBaseUrl: 'https://api.example.com',
       }).providers,
     ).toHaveLength(1);
+
+    expect(
+      resolve({
+        id: 'wechat',
+        type: 'wechat',
+        clientId: 'wx-cid',
+        clientSecret: 'wx-sec',
+        allowedSubjects: ['wx-union-1'],
+        authBaseUrl: 'https://open.example.com',
+        apiBaseUrl: 'https://api.example.com',
+      }).providers,
+    ).toHaveLength(1);
   });
 });
