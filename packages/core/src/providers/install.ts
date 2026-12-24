@@ -11,6 +11,7 @@ import { resolveModelId } from '../utils/modelId.js';
 import { AuthType } from '../core/contentGenerator.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import {
+  ModelRegistry,
   resolveModelProtocol,
   resolveProviderProtocol,
   tryResolveModelProtocol,
@@ -344,9 +345,14 @@ export async function applyProviderInstallPlan(
   // LoadedSettings persists each write. Check the selection before touching credentials.
   const voice = voiceSelectionWithoutEndpoint(settings.getValue('voiceModel'));
   if (voice && serviceOnly.some((model) => model.id === voice.modelId)) {
+    // The registry also exposes cached subscription models absent from settings.
+    const cachedSubscription =
+      !voice.authType &&
+      new ModelRegistry().hasModel(AuthType.QWEN_SUBSCRIPTION, voice.modelId);
     const count = (providers: ModelProvidersConfig) => {
       // The registry merges identical routes across provider buckets.
       const routes = new Set<string>();
+      if (cachedSubscription) routes.add(AuthType.QWEN_SUBSCRIPTION);
       for (const [providerId, models] of Object.entries(providers)) {
         if (!Array.isArray(models)) continue;
         for (const model of models) {
@@ -358,7 +364,11 @@ export async function applyProviderInstallPlan(
             continue;
           const protocol = tryResolveModelProtocol(providerId, model, mapping);
           if (protocol && (!voice.authType || voice.authType === protocol)) {
-            routes.add(`${protocol}\0${model.baseUrl ?? ''}`);
+            routes.add(
+              protocol === AuthType.QWEN_SUBSCRIPTION
+                ? protocol
+                : `${protocol}\0${model.baseUrl ?? ''}`,
+            );
           }
         }
       }

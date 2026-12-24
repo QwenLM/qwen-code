@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '../../core/contentGenerator.js';
 import type { ModelConfig, ModelProvidersConfig } from '../../models/types.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import * as catalog from '../../qwen/subscription-models.js';
 import { ModelsConfig } from '../../models/modelsConfig.js';
 import {
   applyProviderInstallPlan,
@@ -314,6 +315,9 @@ describe('applyProviderInstallPlan', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(catalog, 'readCachedSubscriptionCatalog').mockReturnValue(
+      undefined,
+    );
     delete process.env['TEST_API_KEY'];
     delete process.env['BRAND_NEW_KEY'];
     delete process.env['SHADOW_KEY'];
@@ -514,6 +518,33 @@ describe('applyProviderInstallPlan', () => {
     expect(adapter.getModelProviders()['openai-responses']).toEqual([]);
     expect(adapter.getModelProviders()['openai']).toHaveLength(1);
   });
+
+  it.each<[string, ModelProvidersConfig, boolean]>([
+    ['cache only', {}, true],
+    ['also saved', { 'qwen-subscription': [{ id: firstVoice().id }] }, true],
+    ['already ambiguous', { openai: [firstVoice()] }, false],
+  ])(
+    'counts the cached subscription voice route once (%s)',
+    async (_, providers, reject) => {
+      const voiceModel = firstVoice().id;
+      vi.mocked(catalog.readCachedSubscriptionCatalog).mockReturnValue({
+        revision: 'test',
+        scenes: { voice: [{ id: voiceModel }] },
+      });
+      const adapter = createAdapter(providers, { voiceModel });
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      preserveEnv(...Object.keys(plan.env!));
+      if (reject) {
+        await expect(apply(plan, adapter)).rejects.toMatchObject({
+          step: 'voiceModel',
+        });
+        expectNothingWritten(adapter);
+      } else {
+        await apply(plan, adapter);
+        expect(adapter.getModelProviders()['openai']).toHaveLength(2);
+      }
+    },
+  );
 
   it('installs an API-key ASR route alongside the same configured subscription model', async () => {
     const providers: ModelProvidersConfig = {
