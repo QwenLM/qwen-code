@@ -201,7 +201,7 @@ it('shows real source entries on a report without footnotes and reuses its open 
   const sources = container.querySelector(selector)!;
   expect(sources.textContent).toBe('2 sources');
   expect(sources.parentElement).toBe(
-    container.querySelector('[aria-label="Copy"]')?.parentElement,
+    container.querySelector('[aria-label="Copy content"]')?.parentElement,
   );
   click(sources);
   const list = document.querySelector(popup)!;
@@ -249,7 +249,7 @@ it.each(['Escape', 'source activation'])(
     const trigger = container.querySelector<HTMLButtonElement>(selector)!;
     const hover = () =>
       act(() => {
-        trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        trigger.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
       });
     const leave = () => {
       act(() =>

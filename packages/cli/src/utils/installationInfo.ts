@@ -4,11 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createDebugLogger, isGitRepository } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import {
+  isBunRuntime,
+  type JsRuntime,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { getNpmNodePath } from './npm-runtime.js';
 
 export enum PackageManager {
   NPM = 'npm',
@@ -24,7 +30,7 @@ export enum PackageManager {
 }
 
 export function getNpmCliPath(
-  nodePath = process.execPath,
+  nodePath = getNpmNodePath(),
   platform = process.platform,
 ): string {
   if (platform === 'win32') {
@@ -195,10 +201,24 @@ export async function getHomebrewLatestVersion(
   }
 }
 
+export function isAotPreview(): boolean {
+  return process.execPath.endsWith('/lib/qwen-aot') && isBunRuntime();
+}
+
 export function getInstallationInfo(
   projectRoot: string,
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo {
+  if (isAotPreview()) {
+    return (
+      getStandaloneInstallInfo(process.execPath, isAutoUpdateEnabled) ?? {
+        packageManager: PackageManager.UNKNOWN,
+        isGlobal: false,
+        updateMessage:
+          'AOT installation is incomplete. Reinstall the preview archive.',
+      }
+    );
+  }
   const cliPath = process.argv[1];
   if (!cliPath) {
     return { packageManager: PackageManager.UNKNOWN, isGlobal: false };
@@ -396,7 +416,10 @@ function getStandaloneInstallInfo(
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo | null {
   const installDir = standaloneInstallDirForCliPath(realPath);
-  if (!installDir || !isStandaloneInstallDir(installDir)) {
+  if (
+    !installDir ||
+    !isStandaloneInstallDir(installDir, realPath.endsWith('/lib/qwen-aot'))
+  ) {
     return null;
   }
 
@@ -411,22 +434,28 @@ function getStandaloneInstallInfo(
     isGlobal: true,
     isStandalone: true,
     standaloneDir: installDir,
-    updateMessage: isAutoUpdateEnabled
-      ? 'Standalone install detected. Attempting to automatically update now...'
-      : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
+    updateMessage: realPath.endsWith('/lib/qwen-aot')
+      ? isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : 'Use the preview bin/qwen update to update from the isolated Bun AOT preview channel.'
+      : isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
   };
 }
 
 function standaloneInstallDirForCliPath(realPath: string): string | null {
   const normalized = realPath.replace(/\\/g, '/');
-  const suffix = '/lib/cli.js';
+  const suffix = normalized.endsWith('/lib/qwen-aot')
+    ? '/lib/qwen-aot'
+    : '/lib/cli.js';
   if (!normalized.endsWith(suffix)) {
     return null;
   }
   return realPath.slice(0, -suffix.length);
 }
 
-function isStandaloneInstallDir(installDir: string): boolean {
+function isStandaloneInstallDir(installDir: string, aot: boolean): boolean {
   try {
     const manifestPath = path.join(installDir, 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
@@ -436,6 +465,8 @@ function isStandaloneInstallDir(installDir: string): boolean {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
       name?: unknown;
       target?: unknown;
+      runtime?: unknown;
+      flavor?: unknown;
     };
     // Manifest format is produced by writeManifest in create-standalone-package.js.
     if (
@@ -446,25 +477,97 @@ function isStandaloneInstallDir(installDir: string): boolean {
       return false;
     }
 
-    const qwenBin =
-      process.platform === 'win32'
-        ? path.join(installDir, 'bin', 'qwen.cmd')
-        : path.join(installDir, 'bin', 'qwen');
-    const nodeBin =
-      process.platform === 'win32'
-        ? path.join(installDir, 'node', 'node.exe')
-        : path.join(installDir, 'node', 'bin', 'node');
-
+    if (aot || manifest.flavor === 'bun-aot-preview') {
+      return (
+        aot &&
+        manifest.flavor === 'bun-aot-preview' &&
+        manifest.runtime === 'bun' &&
+        manifest.target === process.platform + '-' + process.arch &&
+        hasStandaloneArchiveLayout(installDir, manifest.target, 'bun', true)
+      );
+    }
+    const runtime: JsRuntime = manifest.runtime === 'bun' ? 'bun' : 'node';
+    // Installs from before the v0.18.1 entry-point floor only have the
+    // installer's launcher; later archives ship the entry point plus the
+    // bundled runtime.
     return (
-      fs.existsSync(qwenBin) &&
-      fs.existsSync(nodeBin) &&
-      isStandaloneRuntimeFile(qwenBin) &&
-      isStandaloneRuntimeFile(nodeBin)
+      hasStandaloneLauncherLayout(installDir, manifest.target, runtime) ||
+      hasStandaloneArchiveLayout(installDir, manifest.target, runtime)
     );
   } catch (err) {
     debugLogger.error('Standalone detection failed:', installDir, err);
     return false;
   }
+}
+
+/**
+ * Resolves the launcher, bundled-runtime and entry-point paths of a standalone
+ * installation for the given target and runtime flavor. The layout is produced
+ * by scripts/create-standalone-package.js (writeShims and the runtime
+ * installer); keep this in sync when that layout changes.
+ */
+export function standaloneRuntimePaths(
+  installDir: string,
+  target: string,
+  runtime: JsRuntime,
+): { launcher: string; interpreter: string; entryPoint: string } {
+  const isWindowsTarget = target.startsWith('win');
+  return {
+    launcher: isWindowsTarget
+      ? path.join(installDir, 'bin', 'qwen.cmd')
+      : path.join(installDir, 'bin', 'qwen'),
+    interpreter: isWindowsTarget
+      ? path.join(installDir, runtime, `${runtime}.exe`)
+      : path.join(installDir, runtime, 'bin', runtime),
+    entryPoint: path.join(installDir, 'lib', 'cli-entry.js'),
+  };
+}
+
+function hasStandaloneLauncherLayout(
+  installDir: string,
+  target: string,
+  runtime: JsRuntime,
+): boolean {
+  const { launcher, interpreter } = standaloneRuntimePaths(
+    installDir,
+    target,
+    runtime,
+  );
+  return (
+    fs.existsSync(launcher) &&
+    fs.existsSync(interpreter) &&
+    isStandaloneRuntimeFile(launcher) &&
+    isStandaloneRuntimeFile(interpreter)
+  );
+}
+
+/**
+ * Checks the archive contract shared by the update gate and installation
+ * detection: the CLI entry point plus the bundled runtime. The installer's
+ * launcher is optional because the update gate accepts repacked archives that
+ * ship only the entry point the launcher would exec.
+ */
+export function hasStandaloneArchiveLayout(
+  installDir: string,
+  target: string,
+  runtime: JsRuntime,
+  aot = false,
+): boolean {
+  const { entryPoint, interpreter, launcher } = standaloneRuntimePaths(
+    installDir,
+    target,
+    runtime,
+  );
+  return (
+    (!aot ||
+      (fs.existsSync(launcher) &&
+        isStandaloneRuntimeFile(launcher) &&
+        fs.existsSync(path.join(installDir, 'lib', 'qwen-aot')) &&
+        isStandaloneRuntimeFile(path.join(installDir, 'lib', 'qwen-aot')))) &&
+    fs.existsSync(entryPoint) &&
+    fs.existsSync(interpreter) &&
+    isStandaloneRuntimeFile(interpreter)
+  );
 }
 
 function isStandaloneTargetForCurrentPlatform(target: string): boolean {

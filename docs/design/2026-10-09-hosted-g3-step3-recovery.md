@@ -273,9 +273,11 @@ provider cost, and exact external billing limits are not a recovery guarantee.
 Recovery retains the absolute deadline already committed in
 `input.accepted.deadline`; preparing a replacement request does not start a new
 `deadlineMs` interval. If admission committed but no prepared-request snapshot
-did, the first model slice retains refusal. Covering that earlier window would
-require a separately durable initial-turn preparation plan and is not implied
-by request snapshots.
+did, this step retains refusal, because request snapshots do not cover that
+earlier window.
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)
+closes it later, without a separately durable preparation plan: it starts the
+Turn again when the journal proves that nothing beyond its input took effect.
 
 ### 5.2 Reissue only the saved unfinished request
 
@@ -508,9 +510,77 @@ Focused verification passed 841 core tests and 111 shared-contract tests. The ex
 
 Integration regressions proved that model request preparation failures preserve admitted, unsettled inputs through both the ordinary prompt route and the wake driver, and that interrupted channel settlement confirms the original cleanup owner only after its terminal and file-history retirement. A first release failure retained the cleanup fence; passive resident attachment then released the same binding/generation and added one confirmation without a second terminal. A separate Spring/H2 probe passed the bounded-retraction/replay-floor combination: readers remained usable while the snapshot was rebuilding, and old cursors expired again after snapshot coverage caught up. This probe is not MySQL or process-takeover acceptance.
 
-The machine-readable reports, manifests and retained failed diagnostics are under `.qwen/investigations/g3-step3-implementation/`; the current consolidated report is `packaged-verification.md`. These five packaged gates do not prove the whole matrix above. Since [replaceable-Harness D11](2026-10-02-hosted-replaceable-harness.md#d11--residual-gates-step-3-in-ci-the-model-round-arm-and-q2s-binding-half), they are CI steps of the `hosted-failover-e2e` job, which runs apart from the Hosted MySQL verify (see D11), next to a model-round arm that packages the main observations of B1 for a no-tool Session and of B2, though not their attempt and stream identities, the live SSE view or the admission count.
+The machine-readable reports, manifests and retained failed diagnostics are under `.qwen/investigations/g3-step3-implementation/`; the current consolidated report is `packaged-verification.md`. These five packaged gates do not prove the whole matrix above. Since [replaceable-Harness D11](2026-10-02-hosted-replaceable-harness.md#d11--residual-gates-step-3-in-ci-the-model-round-arm-and-q2s-binding-half), they are CI steps of the `hosted-failover-e2e` job, which runs apart from the Hosted MySQL verify (see D11), next to a model-round arm that packages the main observations of B1 for a no-tool Session and of B2 — including, since [B2 stream identities](2026-10-31-hosted-b2-stream-identities.md), the attempt and stream identities and the live SSE view; the same audit also pins the admission count.
 
-#14481's second step adds five packaged fault arms to the same job. Three crash the replacement Harness after a durable A5 barrier: once the Allow decision is recorded (A5's decision row), once the approved execution reaches `PREPARED` while the Runtime Broker's `:start` is held (A5a's partial prepare), and once the approved result commits while its post-tool model round is held (A5's result-commit barrier). All three start a third generation, which must finish with the original Action, prepare key, digest, Runtime identity, one settled execution, one file effect and one terminal; the result-commit arm additionally requires the reissue to reuse the saved request and retract the published prefix. Two more drop the control plane's reply after commit: a lost decision response must retry to one `ACTION_RESPONSE` operation (A4's decision half), and a lost Turn admission must retry to one Turn row (C4). A lost load reply, a failed cleanup followed by another crash (C3), a committed terminal that was not delivered and a payable checkpoint without its terminal write (C1/C2) still have no packaged arm; they remain focused or integration evidence. Malformed or foreign refs and snapshot overflow also stay focused. Full-owner restart, real-provider acceptance and a real mixed-version cluster remain separate. Q2's binding half has the D11 frozen control-plane arm for a woken former Spring's stale claim and a store test of the bind guards; two live control planes remain a later phase.
+#14481's packaged gates add fourteen fault arms to the same job. Seven landed with
+the second step. Five layer one fault on the Allow path: three crash the
+replacement Harness after a
+durable A5 barrier — once the Allow decision is recorded (A5's decision row),
+once the approved execution reaches `PREPARED` while the Runtime Broker's
+`:start` is held (A5a's partial prepare), and once the approved result commits
+while its post-tool model round is held (A5's result-commit barrier) — and two
+drop the control plane's reply after commit: a lost decision response must
+retry to one `ACTION_RESPONSE` operation (A4's decision half), and a lost Turn
+admission must retry to one Turn row (C4). All five leave the original Action,
+prepare key, digest and Runtime identity in place, start a third generation,
+and require exactly one settled execution, one file effect and one terminal;
+the result-commit arm additionally reuses the saved request and retracts the
+published prefix. Five more cover the next barriers: a committed
+`turn.settled` whose reply is lost must be projected once after replacement
+with zero inference or tool calls (no second store commit is required), and
+the surviving public text must still be the recovered answer (C1); and a
+refused terminal write must leave the payable checkpoint to be compensated
+exactly once by the replacement, with the recovered answer still visible
+(C2). A refused cleanup release followed by another crash (C3) is packaged
+too: once the Turn is terminal and its generation is dead, the control plane
+re-drives the owed cleanup through a cleanup-only load until the replacement
+confirms it ([cleanup debt retry](2026-10-28-hosted-cleanup-debt-retry.md)).
+A lost takeover-load reply (A4's load half) is packaged as well: the replacement
+loses the reply to its first drive load once (a test-gated hook), the control
+plane redrives the same load into the now-active driver, and the original Turn
+must still project exactly one terminal with the recovered answer — the redrive
+restates the active attachment rather than wedging the Turn. An earlier observed
+stuck-RUNNING variant did not reproduce on the current tree, so the arm gates the
+handoff as a regression rather than marking an open gap. A crash between the
+main stream's durable Finished marker and the assistant commit (B3a) is
+packaged too: a test-gated hook holds the replacement inside that window once
+its post-tool round has recorded Finished, the runner crashes it there, and the
+next generation must reissue the saved request deep-equal and project one
+terminal with the recovered answer rather than compensate an already-committed
+output. A crash in the mixed-sibling approval gap (A3's native half) is
+packaged as well: a two-call batch is approved one sibling at a time, a
+test-gated hook holds the replacement on the first approval it asks after the
+earlier sibling is decided, the runner crashes it there, and the next
+generation must re-hang the original pending Action with its original deadline,
+require that sibling's own Allow rather than inherit the earlier one, leave the
+decided sibling un-re-asked, and settle both calls once each in their original
+order ([A3 mixed-sibling approval](2026-10-31-hosted-a3-mixed-sibling-approval.md)).
+A crash after several earlier tool rounds (B3) is packaged too: a multi-round
+fixture runs two earlier tools, the replacement is crashed while a later post-tool
+request is held, and the next generation must resume the saved logical round and
+restore the turn cost snapshot and per-model token ledger rather than restart them,
+with each earlier execution occurring once and the later request reissued deep-equal
+([B3 round and cost budget](2026-10-31-hosted-b3-round-cost-budget.md)). "Cost budget"
+here is the TurnBudget snapshot plus the token ledger, not a cumulative spend gate.
+The streamed-prefix identities and the live SSE view (B2) are packaged too: the
+same model-round arm audits three distinct attempt ids, pairwise-distinct content
+Parts under one shared assistant item, blanked retracted prefixes in reload and
+replay, and a live SSE capture whose converged text, answer identity and single
+terminal equal reload and replay
+([B2 stream identities](2026-10-31-hosted-b2-stream-identities.md)).
+Malformed or foreign refs, snapshot overflow, the rewritten-input and
+Hook-no-rerun half of A3 (a commandStep follow-up, since a native continuation
+refuses Hook/MCP sessions), Hook/MCP/child
+uncertainty (A6), and the mixed-version reader/bundle
+closure (R2) stay focused or integration evidence. A6's focused evidence has
+landed: the Hook/MCP saved-batch ownership refusal and the ledger-less agent
+gap-fill block are pinned by behavioural tests
+([A6 uncertainty evidence](2026-10-31-hosted-a6-uncertainty-evidence.md)); the
+row remains focused rather than packaged. Full-owner restart, real-provider
+acceptance and a real mixed-version cluster remain separate. Q2's binding
+half has the D11 frozen control-plane arm for a woken former Spring's stale
+claim and a store test of the bind guards; two live control planes remain a
+later phase.
 
 ## 10. Implementation surface
 
@@ -560,11 +630,17 @@ cross-host stop/ownership proof and production event pruning remain separate.
 
 A local cancel aborts immediately. If its durable append fails, the route returns 503: the current process stops, but the cancellation is not durable and must be retried before relying on replacement recovery. Cleanup tracks the requested Turn separately from other Turns' debt and clears a held lease only after its original owner is confirmed released. Wake input IDs retain the same path-safe Runtime mapping as ordinary acquisition. Transient cleanup failures continue to fence new work until a successful attachment retry clears the cleanup block.
 
-Prepared-request capture bounds defensive cloning at 64 KiB; oversized borrowed views are synchronously serialized and rejected by the Hosted publisher rather than retained. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
+Prepared-request capture hands the Hosted publisher a borrowed view of the live conversation. The publisher serializes it synchronously before the request is dispatched, rejects an oversized result, and never retains the view. Recovered generation configuration lasts only for its request, while history restoration runs the usual registry reconciliation. Hosted closure validation shares one reference memo and one verified-resource cache per transaction; reference metadata conflicts and the complete transaction census remain enforced.
 
 ## Review correction: request intent and cleanup liveness (2026-10-12)
 
 Prepared requests now carry an optional boolean `allowPersistentRetry` that records primary versus fallback retry eligibility. Replay also requires the current unattended-retry opt-in; it does not persist credentials or enable persistent retries for a fallback. The TS and Java readers accept the legacy six-field prepared shape and the new seven-field shape, with a boolean type check and rejection of unknown fields. Legacy snapshots retain bounded retries because they contain no evidence of primary eligibility. This changes the unmerged G3 nested codec; it does not establish compatibility with earlier revisions of this PR or relax the released G2 reader-floor gate.
+
+A prepared request holds the conversation twice: `history` restores the chat state, and `request.contents` is what the model receives. The second is derived from the first and nearly always repeats its entries, so the saved form replaces each entry of `contents` that equals an entry of `history` with the index of that entry. The search goes forward only and looks at most eight history entries past the last match, which bounds its cost. Entries that differ are saved whole.
+
+The history in turn repeats messages that the Session has already committed, so the saved form replaces each history entry made of whole committed messages with the list of their message IDs. The list has several IDs when the chat joins messages into one entry, as it does for parallel tool results and for user messages sent during the Turn. An entry that differs from the committed messages, such as a cleared tool result, a compression summary, or a prompt with a reminder added, is saved whole. Committed messages are kept as long as the Session, so the IDs stay valid. The Turn finds the IDs among the messages it has already read or written, so saving a request needs no extra Store reads. Only the recovery of an unfinished model round reads the messages back, through the same projection that loads the Session.
+
+The request digest covers the saved form, and the reader restores the full history and then the full contents after checking it. A missing message fails the recovery instead of shortening the history. The reader also accepts requests saved without IDs or without indexes. The Java Store checks only that `history` and `contents` are arrays. A Harness from before either change refuses the newer form as invalid content, so during a rolling update it cannot resume a Turn whose request was saved by a newer Harness.
 
 A history containing externalized image references depends on an in-memory payload table that is absent from the durable snapshot. Its ordinary online request keeps the existing image reattachment behavior, but the capture callback marks the snapshot unsupported. The cold reader and direct prepared replay also decline earlier unsafe image-reference snapshots before inference. A completed, committed final answer may still receive terminal-only compensation; this is not image-history restoration.
 

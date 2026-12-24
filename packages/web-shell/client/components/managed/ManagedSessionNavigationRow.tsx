@@ -1,0 +1,100 @@
+import { useContext, type CSSProperties, type ReactNode } from 'react';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { useI18n } from '../../i18n';
+import { formatDateTime } from '../../utils/formatDateTime';
+import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
+import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
+import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
+import styles from '../sidebar/WebShellSidebar.module.css';
+import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import {
+  isManagedSessionRunning,
+  type ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+
+export function ManagedSessionNavigationRow({
+  session,
+  active,
+  workspaceLabel,
+  onSelect,
+  actions,
+}: {
+  session: ManagedAgentSessionSummary;
+  active: boolean;
+  workspaceLabel?: string;
+  onSelect: () => void;
+  actions?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const touch = useContext(ManagedSheetContext);
+  const statusLabel = t(
+    session.lifecycleStatus && session.lifecycleStatus !== 'active'
+      ? `managed.sessionState.${session.lifecycleStatus}`
+      : `managed.phase.${session.phase}`,
+  );
+  const running = isManagedSessionRunning(session.phase);
+  const label = session.title || session.sessionId;
+  const folder = session.workspace
+    ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
+    : t('sidebar.noWorkspace');
+  return (
+    <SessionDetailsTooltip
+      // Mirror the row's own dot predicate verbatim so the hover popover
+      // agrees with the row for every phase (including admitted/cancelling,
+      // which the row also paints green); the phase label below carries the
+      // precise state, so the dot only repeats the row's live cue.
+      session={{
+        sessionId: session.sessionId,
+        workspaceCwd: folder,
+        hasActivePrompt: running,
+      }}
+      label={label}
+      time={formatDateTime(
+        new Date(session.updatedAt || session.createdAt).toISOString(),
+      )}
+      completedUnread={false}
+      statusLabel={statusLabel}
+      details={
+        session.worktree && (
+          <ManagedWorktreeStatus worktree={session.worktree} />
+        )
+      }
+    >
+      <SessionRow
+        active={active}
+        running={running}
+        data-managed-session-id={session.sessionId}
+        status={
+          running && (
+            <SessionStatusIcon
+              kind="running"
+              label={t('sidebar.running')}
+              rowHooks
+              hasActivePrompt
+            />
+          )
+        }
+        onClick={onSelect}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onSelect();
+          }
+        }}
+      >
+        <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+        <div
+          className={styles.sessionMetaSlot}
+          style={
+            {
+              '--session-actions-width': actions ? '26px' : '0px',
+            } as CSSProperties
+          }
+        >
+          {actions && <SessionActionsSlot>{actions}</SessionActionsSlot>}
+        </div>
+      </SessionRow>
+    </SessionDetailsTooltip>
+  );
+}

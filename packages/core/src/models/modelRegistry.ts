@@ -8,6 +8,15 @@ import { AuthType } from '../core/contentGenerator.js';
 import { defaultModalities } from '../core/modalityDefaults.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { DEFAULT_OPENAI_BASE_URL } from '../core/openaiContentGenerator/constants.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
+import {
+  readCachedSubscriptionCatalog,
+  synchronizeSubscriptionThinkingStrength,
+  type SubscriptionModelCatalog,
+  type SubscriptionModelMetadata,
+  type SubscriptionScene,
+  type SubscriptionSceneCatalog,
+} from '../qwen/subscription-models.js';
 import {
   type ModelConfig,
   type ModelProvidersConfig,
@@ -178,7 +187,7 @@ export function resolveModelSelectionAuthType(
 }
 
 function shouldUseCanonicalModalities(modelId: string): boolean {
-  return /^minimax-m3/i.test(modelId.trim().toLowerCase());
+  return /^minimax-m[34]/i.test(modelId.trim().toLowerCase());
 }
 
 /**
@@ -188,6 +197,14 @@ function shouldUseCanonicalModalities(modelId: string): boolean {
  */
 export function modelRegistryKey(id: string, baseUrl?: string): string {
   return baseUrl ? `${id}\0${baseUrl}` : id;
+}
+
+export interface ModelRegistryOptions {
+  /**
+   * Pre-read subscription catalog snapshot. Pass `null` when a caller already
+   * checked disk and found no valid cache, to avoid re-reading.
+   */
+  cachedSubscriptionCatalog?: Partial<SubscriptionModelCatalog> | null;
 }
 
 /**
@@ -202,6 +219,11 @@ export class ModelRegistry {
 
   /** Raw providers config this registry was last built from. */
   private modelProvidersConfig?: ModelProvidersConfig;
+  private subscriptionModels?: string[];
+  private subscriptionMetadata?: SubscriptionModelMetadata[];
+  private subscriptionScenes?: SubscriptionSceneCatalog;
+  private subscriptionModelsUnavailable = false;
+  private subscriptionScenesUnavailable = false;
 
   private getDefaultBaseUrl(authType: AuthType): string {
     switch (authType) {
@@ -217,17 +239,26 @@ export class ModelRegistry {
   constructor(
     modelProvidersConfig?: ModelProvidersConfig,
     providerProtocolConfig?: ProviderProtocolConfig,
+    options?: ModelRegistryOptions,
   ) {
     validateModelProvidersConfig(modelProvidersConfig, providerProtocolConfig);
     this.modelsByAuthType = new Map();
     this.providerProtocolConfig = providerProtocolConfig ?? {};
     this.modelProvidersConfig = modelProvidersConfig;
+    const cached =
+      options?.cachedSubscriptionCatalog !== undefined
+        ? options.cachedSubscriptionCatalog
+        : readCachedSubscriptionCatalog();
+    this.subscriptionModels = cached?.models;
+    this.subscriptionMetadata = cached?.modelMetadata;
+    this.subscriptionScenes = cached?.scenes;
 
     // Always register qwen-oauth models (hard-coded, cannot be overridden)
     this.registerAuthTypeModels(AuthType.QWEN_OAUTH, QWEN_OAUTH_MODELS);
 
     // Register user-configured models for other providers
     this.registerProvidersConfig(modelProvidersConfig);
+    this.registerSubscriptionModels();
   }
 
   /**
@@ -265,8 +296,11 @@ export class ModelRegistry {
         continue;
       }
 
-      // qwen-oauth uses hard-coded models and cannot be overridden
-      if (protocol === AuthType.QWEN_OAUTH) {
+      // Account routes are registered separately with the trusted gateway.
+      if (
+        protocol === AuthType.QWEN_OAUTH ||
+        protocol === AuthType.QWEN_SUBSCRIPTION
+      ) {
         if (Array.isArray(models)) {
           for (const model of models) {
             resolveModelProtocol(
@@ -352,7 +386,7 @@ export class ModelRegistry {
     // keeps it out of every selector built from this list; `getModel` still
     // resolves it so naming it as a chat model fails with a clear error.
     return Array.from(models.values())
-      .filter((model) => !model.realtimeOnly)
+      .filter((model) => !model.videoOnly && !model.realtimeOnly)
       .map((model) => ({
         id: model.id,
         label: model.name,
@@ -361,7 +395,8 @@ export class ModelRegistry {
         authType: model.authType,
         isVision: model.capabilities?.vision ?? false,
         contextWindowSize:
-          model.generationConfig.contextWindowSize ?? tokenLimit(model.id),
+          model.generationConfig.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
         // `modalities` is auto-filled in `resolveModelConfig`, so it is
         // always defined on `ResolvedModelConfig` — no fallback needed here.
         modalities: model.generationConfig.modalities,
@@ -375,6 +410,9 @@ export class ModelRegistry {
         visionOnly: model.visionOnly,
         supportsImageGeneration: model.supportsImageGeneration,
         imageOnly: model.imageOnly,
+        subscriptionScenes: model.subscriptionScenes,
+        thinkingStrength: model.thinkingStrength,
+        subscriptionChatModel: model.subscriptionChatModel,
       }));
   }
 
@@ -435,7 +473,12 @@ export class ModelRegistry {
     const models = this.modelsByAuthType.get(authType);
     if (!models || models.size === 0) return undefined;
     return Array.from(models.values()).find(
-      (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+      (model) =>
+        !model.imageOnly &&
+        !model.voiceOnly &&
+        !model.videoOnly &&
+        !model.realtimeOnly &&
+        model.subscriptionChatModel !== false,
     );
   }
 
@@ -455,7 +498,8 @@ export class ModelRegistry {
     // the parent session's modalities instead of the agent's own.
     if (
       generationConfig.modalities === undefined ||
-      shouldUseCanonicalModalities(config.id)
+      (authType !== AuthType.QWEN_SUBSCRIPTION &&
+        shouldUseCanonicalModalities(config.id))
     ) {
       generationConfig.modalities = defaultModalities(config.id);
     }
@@ -485,6 +529,7 @@ export class ModelRegistry {
       config.voiceOnly,
       config.visionOnly,
       config.imageOnly,
+      config.videoOnly,
       config.realtimeOnly,
     ].filter(Boolean).length;
     if (selectorOnlyCount > 1) {
@@ -492,6 +537,218 @@ export class ModelRegistry {
         `Model "${config.id}" in authType "${authType}" has multiple selector-only flags. It will be unreachable in at least one model selector.`,
       );
     }
+  }
+
+  hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
+    return scene
+      ? !this.subscriptionScenesUnavailable &&
+          this.subscriptionScenes !== undefined
+      : !this.subscriptionModelsUnavailable &&
+          this.subscriptionModels !== undefined;
+  }
+
+  getSubscriptionModelIds(scene?: SubscriptionScene): string[] {
+    if (
+      scene
+        ? this.subscriptionScenesUnavailable
+        : this.subscriptionModelsUnavailable
+    )
+      return [];
+    return scene
+      ? (this.subscriptionScenes?.[scene]?.map(({ id }) => id) ?? [])
+      : [...(this.subscriptionModels ?? [])];
+  }
+
+  invalidateSubscriptionCatalog(scene: boolean): void {
+    if (scene) this.subscriptionScenesUnavailable = true;
+    else this.subscriptionModelsUnavailable = true;
+  }
+
+  setSubscriptionModels(
+    ids: string[] | undefined,
+    modelMetadata?: SubscriptionModelMetadata[],
+  ): void {
+    this.subscriptionModelsUnavailable = false;
+    this.subscriptionModels = ids;
+    this.subscriptionMetadata = modelMetadata;
+    this.synchronizeSubscriptionThinking('models');
+    this.registerSubscriptionModels();
+  }
+
+  setSubscriptionScenes(scenes: SubscriptionSceneCatalog | undefined): void {
+    this.subscriptionScenesUnavailable = false;
+    this.subscriptionScenes = scenes;
+    this.synchronizeSubscriptionThinking('scenes');
+    this.registerSubscriptionModels();
+  }
+
+  private synchronizeSubscriptionThinking(source: 'models' | 'scenes'): void {
+    const catalog = synchronizeSubscriptionThinkingStrength(
+      {
+        models: this.subscriptionModels ?? [],
+        modelMetadata: this.subscriptionMetadata,
+        scenes: this.subscriptionScenes,
+      },
+      source,
+    );
+    this.subscriptionMetadata = catalog.modelMetadata;
+    this.subscriptionScenes = catalog.scenes;
+  }
+
+  private registerSubscriptionModels(): void {
+    const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
+    if (
+      !this.subscriptionModels?.length &&
+      !this.subscriptionScenes &&
+      !(Array.isArray(saved) && saved.length > 0)
+    ) {
+      this.modelsByAuthType.delete(AuthType.QWEN_SUBSCRIPTION);
+      return;
+    }
+    const metadataById = new Map(
+      this.subscriptionMetadata?.map((entry) => [entry.id, entry]),
+    );
+    const defaults = new Map<
+      string,
+      SubscriptionModelMetadata['defaultEffort']
+    >();
+    const configs = new Map<string, ModelConfig>();
+    for (const id of this.subscriptionModels ?? []) {
+      const metadata = metadataById.get(id);
+      if (metadata?.thinkingStrength) defaults.set(id, metadata.defaultEffort);
+      configs.set(id, {
+        id,
+        name: metadata?.name,
+        description: metadata?.description,
+        thinkingStrength: metadata?.thinkingStrength,
+        baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        subscriptionChatModel: true,
+        subscriptionScenes:
+          this.subscriptionScenes === undefined ? undefined : [],
+        generationConfig: {
+          modalities: metadata?.modalities,
+          contextWindowSize: metadata?.contextWindowSize ?? tokenLimit(id),
+        },
+      });
+    }
+    for (const scene of [
+      'fast',
+      'compaction',
+      'vision',
+      'image',
+      'video',
+      'voice',
+    ] as const) {
+      for (const model of this.subscriptionScenes?.[scene] ?? []) {
+        let config = configs.get(model.id);
+        if (!config) {
+          const modalities =
+            model.input_modalities === undefined
+              ? undefined
+              : Object.fromEntries(
+                  model.input_modalities
+                    .filter((modality) => modality !== 'text')
+                    .map((modality) => [modality, true]),
+                );
+          config = {
+            id: model.id,
+            name: model.display_name,
+            description: model.description,
+            baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+            subscriptionChatModel: false,
+            subscriptionScenes: [],
+            generationConfig: {
+              modalities,
+              contextWindowSize:
+                model.context_window_tokens ?? tokenLimit(model.id),
+            },
+          };
+          configs.set(model.id, config);
+        }
+        const scenes: SubscriptionScene[] = config.subscriptionScenes ?? [];
+        if (!scenes.includes(scene)) scenes.push(scene);
+        config.subscriptionScenes = scenes;
+        config.name ??= model.display_name;
+        config.description ??= model.description;
+        if (!config.thinkingStrength && model.thinking_strength) {
+          config.thinkingStrength = model.thinking_strength;
+          defaults.set(model.id, model.default_effort);
+        }
+        if (scene === 'image') config.supportsImageGeneration = true;
+      }
+    }
+    for (const config of configs.values()) {
+      if (config.thinkingStrength?.length) {
+        const efforts = config.thinkingStrength.map(({ level }) => level);
+        const preferred = defaults.get(config.id);
+        config.capabilities = {
+          reasoning: {
+            thinking: true,
+            disableField: 'enable_thinking',
+            efforts,
+            defaultEffort:
+              preferred && efforts.includes(preferred)
+                ? preferred
+                : efforts.includes('medium')
+                  ? 'medium'
+                  : efforts[0],
+          },
+        };
+      }
+      if (
+        !config.subscriptionChatModel &&
+        config.subscriptionScenes?.length === 1
+      ) {
+        const scene = config.subscriptionScenes[0];
+        if (scene === 'image') config.imageOnly = true;
+        if (scene === 'voice') config.voiceOnly = true;
+        if (scene === 'vision') config.visionOnly = true;
+        if (scene === 'fast') config.fastOnly = true;
+      }
+    }
+    if (Array.isArray(saved)) {
+      for (const model of saved) {
+        const discovered = configs.get(model.id);
+        if (discovered) {
+          if (
+            this.subscriptionModels === undefined &&
+            model.subscriptionChatModel
+          )
+            discovered.subscriptionChatModel = true;
+          if (this.subscriptionScenes === undefined) {
+            discovered.subscriptionScenes = model.subscriptionScenes;
+            discovered.supportsImageGeneration = model.supportsImageGeneration;
+          }
+          if (discovered.subscriptionChatModel) {
+            discovered.imageOnly = undefined;
+            discovered.voiceOnly = undefined;
+            discovered.visionOnly = undefined;
+            discovered.fastOnly = undefined;
+          }
+          continue;
+        }
+        configs.set(model.id, {
+          id: model.id,
+          name: model.name,
+          description: model.description,
+          thinkingStrength: model.thinkingStrength,
+          subscriptionChatModel: model.subscriptionChatModel,
+          subscriptionScenes: model.subscriptionScenes,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          generationConfig: model.generationConfig,
+          capabilities: model.capabilities,
+          supportsImageGeneration: model.supportsImageGeneration,
+          imageOnly: model.imageOnly,
+          voiceOnly: model.voiceOnly,
+          visionOnly: model.visionOnly,
+          fastOnly: model.fastOnly,
+        });
+      }
+    }
+    this.modelsByAuthType.delete(AuthType.QWEN_SUBSCRIPTION);
+    this.registerAuthTypeModels(AuthType.QWEN_SUBSCRIPTION, [
+      ...configs.values(),
+    ]);
   }
 
   /**
@@ -512,6 +769,13 @@ export class ModelRegistry {
     const reloaded = new ModelRegistry(
       modelProvidersConfig,
       providerProtocolConfig ?? this.providerProtocolConfig,
+      {
+        cachedSubscriptionCatalog: {
+          models: this.subscriptionModels,
+          modelMetadata: this.subscriptionMetadata,
+          scenes: this.subscriptionScenes,
+        },
+      },
     );
     this.modelsByAuthType = reloaded.modelsByAuthType;
     this.providerProtocolConfig = reloaded.providerProtocolConfig;

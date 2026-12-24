@@ -1,7 +1,9 @@
+import { requireExtensionSnapshot } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
 import {
   isJavaAgentResyncRequired,
   JavaManagedAgentClient,
+  JavaManagedAgentHttpError,
   type JavaAgentAction,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
@@ -9,13 +11,18 @@ import {
 import {
   projectJavaAgentEvent,
   projectJavaAgentItem,
-  toTimestamp,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
-import { isManagedApprovalMode } from './managed-agent-provider';
-import { browserArtifactSave } from './managed-artifact-download';
+import {
+  isManagedApprovalMode,
+  MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
+} from './managed-agent-provider';
+import { resolveBrowserArtifactSave } from './managed-artifact-download';
+import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
+import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
 import type {
   ManagedAgentCommandOptions,
   ManagedAgentPendingAction,
@@ -23,6 +30,7 @@ import type {
   ManagedAgentRuntimeState,
   ManagedAgentSessionPhase,
   ManagedAgentSessionSummary,
+  ManagedDiagnosticTurnTimingsQuery,
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
@@ -33,13 +41,23 @@ import type {
 export interface JavaManagedAgentProviderOptions
   extends JavaManagedAgentClientOptions {
   agentId?: string;
-  environmentId?: string;
   /** Include tenant and actor identity; replace this scope/provider when either changes. Token refresh alone can use getHeaders. */
   productScope?: string;
   enableWorkspaceBinding?: boolean;
+  /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
+  enableTurnTimings?: boolean;
   modelPresets?: readonly ManagedModelPreset[];
   /** Acquire a streaming save target during the user gesture, then call openStream. */
   saveArtifact?: ManagedArtifactSave;
+}
+
+function requireDiagnosticSnapshot<
+  T extends { schemaVersion: 1; sessionId: string },
+>(snapshot: T, sessionId: string): T {
+  if (snapshot?.schemaVersion !== 1 || snapshot.sessionId !== sessionId) {
+    throw new Error(MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH);
+  }
+  return snapshot;
 }
 
 type JavaCommandOperation = Awaited<
@@ -84,6 +102,13 @@ async function settleActionResponse(
         `Managed Agent operation ${read.operationId} is not an approval answer`,
       );
     }
+    if (
+      (read.sessionId !== undefined && read.sessionId !== sessionId) ||
+      !read.operationId ||
+      read.operationId !== current.operationId
+    ) {
+      throw new Error('Managed Agent action response identity mismatch');
+    }
     current = read;
   }
   if (current.status !== 'pending' && current.status !== 'running') {
@@ -98,7 +123,13 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
-  const saveArtifact = options.saveArtifact ?? browserArtifactSave();
+  const browserSave = options.saveArtifact
+    ? undefined
+    : resolveBrowserArtifactSave();
+  const saveArtifact = options.saveArtifact ?? browserSave?.save;
+  const maxDownloadBytes = options.saveArtifact
+    ? undefined
+    : browserSave?.maxBytes;
   const agentId = options.agentId ?? 'qwen-code';
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
@@ -107,6 +138,8 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
+      memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
       text?: string;
@@ -114,24 +147,39 @@ export function createJavaManagedAgentProvider(
       approvalMode?: ManagedApprovalMode;
       planMode?: boolean;
       skills?: import('./managed-agent-provider').ManagedSessionSkill[];
+      extensionPins?: import('./managed-extension-types').ManagedExtensionPin[];
+      worktree?: { baseRef?: string };
     },
     command: ManagedAgentCommandOptions,
   ) {
+    const approvalMode = request.approvalMode;
+    if (approvalMode === 'auto')
+      throw new Error('Select Auto after creating the Managed Session.');
     const result = await client.createSession(
       {
         requestId: managedRequestId(),
         idempotencyKey: command.idempotencyKey,
         agentId: request.agentId,
+        ...(request.worktree === undefined
+          ? {}
+          : { worktree: request.worktree }),
         ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
+        ...(request.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: request.reasoningEffort }),
+        ...(request.memoryStoreId === undefined
+          ? {}
+          : { memoryStoreId: request.memoryStoreId }),
         ...(request.skills?.length ? { skills: request.skills } : {}),
+        ...(request.extensionPins === undefined
+          ? {}
+          : { extensionPins: request.extensionPins }),
         // Without a title the Session list and header fall back to a UUID
         // prefix, unlike the standard shell's prompt-derived title.
         ...(request.text === undefined
           ? {}
           : { title: titleFor(request.text) }),
-        ...(request.approvalMode === undefined
-          ? {}
-          : { approvalMode: request.approvalMode }),
+        ...(approvalMode === undefined ? {} : { approvalMode }),
         ...(request.planMode === undefined
           ? {}
           : { planMode: request.planMode }),
@@ -154,8 +202,44 @@ export function createJavaManagedAgentProvider(
       );
     return { sessionId: result.sessionId };
   }
+  let contentSearchUnsupported = false;
   return {
-    kind: 'java',
+    sideQueries: {
+      context: (sessionId, options) =>
+        client.sideQueryContext(sessionId, options.signal),
+      create: (sessionId, request, options) =>
+        client.createSideQuery(
+          sessionId,
+          request,
+          options.idempotencyKey,
+          options.signal,
+        ),
+      list: (sessionId, options) =>
+        client.listSideQueries(
+          { sessionId, cursor: options.cursor, limit: options.limit },
+          options.signal,
+        ),
+      get: (sessionId, queryId, options) =>
+        client.getSideQuery(sessionId, queryId, options.signal),
+      stream: (sessionId, queryId, options) =>
+        client.streamSideQuery(
+          { sessionId, queryId, afterRevision: options.afterRevision },
+          options.signal,
+        ),
+      cancel: (sessionId, queryId, options) =>
+        client.cancelSideQuery(sessionId, queryId, options.signal),
+    },
+    userMessages: {
+      query: (sessionId, options) =>
+        client.queryUserMessages(sessionId, options.signal),
+      command: (sessionId, command, options) =>
+        client.commandUserMessages(
+          sessionId,
+          command,
+          options.idempotencyKey,
+          options.signal,
+        ),
+    },
     lifecycle: {
       submit: (kind, sessionId, command) =>
         client.lifecycleCommand(
@@ -194,16 +278,21 @@ export function createJavaManagedAgentProvider(
         { sessionId, cursor: request.cursor, limit: 100 },
         request.signal,
       ),
+    exportConsistency: 'live',
     storageKey: storageKey(options),
     workspaceFiles: {
       query: (request, command) =>
         client.queryWorkspaceFiles(request, command.signal),
       read: (request, command) =>
         client.readWorkspaceFile(request, command.signal),
+      upload: (request, data, command) =>
+        client.uploadWorkspaceFile(request, data, command.signal),
+      queryUpload: (uploadId, command) =>
+        client.queryWorkspaceFileUpload(uploadId, command.signal),
     },
     canCancel: true,
-    acceptsWorkspaceCwd: false,
     titleSearch: true,
+    contentSearch: true,
     recovery: {
       query: (sessionId, request) =>
         client.getRecovery(sessionId, request.signal),
@@ -249,6 +338,126 @@ export function createJavaManagedAgentProvider(
     mcp: {
       list: (sessionId, request) =>
         client.getSessionMcp(sessionId, request.signal),
+    },
+    hooks: {
+      list: (sessionId, request) =>
+        client.getSessionHooks(sessionId, request.signal),
+    },
+    clientFiles: {
+      transport: () => client.clientFilesTransport(),
+    },
+    extensions: {
+      storageScope: options.productScope?.trim()
+        ? storageKey(options)
+        : undefined,
+      list: (workspaceId, request) =>
+        client.listExtensionPackages(workspaceId, request.signal),
+      publish: (workspaceId, extensionId, digest, manifest, archive, request) =>
+        client.publishExtensionPackage(
+          workspaceId,
+          extensionId,
+          digest,
+          manifest,
+          archive,
+          request.idempotencyKey,
+          request.signal,
+        ),
+      importPackage: (workspaceId, extensionId, metadata, source, request) =>
+        client.importExtensionPackage(
+          workspaceId,
+          extensionId,
+          metadata,
+          source,
+          request.idempotencyKey,
+          request.signal,
+        ),
+      inspect: (workspaceId, pin, request) =>
+        client.inspectExtensionPackage(workspaceId, pin, request.signal),
+      previewPackage: (workspaceId, metadata, source, request) =>
+        client.previewExtensionPackage(
+          workspaceId,
+          metadata,
+          source,
+          request.signal,
+        ),
+      runtimeSkillCandidates: (sessionId, request) =>
+        client.getRuntimeSkillCandidates(sessionId, request.signal),
+      runtimeSkillSnapshot: (sessionId, input, request) =>
+        client.snapshotRuntimeSkill(sessionId, input, request.signal),
+      importRuntimeSkill: (sessionId, input, request) =>
+        client.importRuntimeSkill(
+          sessionId,
+          input,
+          request.idempotencyKey,
+          request.signal,
+        ),
+      lookupPackageOperation: (workspaceId, kind, key, request) =>
+        client.lookupExtensionPackageOperation(
+          workspaceId,
+          kind,
+          key,
+          request.signal,
+        ),
+      lookupApplyOperation: async (sessionId, key, request) =>
+        requireExtensionSnapshot(
+          await client.lookupExtensionApplyOperation(
+            sessionId,
+            key,
+            request.signal,
+          ),
+          sessionId,
+        ),
+      settings: (workspaceId, extensionId, request) =>
+        client.getExtensionSettings(workspaceId, extensionId, request.signal),
+      saveSettings: (workspaceId, extensionId, revision, values, request) =>
+        client.saveExtensionSettings(
+          workspaceId,
+          extensionId,
+          revision,
+          values,
+          request.idempotencyKey,
+          request.signal,
+        ),
+      query: async (sessionId, request) =>
+        requireExtensionSnapshot(
+          await client.queryExtensionConfiguration(
+            sessionId,
+            undefined,
+            request.signal,
+          ),
+          sessionId,
+        ),
+      apply: async (sessionId, selection, request) =>
+        requireExtensionSnapshot(
+          await client.applyExtensionConfiguration(
+            sessionId,
+            selection,
+            request.idempotencyKey,
+            request.signal,
+          ),
+          sessionId,
+        ),
+      operation: async (sessionId, operationId, request) =>
+        requireExtensionSnapshot(
+          await client.queryExtensionConfiguration(
+            sessionId,
+            operationId,
+            request.signal,
+          ),
+          sessionId,
+        ),
+      resume: async (sessionId, operationId, recoverPrevious, request) =>
+        requireExtensionSnapshot(
+          await client.resumeExtensionConfiguration(
+            sessionId,
+            operationId,
+            recoverPrevious,
+            request.signal,
+          ),
+          sessionId,
+        ),
+      package: (workspaceId, pin, request) =>
+        client.getExtensionPackage(workspaceId, pin, request.signal),
     },
     mcpManagement: {
       storageScope: options.productScope?.trim()
@@ -298,6 +507,102 @@ export function createJavaManagedAgentProvider(
         return snapshot;
       },
     },
+    diagnostics: {
+      async getActivityStatistics(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.getActivityStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
+          sessionId,
+        );
+      },
+      async listActivity(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.listActivity(
+            {
+              sessionId,
+              kind: request.kind,
+              cursor: request.cursor,
+              limit: request.limit,
+            },
+            request.signal,
+          ),
+          sessionId,
+        );
+      },
+      async getContextUsage(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.getDiagnosticContextUsage(sessionId, request.signal),
+          sessionId,
+        );
+      },
+      async getStatistics(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.getDiagnosticStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
+          sessionId,
+        );
+      },
+      async getResources(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.getDiagnosticResources(sessionId, request.signal),
+          sessionId,
+        );
+      },
+      async listAgentTrace(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.listDiagnosticAgentTrace(
+            { sessionId, cursor: request.cursor, limit: request.limit },
+            request.signal,
+          ),
+          sessionId,
+        );
+      },
+      ...(options.enableTurnTimings === false
+        ? {}
+        : {
+            async listTurnTimings(
+              sessionId: string,
+              request?: ManagedDiagnosticTurnTimingsQuery,
+            ) {
+              return requireDiagnosticSnapshot(
+                await client.listDiagnosticTurnTimings(
+                  {
+                    sessionId,
+                    ...(request?.turnIds !== undefined
+                      ? { turnIds: [...request.turnIds] }
+                      : {}),
+                    ...(request?.cursor !== undefined
+                      ? { cursor: request.cursor }
+                      : {}),
+                    ...(request?.limit !== undefined
+                      ? { limit: request.limit }
+                      : {}),
+                  },
+                  request?.signal,
+                ),
+                sessionId,
+              );
+            },
+          }),
+      async getComponentTimings(sessionId, request) {
+        return validateManagedComponentTimingsSnapshot(
+          await client.getComponentTimings(sessionId, request?.signal),
+          sessionId,
+        );
+      },
+      async getTurnTimeline(sessionId, request) {
+        return validateManagedTurnTimelineSnapshot(
+          await client.getTurnTimeline(sessionId, request.signal),
+          sessionId,
+        );
+      },
+    },
     tasks: {
       list: (sessionId, request) =>
         client.listTasks(
@@ -318,220 +623,238 @@ export function createJavaManagedAgentProvider(
           { sessionId, taskId, after: request.after, limit: request.limit },
           request.signal,
         ),
-      ...(options.productScope?.trim()
-        ? {
-            cancel: {
-              async submit(sessionId, taskId, command) {
-                return requireTaskCancelOperation(
-                  await client.cancelTask(
-                    {
-                      sessionId,
-                      taskId,
-                      idempotencyKey: command.idempotencyKey,
-                      requestId: managedRequestId(),
-                    },
-                    command.signal,
-                  ),
-                  sessionId,
-                  taskId,
-                );
+      cancel: {
+        async submit(sessionId, taskId, command) {
+          return requireTaskCancelOperation(
+            await client.cancelTask(
+              {
+                sessionId,
+                taskId,
+                idempotencyKey: command.idempotencyKey,
+                requestId: managedRequestId(),
               },
-              async query(sessionId, taskId, operationId, request) {
-                const operation = requireTaskCancelOperation(
-                  await client.queryOperation(
-                    { sessionId, operationId },
-                    request.signal,
-                  ),
-                  sessionId,
-                  taskId,
-                );
-                if (operation.operationId !== operationId)
-                  throw new Error('Task cancel operation identity mismatch');
-                return operation;
-              },
-            },
-          }
-        : {}),
+              command.signal,
+            ),
+            sessionId,
+            taskId,
+          );
+        },
+        async query(sessionId, taskId, operationId, request) {
+          const operation = requireTaskCancelOperation(
+            await client.queryOperation(
+              { sessionId, operationId },
+              request.signal,
+            ),
+            sessionId,
+            taskId,
+          );
+          if (operation.operationId !== operationId)
+            throw new Error('Task cancel operation identity mismatch');
+          return operation;
+        },
+      },
     },
-    ...(options.productScope?.trim()
-      ? {
-          approvalChange: {
-            async queryOptions(sessionId, request) {
-              const result = await client.getSessionApproval(
-                sessionId,
-                request.signal,
-              );
-              if (
-                !isManagedApprovalMode(result.approvalMode) ||
-                !Number.isSafeInteger(result.approvalRevision) ||
-                result.approvalRevision < 0 ||
-                typeof result.supported !== 'boolean' ||
-                !Array.isArray(result.availableApprovalModes) ||
-                !result.availableApprovalModes.every(isManagedApprovalMode) ||
-                !result.availableApprovalModes.includes(result.approvalMode)
-              )
-                throw new Error('Invalid Session approval options');
-              return {
-                approvalMode: result.approvalMode,
-                approvalRevision: result.approvalRevision,
-                availableApprovalModes: result.availableApprovalModes,
-                supported: result.supported,
-                ...(result.liveSupported === true
-                  ? { liveSupported: true }
-                  : {}),
-                ...(typeof result.planMode === 'boolean'
-                  ? { planMode: result.planMode }
-                  : {}),
-                ...(typeof result.planModeSupported === 'boolean'
-                  ? { planModeSupported: result.planModeSupported }
-                  : {}),
-              };
-            },
-            async submit(sessionId, request, command) {
-              const result = await client.changeApproval(
-                {
-                  ...request,
-                  sessionId,
-                  idempotencyKey: command.idempotencyKey,
-                  requestId: command.requestId,
-                },
-                command.signal,
-              );
-              if (
-                result.sessionId !== sessionId ||
-                result.approvalMode !== request.approvalMode ||
-                !Number.isSafeInteger(result.approvalRevision) ||
-                result.approvalRevision <= request.expectedRevision ||
-                typeof result.replayed !== 'boolean'
-              )
-                throw new Error('Approval change identity mismatch');
-              return {
-                sessionId: result.sessionId,
-                approvalMode: result.approvalMode,
-                approvalRevision: result.approvalRevision,
-                replayed: result.replayed,
-                ...(typeof result.planMode === 'boolean'
-                  ? { planMode: result.planMode }
-                  : {}),
-              };
-            },
-          },
-          modelChange: {
-            async queryOptions(sessionId, request) {
-              const result = await client.getSessionModels(
-                sessionId,
-                request.signal,
-              );
-              const selection = modelSelection(result.modelSelection);
-              if (
-                !selection ||
-                typeof result.supported !== 'boolean' ||
-                !Array.isArray(result.models) ||
-                result.models.some(
-                  (item) =>
-                    !modelId(item.modelId) ||
-                    typeof item.label !== 'string' ||
-                    !item.label.trim(),
-                ) ||
-                new Set(result.models.map((item) => item.modelId)).size !==
-                  result.models.length
-              )
-                throw new Error('Invalid Session model options');
-              return {
-                supported: result.supported,
-                modelSelection: selection,
-                models: result.models.map(({ modelId, label }) => ({
-                  modelId,
-                  label,
-                })),
-              };
-            },
-            async submit(sessionId, request, command) {
-              const result = await client.changeModel(
-                {
-                  ...request,
-                  sessionId,
-                  idempotencyKey: command.idempotencyKey,
-                  requestId: managedRequestId(),
-                },
-                command.signal,
-              );
-              const selection = modelSelection(result.modelSelection);
-              if (
-                result.sessionId !== sessionId ||
-                !selection ||
-                selection.modelId !== request.modelId ||
-                selection.revision <= request.expectedRevision ||
-                typeof result.replayed !== 'boolean'
-              )
-                throw new Error('Model change identity mismatch');
-              return {
-                sessionId,
-                modelSelection: selection,
-                replayed: result.replayed,
-              };
-            },
-          },
-          cwdChange: {
-            async submit(sessionId, request, command) {
-              return requireCwdOperation(
-                await client.changeCwd(
-                  {
-                    ...request,
-                    sessionId,
-                    idempotencyKey: command.idempotencyKey,
-                    requestId: managedRequestId(),
+    approvalChange: {
+      async queryOptions(sessionId, request) {
+        const result = await client.getSessionApproval(
+          sessionId,
+          request.signal,
+        );
+        if (
+          !isManagedApprovalMode(result.approvalMode) ||
+          !Number.isSafeInteger(result.approvalRevision) ||
+          result.approvalRevision < 0 ||
+          typeof result.supported !== 'boolean' ||
+          !Array.isArray(result.availableApprovalModes) ||
+          !result.availableApprovalModes.every(isManagedApprovalMode) ||
+          !result.availableApprovalModes.includes(result.approvalMode) ||
+          (result.permissionRulesSupported !== undefined &&
+            typeof result.permissionRulesSupported !== 'boolean')
+        )
+          throw new Error('Invalid Session approval options');
+        return {
+          approvalMode: result.approvalMode,
+          approvalRevision: result.approvalRevision,
+          availableApprovalModes: result.availableApprovalModes,
+          supported: result.supported,
+          ...(result.permissionRulesSupported === true
+            ? { permissionRulesSupported: true }
+            : {}),
+          ...(result.permissionRules === undefined
+            ? {}
+            : {
+                permissionRules: parseManagedPermissionRules(
+                  result.permissionRules,
+                ),
+              }),
+          ...(result.liveSupported === true ? { liveSupported: true } : {}),
+          ...(typeof result.planMode === 'boolean'
+            ? { planMode: result.planMode }
+            : {}),
+          ...(typeof result.planModeSupported === 'boolean'
+            ? { planModeSupported: result.planModeSupported }
+            : {}),
+        };
+      },
+      async submit(sessionId, request, command) {
+        const { permissionRules, ...selection } = request;
+        const result = await client.changeApproval(
+          {
+            ...selection,
+            ...(permissionRules === undefined
+              ? {}
+              : {
+                  permissionRules: {
+                    allow: [...permissionRules.allow],
+                    ask: [...permissionRules.ask],
+                    deny: [...permissionRules.deny],
                   },
-                  command.signal,
-                ),
-                sessionId,
-              );
-            },
-            async query(sessionId, operationId, request) {
-              const result = requireCwdOperation(
-                await client.queryOperation(
-                  { sessionId, operationId },
-                  request.signal,
-                ),
-                sessionId,
-              );
-              if (result.operationId !== operationId)
-                throw new Error('Cwd operation identity mismatch');
-              return result;
-            },
+                }),
+            sessionId,
+            idempotencyKey: command.idempotencyKey,
+            requestId: command.requestId,
           },
-          contextCompression: {
-            async submit(sessionId, request, command) {
-              return requireContextCompressionOperation(
-                await client.compressContext(
-                  {
-                    ...request,
-                    sessionId,
-                    idempotencyKey: command.idempotencyKey,
-                    requestId: managedRequestId(),
-                  },
-                  command.signal,
+          command.signal,
+        );
+        if (
+          result.sessionId !== sessionId ||
+          result.approvalMode !== request.approvalMode ||
+          !Number.isSafeInteger(result.approvalRevision) ||
+          result.approvalRevision <= request.expectedRevision ||
+          typeof result.replayed !== 'boolean'
+        )
+          throw new Error('Approval change identity mismatch');
+        return {
+          sessionId: result.sessionId,
+          approvalMode: result.approvalMode,
+          approvalRevision: result.approvalRevision,
+          replayed: result.replayed,
+          ...(result.permissionRules === undefined
+            ? {}
+            : {
+                permissionRules: parseManagedPermissionRules(
+                  result.permissionRules,
                 ),
-                sessionId,
-              );
-            },
-            async query(sessionId, operationId, request) {
-              const operation = requireContextCompressionOperation(
-                await client.queryOperation(
-                  { sessionId, operationId },
-                  request.signal,
-                ),
-                sessionId,
-              );
-              if (operation.operationId !== operationId)
-                throw new Error(
-                  'Context compression operation identity mismatch',
-                );
-              return operation;
-            },
-          },
+              }),
+          ...(typeof result.planMode === 'boolean'
+            ? { planMode: result.planMode }
+            : {}),
+        };
+      },
+    },
+    modelHealth: {
+      async query(request, options) {
+        const snapshot = await client.queryModelHealth(
+          request,
+          options?.signal,
+        );
+        if (
+          snapshot.v !== 1 ||
+          typeof snapshot.generatedAt !== 'number' ||
+          typeof snapshot.windowMs !== 'number' ||
+          typeof snapshot.activeSessionWindowMs !== 'number' ||
+          !Array.isArray(snapshot.routes)
+        ) {
+          throw new Error('Invalid Managed model health snapshot');
         }
-      : {}),
+        return snapshot;
+      },
+    },
+    modelChange: {
+      async queryOptions(sessionId, request) {
+        const result = await client.getSessionModels(sessionId, request.signal);
+        const selection = modelSelection(result.modelSelection);
+        if (
+          !selection ||
+          typeof result.supported !== 'boolean' ||
+          (result.reasoningEffortSupported !== undefined &&
+            typeof result.reasoningEffortSupported !== 'boolean') ||
+          !Array.isArray(result.models) ||
+          result.models.some(
+            (item) =>
+              !modelId(item.modelId) ||
+              typeof item.label !== 'string' ||
+              !item.label.trim() ||
+              (item.reasoningEfforts !== undefined &&
+                (!Array.isArray(item.reasoningEfforts) ||
+                  item.reasoningEfforts.some(
+                    (effort) => !reasoningEffort(effort),
+                  ) ||
+                  new Set(item.reasoningEfforts).size !==
+                    item.reasoningEfforts.length)),
+          ) ||
+          new Set(result.models.map((item) => item.modelId)).size !==
+            result.models.length
+        )
+          throw new Error('Invalid Session model options');
+        return {
+          supported: result.supported,
+          ...(result.reasoningEffortSupported !== undefined
+            ? { reasoningEffortSupported: result.reasoningEffortSupported }
+            : {}),
+          modelSelection: selection,
+          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
+            modelId,
+            label,
+            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+          })),
+        };
+      },
+      async submit(sessionId, request, command) {
+        const result = await client.changeModel(
+          {
+            ...request,
+            sessionId,
+            idempotencyKey: command.idempotencyKey,
+            requestId: managedRequestId(),
+          },
+          command.signal,
+        );
+        const selection = modelSelection(result.modelSelection);
+        if (
+          result.sessionId !== sessionId ||
+          !selection ||
+          selection.modelId !== request.modelId ||
+          selection.reasoningEffort !== request.reasoningEffort ||
+          selection.revision <= request.expectedRevision ||
+          typeof result.replayed !== 'boolean'
+        )
+          throw new Error('Model change identity mismatch');
+        return {
+          sessionId,
+          modelSelection: selection,
+          replayed: result.replayed,
+        };
+      },
+    },
+    contextCompression: {
+      async submit(sessionId, request, command) {
+        return requireContextCompressionOperation(
+          await client.compressContext(
+            {
+              ...request,
+              sessionId,
+              idempotencyKey: command.idempotencyKey,
+              requestId: managedRequestId(),
+            },
+            command.signal,
+          ),
+          sessionId,
+        );
+      },
+      async query(sessionId, operationId, request) {
+        const operation = requireContextCompressionOperation(
+          await client.queryOperation(
+            { sessionId, operationId },
+            request.signal,
+          ),
+          sessionId,
+        );
+        if (operation.operationId !== operationId)
+          throw new Error('Context compression operation identity mismatch');
+        return operation;
+      },
+    },
     actions: {
       async listPending(sessionId, request) {
         const actions: ManagedAgentPendingAction[] = [];
@@ -562,7 +885,10 @@ export function createJavaManagedAgentProvider(
           ).values(),
         ];
       },
-      async respond(action, optionId, command) {
+      async respond(action, response, command) {
+        if ((action.kind === 'question') !== (typeof response !== 'string')) {
+          throw new Error('Action response kind does not match the request');
+        }
         const accepted = await client.respondAction(
           {
             requestId: managedRequestId(),
@@ -570,20 +896,38 @@ export function createJavaManagedAgentProvider(
             sessionId: action.sessionId,
             actionId: action.actionId,
             response: {
-              kind: 'permission',
               inputRevision: action.inputRevision,
               policyRevision: action.policyRevision,
-              optionId,
+              ...(typeof response === 'string'
+                ? { kind: 'permission' as const, optionId: response }
+                : response),
             },
           },
           command.signal,
         );
+        if (
+          (accepted.sessionId !== undefined &&
+            accepted.sessionId !== action.sessionId) ||
+          (accepted.type !== undefined &&
+            accepted.type !== 'action_response') ||
+          !accepted.operationId
+        ) {
+          throw new Error('Managed Agent action response identity mismatch');
+        }
+        command.onAccepted?.({
+          ...accepted,
+          sessionId: accepted.sessionId ?? action.sessionId,
+        });
         const result = await settleActionResponse(
           client,
           action.sessionId,
           accepted,
           command.signal,
         );
+        command.onSettlement?.({
+          ...result,
+          sessionId: result.sessionId ?? action.sessionId,
+        });
         // A cancelled or recovery-blocked operation did not apply the answer,
         // so the card must stay rather than hide as if it had. The failure
         // code rides the error so the hook can tell an ended Action (no
@@ -606,8 +950,32 @@ export function createJavaManagedAgentProvider(
       get: (sessionId, itemId, request) =>
         client.getToolDetails(sessionId, itemId, request.signal),
     },
+    terminal: {
+      ticket: (sessionId, terminalId, request) =>
+        client.terminalTicket(sessionId, terminalId, request.signal),
+      webSocketUrl: (sessionId, terminalId) =>
+        client.terminalWebSocketUrl(sessionId, terminalId),
+    },
+    runUserShell: (sessionId, command, request) =>
+      client.runUserShell(sessionId, command, request.signal),
+    deliverables: {
+      query: (sessionId, request) =>
+        client.queryDeliverables(
+          {
+            sessionId,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.turnIds ? { turnIds: [...request.turnIds] } : {}),
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        ),
+      downloadContent: (sessionId, deliverableId, options) =>
+        client.fetchDeliverableContent(sessionId, deliverableId, options),
+    },
     toolResults: {
       canDownload: saveArtifact !== undefined,
+      ...(maxDownloadBytes !== undefined ? { maxDownloadBytes } : {}),
       getResult: (sessionId, itemId, request) =>
         client.getToolResult(sessionId, itemId, request.signal),
       listArtifacts: (sessionId, request) =>
@@ -628,6 +996,13 @@ export function createJavaManagedAgentProvider(
           openStream: () => client.openArtifactStream(artifact, request.signal),
         });
       },
+    },
+    workspaceArtifacts: {
+      listArtifacts: (workspaceId, request) =>
+        client.listWorkspaceArtifacts(
+          { workspaceId, cursor: request.cursor, limit: request.limit },
+          request.signal,
+        ),
     },
     ...(options.enableWorkspaceBinding
       ? {
@@ -692,6 +1067,8 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.localDirectoryImport === true,
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
+                artifactLibrary:
+                  page.capabilities?.workspaceArtifactLibrary === true,
               };
             },
             async get(workspaceId, request) {
@@ -710,11 +1087,15 @@ export function createJavaManagedAgentProvider(
               {
                 agentId,
                 modelId,
+                reasoningEffort,
+                memoryStoreId,
                 workspaceId,
                 cwdRelative,
                 approvalMode,
                 planMode,
                 skills,
+                extensionPins,
+                worktree,
               },
               command,
             ) =>
@@ -722,15 +1103,40 @@ export function createJavaManagedAgentProvider(
                 {
                   agentId,
                   modelId,
+                  reasoningEffort,
+                  memoryStoreId,
                   workspaceId,
                   cwdRelative,
                   approvalMode,
                   planMode,
                   skills,
+                  extensionPins,
+                  worktree,
                 },
                 command,
               ),
             createSession: createWorkspaceSession,
+          },
+          sessionWorktrees: {
+            options: (request, options) =>
+              client.worktreeOptions(request, options.signal),
+            list: (workspaceId, options) =>
+              client.listSessionWorktrees(workspaceId, options.signal),
+            inspect: (workspaceId, worktreeId, options) =>
+              client.inspectSessionWorktree(
+                workspaceId,
+                worktreeId,
+                options.signal,
+              ),
+            cleanup: (workspaceId, worktreeId, options) =>
+              client.cleanupSessionWorktree(
+                {
+                  workspaceId,
+                  worktreeId,
+                  idempotencyKey: options.idempotencyKey,
+                },
+                options.signal,
+              ),
           },
         }
       : {}),
@@ -749,6 +1155,123 @@ export function createJavaManagedAgentProvider(
         nextCursor: page.nextCursor ?? undefined,
       };
     },
+    async searchSessions(request) {
+      const fallbackToTitleList = async () => {
+        const limit = request.limit ?? 20;
+        const scoped = Boolean(request.unassignedOnly || request.workspaceId);
+        const maxPages = scoped ? 5 : 1;
+        const matchesScope = (row: JavaAgentSession) =>
+          request.unassignedOnly
+            ? !row.workspace?.workspaceId
+            : request.workspaceId
+              ? row.workspace?.workspaceId === request.workspaceId
+              : true;
+
+        const filtered: JavaAgentSession[] = [];
+        const seenIds = new Set<string>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        let pagesFetched = 0;
+        let hasMoreUnscanned = false;
+
+        while (pagesFetched < maxPages) {
+          const page = await client.listSessions(
+            {
+              cursor,
+              limit,
+              archiveState: request.archiveState,
+              titleQuery: request.query,
+            },
+            request.signal,
+          );
+          pagesFetched += 1;
+          let overflowedLimit = false;
+          for (const row of page.data) {
+            if (!matchesScope(row) || seenIds.has(row.sessionId)) continue;
+            if (filtered.length >= limit) {
+              overflowedLimit = true;
+              break;
+            }
+            seenIds.add(row.sessionId);
+            filtered.push(row);
+          }
+          const nextCursor = page.nextCursor ?? undefined;
+          if (overflowedLimit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          if (!nextCursor) {
+            hasMoreUnscanned = false;
+            break;
+          }
+          if (seenCursors.has(nextCursor) || filtered.length >= limit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+          hasMoreUnscanned = true;
+        }
+
+        return {
+          hits: filtered.map((row) => ({
+            session: toSessionSummary(row),
+            match: { field: 'title' as const },
+          })),
+          truncated: hasMoreUnscanned,
+        };
+      };
+      if (contentSearchUnsupported) return fallbackToTitleList();
+      try {
+        const response = await client.searchSessions(
+          {
+            query: request.query,
+            ...(request.archiveState !== undefined
+              ? { archiveState: request.archiveState }
+              : {}),
+            ...(request.unassignedOnly
+              ? { unassignedOnly: true }
+              : request.workspaceId
+                ? { workspaceId: request.workspaceId }
+                : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        );
+        return {
+          hits: response.data.map((hit) => ({
+            session: toSessionSummary(hit.session),
+            match: {
+              field: hit.match.field,
+              ...(typeof hit.match.snippet === 'string'
+                ? { snippet: hit.match.snippet }
+                : {}),
+              ...(typeof hit.match.matchStart === 'number'
+                ? { matchStart: hit.match.matchStart }
+                : {}),
+              ...(typeof hit.match.matchEnd === 'number'
+                ? { matchEnd: hit.match.matchEnd }
+                : {}),
+              ...(hit.match.role === 'user' || hit.match.role === 'assistant'
+                ? { role: hit.match.role }
+                : {}),
+            },
+          })),
+          truncated: response.truncated,
+        };
+      } catch (failure) {
+        if (
+          failure instanceof JavaManagedAgentHttpError &&
+          (failure.status === 404 ||
+            failure.status === 405 ||
+            failure.status === 501)
+        ) {
+          contentSearchUnsupported = true;
+          return fallbackToTitleList();
+        }
+        throw failure;
+      }
+    },
     async getSession(sessionId, request) {
       return toSessionSummary(
         await client.getSession(sessionId, request.signal),
@@ -763,7 +1286,13 @@ export function createJavaManagedAgentProvider(
         },
         request.signal,
       );
-      const itemEvents = (transcript.items ?? []).flatMap(projectJavaAgentItem);
+      if (
+        !Number.isSafeInteger(transcript.coveredSequence) ||
+        transcript.coveredSequence < 0
+      ) {
+        throw new Error('Invalid message transcript coverage.');
+      }
+      const itemEvents = transcript.items.flatMap(projectJavaAgentItem);
       const tailEvents = transcript.events.flatMap((event) => {
         const projected = projectJavaAgentEvent(event);
         return projected ? [projected] : [];
@@ -773,7 +1302,8 @@ export function createJavaManagedAgentProvider(
           (left, right) => left.id - right.id,
         ),
         olderCursor: transcript.olderCursor ?? undefined,
-        lastEventId: transcript.lastSequence,
+        lastEventId: transcript.coveredSequence,
+        history: 'items',
       };
     },
     async createSession(request, command) {
@@ -782,9 +1312,10 @@ export function createJavaManagedAgentProvider(
           requestId: managedRequestId(),
           idempotencyKey: command.idempotencyKey,
           agentId,
-          // environmentId scopes the storageKey only: the standalone Java
-          // server 400s any non-blank value with unsupported_feature.
           title: titleFor(request.text),
+          ...(request.memoryStoreId === undefined
+            ? {}
+            : { memoryStoreId: request.memoryStoreId }),
           input: request.input ?? [{ type: 'input_text', text: request.text }],
           metadata: { clientId: command.clientId },
         },
@@ -806,10 +1337,20 @@ export function createJavaManagedAgentProvider(
         },
         command.signal,
       );
-      if (!result.turnId) {
-        throw new Error('Managed Agent submit response is missing turnId');
+      if (
+        result.sessionId !== sessionId ||
+        !result.turnId ||
+        !result.operationId
+      ) {
+        throw new Error(
+          'Managed Agent submit response is missing admission identity',
+        );
       }
-      return { sessionId: result.sessionId, turnId: result.turnId };
+      return {
+        sessionId,
+        turnId: result.turnId,
+        operationId: result.operationId,
+      };
     },
     async cancel(sessionId, turnId, command) {
       const result = await client.cancelTurn(
@@ -818,13 +1359,14 @@ export function createJavaManagedAgentProvider(
           idempotencyKey: command.idempotencyKey,
           sessionId,
           turnId,
-          ...(command.admissionProfile
-            ? { admissionProfile: command.admissionProfile }
-            : {}),
         },
         command.signal,
       );
-      if (result.sessionId !== sessionId || result.turnId !== turnId) {
+      if (
+        result.sessionId !== sessionId ||
+        result.turnId !== turnId ||
+        !result.operationId
+      ) {
         throw new Error('Managed Turn cancellation identity mismatch');
       }
       return { sessionId, turnId, operationId: result.operationId };
@@ -908,11 +1450,10 @@ function toSessionSummary(
     ...(session.recovery ? { recovery: session.recovery } : {}),
     title: session.title || session.sessionId,
     workspace: session.workspace,
-    createdAt: toTimestamp(session.createdAt),
-    admittedAt: toTimestamp(
-      session.activeTurn?.submittedAt ?? session.createdAt,
-    ),
-    updatedAt: toTimestamp(session.updatedAt),
+    ...(session.worktree ? { worktree: session.worktree } : {}),
+    createdAt: session.createdAt,
+    admittedAt: session.activeTurn?.submittedAt ?? session.createdAt,
+    updatedAt: session.updatedAt,
     phase,
     runtimeReady: runtimeState === 'ready',
     runtimeState,
@@ -931,7 +1472,24 @@ function toSessionSummary(
         : {}),
       ...(session.capabilities?.rename === true ? { canRename: true } : {}),
       ...(session.capabilities?.tasks === true ? { tasks: true } : {}),
+      ...(session.capabilities?.diagnostics === true
+        ? { diagnostics: true }
+        : {}),
+      ...(session.capabilities?.componentTimings === true
+        ? { componentTimings: true }
+        : {}),
       ...(session.capabilities?.artifacts === true ? { artifacts: true } : {}),
+      ...(session.capabilities?.btw === true ? { btw: true } : {}),
+      ...(session.capabilities?.recap === true ? { recap: true } : {}),
+      ...(session.capabilities?.terminal !== undefined
+        ? { terminal: session.capabilities.terminal }
+        : {}),
+      ...(session.capabilities?.userShell !== undefined
+        ? { userShell: session.capabilities.userShell }
+        : {}),
+      ...(session.capabilities?.clientFiles === true
+        ? { clientFiles: true }
+        : {}),
       canSend:
         sessionActive &&
         !active &&
@@ -948,11 +1506,7 @@ function toSessionSummary(
         (active || recoveryBlocked) &&
         turnStatus !== 'cancelling' &&
         session.recovery?.actions.cancel !== false,
-      ...(session.capabilities?.durableOperations === true
-        ? { durableOperations: true }
-        : {}),
       ...(workspaceTurns ? { workspaceTurns: true } : {}),
-      ...(session.capabilities?.cwdChange === true ? { cwdChange: true } : {}),
       ...(session.capabilities?.modelChange === true
         ? { modelChange: true }
         : {}),
@@ -986,6 +1540,20 @@ function modelId(value: unknown): value is string {
   );
 }
 
+const REASONING_EFFORTS = new Set<string>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+function reasoningEffort(
+  value: unknown,
+): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  return typeof value === 'string' && REASONING_EFFORTS.has(value);
+}
+
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
@@ -993,12 +1561,18 @@ function modelSelection(value: unknown): ManagedModelSelection | undefined {
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
-    (Number(data['revision']) > 0 && data['modelId'] === undefined)
+    (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
+    (data['reasoningEffort'] !== undefined &&
+      (!reasoningEffort(data['reasoningEffort']) ||
+        data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
+    ...(reasoningEffort(data['reasoningEffort'])
+      ? { reasoningEffort: data['reasoningEffort'] }
+      : {}),
   };
 }
 
@@ -1031,20 +1605,6 @@ function modelContext(value: unknown): ManagedModelContext | undefined {
   };
 }
 
-function requireCwdOperation(
-  operation: Awaited<ReturnType<JavaManagedAgentClient['queryOperation']>>,
-  sessionId: string,
-) {
-  if (
-    operation.type !== 'cwd_change' ||
-    operation.sessionId !== sessionId ||
-    !operation.operationId
-  ) {
-    throw new Error('Cwd operation identity mismatch');
-  }
-  return operation;
-}
-
 function requireContextCompressionOperation(
   operation: Awaited<ReturnType<JavaManagedAgentClient['queryOperation']>>,
   sessionId: string,
@@ -1064,7 +1624,7 @@ function requireContextCompressionOperation(
 }
 
 function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
-  if (action.kind !== 'permission' || action.state !== 'requested') return [];
+  if (action.state !== 'requested') return [];
   return [
     {
       actionId: action.actionId,
@@ -1074,9 +1634,16 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       toolName: action.toolName,
       inputRevision: action.inputRevision,
       policyRevision: action.policyRevision,
+      createdAt: action.createdAt,
       expiresAt: action.expiresAt,
-      options: action.options.map(({ id, label }) => ({ id, label })),
-      ...(action.inputPreview ? { inputPreview: action.inputPreview } : {}),
+      ...(action.kind === 'question'
+        ? { kind: 'question' as const, questions: action.questions }
+        : {
+            options: action.options.map(({ id, label }) => ({ id, label })),
+            ...(action.inputPreview
+              ? { inputPreview: action.inputPreview }
+              : {}),
+          }),
     },
   ];
 }
@@ -1168,7 +1735,7 @@ function storageKey(options: JavaManagedAgentProviderOptions): string {
   base.search = '';
   base.hash = '';
   const baseKey = `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
-  const scope = options.productScope ?? options.environmentId ?? 'default';
+  const scope = options.productScope ?? 'default';
   const prefix = `${baseKey}:managed:${scope}`;
   return options.enableWorkspaceBinding
     ? JSON.stringify([

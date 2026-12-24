@@ -3,24 +3,44 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="qwen-generated-ui-menu-corner" content="reserved" />
     <title>Generated UI</title>
     <!-- APP_STYLE -->
   </head>
   <body>
     <main class="card">
       <header>
-        <div>
-          <span class="eyebrow">Generated view</span>
-          <h1 id="title">Interactive view</h1>
-        </div>
-        <button id="stop" type="button">Stop</button>
+        <h1 id="title">Interactive view</h1>
+        <!-- Hidden once the view shows, unless it failed. -->
+        <p id="status" role="status" aria-live="polite" data-state="waiting">
+          Connecting to the host…
+        </p>
+        <p id="summary" hidden></p>
       </header>
-      <p id="summary">Waiting for the completed view…</p>
-      <p id="status" role="status" aria-live="polite" data-state="waiting">
-        Connecting to the host…
-      </p>
+      <div class="view">
+        <iframe id="view" title="Generated interactive content" hidden></iframe>
+        <div id="stopped" class="stopped" hidden>
+          <p id="stopped-title"></p>
+          <p id="stopped-body"></p>
+        </div>
+      </div>
+      <footer hidden>
+        <button id="continue-analysis" class="primary" type="button" hidden>
+          Continue analysis with current parameters
+        </button>
+        <button id="fix-view" class="primary" type="button" hidden>
+          Ask the assistant to fix this view
+        </button>
+        <p
+          id="message-status"
+          role="status"
+          aria-live="polite"
+          data-state="idle"
+          hidden
+        ></p>
+      </footer>
+      <!-- Below the view: notices that appear mid-interaction must not move it. -->
       <p id="notice" role="status" aria-live="polite" hidden></p>
-      <iframe id="view" title="Generated interactive content" hidden></iframe>
     </main>
     <!-- APP_SCRIPT -->
   </body>

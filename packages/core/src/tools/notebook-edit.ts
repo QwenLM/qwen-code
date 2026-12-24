@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
@@ -55,13 +57,15 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkTeamMemorySecrets } from '../memory/team-memory-secret-guard.js';
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
+import { backgroundFixHolding } from './autofix-pr-grants.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 
 const debugLogger = createDebugLogger('NOTEBOOK_EDIT');
 
@@ -74,10 +78,7 @@ export interface NotebookEditToolParams {
   cell_type?: EditableNotebookCellType;
   edit_mode?: NotebookEditMode;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -459,6 +460,19 @@ class NotebookEditInvocation extends BaseToolInvocation<
     return 'ask';
   }
 
+  /**
+   * A write into the worktree of a fix of /autofix-pr running in the
+   * background, by anyone but its own agent, is the user's to approve: that
+   * agent builds and runs what is there without asking.
+   */
+  override requiresUserInteraction(): boolean {
+    return (
+      // As written: resolved as the kernel will.
+      backgroundFixHolding(this.params.notebook_path, getCurrentAgentId()) !==
+      undefined
+    );
+  }
+
   override async getConfirmationDetails(
     abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
@@ -614,8 +628,9 @@ class NotebookEditInvocation extends BaseToolInvocation<
     }
 
     try {
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.notebook_path);
       } catch {
@@ -638,23 +653,31 @@ class NotebookEditInvocation extends BaseToolInvocation<
         };
       }
 
+      const meta = {
+        bom: prepared.bom,
+        encoding: prepared.encoding,
+        lineEnding: prepared.lineEnding,
+      };
       await this.config.getFileSystemService().writeTextFile({
         path: this.params.notebook_path,
         content: prepared.updatedContent,
         toolWriteOrigin: 'notebook_edit',
-        _meta: {
-          bom: prepared.bom,
-          encoding: prepared.encoding,
-          lineEnding: prepared.lineEnding,
-        },
+        _meta: meta,
       });
+      await recordFileEdit?.(
+        prepared.originalContent,
+        prepared.updatedContent,
+        meta,
+      );
 
       if (!this.modifyMetadata?.modifiedByUser) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.notebook_path,
-          prepared.originalContent,
-          prepared.updatedContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.notebook_path,
+            prepared.originalContent,
+            prepared.updatedContent,
+          );
       }
 
       let postWriteSizeBytes: number | undefined;
@@ -738,6 +761,9 @@ class NotebookEditInvocation extends BaseToolInvocation<
       return {
         llmContent,
         returnDisplay: displayResult,
+        ...(this.modifyMetadata?.modifiedNotebookContent === undefined &&
+          prepared.mode !== 'delete' &&
+          codeModeFields(() => ({ cellId: prepared.editedCellId }))),
         resultFilePaths: [this.params.notebook_path],
         ...(artifact ? { artifacts: [artifact] } : {}),
       };
@@ -760,6 +786,7 @@ export class NotebookEditTool
   implements ModifiableDeclarativeTool<NotebookEditToolParams>
 {
   static readonly Name = ToolNames.NOTEBOOK_EDIT;
+  override readonly codeModeResultSignature = 'cellId?: string';
   private readonly modifyMetadataByParams = new WeakMap<
     NotebookEditToolParams,
     NotebookEditModifyMetadata
@@ -804,7 +831,7 @@ export class NotebookEditTool
             enum: ['replace', 'insert', 'delete'],
           },
           record_as_artifact: {
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
             type: 'boolean',
           },
         },
@@ -812,6 +839,11 @@ export class NotebookEditTool
         additionalProperties: false,
         type: 'object',
       },
+      true, // isOutputMarkdown
+      false, // canUpdateOutput
+      true, // shouldDefer
+      false, // alwaysLoad
+      'jupyter ipynb cell cells',
     );
   }
 

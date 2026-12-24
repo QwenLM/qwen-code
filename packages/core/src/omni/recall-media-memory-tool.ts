@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import {
   BaseDeclarativeTool,
@@ -95,6 +96,7 @@ class OmniRecallMediaMemoryInvocation extends BaseToolInvocation<
       });
       return {
         llmContent: JSON.stringify(result, null, 1),
+        ...codeModeFields(() => ({ recall: result })),
         returnDisplay:
           `Recall ${result.status}: ${result.entries.length} entr${
             result.entries.length === 1 ? 'y' : 'ies'
@@ -128,6 +130,8 @@ export class OmniRecallMediaMemoryTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.OMNI_RECALL_MEDIA_MEMORY;
+  override readonly codeModeResultSignature =
+    "recall?: {status: 'hit' | 'partial' | 'miss'; files: Array<{fileId: string; fileVersionId: string; current: boolean; mediaType: string}>; entries: Array<{entryId: string; kind: string; resourceId?: string; content?: string; contentTruncated?: boolean; [key: string]: unknown}>; gaps: Array<{reason: string; channels: string[]; scope: unknown}>; nextPolicyActions?: Array<{toolName: string; resourceId: string; arguments: Record<string, unknown>; reason: string}>; matchedEntries?: number}";
 
   constructor(private readonly config: Config) {
     super(

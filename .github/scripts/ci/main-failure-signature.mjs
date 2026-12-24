@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
- * Turn the logs of a failed main-branch CI run into a stable failure signature.
+ * Analyze failed CI logs and render failure details.
  *
- * `main-ci-failure-issue.yml` used to dedupe on the commit SHA, so a standing
- * red opened one fresh issue per merged commit (six duplicates for a single
- * broken E2E test on 2026-07-26). Deduping on *what broke* collapses those into
- * one issue that records each recurrence instead.
+ * main-ci-failure-issue.yml consumes only `analyze` and `comment`: extracted
+ * tests populate the failure summary, and the workflow routes on them — a run
+ * that names failing tests files or reuses a per-signature issue (matched by
+ * the `title` and `searchMarkers` emitted here), while a run without any test
+ * identity shares the workflow's aggregate issue.
  *
- * Every failing test gets its own `qwen-main-ci-failure-test:<key>` marker in
- * the issue body, so an issue is matched when the current failure set overlaps
- * the recorded one at all — `[A]` then `[A, B]` updates the issue that already
- * tracks A rather than opening a second one.
+ * The legacy `plan`/title/body-renderer pipeline has no shipped caller and is
+ * retained for revertability. It places a `qwen-main-ci-failure-test:<key>`
+ * marker for each test in the body, allowing overlapping failure sets such as
+ * `[A]` then `[A, B]` to share an issue; unknown tests fall back to a commit key.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -286,6 +287,7 @@ export function analyzeLogs(workflowName, logTexts, failedJobs = []) {
   const extra = tests.length > 1 ? ` (+${tests.length - 1} more)` : '';
   return {
     workflow: workflowName,
+    logCount: logTexts.length,
     tests,
     failedJobs,
     signature: tests.length
@@ -401,22 +403,48 @@ function cappedTestLines(tests) {
   return lines;
 }
 
-export function renderFailureComment({ analysis, occurrence, jobs = [] }) {
+export function renderFailureComment({
+  analysis,
+  occurrence,
+  jobs = [],
+  zeroJobs = false,
+}) {
   const code = (text) => `\`${String(text).replace(/[`\r\n]/g, ' ')}\``;
-  return [
+  // A job that hit its execution cap concludes `cancelled`, not `failure`;
+  // keep it so a timed-out leg is named in the report (#16272, #16214). The
+  // coverage denominator counts the same jobs the body names below it.
+  const namedJobs = jobs.filter((job) =>
+    ['failure', 'cancelled'].includes(job.conclusion),
+  );
+  const logCount = analysis.logCount ?? 0;
+  const coverage = namedJobs.length
+    ? `${logCount} of ${namedJobs.length} failed-job logs${logCount === namedJobs.length ? '' : ' (incomplete coverage)'}.`
+    : `${logCount}; failed-job entries empty or unavailable.`;
+  const header = [
     `<!-- qwen-managed-agent-ci-failure:${occurrence.runId} -->`,
     `### ${code(analysis.workflow)} failed`,
     '',
     `[Run ${occurrence.runId}](${occurrence.runUrl}) · commit ${code(occurrence.sha.slice(0, 12))}`,
     '',
-    ...jobs
-      .filter((job) => job.conclusion === 'failure')
-      .map((job) => {
-        const steps = (job.steps ?? [])
-          .filter((step) => ['failure', 'cancelled'].includes(step.conclusion))
-          .map((step) => code(step.name));
-        return `- [${code(job.name)}](${job.html_url})${steps.length ? `: ${steps.join(', ')}` : ''}`;
-      }),
+  ];
+  // Only the complete, unfiltered API response can certify a zero-job attempt.
+  if (zeroJobs && jobs.length === 0) {
+    return [
+      ...header,
+      'GitHub returned zero jobs for this attempt. Check the run annotations for approval or workflow errors.',
+      '',
+    ].join('\n');
+  }
+  return [
+    ...header,
+    `- Job logs analyzed: ${coverage}`,
+    '',
+    ...namedJobs.map((job) => {
+      const steps = (job.steps ?? [])
+        .filter((step) => ['failure', 'cancelled'].includes(step.conclusion))
+        .map((step) => code(step.name));
+      return `- [${code(job.name)}](${job.html_url})${steps.length ? `: ${steps.join(', ')}` : ''}`;
+    }),
     '',
     ...(analysis.tests.length
       ? [
@@ -584,9 +612,10 @@ function readFailedJobs(path) {
  */
 function readJobs(path) {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')).jobs ?? [];
+    const { jobs } = JSON.parse(readFileSync(path, 'utf8'));
+    return Array.isArray(jobs) ? jobs : undefined;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -595,6 +624,7 @@ export function runCli(argv) {
   const { options, positional } = parseArgs(rest);
 
   if (command === 'comment') {
+    const jobs = readJobs(options['jobs-json']);
     process.stdout.write(
       renderFailureComment({
         analysis: JSON.parse(readFileSync(options.analysis, 'utf8')),
@@ -603,7 +633,8 @@ export function runCli(argv) {
           runId: options['run-id'],
           runUrl: options['run-url'],
         },
-        jobs: readJobs(options['jobs-json']),
+        jobs,
+        zeroJobs: options['zero-jobs'] === 'true' && jobs !== undefined,
       }),
     );
     return;

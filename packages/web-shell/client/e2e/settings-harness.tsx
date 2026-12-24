@@ -1,17 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import '../styles/standalone.css';
+import { WebShellWithProviders, WEB_SHELL_SETTING_ITEM_IDS } from '../index';
 import type { WebShellSettingItemId } from '../settings';
 import type { WebShellTheme } from '../themeContext';
 import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
-
-const indexEntry = '../index.tsx';
-const { WebShellWithProviders, WEB_SHELL_SETTING_ITEM_IDS } = await import(
-  /* @vite-ignore */ indexEntry
-);
 
 const params = new URLSearchParams(window.location.search);
 const sessionId = params.get('sessionId') ?? 'settings-harness-e2e';
@@ -51,7 +47,7 @@ const mountUnavailableModelTooltip:
   | WebShellUnavailableModelTooltipMount
   | undefined =
   params.get('unavailableMount') === '1'
-    ? (container, info) => {
+    ? (container) => {
         const summary = container.ownerDocument.createElement('p');
         summary.style.margin = '0';
         const button = container.ownerDocument.createElement('button');
@@ -62,7 +58,7 @@ const mountUnavailableModelTooltip:
         const update = () => {
           summary.textContent = 'Not authorized for the current account.';
         };
-        update(info);
+        update();
         container.replaceChildren(summary, button);
         return {
           update,
@@ -96,6 +92,12 @@ function SettingsHarness() {
       theme={theme}
       sidebar={params.get('sidebar') === 'false' ? false : undefined}
       settings={{ includeItems, excludeItems }}
+      disableArrowKeyHistory={params.get('disableArrowKeyHistory') === 'true'}
+      loadingPhrases={
+        params.has('loadingPhrase')
+          ? () => [params.get('loadingPhrase')!]
+          : undefined
+      }
       modelManagement={modelManagement}
       unavailableModels={unavailableModels}
       mountUnavailableModelTooltip={mountUnavailableModelTooltip}

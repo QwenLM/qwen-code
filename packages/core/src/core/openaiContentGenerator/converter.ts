@@ -17,12 +17,17 @@ import type {
   PartUnion,
   Candidate,
 } from '@google/genai';
-import { GenerateContentResponse, FinishReason } from '@google/genai';
+import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import { createOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
+import {
+  normalizeMediaMimeType,
+  resolveAudioMimeAndFormat,
+  stripBase64DataUriPrefix,
+} from '../../utils/media-mime.js';
 import {
   estimateTextTokens,
   estimateTextTokenUnits,
@@ -48,17 +53,35 @@ import { isDisclosureText } from '../../omni/disclosure.js';
 import { evictOldestImagesBeyondCap } from './image-budget.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { SchemaValidator } from '../../utils/schemaValidator.js';
+import {
+  ToolSchemaCache,
+  type CachedSchemaContext,
+} from './tool-schema-cache.js';
 import { TrailingThinkingTagFilter } from './trailing-thinking-tag-filter.js';
 
 const debugLogger = createDebugLogger('CONVERTER');
 const SPLIT_TOOL_MEDIA_TEXT = '(attached media from previous tool call)';
 
 /**
- * Extended usage type that supports both OpenAI standard format and alternative formats
- * Some models return cached_tokens at the top level instead of in prompt_tokens_details
+ * Extended usage type that supports both OpenAI standard format and alternative
+ * formats: some models return cached_tokens at the top level instead of in
+ * prompt_tokens_details.
+ *
+ * `cache_write_tokens` is a standard OpenAI Chat Completions field, added to
+ * the SDK's `PromptTokensDetails` in v7; this package pins v5, so the types
+ * here predate it. Moonshot documents it under `prompt_tokens_details`; it is
+ * absent from providers that only report cache reads, and stays `undefined`
+ * there. The value reaches GenAI telemetry's
+ * `gen_ai.usage.cache_creation.input_tokens` unchanged.
  */
 interface ExtendedCompletionUsage extends OpenAI.CompletionUsage {
   cached_tokens?: number;
+  // The pinned SDK declares `prompt_tokens_details` without this member; both
+  // converters read it through this interface so there is one spelling. The
+  // base member does not admit `null`, so the override must not either.
+  prompt_tokens_details?: OpenAI.CompletionUsage.PromptTokensDetails & {
+    cache_write_tokens?: number;
+  };
 }
 
 export interface ExtendedChatCompletionAssistantMessageParam
@@ -80,6 +103,34 @@ export interface ExtendedCompletionChunkDelta
   extends OpenAI.Chat.ChatCompletionChunk.Choice.Delta {
   reasoning_content?: string | null;
   reasoning?: string | null;
+}
+
+type OpenAIToolCallWithThoughtSignature =
+  OpenAI.Chat.ChatCompletionMessageToolCall & {
+    thoughtSignature?: string;
+    extra_content?: { google: { thought_signature: string } };
+  };
+
+function readThoughtSignature(toolCall: unknown): string | undefined {
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const call = asRecord(toolCall);
+  const direct = call?.['thoughtSignature'];
+  const nested = asRecord(asRecord(call?.['extra_content'])?.['google'])?.[
+    'thought_signature'
+  ];
+  const directSignature = typeof direct === 'string' ? direct : undefined;
+  const nestedSignature = typeof nested === 'string' ? nested : undefined;
+  if (
+    directSignature !== undefined &&
+    nestedSignature !== undefined &&
+    directSignature !== nestedSignature
+  ) {
+    return undefined;
+  }
+  return directSignature ?? nestedSignature;
 }
 
 // Threshold for treating an exact-repeat chunk as a cumulative marker rather
@@ -334,12 +385,13 @@ export function convertLlmToolParametersToOpenAI(
   return convertTypes(converted) as Record<string, unknown> | undefined;
 }
 
-/**
- * Convert Gemini tools to OpenAI format for API compatibility.
- * Handles both Gemini tools (using 'parameters' field) and MCP tools
- * (using 'parametersJsonSchema' field).
- */
-const grammarSchemaValidationCache = new WeakMap<object, boolean>();
+const openAIToolSchemaCache = new ToolSchemaCache<
+  Record<string, unknown> | undefined
+>();
+
+export function resetToolSchemaCacheForTesting(): void {
+  openAIToolSchemaCache.clear();
+}
 
 const PARAMETERLESS_SCHEMA_KEYS = new Set([
   '$comment',
@@ -355,21 +407,108 @@ const PARAMETERLESS_SCHEMA_KEYS = new Set([
   'writeOnly',
 ]);
 
-function isStrictlyValidSchema(schema: object): boolean {
-  const cached = grammarSchemaValidationCache.get(schema);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const valid = SchemaValidator.compileStrict(schema) === null;
-  grammarSchemaValidationCache.set(schema, valid);
-  return valid;
+function isRecordSchema(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function convertJsonSchemaParameters(
+  sourceSchema: Record<string, unknown>,
+  schemaCompliance: SchemaComplianceMode,
+  openUndeclaredObjects: boolean,
+  context: CachedSchemaContext,
+): Record<string, unknown> | undefined {
+  let canValidateLocally = false;
+  if (!('$id' in sourceSchema)) {
+    if (context.strictlyValid === undefined) {
+      context.strictlyValid =
+        SchemaValidator.compileStrict(sourceSchema) === null;
+    }
+    canValidateLocally = context.strictlyValid;
+  }
+
+  const sourceProperties = sourceSchema['properties'];
+  const sourceAdditionalProperties = sourceSchema['additionalProperties'];
+  const hasEmptyProperties =
+    typeof sourceProperties === 'object' &&
+    sourceProperties !== null &&
+    !Array.isArray(sourceProperties) &&
+    Object.keys(sourceProperties).length === 0;
+  const declaresEmptyArgumentList =
+    ((hasEmptyProperties &&
+      (sourceAdditionalProperties === false ||
+        sourceAdditionalProperties === undefined)) ||
+      (sourceProperties === undefined &&
+        sourceAdditionalProperties === false)) &&
+    Object.keys(sourceSchema).every((key) =>
+      PARAMETERLESS_SCHEMA_KEYS.has(key),
+    );
+
+  let parameters: Record<string, unknown> = { ...sourceSchema };
+  parameters = convertSchema(parameters, schemaCompliance);
+  // #7315: gateways enforcing OpenAI's structured-output contract
+  // promote every property to required when an object level has
+  // `additionalProperties: false` — forcing the model to emit
+  // mutually exclusive optional fields (Agent working_dir vs
+  // isolation). Relax the wire schema; client-side
+  // validateToolParams still enforces the source schema.
+  parameters = relaxSchemaForFunctionCalling(
+    parameters,
+    canValidateLocally,
+    openUndeclaredObjects,
+  );
+  if (
+    canValidateLocally &&
+    declaresEmptyArgumentList &&
+    parameters['type'] === 'object' &&
+    Object.keys(parameters).every((key) => PARAMETERLESS_SCHEMA_KEYS.has(key))
+  ) {
+    return undefined;
+  }
+  return parameters;
+}
+
+function convertGeminiParameters(
+  rawParameters: Record<string, unknown>,
+  schemaCompliance: SchemaComplianceMode,
+  openUndeclaredObjects: boolean,
+): Record<string, unknown> | undefined {
+  let parameters = convertLlmToolParametersToOpenAI(rawParameters);
+  if (!parameters) {
+    return undefined;
+  }
+  parameters = convertSchema(parameters, schemaCompliance);
+  return relaxSchemaForFunctionCalling(
+    parameters,
+    false,
+    openUndeclaredObjects,
+  );
+}
+
+/**
+ * Convert Gemini (`parameters`) and MCP (`parametersJsonSchema`) tool
+ * declarations to OpenAI Chat format.
+ *
+ * Converted `function.parameters` objects are reused across turns via a
+ * bounded content-addressed LRU cache (up to 512 distinct schemas, <=16 KiB
+ * JSON each). Each cached entry retains the JSON key, its compiled snapshot
+ * tree, and up to 8 mode-partitioned frozen outputs (`{json,gemini}` x
+ * `{auto,openapi_30}` x `{0,1}`), so filling all 512 slots near the 16 KiB
+ * cap retains roughly ~31 MB with one mode and ~89 MB with all eight (typical
+ * sessions use far less). Cached parameter trees are deeply frozen
+ * (`Object.freeze`) to prevent cross-turn cache pollution without per-turn
+ * deep cloning. Callers and providers must copy rather than mutate
+ * `tool.function.parameters` in place; the returned tools array and per-tool
+ * `{ type, function }` wrapper objects are freshly created on every call.
+ */
 export async function convertLlmToolsToOpenAI(
   llmTools: ToolListUnion,
   schemaCompliance: SchemaComplianceMode = 'auto',
+  openUndeclaredObjects = false,
 ): Promise<OpenAI.Chat.ChatCompletionTool[]> {
   const openAITools: OpenAI.Chat.ChatCompletionTool[] = [];
+  const openFlag = openUndeclaredObjects ? 1 : 0;
+  const jsonModeKey = `json:${schemaCompliance}:${openFlag}`;
+  const geminiModeKey = `gemini:${schemaCompliance}:${openFlag}`;
 
   for (const tool of llmTools) {
     let actualTool: Tool;
@@ -390,68 +529,48 @@ export async function convertLlmToolsToOpenAI(
 
           // Handle both Gemini tools (parameters) and MCP tools (parametersJsonSchema)
           if (func.parametersJsonSchema) {
-            // MCP tool format - use parametersJsonSchema directly
-            // Create a shallow copy to avoid mutating the original object
-            const paramsCopy = {
-              ...(func.parametersJsonSchema as Record<string, unknown>),
-            };
-            parameters = paramsCopy;
-          } else if (func.parameters) {
-            // Gemini tool format - convert parameters to OpenAI format
-            parameters = convertLlmToolParametersToOpenAI(
-              func.parameters as Record<string, unknown>,
-            );
-          }
-
-          if (parameters) {
-            const sourceSchema =
-              typeof func.parametersJsonSchema === 'object' &&
-              func.parametersJsonSchema !== null &&
-              !Array.isArray(func.parametersJsonSchema)
-                ? (func.parametersJsonSchema as Record<string, unknown>)
-                : undefined;
-            const canValidateLocally =
-              sourceSchema !== undefined &&
-              !('$id' in sourceSchema) &&
-              isStrictlyValidSchema(sourceSchema);
-            const sourceProperties = sourceSchema?.['properties'];
-            const sourceAdditionalProperties =
-              sourceSchema?.['additionalProperties'];
-            const hasEmptyProperties =
-              typeof sourceProperties === 'object' &&
-              sourceProperties !== null &&
-              !Array.isArray(sourceProperties) &&
-              Object.keys(sourceProperties).length === 0;
-            const declaresEmptyArgumentList =
-              sourceSchema !== undefined &&
-              ((hasEmptyProperties &&
-                (sourceAdditionalProperties === false ||
-                  sourceAdditionalProperties === undefined)) ||
-                (sourceProperties === undefined &&
-                  sourceAdditionalProperties === false)) &&
-              Object.keys(sourceSchema).every((key) =>
-                PARAMETERLESS_SCHEMA_KEYS.has(key),
+            if (isRecordSchema(func.parametersJsonSchema)) {
+              const sourceSchema = func.parametersJsonSchema;
+              parameters = openAIToolSchemaCache.getOrCompute(
+                sourceSchema,
+                jsonModeKey,
+                (context) =>
+                  convertJsonSchemaParameters(
+                    sourceSchema,
+                    schemaCompliance,
+                    openUndeclaredObjects,
+                    context,
+                  ),
               );
-            parameters = convertSchema(parameters, schemaCompliance);
-            // #7315: gateways enforcing OpenAI's structured-output contract
-            // promote every property to required when an object level has
-            // `additionalProperties: false` — forcing the model to emit
-            // mutually exclusive optional fields (Agent working_dir vs
-            // isolation). Relax the wire schema; client-side
-            // validateToolParams still enforces the source schema.
-            parameters = relaxSchemaForFunctionCalling(
-              parameters,
-              canValidateLocally,
-            );
-            if (
-              canValidateLocally &&
-              declaresEmptyArgumentList &&
-              parameters['type'] === 'object' &&
-              Object.keys(parameters).every((key) =>
-                PARAMETERLESS_SCHEMA_KEYS.has(key),
-              )
-            ) {
-              parameters = undefined;
+            } else {
+              const paramsCopy = {
+                ...(func.parametersJsonSchema as Record<string, unknown>),
+              };
+              parameters = relaxSchemaForFunctionCalling(
+                convertSchema(paramsCopy, schemaCompliance),
+                false,
+                openUndeclaredObjects,
+              );
+            }
+          } else if (func.parameters) {
+            if (isRecordSchema(func.parameters)) {
+              const rawParameters = func.parameters;
+              parameters = openAIToolSchemaCache.getOrCompute(
+                rawParameters,
+                geminiModeKey,
+                () =>
+                  convertGeminiParameters(
+                    rawParameters,
+                    schemaCompliance,
+                    openUndeclaredObjects,
+                  ),
+              );
+            } else {
+              parameters = convertGeminiParameters(
+                func.parameters as Record<string, unknown>,
+                schemaCompliance,
+                openUndeclaredObjects,
+              );
             }
           }
 
@@ -487,10 +606,10 @@ export function convertLlmRequestToOpenAI(
   // Handle contents
   processContents(request.contents, messages, requestContext);
 
-  messages = mergeConsecutiveAssistantMessages(messages);
+  messages = normalizeAssistantMessages(messages);
   if (options.cleanOrphanToolCalls) {
     messages = cleanOrphanedToolCalls(messages);
-    messages = mergeConsecutiveAssistantMessages(messages);
+    messages = normalizeAssistantMessages(messages);
   }
 
   // Bound the number of images in the assembled request below the backing
@@ -655,7 +774,7 @@ function processContent(
 
   const contentParts: OpenAIContentPart[] = [];
   const reasoningParts: string[] = [];
-  const toolCalls: OpenAI.Chat.ChatCompletionMessageToolCall[] = [];
+  const toolCalls: OpenAIToolCallWithThoughtSignature[] = [];
   let toolCallIndex = 0;
   const emittedFunctionCallIds = new Set<string>();
   const emittedFunctionResponseIds = new Set<string>();
@@ -671,6 +790,46 @@ function processContent(
   // break that contract when multiple parallel tool calls return media.
   const accumulatedSplitMedia: OpenAIContentPart[] = [];
 
+  const flushAssistantMessage = () => {
+    if (
+      contentParts.length === 0 &&
+      toolCalls.length === 0 &&
+      reasoningParts.length === 0
+    ) {
+      return;
+    }
+
+    const assistantTextContent = contentParts
+      .filter(
+        (part): part is OpenAI.Chat.ChatCompletionContentPartText =>
+          part.type === 'text',
+      )
+      .map((part) => part.text)
+      .join('');
+    const assistantMessage: ExtendedChatCompletionAssistantMessageParam = {
+      role: 'assistant',
+      // When there is reasoning content but no text, use "" instead of null.
+      // Some OpenAI-compatible providers (e.g. Ollama) reject content: null
+      // when reasoning_content is present, returning HTTP 400.
+      // For tool-call-only messages we keep null to stay spec-compliant.
+      content: assistantTextContent || (reasoningParts.length > 0 ? '' : null),
+    };
+
+    if (toolCalls.length > 0) {
+      assistantMessage.tool_calls = [...toolCalls];
+    }
+
+    const reasoningContent = reasoningParts.join('');
+    if (reasoningContent) {
+      assistantMessage.reasoning_content = reasoningContent;
+    }
+
+    messages.push(assistantMessage);
+    contentParts.length = 0;
+    reasoningParts.length = 0;
+    toolCalls.length = 0;
+  };
+
   for (const part of parts) {
     if (typeof part === 'string') {
       contentParts.push({ type: 'text' as const, text: part });
@@ -679,6 +838,9 @@ function processContent(
 
     if ('text' in part && 'thought' in part && part.thought) {
       if (role === 'assistant' && part.text) {
+        if (contentParts.length > 0 || toolCalls.length > 0) {
+          flushAssistantMessage();
+        }
         reasoningParts.push(part.text);
       }
     }
@@ -704,6 +866,7 @@ function processContent(
         emittedFunctionCallIds.add(callId);
       }
 
+      const thoughtSignature = part.thoughtSignature;
       toolCalls.push({
         id: callId || `call_${toolCallIndex}`,
         type: 'function' as const,
@@ -711,6 +874,14 @@ function processContent(
           name: normalizeMcpToolName(part.functionCall.name || ''),
           arguments: JSON.stringify(part.functionCall.args || {}),
         },
+        ...(typeof thoughtSignature === 'string'
+          ? {
+              thoughtSignature,
+              extra_content: {
+                google: { thought_signature: thoughtSignature },
+              },
+            }
+          : {}),
       });
       toolCallIndex += 1;
     }
@@ -821,40 +992,7 @@ function processContent(
   }
 
   if (role === 'assistant') {
-    if (
-      contentParts.length === 0 &&
-      toolCalls.length === 0 &&
-      reasoningParts.length === 0
-    ) {
-      return;
-    }
-
-    const assistantTextContent = contentParts
-      .filter(
-        (part): part is OpenAI.Chat.ChatCompletionContentPartText =>
-          part.type === 'text',
-      )
-      .map((part) => part.text)
-      .join('');
-    const assistantMessage: ExtendedChatCompletionAssistantMessageParam = {
-      role: 'assistant',
-      // When there is reasoning content but no text, use "" instead of null.
-      // Some OpenAI-compatible providers (e.g. Ollama) reject content: null
-      // when reasoning_content is present, returning HTTP 400.
-      // For tool-call-only messages we keep null to stay spec-compliant.
-      content: assistantTextContent || (reasoningParts.length > 0 ? '' : null),
-    };
-
-    if (toolCalls.length > 0) {
-      assistantMessage.tool_calls = toolCalls;
-    }
-
-    const reasoningContent = reasoningParts.join('');
-    if (reasoningContent) {
-      assistantMessage.reasoning_content = reasoningContent;
-    }
-
-    messages.push(assistantMessage);
+    flushAssistantMessage();
     return;
   }
 
@@ -964,35 +1102,45 @@ function createMediaContentPart(
   part: Part,
   requestContext: RequestContext,
 ): OpenAIContentPart | null {
-  const { modalities } = requestContext;
+  const { modalities, imageDetail } = requestContext;
 
   if (part.inlineData?.mimeType && part.inlineData?.data) {
-    const mimeType = part.inlineData.mimeType;
+    const rawMimeType = part.inlineData.mimeType;
+    const mimeType = normalizeMediaMimeType(rawMimeType) ?? rawMimeType;
     const mediaType = getMediaType(mimeType);
-    const displayName = part.inlineData.displayName || mimeType;
+    const displayName = part.inlineData.displayName || rawMimeType;
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const dataUrl = `data:${mimeType};base64,${part.inlineData.data}`;
       return {
         type: 'image_url' as const,
-        image_url: { url: dataUrl },
+        image_url: {
+          url: dataUrl,
+          ...(imageDetail ? { detail: imageDetail } : {}),
+        },
       };
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder(
-          'pdf',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const filename = part.inlineData.displayName || 'document.pdf';
       return {
@@ -1014,11 +1162,29 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          displayName,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
+        const rawData = part.inlineData.data;
+        let data: string;
+        if (requestContext.useAudioDataUri !== false) {
+          data = rawData.startsWith('data:')
+            ? rawData
+            : `data:${mimeType};base64,${rawData}`;
+        } else {
+          data = stripBase64DataUriPrefix(rawData);
+        }
         return {
           type: 'input_audio' as const,
           input_audio: {
-            data: `data:${mimeType};base64,${part.inlineData.data}`,
-            // DashScope accepts flac/ogg/m4a beyond the OpenAI SDK's
+            data,
+            // DashScope accepts flac/ogg/m4a/aac beyond the OpenAI SDK's
             // wav|mp3 union; the request wire format is identical.
             format: format as 'wav' | 'mp3',
           },
@@ -1027,12 +1193,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1044,33 +1213,47 @@ function createMediaContentPart(
 
     return {
       type: 'text' as const,
-      text: `Unsupported inline media type: ${mimeType} (${displayName}).`,
+      text: `Unsupported inline media type: ${rawMimeType} (${displayName}).`,
     };
   }
 
   if (part.fileData?.mimeType && part.fileData?.fileUri) {
     const filename = part.fileData.displayName || 'file';
     const fileUri = part.fileData.fileUri;
-    const mimeType = part.fileData.mimeType;
+    const rawMimeType = part.fileData.mimeType;
+    const mimeType = normalizeMediaMimeType(rawMimeType) ?? rawMimeType;
     const mediaType = getMediaType(mimeType);
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'image_url' as const,
-        image_url: { url: fileUri },
+        image_url: {
+          url: fileUri,
+          ...(imageDetail ? { detail: imageDetail } : {}),
+        },
       };
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder('pdf', filename, requestContext);
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'file' as const,
@@ -1082,12 +1265,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1107,6 +1293,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          filename,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         // Unlike the inline branch (data: URI), the upload channel passes
         // the bare URL — DashScope's input_audio.data accepts either, and
         // oss:// references are resolved server-side via the
@@ -1134,6 +1329,63 @@ function createMediaContentPart(
   }
 
   return null;
+}
+
+function maybeRejectMediaPart(
+  modality: string,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  const rejection = requestContext.mediaRejection;
+  if (!rejection) return null;
+  const reason =
+    rejection.degradedParts && !rejection.degradedParts.has(part)
+      ? rejection.fallbackReason
+      : rejection.reason;
+  return reason
+    ? rejectedMediaPlaceholder(modality, displayName, reason, requestContext)
+    : null;
+}
+
+function maybeDegradeMediaPart(
+  modality: string,
+  supported: boolean | undefined,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  if (!supported) {
+    return unsupportedModalityPlaceholder(
+      modality,
+      displayName,
+      requestContext,
+    );
+  }
+  return maybeRejectMediaPart(modality, displayName, part, requestContext);
+}
+
+function rejectedMediaPlaceholder(
+  modality: string,
+  displayName: string,
+  reason: string,
+  requestContext: RequestContext,
+): OpenAIContentPart {
+  debugLogger.warn(
+    `Provider rejected ${modality} input for model '${requestContext.model}' (400: ${reason}). ` +
+      `Replacing with text placeholder: ${displayName}`,
+  );
+  const recoveryHint =
+    modality === 'pdf'
+      ? ' To extract text from the PDF file, try using skills if applicable, or guide user to install pdf skill by running this slash command:\n/extensions install https://github.com/anthropics/skills:document-skills'
+      : '';
+  return {
+    type: 'text' as const,
+    text:
+      `[Omitted ${modality} file: "${displayName}". ` +
+      `The model endpoint rejected the request with HTTP 400 (${reason}), ` +
+      `so this ${modality} was omitted to let the request continue.${recoveryHint}]`,
+  };
 }
 
 /**
@@ -1169,26 +1421,23 @@ function getMediaType(mimeType: string): 'image' | 'audio' | 'video' | 'file' {
 }
 
 /**
- * Audio formats the DashScope input_audio channel accepts. Kept in
+ * Audio formats accepted on the Chat Completions `input_audio` channel. Kept in
  * lockstep with the omni recognizer's audio sniff set — an upload the
  * recognizer accepts must never textify here after paying for transfer.
  *
- * flac/ogg/m4a are a DashScope acceptance extension beyond the OpenAI
- * SDK's wav|mp3 union, applied unconditionally because RequestContext
- * carries no provider identity to scope on. The trade is deliberate:
- * a non-DashScope endpoint that rejects the format returns an explicit
- * 400, whereas textifying would silently drop the audio. Revisit if a
- * provider flag ever lands on RequestContext.
+ * `flac`/`ogg`/`m4a`/`aac` extend beyond the OpenAI SDK's `wav|mp3` union and
+ * remain accepted regardless of `RequestContext.useAudioDataUri`, because many
+ * OpenAI-compatible servers (DashScope, SGLang, vLLM) support wider audio
+ * codecs. The trade is deliberate: a stricter endpoint that rejects an extended
+ * format returns an explicit 400, whereas textifying would silently drop the
+ * user's audio.
  */
 function getAudioFormat(
   mimeType: string,
-): 'wav' | 'mp3' | 'flac' | 'ogg' | 'm4a' | null {
-  if (mimeType.includes('wav')) return 'wav';
-  if (mimeType.includes('mp3') || mimeType.includes('mpeg')) return 'mp3';
-  if (mimeType.includes('flac')) return 'flac';
-  if (mimeType.includes('ogg')) return 'ogg';
-  if (mimeType === 'audio/mp4' || mimeType.includes('m4a')) return 'm4a';
-  return null;
+): 'wav' | 'mp3' | 'flac' | 'ogg' | 'm4a' | 'aac' | null {
+  const resolved = resolveAudioMimeAndFormat(mimeType);
+  if (!resolved || resolved.format === 'webm') return null;
+  return resolved.format;
 }
 
 function isContentObject(
@@ -1403,12 +1652,41 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const toolCallOutput = rawChoices.some((rawChoice) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  });
+  const explicitFinishReason =
+    rawChoices.length > 0 &&
+    rawChoices.every((rawChoice) => {
+      const reason = rawChoice.finish_reason;
+      return (
+        typeof reason === 'string' &&
+        reason.trim().length > 0 &&
+        mapOpenAIFinishReasonToLlm(reason) === FinishReason.STOP
+      );
+    });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
+    response.providerCompletion = {
+      explicitFinishReason,
+      toolCallOutput,
+    };
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
@@ -1438,6 +1716,7 @@ export function convertOpenAIResponseToLlm(
           if (toolCall.function.arguments) {
             args = safeJsonParse(toolCall.function.arguments, {});
           }
+          const thoughtSignature = readThoughtSignature(toolCall);
 
           parts.push({
             functionCall: {
@@ -1445,6 +1724,7 @@ export function convertOpenAIResponseToLlm(
               name: toolCall.function.name,
               args,
             },
+            ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
           });
         }
       }
@@ -1492,6 +1772,8 @@ export function convertOpenAIResponseToLlm(
     const cachedInputTokensReported =
       typeof usage.prompt_tokens_details?.cached_tokens === 'number' ||
       typeof extendedUsage.cached_tokens === 'number';
+    const cacheWriteTokens =
+      extendedUsage.prompt_tokens_details?.cache_write_tokens;
     const providerReasoningTokens =
       usage.completion_tokens_details?.reasoning_tokens;
     let thinkingTokens = providerReasoningTokens;
@@ -1524,10 +1806,18 @@ export function convertOpenAIResponseToLlm(
     };
     setGenAiUsageProvenance(response.usageMetadata, {
       cachedInputTokensReported,
+      cacheCreationInputTokens:
+        typeof cacheWriteTokens === 'number' ? cacheWriteTokens : undefined,
     });
   }
 
   return response;
+}
+
+function getVisibleText(part: Part): string {
+  return part.thought !== true && typeof part.text === 'string'
+    ? part.text
+    : '';
 }
 
 /**
@@ -1743,6 +2033,7 @@ export function convertOpenAIChunkToLlm(
     if (choice.delta?.tool_calls) {
       for (const toolCall of choice.delta.tool_calls) {
         const index = toolCall.index ?? 0;
+        const thoughtSignature = readThoughtSignature(toolCall);
 
         // Process the tool call chunk through the streaming parser
         const parseResult = toolCall.function?.arguments
@@ -1751,12 +2042,14 @@ export function convertOpenAIChunkToLlm(
               toolCall.function.arguments,
               toolCall.id,
               toolCall.function.name,
+              thoughtSignature,
             )
           : toolCallParser.addChunk(
               index,
               '', // Empty chunk for metadata-only updates
               toolCall.id,
               toolCall.function?.name,
+              thoughtSignature,
             );
 
         const { id: callId, name: toolName } = toolCallParser.getToolCallMeta(
@@ -1772,8 +2065,6 @@ export function convertOpenAIChunkToLlm(
       }
     }
 
-    const getVisibleText = (part: Part): string =>
-      part.thought !== true && typeof part.text === 'string' ? part.text : '';
     let visibleText = parts.map(getVisibleText).join('');
 
     const pendingTagCandidate = requestContext.pendingThinkingTagCandidate;
@@ -1958,10 +2249,15 @@ export function convertOpenAIChunkToLlm(
       requestContext.pendingThinkingTagCandidate = undefined;
     }
 
+    const ignoreTrailingNamelessOnLength =
+      choice.finish_reason === 'length' &&
+      toolCallWithoutName &&
+      toolCallParser.hasOnlyTrailingNamelessToolCall();
+
     if (
       choice.finish_reason &&
       (toolCallParser.hasInvalidToolCallIndex() ||
-        toolCallWithoutName ||
+        (toolCallWithoutName && !ignoreTrailingNamelessOnLength) ||
         (choice.finish_reason === 'tool_calls' &&
           completedToolCalls.length === 0))
     ) {
@@ -1997,6 +2293,9 @@ export function convertOpenAIChunkToLlm(
               name: toolCall.name,
               args: toolCall.args,
             },
+            ...(toolCall.thoughtSignature !== undefined
+              ? { thoughtSignature: toolCall.thoughtSignature }
+              : {}),
           });
         }
       }
@@ -2114,6 +2413,8 @@ export function convertOpenAIChunkToLlm(
     const cachedInputTokensReported =
       typeof usage.prompt_tokens_details?.cached_tokens === 'number' ||
       typeof extendedUsage.cached_tokens === 'number';
+    const cacheWriteTokens =
+      extendedUsage.prompt_tokens_details?.cache_write_tokens;
 
     const hasTokenBreakdown =
       totalTokens === 0 || promptTokens !== 0 || completionTokens !== 0;
@@ -2131,6 +2432,8 @@ export function convertOpenAIChunkToLlm(
     };
     setGenAiUsageProvenance(response.usageMetadata, {
       cachedInputTokensReported,
+      cacheCreationInputTokens:
+        typeof cacheWriteTokens === 'number' ? cacheWriteTokens : undefined,
     });
   }
 
@@ -2279,7 +2582,7 @@ function isSplitToolMediaMessage(
 /**
  * Clean up orphaned tool calls from message history to prevent OpenAI API errors.
  *
- * Assumes consecutive assistant messages have already been merged.
+ * Assumes each consecutive assistant run carries its tool batch on the last message.
  */
 function cleanOrphanedToolCalls(
   messages: OpenAI.Chat.ChatCompletionMessageParam[],
@@ -2348,11 +2651,6 @@ function cleanOrphanedToolCalls(
           if (lastToolResponseMatchesAssistant) {
             splitMediaIndexes.push(nextIndex);
           }
-          continue;
-        }
-
-        if (nextMessage.role === 'assistant' && !hasToolCalls(nextMessage)) {
-          // Consecutive assistant turns are merged before cleanup.
           continue;
         }
 
@@ -2444,109 +2742,80 @@ function cleanOrphanedToolCalls(
 }
 
 /**
- * Merge consecutive assistant messages to combine split text and tool calls.
+ * Preserve reasoning/text segments while keeping each tool batch adjacent to
+ * its results. Chat cannot interleave assistant segments with unreturned calls.
  */
-function mergeConsecutiveAssistantMessages(
+function normalizeAssistantMessages(
   messages: OpenAI.Chat.ChatCompletionMessageParam[],
 ): OpenAI.Chat.ChatCompletionMessageParam[] {
-  const merged: OpenAI.Chat.ChatCompletionMessageParam[] = [];
+  const normalized: OpenAI.Chat.ChatCompletionMessageParam[] = [];
+  let toolCalls: OpenAI.Chat.ChatCompletionMessageToolCall[] = [];
+  const flushToolCalls = () => {
+    if (toolCalls.length === 0) return;
+    const last = normalized.at(-1);
+    if (last?.role === 'assistant') {
+      last.tool_calls = toolCalls;
+    } else {
+      normalized.push({
+        role: 'assistant',
+        content: null,
+        tool_calls: toolCalls,
+      });
+    }
+    toolCalls = [];
+  };
 
   for (const message of messages) {
-    if (message.role === 'assistant' && merged.length > 0) {
-      const lastMessage = merged[merged.length - 1];
-
-      // If the last message is also an assistant message, merge them
-      if (lastMessage.role === 'assistant') {
-        const lastToolCalls =
-          'tool_calls' in lastMessage ? lastMessage.tool_calls || [] : [];
-        const currentToolCalls =
-          'tool_calls' in message ? message.tool_calls || [] : [];
-        // Combine content
-        const lastContent = lastMessage.content;
-        const currentContent = message.content;
-
-        // Determine if we should use array format (if either content is an array)
-        const useArrayFormat =
-          Array.isArray(lastContent) || Array.isArray(currentContent);
-
-        let combinedContent:
-          | string
-          | OpenAI.Chat.ChatCompletionContentPart[]
-          | null;
-
-        if (useArrayFormat) {
-          // Convert both to array format and merge
-          const lastParts = Array.isArray(lastContent)
-            ? lastContent
-            : typeof lastContent === 'string' && lastContent
-              ? [{ type: 'text' as const, text: lastContent }]
-              : [];
-
-          const currentParts = Array.isArray(currentContent)
-            ? currentContent
-            : typeof currentContent === 'string' && currentContent
-              ? [{ type: 'text' as const, text: currentContent }]
-              : [];
-
-          combinedContent = [
-            ...lastParts,
-            ...currentParts,
-          ] as OpenAI.Chat.ChatCompletionContentPart[];
-        } else {
-          // Both are strings or null, merge as strings
-          const lastText = typeof lastContent === 'string' ? lastContent : '';
-          const currentText =
-            typeof currentContent === 'string' ? currentContent : '';
-          const mergedText = [lastText, currentText].filter(Boolean).join('');
-          combinedContent = mergedText || null;
-        }
-
-        // Combine tool calls
-        const combinedToolCalls = [...lastToolCalls, ...currentToolCalls];
-
-        // Update the last message with combined data
-        (
-          lastMessage as OpenAI.Chat.ChatCompletionMessageParam & {
-            content: string | OpenAI.Chat.ChatCompletionContentPart[] | null;
-            tool_calls?: OpenAI.Chat.ChatCompletionMessageToolCall[];
-          }
-        ).content = combinedContent || null;
-        if (combinedToolCalls.length > 0) {
-          (
-            lastMessage as OpenAI.Chat.ChatCompletionMessageParam & {
-              content: string | OpenAI.Chat.ChatCompletionContentPart[] | null;
-              tool_calls?: OpenAI.Chat.ChatCompletionMessageToolCall[];
-            }
-          ).tool_calls = combinedToolCalls;
-        }
-
-        // Combine reasoning_content the same way content is combined. Otherwise
-        // the merged-away turn's reasoning is silently dropped, while
-        // cleanOrphanedToolCalls (which also merges assistant turns) keeps it.
-        const lastReasoning = (
-          lastMessage as ExtendedChatCompletionAssistantMessageParam
-        ).reasoning_content;
-        const currentReasoning = (
-          message as ExtendedChatCompletionAssistantMessageParam
-        ).reasoning_content;
-        const combinedReasoning = [lastReasoning, currentReasoning]
-          .filter(Boolean)
-          .join('');
-        if (combinedReasoning) {
-          (
-            lastMessage as ExtendedChatCompletionAssistantMessageParam
-          ).reasoning_content = combinedReasoning;
-        }
-
-        continue; // Skip adding the current message since it's been merged
-      }
+    if (message.role !== 'assistant') {
+      flushToolCalls();
+      normalized.push(message);
+      continue;
     }
 
-    // Add the message as-is if no merging is needed
-    merged.push(message);
+    const { tool_calls: calls = [], ...next } =
+      message as ExtendedChatCompletionAssistantMessageParam;
+    const last = normalized.at(-1) as
+      | ExtendedChatCompletionMessageParam
+      | undefined;
+    const lastAssistant =
+      last?.role === 'assistant'
+        ? (last as ExtendedChatCompletionAssistantMessageParam)
+        : undefined;
+    const startsNewReasoning = Boolean(next.reasoning_content);
+    toolCalls.push(...calls);
+
+    if (!next.content && !next.reasoning_content && calls.length > 0) {
+      continue;
+    }
+    if (!lastAssistant || startsNewReasoning) {
+      normalized.push(next);
+      continue;
+    }
+
+    const reasoning =
+      (lastAssistant.reasoning_content || '') + (next.reasoning_content || '');
+    if (reasoning) lastAssistant.reasoning_content = reasoning;
+    if (Array.isArray(lastAssistant.content) || Array.isArray(next.content)) {
+      const asParts = (
+        content: OpenAI.Chat.ChatCompletionAssistantMessageParam['content'],
+      ) =>
+        Array.isArray(content)
+          ? content
+          : content
+            ? [{ type: 'text' as const, text: content }]
+            : [];
+      lastAssistant.content = [
+        ...asParts(lastAssistant.content),
+        ...asParts(next.content),
+      ];
+    } else {
+      const text = (lastAssistant.content || '') + (next.content || '');
+      lastAssistant.content = text || (reasoning ? '' : null);
+    }
   }
 
-  return merged;
+  flushToolCalls();
+  return normalized;
 }
 
 export const OpenAIContentConverter = {

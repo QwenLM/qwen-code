@@ -15,11 +15,15 @@ import {
   getTeamAutoMemoryRoot,
   getUserAutoMemoryRoot,
 } from './paths.js';
+import { getImportedProjectMemoryRoot } from './import-paths.js';
 import {
+  diagnoseAutoMemoryTopicFrontmatter,
+  formatAutoMemoryTopicFrontmatterError,
   parseAutoMemoryTopicDocument,
   rereadAutoMemoryDocument,
   sanitizeAutoMemoryPromptField,
   scanAllAutoMemoryTopicDocuments,
+  scanAutoMemoryIndexDocumentsFromRoot,
   scanAutoMemorySnapshot,
   scanAutoMemoryTopicDocuments,
   scanTeamAutoMemoryTopicDocuments,
@@ -115,6 +119,7 @@ describe('auto-memory topic scanning', () => {
       usageScenarios: ['Project context'],
       body: '# Project Memory\n\n- Release freeze starts Friday.',
       mtimeMs: 0,
+      sourceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
   });
 
@@ -592,6 +597,99 @@ describe('auto-memory topic scanning', () => {
     expect(parsed?.usageScenarios).toEqual(['Missing category handling']);
   });
 
+  it('diagnoses unindexable topic frontmatter with category-as-type hints', () => {
+    const valid =
+      '---\nname: Valid\ndescription: Works\ntype: reference\n---\nBody';
+    expect(diagnoseAutoMemoryTopicFrontmatter(valid)).toBeNull();
+    expect(parseAutoMemoryTopicDocument('/tmp/valid.md', valid)).not.toBeNull();
+
+    const categoryAsType =
+      '---\nname: Pitfall\ndescription: Trap\ntype: common_pitfall\ncategory: common_pitfall\n---\nBody';
+    const categoryIssue = diagnoseAutoMemoryTopicFrontmatter(categoryAsType);
+    expect(categoryIssue).toEqual({
+      kind: 'type-invalid',
+      rawType: 'common_pitfall',
+      isCategory: true,
+    });
+    expect(formatAutoMemoryTopicFrontmatterError(categoryIssue!)).toContain(
+      'memory category, not a type',
+    );
+    expect(
+      parseAutoMemoryTopicDocument('/tmp/pitfall.md', categoryAsType),
+    ).toBeNull();
+
+    const unknownType = '---\nname: Custom\ntype: custom_type\n---\nBody';
+    expect(diagnoseAutoMemoryTopicFrontmatter(unknownType)).toEqual({
+      kind: 'type-invalid',
+      rawType: 'custom_type',
+      isCategory: false,
+    });
+
+    expect(
+      diagnoseAutoMemoryTopicFrontmatter('---\nname: No type\n---\nBody'),
+    ).toEqual({ kind: 'type-missing' });
+    expect(diagnoseAutoMemoryTopicFrontmatter('Plain markdown body.')).toEqual({
+      kind: 'frontmatter-missing',
+    });
+    expect(
+      diagnoseAutoMemoryTopicFrontmatter('---\nname: unclosed\ntype: user\n'),
+    ).toEqual({ kind: 'frontmatter-malformed' });
+  });
+
+  it('does not blame the closing delimiter when the block merely starts too late', () => {
+    const lateOpener = '\n---\nname: Note\ntype: user\n---\nBody';
+    const issue = diagnoseAutoMemoryTopicFrontmatter(lateOpener);
+    expect(issue).toEqual({ kind: 'frontmatter-malformed' });
+    const message = formatAutoMemoryTopicFrontmatterError(issue!);
+    expect(message).not.toContain('missing its closing');
+    expect(message).toContain('must open on its first line');
+    // Only the reported reason changes: the file stays unindexable.
+    expect(parseAutoMemoryTopicDocument('/tmp/late.md', lateOpener)).toBeNull();
+  });
+
+  it('bounds and single-lines the raw type echoed into the write error', () => {
+    for (const content of [
+      `---\nname: Long\ntype: ${'x'.repeat(5000)}\n---\nBody`,
+      `---\nname: Block\ntype: |\n  tool_experience\n  ${'y'.repeat(2000)}\n---\nBody`,
+    ]) {
+      const issue = diagnoseAutoMemoryTopicFrontmatter(content);
+      expect(issue?.kind).toBe('type-invalid');
+      const message = formatAutoMemoryTopicFrontmatterError(issue!);
+      expect(message.split('\n')).toHaveLength(1);
+      expect(message.length).toBeLessThan(400);
+    }
+  });
+
+  it('reports validation-skipped topic files in scanAutoMemoryIndexDocumentsFromRoot', async () => {
+    const root = getAutoMemoryRoot(projectRoot);
+    await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'tool_experience', 'dropped.md'),
+      '---\nname: Dropped\ndescription: Category used as type\ntype: tool_experience\ncategory: tool_experience\n---\nBody',
+      'utf-8',
+    );
+    await fs.writeFile(
+      path.join(root, 'kept.md'),
+      '---\nname: Kept\ndescription: Valid entry\ntype: reference\n---\nBody',
+      'utf-8',
+    );
+
+    const { docs, omitted, skipped } =
+      await scanAutoMemoryIndexDocumentsFromRoot(root, 'project');
+    expect(docs.map((doc) => doc.relativePath)).toEqual(['kept.md']);
+    expect(omitted).toEqual([]);
+    expect(skipped).toEqual([
+      {
+        relativePath: 'tool_experience/dropped.md',
+        issue: {
+          kind: 'type-invalid',
+          rawType: 'tool_experience',
+          isCategory: true,
+        },
+      },
+    ]);
+  });
+
   it('scans existing auto-memory files from nested topic folders', async () => {
     const referencePath = getAutoMemoryFilePath(
       projectRoot,
@@ -801,6 +899,9 @@ describe('auto-memory topic scanning', () => {
       process.platform === 'win32' ? 'junction' : 'dir',
     );
 
+    await expect(
+      scanAutoMemoryIndexDocumentsFromRoot(teamRoot, 'team'),
+    ).rejects.toThrow('symlinked memory root');
     await expect(scanTeamAutoMemoryTopicDocuments(projectRoot)).rejects.toThrow(
       'symlinked memory root',
     );
@@ -1192,6 +1293,64 @@ describe('auto-memory topic scanning', () => {
         delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
       } else {
         process.env['QWEN_CODE_MEMORY_BASE_DIR'] = previousBase;
+      }
+      clearAutoMemoryRootCache();
+    }
+  });
+
+  it('keeps native project memory when imported project memory exceeds the cap', async () => {
+    const previousLocal = process.env['QWEN_CODE_MEMORY_LOCAL'];
+    const previousBase = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+    const previousRuntime = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_CODE_MEMORY_LOCAL'];
+    process.env['QWEN_CODE_MEMORY_BASE_DIR'] = path.join(tempDir, 'global');
+    process.env['QWEN_RUNTIME_DIR'] = path.join(tempDir, 'runtime');
+    clearAutoMemoryRootCache();
+    try {
+      const nativeRoot = getAutoMemoryRoot(projectRoot);
+      const old = new Date('2026-01-01T00:00:00Z');
+      const fresh = new Date('2026-02-01T00:00:00Z');
+      const write = async (file: string, name: string, timestamp: Date) => {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(
+          file,
+          `---\ntype: project\nname: ${name}\ndescription: fixture\n---\nbody`,
+        );
+        await fs.utimes(file, timestamp, timestamp);
+      };
+      for (let i = 0; i < 5; i++)
+        await write(path.join(nativeRoot, `native-${i}.md`), `Native${i}`, old);
+      const importedRoot = getImportedProjectMemoryRoot(projectRoot);
+      for (let i = 0; i < 201; i++)
+        await write(
+          path.join(importedRoot, 'imported', 'synthetic', `${i}.md`),
+          `Imported${i}`,
+          fresh,
+        );
+
+      const snapshot = await scanAutoMemorySnapshot(projectRoot, {
+        scopes: ['project'],
+      });
+
+      expect(snapshot.docs).toHaveLength(200);
+      expect(
+        snapshot.docs.filter((doc) => doc.relativePath.startsWith('native-')),
+      ).toHaveLength(5);
+    } finally {
+      if (previousLocal === undefined) {
+        delete process.env['QWEN_CODE_MEMORY_LOCAL'];
+      } else {
+        process.env['QWEN_CODE_MEMORY_LOCAL'] = previousLocal;
+      }
+      if (previousBase === undefined) {
+        delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+      } else {
+        process.env['QWEN_CODE_MEMORY_BASE_DIR'] = previousBase;
+      }
+      if (previousRuntime === undefined) {
+        delete process.env['QWEN_RUNTIME_DIR'];
+      } else {
+        process.env['QWEN_RUNTIME_DIR'] = previousRuntime;
       }
       clearAutoMemoryRootCache();
     }

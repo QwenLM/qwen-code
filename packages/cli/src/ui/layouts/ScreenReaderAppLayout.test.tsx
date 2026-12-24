@@ -59,6 +59,9 @@ vi.mock('../components/StickyTodoList.js', () => ({
 }));
 
 const baseUIState: Partial<UIState> = {
+  confirmUpdateExtensionRequests: [],
+  settingInputRequests: [],
+  pluginChoiceRequests: [],
   dialogsVisible: false,
   isFeedbackDialogOpen: false,
   mainAreaWidth: 80,
@@ -66,6 +69,7 @@ const baseUIState: Partial<UIState> = {
   terminalHeight: 24,
   staticExtraHeight: 0,
   constrainHeight: true,
+  auth: {} as UIState['auth'],
   streamingState: StreamingState.Responding,
   historyManager: {
     addItem: vi.fn(),
@@ -98,6 +102,54 @@ function frameHeight(frame: string): number {
 }
 
 describe('ScreenReaderAppLayout', () => {
+  it('keeps the composer and footer while configuring the status line', () => {
+    const { lastFrame } = renderLayout({
+      ...baseUIState,
+      dialogsVisible: true,
+      isStatusLineDialogOpen: true,
+    });
+    expect(lastFrame()).toContain('Composer');
+    expect(lastFrame()).toContain('Footer');
+    expect(lastFrame()).toContain('DialogManager');
+  });
+  it.each([8, 10, 12])(
+    'keeps the picker visible at %i rows',
+    (terminalHeight) => {
+      dialogManagerMockState.lineCount = 20;
+      const { lastFrame, unmount } = renderLayout({
+        ...baseUIState,
+        constrainHeight: true,
+        terminalHeight,
+        staticExtraHeight: 3,
+        dialogsVisible: true,
+        isStatusLineDialogOpen: true,
+      });
+      expect(lastFrame()).toContain('DialogManager 1');
+      expect(lastFrame()).not.toContain('DialogManager 2');
+      expect(lastFrame()).toContain('Composer');
+      unmount();
+    },
+  );
+  it.each([
+    [true, 12],
+    [false, 19],
+  ] as const)(
+    'reserves composer rows only for the picker (picker=%s)',
+    (isStatusLineDialogOpen, lastRow) => {
+      dialogManagerMockState.lineCount = 20;
+      const { lastFrame, unmount } = renderLayout({
+        ...baseUIState,
+        terminalHeight: 24,
+        staticExtraHeight: 3,
+        constrainHeight: true,
+        dialogsVisible: true,
+        isStatusLineDialogOpen,
+      });
+      expect(lastFrame()).toContain(`DialogManager ${lastRow}`);
+      expect(lastFrame()).not.toContain(`DialogManager ${lastRow + 1}`);
+      unmount();
+    },
+  );
   beforeEach(() => {
     dialogManagerMockState.lineCount = 1;
   });
@@ -194,6 +246,23 @@ describe('ScreenReaderAppLayout', () => {
     const output = lastFrame() ?? '';
     expect(frameHeight(output)).toBeGreaterThan(terminalHeight);
     expect(output).toContain('DialogManager 20');
+  });
+
+  it.each<Partial<UIState['auth']>>([
+    { isAuthDialogOpen: true },
+    { authError: 'Authentication failed' },
+  ])('does not clip authentication content for %j', (auth) => {
+    dialogManagerMockState.lineCount = 25;
+    const { lastFrame } = renderLayout({
+      ...baseUIState,
+      dialogsVisible: true,
+      terminalHeight: 24,
+      staticExtraHeight: 3,
+      auth: auth as UIState['auth'],
+    });
+
+    expect(lastFrame()).toContain('DialogManager 1');
+    expect(lastFrame()).toContain('DialogManager 25');
   });
 
   it('does not render sticky todo list while waiting for confirmation', () => {

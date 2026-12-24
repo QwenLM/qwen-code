@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { FunctionCall, GenerateContentResponse } from '@google/genai';
-import { getToolCallPreparations } from '@qwen-code/qwen-code-core';
+import type { FunctionCall } from '@google/genai';
+import type { ToolCallPreparation } from '@qwen-code/qwen-code-core';
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 
 /**
@@ -24,41 +24,32 @@ export class ToolCallPreparationTracker {
 
   constructor(private readonly emitter: ToolCallEmitter) {}
 
-  /** Whether this response has started or produced any tool call. */
+  /** Whether a tool call of this response has started. */
   get hasToolCall(): boolean {
     return this.sawToolCall;
   }
 
-  /**
-   * Emits at most one preparing frame per call ID before the full call arrives.
-   */
-  async observe(response: GenerateContentResponse): Promise<void> {
-    const preparations = getToolCallPreparations(response);
-    // Set before the first await, so no reader sees the response without a
-    // tool call while its frame is being emitted.
-    if (preparations.length > 0 || (response.functionCalls?.length ?? 0) > 0) {
-      this.sawToolCall = true;
+  /** Emits the preparing frame of one streamed call, at most once per call ID. */
+  async prepare(preparation: ToolCallPreparation): Promise<void> {
+    this.sawToolCall = true;
+    if (
+      this.pending.has(preparation.callId) ||
+      this.suppressed.has(preparation.callId)
+    ) {
+      return;
     }
-    for (const preparation of preparations) {
-      if (
-        this.pending.has(preparation.callId) ||
-        this.suppressed.has(preparation.callId)
-      ) {
-        continue;
-      }
 
-      const emitted = await this.emitter.emitStart({
-        callId: preparation.callId,
-        toolName: preparation.toolName,
-        args: {},
-        status: 'pending',
-        phase: 'preparing',
-      });
-      if (emitted) {
-        this.pending.set(preparation.callId, preparation.toolName);
-      } else {
-        this.suppressed.add(preparation.callId);
-      }
+    const emitted = await this.emitter.emitStart({
+      callId: preparation.callId,
+      toolName: preparation.toolName,
+      args: {},
+      status: 'pending',
+      phase: 'preparing',
+    });
+    if (emitted) {
+      this.pending.set(preparation.callId, preparation.toolName);
+    } else {
+      this.suppressed.add(preparation.callId);
     }
   }
 
@@ -69,6 +60,17 @@ export class ToolCallPreparationTracker {
         this.resolved.add(functionCall.id);
       }
     }
+  }
+
+  /** Takes every call still shown as preparing, for its owner to settle. */
+  takePending(): Array<{ callId: string; toolName: string }> {
+    const pending = [...this.pending].map(([callId, toolName]) => ({
+      callId,
+      toolName,
+    }));
+    this.pending.clear();
+    this.resolved.clear();
+    return pending;
   }
 
   /**

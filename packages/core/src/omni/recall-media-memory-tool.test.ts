@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -159,12 +160,15 @@ describe('OmniRecallMediaMemoryTool', () => {
 
   it('recalls the recorded metadata entry for a bound handle', async () => {
     const resourceId = await recordAndBind();
-    const result = await recall({
-      resourceIds: [resourceId],
-      query: 'image dimensions',
-    });
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      recall({
+        resourceIds: [resourceId],
+        query: 'image dimensions',
+      }),
+    );
     expect(result.error).toBeUndefined();
     const payload = JSON.parse(result.llmContent as string);
+    expect(result.codeModeData).toEqual({ fields: { recall: payload } });
     expect(payload.files).toHaveLength(1);
     expect(payload.files[0].current).toBe(true);
     expect(

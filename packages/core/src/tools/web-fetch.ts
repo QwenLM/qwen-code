@@ -4,9 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { truncateToolOutput } from './truncation.js';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
+import {
+  MAX_SESSION_BYTES,
+  truncateToolOutput,
+  WEB_FETCH_SAVED_TEXT_PREFIX,
+  WEB_FETCH_URL_PREFIX,
+} from './truncation.js';
 import { measureToolOutput, type ToolOutputSize } from './tool-output-size.js';
 import { LRUCache } from 'mnemonist';
+import { rm } from 'node:fs/promises';
 import type { Config } from '../config/config.js';
 import {
   fetchWithPolicy,
@@ -16,7 +23,6 @@ import {
   isPrivateHost,
 } from '../utils/fetch.js';
 import type { Storage } from '../config/storage.js';
-import { MAX_SESSION_BYTES } from './truncation.js';
 import {
   formatByteSize,
   isBinaryContentType,
@@ -25,6 +31,7 @@ import {
   sniffFileKind,
 } from '../utils/binary-content.js';
 import { extractPDFText } from '../utils/pdf.js';
+import { pdfSandboxRefusalMessage } from '../utils/fileUtils.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import { ToolErrorType } from './tool-error.js';
 import type {
@@ -65,6 +72,7 @@ export function sideQueryTimeoutMs(): number {
 // Truncation applies to converted/decoded text, never to raw HTML — cutting
 // markup before conversion silently destroys content deep in large pages.
 const MAX_CONTENT_CHARS = 100_000;
+const MANAGED_MAX_CONTENT_BYTES = 16 * 1024;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 10;
 
@@ -193,10 +201,15 @@ function hostnameOf(url: string): string {
 // Hint read_file only for formats it can actually display (mirrors the
 // natively-rendered kinds in fileUtils detectFileType: pdf and images); for
 // anything else, state the path and let the model pick a tool (shell,
-// python, unzip) — a wrong hint sends it down a dead end.
-function readHintForPath(persistedPath: string): string {
+// python, unzip) — a wrong hint sends it down a dead end. In a tool-execution
+// sandbox read_file refuses PDFs, so the PDF hint carries the read path's own
+// refusal wording (pdfSandboxRefusalMessage) instead of the native-read hint.
+function readHintForPath(persistedPath: string, config: Config): string {
   if (persistedPath.endsWith('.pdf')) {
-    return ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
+    const refusal = pdfSandboxRefusalMessage(config);
+    return refusal
+      ? ` ${refusal}`
+      : ` Use ${ToolNames.READ_FILE} to examine it (reads PDFs natively; pass pages for large files).`;
   }
   if (/\.(png|jpe?g|gif|webp)$/.test(persistedPath)) {
     return ` Use ${ToolNames.READ_FILE} to view it.`;
@@ -227,6 +240,26 @@ export interface WebFetchToolParams {
   format?: 'auto' | 'markdown' | 'html' | 'text';
 }
 
+function managedContentPreview(content: string): string {
+  if (Buffer.byteLength(JSON.stringify(content)) <= MANAGED_MAX_CONTENT_BYTES)
+    return content;
+  const notice =
+    '\n\n[Content truncated to fit the Managed Session result limit.]';
+  let low = 0;
+  let high = content.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (
+      Buffer.byteLength(JSON.stringify(content.slice(0, mid) + notice)) <=
+      MANAGED_MAX_CONTENT_BYTES
+    )
+      low = mid;
+    else high = mid - 1;
+  }
+  if (low > 0 && /[\uD800-\uDBFF]/u.test(content[low - 1])) low--;
+  return content.slice(0, low) + notice;
+}
+
 /**
  * Implementation of the WebFetch tool invocation logic
  */
@@ -239,6 +272,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
   constructor(
     private readonly config: Config,
     params: WebFetchToolParams,
+    private readonly mode: 'local' | 'managed',
   ) {
     super(params);
     this.debugLogger = createDebugLogger('WEB_FETCH');
@@ -306,7 +340,10 @@ class WebFetchToolInvocation extends BaseToolInvocation<
 
   private buildRedirectResult(redirect: FetchPolicyRedirect): ToolResult {
     const redirectHost = hostnameOf(redirect.redirectUrl);
-    const message = `REDIRECT DETECTED: The URL redirects to a different host (or scheme/port), which was not followed automatically.
+    const message =
+      this.mode === 'managed'
+        ? `Redirect (${redirect.status}) was not followed. Make a new web_fetch call for this destination, subject to the same network policy and approval:\n${redirect.redirectUrl}`
+        : `REDIRECT DETECTED: The URL redirects to a different host (or scheme/port), which was not followed automatically.
 
 Original URL: ${redirect.originalUrl}
 Redirect URL: ${redirect.redirectUrl}
@@ -317,6 +354,10 @@ To fetch the redirected content, call ${WebFetchTool.Name} again with:
 - prompt: "${this.params.prompt}"`;
     return {
       llmContent: message,
+      ...codeModeFields(() => ({
+        redirectUrl: redirect.redirectUrl,
+        httpStatus: redirect.status,
+      })),
       returnDisplay: `Redirected to ${redirectHost} (${redirect.status}) — not followed (different host or scheme/port).`,
     };
   }
@@ -324,8 +365,8 @@ To fetch the redirected content, call ${WebFetchTool.Name} again with:
   private buildMetadataHeader(entry: CacheEntry): string {
     const urlLine =
       entry.finalUrl !== this.params.url
-        ? `URL: ${this.params.url} (final: ${entry.finalUrl})`
-        : `URL: ${this.params.url}`;
+        ? `${WEB_FETCH_URL_PREFIX}${this.params.url} (final: ${entry.finalUrl})`
+        : `${WEB_FETCH_URL_PREFIX}${this.params.url}`;
     return `${urlLine}
 Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.contentType || 'unknown'} | Size: ${entry.byteLength.toLocaleString('en-US')} bytes`;
   }
@@ -335,7 +376,8 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
   ): Promise<CacheEntry | FetchPolicyRedirect> {
     const fetchUrl = this.getFetchUrl();
     const acceptHeader = this.getAcceptHeader();
-    const urlCache = getUrlCacheFor(this.config.storage);
+    const urlCache =
+      this.mode === 'managed' ? undefined : getUrlCacheFor(this.config.storage);
 
     // The format param changes the Accept header, which can change what the
     // server returns — a URL-only key would serve format:'html' content to a
@@ -343,7 +385,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
     // that share one Config/Storage (/clear and /new call startNewSession
     // with a fresh ID); old-session entries age out of the LRU.
     const cacheKey = `${this.config.getSessionId?.() ?? ''}|${acceptHeader} ${fetchUrl}`;
-    const cached = urlCache.get(cacheKey);
+    const cached = urlCache?.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
       this.debugLogger.debug(`[WebFetchTool] Cache hit for ${fetchUrl}`);
       return cached;
@@ -353,6 +395,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
     );
 
     const policyOptions = {
+      ...(this.mode === 'managed' ? { networkPolicy: 'public' as const } : {}),
       timeoutMs: FETCH_TIMEOUT_MS,
       maxBytes: MAX_RESPONSE_BYTES,
       maxRedirects: MAX_REDIRECTS,
@@ -375,7 +418,11 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       // caller actually asked for — the user approved the http URL they
       // supplied, and fallback responses are never cached (see below).
       const { upgradedFrom } = this.getFetchPlan();
-      if (upgradedFrom && isConnectionLevelError(error)) {
+      if (
+        this.mode !== 'managed' &&
+        upgradedFrom &&
+        isConnectionLevelError(error)
+      ) {
         this.debugLogger.debug(
           `[WebFetchTool] https upgrade failed (${(error as Error).message}); retrying original ${upgradedFrom}`,
         );
@@ -441,6 +488,10 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
     let content: string;
 
     if (isBinary) {
+      if (this.mode === 'managed')
+        throw new Error(
+          'Managed web_fetch supports text content only; binary downloads are unavailable.',
+        );
       // Keep the raw bytes on disk so the model (or shell tools) can inspect
       // them. Binary bytes are never UTF-8 decoded for the side-query —
       // mojibake wastes tokens and misleads the model. PDFs get real text
@@ -481,13 +532,27 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
 
       content = '';
       if (sniff.extension === 'pdf' && persistedPath) {
-        const pdfText = await extractPDFText(persistedPath, { signal });
-        if (pdfText.success && pdfText.text.trim()) {
-          content = pdfText.text;
-        } else if (!pdfText.success) {
-          this.debugLogger.debug(
-            `[WebFetchTool] PDF text extraction failed: ${pdfText.error}`,
-          );
+        try {
+          const pdfText = await extractPDFText(persistedPath, { signal });
+          signal.throwIfAborted();
+          if (pdfText.success && pdfText.text.trim()) {
+            content = pdfText.text;
+          } else if (!pdfText.success) {
+            this.debugLogger.debug(
+              `[WebFetchTool] PDF text extraction failed: ${pdfText.error}`,
+            );
+          }
+        } catch (error) {
+          try {
+            await rm(persistedPath, { force: true });
+            this.config.trackToolResultBytes(-response.body.length);
+          } catch (cleanupError) {
+            this.debugLogger.error(
+              '[WebFetchTool] Failed to remove unused PDF',
+              cleanupError,
+            );
+          }
+          throw error;
         }
       }
     } else if (contentType.includes('text/html')) {
@@ -514,7 +579,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
     let persistedTextPath: string | undefined;
     let rawOutputSize: ToolOutputSize | undefined;
     let reduced = false;
-    if (content.length > MAX_CONTENT_CHARS) {
+    if (this.mode !== 'managed' && content.length > MAX_CONTENT_CHARS) {
       rawOutputSize = measureToolOutput(content);
       const shortened = await truncateToolOutput(
         this.config,
@@ -555,7 +620,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
     // endpoint — a silent downgrade of exactly the no-downgrade guarantee the
     // fallback is scoped to preserve.
     if (!usedHttpFallback && content.length <= MAX_CACHEABLE_CHARS) {
-      urlCache.set(cacheKey, entry);
+      urlCache?.set(cacheKey, entry);
     }
     return entry;
   }
@@ -576,22 +641,41 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       }
 
       const header =
-        this.buildMetadataHeader(entry) +
         (entry.persistedTextPath
-          ? `\nFull extracted text saved to: ${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.`
-          : '');
+          ? `${WEB_FETCH_SAVED_TEXT_PREFIX}${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.\n`
+          : '') + this.buildMetadataHeader(entry);
       const binaryNote = entry.persistedPath
-        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath)}]`
+        ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath, this.config)}]`
         : '';
 
       const displaySummary = `Received ${formatByteSize(entry.byteLength)} (${entry.status} ${entry.statusText || 'OK'}) from ${hostnameOf(this.params.url)}${entry.persistedPath ? ` — binary saved to ${entry.persistedPath}` : ''}`;
+
+      const fields = codeModeFields(() => ({
+        url: entry.finalUrl,
+        httpStatus: entry.status,
+        ...(this.mode !== 'managed' &&
+          (entry.persistedPath || entry.persistedTextPath) && {
+            outputFile: entry.persistedPath ?? entry.persistedTextPath,
+          }),
+        ...(entry.reduced && { truncated: true }),
+      }));
+      if (this.mode === 'managed') {
+        signal.throwIfAborted();
+        return {
+          ...fields,
+          llmContent: `${header}\n\n${entry.content}`,
+          returnDisplay: `${displaySummary}${elapsedSuffix()}`,
+        };
+      }
 
       // Binary with no extractable text: nothing useful to summarize —
       // return the metadata and file location without a side-query call.
       if (entry.persistedPath && !entry.content) {
         return {
+          ...fields,
           llmContent: `${header}\n\n[No text could be extracted from this binary content.]${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
+          persistedOutputFiles: [entry.persistedPath],
           resultFilePaths: [entry.persistedPath],
         };
       }
@@ -618,6 +702,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
         !entry.reduced
       ) {
         return {
+          ...fields,
           llmContent: `${header}\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
           rawOutputSize: entry.rawOutputSize,
@@ -627,6 +712,11 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
         };
       }
 
+      const persistedOutputFiles = entry.persistedTextPath
+        ? [entry.persistedTextPath]
+        : entry.reduced
+          ? []
+          : undefined;
       const fallbackPrompt = `The user requested the following: "${this.params.prompt}".
 
 I have fetched the content from ${this.params.url}. Fetch metadata:
@@ -658,6 +748,10 @@ ${entry.content}
           // deadline and is then re-fired by SDK-internal retries (which
           // maxAttempts does not govern).
           stream: true,
+          // The question comes before the page, so no later request resends
+          // this prompt and a cache marker on it would only pay to write the
+          // whole page.
+          promptCacheSystemOnly: true,
           abortSignal: AbortSignal.any([
             signal,
             AbortSignal.timeout(sideQueryTimeoutMs()),
@@ -683,9 +777,11 @@ ${entry.content}
         // normalized raw content instead of discarding the transfer (and, for
         // binaries, orphaning the persisted file).
         return {
+          ...fields,
           llmContent: `${header}\n\n[Content processing failed (${getErrorMessage(error)}). The raw fetched content follows.]\n\n${entry.content}${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()} — processing failed, raw content returned`,
           rawOutputSize: entry.rawOutputSize,
+          persistedOutputFiles,
           ...(entry.persistedPath
             ? { resultFilePaths: [entry.persistedPath] }
             : {}),
@@ -697,14 +793,17 @@ ${entry.content}
       }
 
       return {
+        ...fields,
         llmContent: `${header}\n\n${resultText}${binaryNote}`,
         returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         rawOutputSize: entry.rawOutputSize,
+        fallbackPersistedOutputFiles: persistedOutputFiles,
         ...(entry.persistedPath
           ? { resultFilePaths: [entry.persistedPath] }
           : {}),
       };
     } catch (e) {
+      if (signal.aborted) throw e;
       // e may be a non-Error abort reason (throwIfAborted rethrows whatever
       // the aborting caller passed — e.g. a plain string, or null).
       const errorMessage = `Error during fetch for ${this.params.url}: ${getErrorMessage(e)}`;
@@ -770,7 +869,31 @@ ${entry.content}
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
-    return this.executeDirectFetch(signal);
+    const result = await this.executeDirectFetch(signal);
+    if (this.mode !== 'managed') return result;
+    const llmContent =
+      typeof result.llmContent === 'string'
+        ? managedContentPreview(result.llmContent)
+        : result.llmContent;
+    return {
+      ...result,
+      llmContent,
+      ...(result.codeModeData &&
+        result.llmContent !== llmContent &&
+        codeModeFields(() => ({ truncated: true }))),
+      returnDisplay:
+        typeof result.returnDisplay === 'string'
+          ? managedContentPreview(result.returnDisplay)
+          : result.returnDisplay,
+      ...(result.error
+        ? {
+            error: {
+              ...result.error,
+              message: managedContentPreview(result.error.message),
+            },
+          }
+        : {}),
+    };
   }
 }
 
@@ -782,12 +905,21 @@ export class WebFetchTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.WEB_FETCH;
+  override readonly codeModeResultSignature =
+    'url?: string; httpStatus?: number; redirectUrl?: string; outputFile?: string; truncated?: boolean';
 
-  constructor(private readonly config: Config) {
+  constructor(
+    private readonly config: Config,
+    private readonly mode: 'local' | 'managed' = 'local',
+  ) {
     super(
       WebFetchTool.Name,
       ToolDisplayNames.WEB_FETCH,
-      'Fetches content from a specified URL and processes it using an AI model\n- Takes a URL and a prompt as input\n- Supports content negotiation for markdown (reduces tokens by ~80%)\n- Fetches the URL content and converts HTML to markdown (links preserved)\n- Processes the content with the prompt using an AI model\n- Returns the model\'s response about the content, prefixed with fetch metadata (HTTP status, content type, size)\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: This tool cannot access authenticated or private URLs (e.g. Google Docs, Confluence, Jira, private GitHub). If an MCP-provided web fetch tool is available, prefer using that tool instead of this one, as it may have fewer restrictions. All MCP-provided tools start with "mcp__".\n  - The URL must be a fully-formed valid URL\n  - Plain-http URLs to public hosts are upgraded to https automatically; localhost/private hosts are fetched as-is\n  - When a URL redirects to a different host, the redirect is NOT followed; the tool returns the redirect URL so you can re-issue web_fetch with it\n  - Binary content (PDFs, images, archives) is saved to a local file; the result includes the file path — use read_file on it (it reads PDFs and images natively)\n  - Repeated fetches of the same URL within 15 minutes are served from a local cache\n  - The prompt should describe what information you want to extract from the page\n  - format parameter (optional): controls only the Accept header sent to the server. All content is normalized to plain text for LLM processing, regardless of format.\n  - "auto" (default): Prefers markdown via content negotiation, accepts HTML, text, or other content as fallback. Use when user does NOT specify a format.\n  - "markdown": Prefers text/markdown. Use when user explicitly asks for markdown content.\n  - "html": Prefers text/html. Content is still converted to markdown for LLM processing.\n  - "text": Prefers text/plain. Use when user explicitly asks for plain text.\n  - This tool does not modify any files (other than saving fetched binary content)\n  - Results may be summarized if the content is very large\n  - Supports both public and private/localhost URLs using direct fetch',
+      'Fetches content from a specified URL and processes it using an AI model\n- Takes a URL and a prompt as input\n- Supports content negotiation for markdown (reduces tokens by ~80%)\n- Fetches the URL content and converts HTML to markdown (links preserved)\n- Processes the content with the prompt using an AI model\n- Returns the model\'s response about the content, prefixed with fetch metadata (HTTP status, content type, size)\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: This tool cannot access authenticated or private URLs (e.g. Google Docs, Confluence, Jira, private GitHub). If an MCP-provided web fetch tool is available, prefer using that tool instead of this one, as it may have fewer restrictions. All MCP-provided tools start with "mcp__".\n  - The URL must be a fully-formed valid URL\n  - Plain-http URLs to public hosts are upgraded to https automatically; localhost/private hosts are fetched as-is\n  - When a URL redirects to a different host, the redirect is NOT followed; the tool returns the redirect URL so you can re-issue web_fetch with it\n  - Binary content (PDFs, images, archives) is saved to a local file; the result includes the file path — ' +
+        (config.getShellExecutionSandbox?.()
+          ? 'use read_file on it for images; for PDFs, use a PDF utility through the sandboxed shell (read_file refuses PDFs in this mode)'
+          : 'use read_file on it (it reads PDFs and images natively)') +
+        '\n  - Repeated fetches of the same URL within 15 minutes are served from a local cache\n  - The prompt should describe what information you want to extract from the page\n  - format parameter (optional): controls only the Accept header sent to the server. All content is normalized to plain text for LLM processing, regardless of format.\n  - "auto" (default): Prefers markdown via content negotiation, accepts HTML, text, or other content as fallback. Use when user does NOT specify a format.\n  - "markdown": Prefers text/markdown. Use when user explicitly asks for markdown content.\n  - "html": Prefers text/html. Content is still converted to markdown for LLM processing.\n  - "text": Prefers text/plain. Use when user explicitly asks for plain text.\n  - This tool does not modify any files (other than saving fetched binary content)\n  - Results may be summarized if the content is very large\n  - Supports both public and private/localhost URLs using direct fetch',
       Kind.Fetch,
       {
         properties: {
@@ -832,6 +964,8 @@ export class WebFetchTool extends BaseDeclarativeTool<
       if (parsedUrl.username || parsedUrl.password) {
         return "The 'url' must not include credentials.";
       }
+      if (this.mode === 'managed' && parsedUrl.protocol !== 'https:')
+        return 'Managed web_fetch requires an HTTPS URL.';
     } catch {
       return "The 'url' is malformed and could not be parsed.";
     }
@@ -847,10 +981,14 @@ export class WebFetchTool extends BaseDeclarativeTool<
     // Normalize before the invocation exists: the scheduler feeds
     // invocation.params into evaluatePermissionFlow, so this is what makes
     // domain rules match the host actually contacted.
-    return new WebFetchToolInvocation(this.config, {
-      ...params,
-      url: rewriteGitHubBlobUrl(params.url),
-    });
+    return new WebFetchToolInvocation(
+      this.config,
+      {
+        ...params,
+        url: rewriteGitHubBlobUrl(params.url),
+      },
+      this.mode,
+    );
   }
 
   override toAutoClassifierInput(

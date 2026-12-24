@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -88,7 +89,10 @@ async function withAuthority<T>(
             createdBy: 'daemon',
           };
     const authority = await LocalManagedSessionAuthority.open({
-      lease,
+      journal: LocalJsonlManagedSessionJournalStore.fromLease(
+        lease,
+        sessionKey,
+      ),
       sessionKey,
       now: () => harness.now,
       resources: harness.store,
@@ -673,7 +677,7 @@ describe('managed session authority channel records', () => {
       policy: await harness.store.publish(
         'managed-channel-policy',
         Buffer.from(
-          JSON.stringify({ ...EMAIL_POLICY, adapter: 'telegram' }),
+          JSON.stringify({ ...EMAIL_POLICY, adapter: 'slack' }),
           'utf8',
         ),
       ),
@@ -693,7 +697,7 @@ describe('managed session authority channel records', () => {
           { domain: 'channel_route', record: route(foreign) },
           TRUSTED,
         ),
-      ).rejects.toThrow(/adapter telegram is not enabled/);
+      ).rejects.toThrow(/adapter slack is not enabled/);
       await expect(
         authority.commitExtensionRecord(
           command('channel_route', 'route-1:1'),
@@ -719,7 +723,7 @@ describe('managed session authority channel records', () => {
           },
           TRUSTED,
         ),
-      ).rejects.toThrow(/adapter telegram is not enabled/);
+      ).rejects.toThrow(/adapter slack is not enabled/);
       expect(authority.committedSequence).toBe(opened);
     });
   });

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error The Bun-only native runner has no types in the Node build.
 import { mock } from 'bun:test';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { TextareaRenderable, type Renderable } from '@opentui/core';
 import { testRender } from '@opentui/react/test-utils';
 import type { InputPromptProps } from '../src/ui/opentui/input-prompt.js';
@@ -23,6 +23,7 @@ const b = join(scratch, 'b.png');
 let saveImage = async (): Promise<string | null> => a;
 let accepted = false;
 const submissions: Array<Parameters<InputPromptProps['onSubmit']>> = [];
+const notices: string[] = [];
 let setup: Awaited<ReturnType<typeof testRender>> | undefined;
 const nodes = (node: Renderable): Renderable[] => [
   node,
@@ -60,17 +61,28 @@ try {
   const { OpenTuiInputPrompt } = await import(
     '../src/ui/opentui/input-prompt.js'
   );
-  await act(async () => {
-    setup = await testRender(
+  let setInputFocus!: (focus: boolean) => void;
+  function Prompt() {
+    const [focus, setFocus] = useState(true);
+    setInputFocus = setFocus;
+    return (
       <OpenTuiInputPrompt
+        focus={focus}
         userMessages={[]}
+        onNotice={(message) => notices.push(message)}
         onSubmit={(...args) => {
           submissions.push(args);
           return accepted;
         }}
-      />,
-      { width: 80, height: 12, exitOnCtrlC: false },
+      />
     );
+  }
+  await act(async () => {
+    setup = await testRender(<Prompt />, {
+      width: 80,
+      height: 12,
+      exitOnCtrlC: false,
+    });
   });
   assert(setup);
   const ui = setup;
@@ -92,9 +104,16 @@ try {
   );
   assert(editor, 'The native textarea must be mounted');
   await input(() => ui.mockInput.pasteBracketedText(JSON.stringify(a)));
-  await act(async () =>
-    ui.waitForFrame((frame) => /📎 clipboard-/.test(frame)),
-  );
+  // A single act around the wait defers the async attachment update we need.
+  const attachmentDeadline = Date.now() + 5_000;
+  while (
+    !/📎 clipboard-/.test(ui.captureCharFrame()) &&
+    Date.now() < attachmentDeadline
+  ) {
+    await new Promise((done) => setTimeout(done, 10));
+    await idle();
+  }
+  assert.match(ui.captureCharFrame(), /📎 clipboard-/);
   await key('RETURN');
   assert.equal(
     submissions.length,
@@ -173,6 +192,29 @@ try {
   await key('q', true);
   assert.deepEqual(submissions[6].slice(0, 2), ['queue selected', [a]]);
   assert.equal(submissions[6][2]?.deferUntilIdle, true);
+
+  await type('retained');
+  await input(() => setInputFocus(false));
+  const submissionCount = submissions.length;
+  assert.equal(editor.focused, false);
+  assert.equal(editor.focusable, false);
+  await input(() => ui.mockMouse.click(editor.x + 2, editor.y));
+  assert.equal(editor.focused, false);
+  await type('bad');
+  await input(() => ui.mockInput.pasteBracketedText('pasted'));
+  await key('RETURN');
+  assert.equal(editor.plainText, 'retained');
+  assert.equal(submissions.length, submissionCount);
+  await input(() => setInputFocus(true));
+  assert.equal(editor.focusable, true);
+  assert.equal(editor.focused, true);
+  await input(() =>
+    ui.mockMouse.click(editor.x + editor.plainText.length, editor.y),
+  );
+  await type(' restored');
+  await key('RETURN');
+  assert.equal(submissions.at(-1)?.[0], 'retained restored');
+  assert.equal(submissions.length, submissionCount + 1);
 } finally {
   try {
     if (setup) await act(async () => setup!.renderer.destroy());

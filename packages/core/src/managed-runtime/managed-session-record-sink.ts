@@ -16,13 +16,24 @@ import {
   HARNESS_MODEL_START_PHASES,
   HARNESS_TURN_COMPLETE_BOUNDARY,
 } from './managed-harness-checkpoint.js';
-import { ManagedSessionMessageProjection } from './managed-session-message-projection.js';
+import {
+  ManagedSessionMessageProjection,
+  type ManagedCompactionSkipOption,
+  type ProjectedManagedTurnRecords,
+} from './managed-session-message-projection.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
-import type { ManagedSessionResourceStore } from './managed-session-storage.js';
+import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
+import type {
+  ManagedSessionAppendOptions,
+  ManagedSessionResourceStore,
+} from './managed-session-storage.js';
+import { getManagedSessionDiagnostics } from './managed-session-diagnostics.js';
+import type { ManagedInvocationObservation } from './managed-execution-diagnostics.js';
 
 /**
  * The record shapes the message projection can carry today.
@@ -34,6 +45,10 @@ import type { ManagedSessionResourceStore } from './managed-session-storage.js';
  * than falling back to a direct append.
  */
 const CARRIED_SYSTEM_SUBTYPES = new Set([
+  'microcompaction',
+  'memory_catalog_snapshot',
+  'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
   'at_command',
   'ui_telemetry',
@@ -143,7 +158,11 @@ export class ManagedSessionRecordSink {
    * would put content in the transcript that the authoritative log does not
    * account for, which is the divergence this layer exists to prevent.
    */
-  async write(record: ChatRecord): Promise<void> {
+  async write(
+    record: ChatRecord,
+    diagnostics?: readonly ManagedInvocationObservation[],
+    options?: ManagedSessionAppendOptions,
+  ): Promise<void> {
     if (!this.canCarry(record)) {
       throw new ManagedSessionUnmappedRecordError(record);
     }
@@ -182,8 +201,9 @@ export class ManagedSessionRecordSink {
         sessionKey: this.authority.sessionHeader.sessionKey,
         contentDigest: this.authority.sessionHeader.definitionRef.digest,
       },
-      { record },
+      { record, diagnostics },
       this.actor(),
+      options,
     );
   }
 
@@ -315,6 +335,12 @@ export class ManagedSessionRecordSink {
    * carries beyond the fields the event indexes.
    */
   private async commitTurnSettled(record: ChatRecord): Promise<void> {
+    const diagnostics = getManagedSessionDiagnostics(this.authority);
+    const commit = () => this.commitTurnSettledOwned(record);
+    return diagnostics ? diagnostics.serialCommit(commit) : commit();
+  }
+
+  private async commitTurnSettledOwned(record: ChatRecord): Promise<void> {
     const payload = record.systemPayload as
       | { promptId?: unknown; state?: unknown; stopReason?: unknown }
       | undefined;
@@ -349,6 +375,10 @@ export class ManagedSessionRecordSink {
       occurredAt: Date.parse(record.timestamp) || Date.now(),
       eventId: `turn:${turnId}`,
     };
+    const usageRef =
+      (await getManagedSessionDiagnostics(this.authority)?.publishTurnFallback(
+        turnId,
+      )) ?? null;
     if (actor.class === 'harness' && held !== undefined) {
       const authorization = await this.authority.harnessRunAuthorization();
       if (
@@ -360,7 +390,7 @@ export class ManagedSessionRecordSink {
         await this.authority.commitTurnComplete(
           command,
           {
-            turn,
+            turn: { ...turn, usageRef },
             boundary: HARNESS_TURN_COMPLETE_BOUNDARY,
             state: (identity, previous) =>
               createNextTurnReadyHarnessCheckpoint({
@@ -400,7 +430,7 @@ export class ManagedSessionRecordSink {
           outcome: turn.outcome,
           stopReason: turn.stopReason,
           resultRef,
-          usageRef: null,
+          usageRef,
           pendingOwnersRef: null,
         },
       }),
@@ -499,8 +529,24 @@ export class ManagedSessionRecordSink {
     return this.projection.project(throughSequence);
   }
 
-  projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
-    return this.projection.projectModelRecords(throughSequence);
+  /** See `ManagedSessionMessageProjection.rememberBody`. */
+  rememberMessageBody(ref: ManagedSessionDurableRef, body: Buffer): void {
+    this.projection.rememberBody(ref, body);
+  }
+
+  projectModelRecords(
+    throughSequence?: number,
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ChatRecord[]> {
+    return this.projection.projectModelRecords(throughSequence, options);
+  }
+
+  projectTurnRecords(
+    throughSequence?: number,
+    events?: readonly ManagedSessionEventOutline[],
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ProjectedManagedTurnRecords> {
+    return this.projection.projectTurnRecords(throughSequence, events, options);
   }
 
   async projectModelHistory(
@@ -509,7 +555,9 @@ export class ManagedSessionRecordSink {
       includeRecord?: (record: ChatRecord) => boolean;
     } = {},
   ) {
-    const records = await this.projectModelRecords(options.throughSequence);
+    const records = await this.projectModelRecords(options.throughSequence, {
+      fromLastCompaction: true,
+    });
     return buildSessionHistoryFromConversation({
       messages: options.includeRecord
         ? records.filter(

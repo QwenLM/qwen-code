@@ -10,6 +10,7 @@ import { EnhancedErrorHandler } from './errorHandler.js';
 import type { RequestContext } from './types.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { APIConnectionTimeoutError } from 'openai';
+import { AuthType } from '../../utils/auth-type.js';
 
 const debugLoggerSpy = vi.hoisted(() => ({
   error: vi.fn(),
@@ -60,6 +61,84 @@ describe('EnhancedErrorHandler', () => {
   });
 
   describe('handle method', () => {
+    it.each(Object.values(AuthType))(
+      'only marks a 402 insufficient_quota as subscription quota for subscription auth (auth=%s)',
+      (authType) => {
+        const handler = new EnhancedErrorHandler(undefined, authType);
+        const message = 'Provider balance exhausted';
+        const error = Object.assign(new Error(message), {
+          status: 402,
+          error: {
+            code: 'insufficient_quota',
+            message,
+            quota: { member_type: 'plus', reset_at: 1800000000 },
+          },
+        });
+
+        try {
+          handler.handle(error, mockContext, mockRequest);
+        } catch (failure) {
+          if (authType === AuthType.QWEN_SUBSCRIPTION) {
+            expect(failure).toMatchObject({
+              subscriptionQuota: {
+                type: 'subscription_quota',
+                memberType: 'plus',
+                resetAt: 1800000000,
+              },
+            });
+          } else {
+            expect(failure).toMatchObject({
+              status: 402,
+              message,
+              error: { code: 'insufficient_quota' },
+            });
+            expect(failure).not.toHaveProperty('subscriptionQuota');
+          }
+          return;
+        }
+        expect.fail('Expected the provider error to propagate');
+      },
+    );
+
+    it('preserves retryable timeout markers for statusless subscription stream errors', () => {
+      const error = Object.assign(new Error('upstream timed out'), {
+        code: 'upstream_timeout',
+        error: { code: 'upstream_timeout', message: 'upstream timed out' },
+      });
+      const handler = new EnhancedErrorHandler(
+        undefined,
+        AuthType.QWEN_SUBSCRIPTION,
+      );
+      try {
+        handler.handle(error, mockContext, mockRequest);
+      } catch (failure) {
+        expect(failure).toMatchObject({ code: 'ETIMEDOUT', cause: error });
+        expect(classifyRetryError(failure).diagnosis).toBe('retryable');
+        return;
+      }
+      expect.fail('Expected timeout error');
+    });
+    it('keeps subscription backend timeout wording and retry fields intact', () => {
+      const error = Object.assign(new Error('503 upstream timeout'), {
+        status: 503,
+        code: 'service_unavailable',
+        error: {
+          message: 'Upstream timeout; please retry later.',
+          retryable: true,
+        },
+      });
+      const handler = new EnhancedErrorHandler(
+        undefined,
+        AuthType.QWEN_SUBSCRIPTION,
+      );
+      expect(() => handler.handle(error, mockContext, mockRequest)).toThrow(
+        'Upstream timeout; please retry later.',
+      );
+      expect(error.message).toBe('Upstream timeout; please retry later.');
+      expect(error.status).toBe(503);
+      expect(error.code).toBe('service_unavailable');
+      expect(error.error.retryable).toBe(true);
+    });
     beforeEach(() => {
       errorHandler = new EnhancedErrorHandler();
     });

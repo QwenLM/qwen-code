@@ -19,6 +19,7 @@ import { handleAutoUpdate, setUpdateHandler } from './handleAutoUpdate.js';
 import { performStandaloneUpdate } from './standalone-update.js';
 import { MessageType } from './types.js';
 import os from 'node:os';
+import * as npmRuntime from '../utils/npm-runtime.js';
 
 const { mockT, identityT } = vi.hoisted(() => {
   const identityT = (message: string, values?: Record<string, unknown>) =>
@@ -28,7 +29,7 @@ const { mockT, identityT } = vi.hoisted(() => {
   return { identityT, mockT: vi.fn(identityT) };
 });
 
-vi.mock('../i18n/index.js', () => ({ t: mockT }));
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({ t: mockT }));
 
 vi.mock('../utils/installationInfo.js', async () => {
   const actual = await vi.importActual('../utils/installationInfo.js');
@@ -252,6 +253,26 @@ describe('handleAutoUpdate', () => {
     );
   });
 
+  it('starts a detached npm update worker with the original Node interpreter', () => {
+    vi.spyOn(npmRuntime, 'getNpmNodePath').mockReturnValue('/original/node');
+    mockGetInstallationInfo.mockReturnValue({
+      updateCommand: 'npm install -g @qwen-code/qwen-code@latest',
+      isGlobal: true,
+      packageManager: PackageManager.NPM,
+    });
+    handleAutoUpdate(mockUpdateInfo, mockSettings, '/root', mockSpawn);
+    expect(mockSpawn).toHaveBeenCalledWith(
+      '/original/node',
+      [process.argv[1]],
+      expect.objectContaining({
+        detached: true,
+        env: expect.objectContaining({
+          QWEN_CODE_MANAGED_NPM_UPDATE_VERSION: '2.0.0',
+        }),
+      }),
+    );
+  });
+
   it('runs npm through the active Node.js runtime on Windows', () => {
     vi.spyOn(os, 'platform').mockReturnValue('win32');
     mockGetInstallationInfo.mockReturnValue({
@@ -368,6 +389,42 @@ describe('handleAutoUpdate — standalone path', () => {
       '2.0.0',
     );
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('forwards releaseTag to performStandaloneUpdate for Bun AOT preview updates', async () => {
+    mockGetInstallationInfo.mockReturnValue({
+      updateCommand: undefined,
+      updateMessage:
+        'Standalone install detected. Attempting to automatically update now...',
+      isGlobal: true,
+      isStandalone: true,
+      standaloneDir: '/home/user/.qwen-aot-preview/qwen-code',
+      packageManager: PackageManager.STANDALONE,
+    });
+    mockPerformStandaloneUpdate.mockResolvedValue('done');
+
+    handleAutoUpdate(
+      {
+        ...mockUpdateInfo,
+        update: {
+          ...mockUpdateInfo.update,
+          latest: '0.30.9',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+      mockSettings,
+      '/root',
+      mockSpawn,
+    );
+    await vi.waitFor(() =>
+      expect(emitSpy).toHaveBeenCalledWith('update-success', expect.anything()),
+    );
+
+    expect(mockPerformStandaloneUpdate).toHaveBeenCalledWith(
+      '/home/user/.qwen-aot-preview/qwen-code',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
   });
 
   it('emits deferred message when result is "deferred"', async () => {

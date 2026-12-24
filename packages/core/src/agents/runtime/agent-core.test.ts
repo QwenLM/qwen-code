@@ -20,7 +20,13 @@ import {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { FunctionDeclaration, GenerateContentConfig } from '@google/genai';
+import type {
+  Content,
+  FunctionCall,
+  FunctionDeclaration,
+  GenerateContentConfig,
+  Part,
+} from '@google/genai';
 import {
   AgentCore,
   buildInheritedForkExecutionToolNames,
@@ -84,6 +90,9 @@ import {
 } from '../../core/coreToolScheduler.js';
 import { markToolCallArgumentsIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
+import { runAgentLoop } from '../../core/agent-loop.js';
+import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
+import { streamOf } from '../../test-utils/model-fixtures.js';
 import {
   AgentEventType,
   type AgentApprovalRequestEvent,
@@ -91,6 +100,87 @@ import {
   type AgentToolResultEvent,
   type AgentToolOutputUpdateEvent,
 } from './agent-events.js';
+import { AgentTerminateMode } from './agent-types.js';
+
+vi.mock('../../core/agent-loop.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../core/agent-loop.js')>();
+  return { ...actual, runAgentLoop: vi.fn(actual.runAgentLoop) };
+});
+
+/**
+ * The agent's tool step for `calls`: the first round of a run whose model
+ * asks for `calls`, with the results the step finalized; the run gives the
+ * round its own prompt id and number 1.
+ */
+async function runToolStep(
+  core: AgentCore,
+  calls: FunctionCall[],
+  abortController: AbortController,
+  promptId: string,
+  toolsList: FunctionDeclaration[],
+): Promise<{ messages: Content[] }> {
+  const rounds = vi.mocked(runAgentLoop).mock.calls.length;
+  let step: { messages: Content[] } | undefined;
+  core
+    .getEventEmitter()
+    .on(AgentEventType.TOOL_RESPONSES_FINALIZED, ({ responses }) => {
+      step ??= {
+        messages: [
+          {
+            role: 'user',
+            parts: responses.flatMap(
+              ({ responseParts }) => responseParts as Part[],
+            ),
+          },
+        ],
+      };
+    });
+  let sent = 0;
+  const chat = {
+    sendMessageStream: async () =>
+      streamOf({
+        type: 'chunk',
+        value:
+          sent++ === 0
+            ? {
+                functionCalls: calls,
+                candidates: [
+                  {
+                    content: {
+                      parts: calls.map((functionCall) => ({ functionCall })),
+                    },
+                  },
+                ],
+              }
+            : {
+                candidates: [
+                  {
+                    content: { parts: [{ text: 'Done.' }] },
+                    finishReason: 'STOP',
+                  },
+                ],
+              },
+      }),
+    getHistoryToolCallFingerprints: () => [],
+  } as unknown as LlmChat;
+  // The tool-call cap is not under test here.
+  const detector = [
+    vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(false),
+  ];
+  try {
+    await core.runReasoningLoop(
+      chat,
+      [{ role: 'user', parts: [{ text: 'Go.' }] }],
+      toolsList,
+      abortController,
+    );
+  } finally {
+    for (const spy of detector) spy.mockRestore();
+  }
+  expect(vi.mocked(runAgentLoop).mock.calls.length).toBeGreaterThan(rounds);
+  return step ?? { messages: [{ role: 'user', parts: [] }] };
+}
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -723,6 +813,7 @@ describe('AgentCore approval response deduplication', () => {
         .mockReturnValue(Number.POSITIVE_INFINITY),
       getToolResultBytesWritten: vi.fn().mockReturnValue(0),
       getSessionId: vi.fn().mockReturnValue(`${slug}-session`),
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
       ...overrides,
     } as unknown as Config;
     const core = new AgentCore(
@@ -764,19 +855,29 @@ describe('AgentCore approval response deduplication', () => {
       });
     try {
       const controller = new AbortController();
-      const running = core.processFunctionCalls(
+      const running = runToolStep(
+        core,
         [{ id: 'late-call', name: 'read_file', args: {} }],
         controller,
         'late-prompt',
-        1,
         [{ name: 'read_file' }],
       );
       await vi.waitFor(() => expect(outputs).toHaveLength(1));
       settle('late-call', 'success', 20);
       controller.abort();
-      await running;
+      const result = await running;
       settle('late-call', 'success', 20);
       expect(results).toHaveLength(1);
+      // The cancelled call's result stays for the next round's check.
+      expect(result.messages[0].parts).toEqual([
+        {
+          functionResponse: {
+            id: 'late-call',
+            name: 'read_file',
+            response: { error: 'Tool call cancelled by user abort.' },
+          },
+        },
+      ]);
       expect(
         [...outputs, ...results]
           .map((event) => event.lifecycle)
@@ -823,11 +924,11 @@ describe('AgentCore approval response deduplication', () => {
       });
     try {
       const controller = new AbortController();
-      const running = core.processFunctionCalls(
+      const running = runToolStep(
+        core,
         [{ id: 'late-call', name: 'read_file', args: {} }],
         controller,
         'late-prompt',
-        1,
         [{ name: 'read_file' }],
       );
       await vi.waitFor(() => expect(outputs).toHaveLength(1));
@@ -910,6 +1011,49 @@ describe('AgentCore approval response deduplication', () => {
     expect(core.getShellPids().has('call')).toBe(false);
   });
 
+  it('drops scheduler output after the loop cancellation cap', async () => {
+    vi.useFakeTimers();
+    const { core } = buildCore('late-output', { tools: ['*'] });
+    let sendOutput!: (callId: string, chunk: string) => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    const schedule = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockImplementation(async function (this: CoreToolScheduler) {
+        const { outputUpdateHandler } = (
+          this as unknown as {
+            schedulerOptions: { outputUpdateHandler: typeof sendOutput };
+          }
+        ).schedulerOptions;
+        sendOutput = outputUpdateHandler;
+        await waiting;
+      });
+    try {
+      const abort = new AbortController();
+      const running = runToolStep(
+        core,
+        [{ id: 'late-call', name: 'read_file', args: {} }],
+        abort,
+        'late-prompt',
+        [{ name: 'read_file' }],
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendOutput).toBeDefined();
+      sendOutput('late-call', 'live');
+      expect(core.getLiveOutputs().get('late-call')).toBe('live');
+      abort.abort();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await running;
+      sendOutput('late-call', 'late');
+      expect(core.getLiveOutputs().has('late-call')).toBe(false);
+    } finally {
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      schedule.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['undeclared', 'allowlist'])(
     'records %s rejection as not_started with original owner',
     async (reason) => {
@@ -923,14 +1067,14 @@ describe('AgentCore approval response deduplication', () => {
       core.getEventEmitter().on(AgentEventType.TOOL_CALL, () => {
         owner = 'rotated-owner';
       });
-      const result = await core.processFunctionCalls(
+      const result = await runToolStep(
+        core,
         [{ id: 'rejected-call', name: 'read_file', args: {} }],
         new AbortController(),
         'prompt-rejected',
-        1,
         reason === 'undeclared' ? [] : [{ name: 'read_file' }],
       );
-      expect(result.results).toHaveLength(1);
+      expect(result.messages[0].parts).toHaveLength(1);
       expect(events.results).toHaveLength(1);
       expect(events.results[0].success).toBe(false);
       expect(events.results[0].error).toContain(
@@ -952,6 +1096,154 @@ describe('AgentCore approval response deduplication', () => {
       );
     },
   );
+
+  it('schedules an MCP tool that recovers before the batch starts', async () => {
+    const name = 'mcp__catalog__lookup';
+    let available = false;
+    const { core } = buildCore(
+      'mcp-reconnect',
+      { tools: [name], executionAllowedTools: ['mcp__catalog__look*'] },
+      {
+        getToolRegistry: () => ({
+          getTool: (toolName: string) =>
+            available && toolName === name
+              ? { serverName: 'catalog', serverToolName: 'lookup' }
+              : undefined,
+        }),
+        getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+      },
+    );
+    const chat = {
+      sendMessageStream: async () =>
+        (async function* () {
+          yield {
+            type: 'chunk',
+            value: { functionCalls: [{ id: 'lookup', name, args: {} }] },
+          };
+          available = true;
+        })(),
+      getHistoryToolCallFingerprints: () => new Map(),
+    } as unknown as LlmChat;
+    const schedule = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockImplementation(async function (this: CoreToolScheduler) {
+        await (this as unknown as Scheduler).onAllToolCallsComplete?.([]);
+      });
+    try {
+      await core.runReasoningLoop(chat, [], [{ name }], new AbortController(), {
+        maxTurns: 1,
+      });
+      expect(schedule).toHaveBeenCalledOnce();
+      expect(schedule.mock.calls[0]?.[0]).toEqual([
+        expect.objectContaining({ callId: 'lookup', name }),
+      ]);
+    } finally {
+      schedule.mockRestore();
+    }
+  });
+
+  it('ends the run on a tool hook stop', async () => {
+    const { core } = buildCore(
+      'hook-stop',
+      { tools: ['*'] },
+      {
+        getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+      },
+    );
+    const addHistory = vi.fn();
+    const sendMessageStream = vi.fn(async () =>
+      (async function* () {
+        yield {
+          type: 'chunk',
+          value: {
+            functionCalls: [{ id: 'stop-call', name: 'read_file', args: {} }],
+          },
+        };
+      })(),
+    );
+    const chat = {
+      sendMessageStream,
+      getHistoryToolCallFingerprints: () => new Map(),
+      addHistory,
+    } as unknown as LlmChat;
+    const part = {
+      functionResponse: {
+        id: 'stop-call',
+        name: 'read_file',
+        response: { output: 'read' },
+      },
+    };
+    const schedule = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockImplementation(async function (this: CoreToolScheduler, requests) {
+        const [request] = Array.isArray(requests) ? requests : [requests];
+        await (this as unknown as Scheduler).onAllToolCallsComplete?.([
+          {
+            status: 'success',
+            request,
+            response: {
+              callId: request.callId,
+              responseParts: [part],
+              resultDisplay: 'read',
+              error: undefined,
+              errorType: undefined,
+              hookStopReason: 'halt',
+            },
+          } as unknown as ToolCall,
+        ]);
+      });
+    try {
+      const result = await core.runReasoningLoop(
+        chat,
+        [],
+        [{ name: 'read_file' }],
+        new AbortController(),
+        { maxTurns: 5 },
+      );
+      expect(result.terminateMode).toBe(AgentTerminateMode.HOOK_STOPPED);
+      expect(result.text).toBe('A hook stopped the agent: halt');
+      expect(sendMessageStream).toHaveBeenCalledOnce();
+      expect(addHistory).toHaveBeenCalledWith({
+        role: 'user',
+        parts: [
+          expect.objectContaining({
+            functionResponse: expect.objectContaining({ id: 'stop-call' }),
+          }),
+        ],
+      });
+    } finally {
+      schedule.mockRestore();
+    }
+  });
+
+  it("keeps the agent's results out of the session's transcript", async () => {
+    const recordToolResult = vi.fn();
+    const { core } = buildCore(
+      'unrecorded',
+      { tools: ['*'] },
+      { getChatRecordingService: () => ({ recordToolResult }) },
+    );
+    const result = await runToolStep(
+      core,
+      [{ id: 'unrecorded-call', name: 'read_file', args: {} }],
+      new AbortController(),
+      'prompt-unrecorded',
+      [],
+    );
+    expect(result.messages[0].parts).toEqual([
+      {
+        functionResponse: {
+          id: 'unrecorded-call',
+          name: 'read_file',
+          response: {
+            error:
+              'Tool "read_file" not found. Tools must use the exact names provided.',
+          },
+        },
+      },
+    ]);
+    expect(recordToolResult).not.toHaveBeenCalled();
+  });
 
   const request = (
     slug: string,
@@ -1017,6 +1309,117 @@ describe('AgentCore approval response deduplication', () => {
     });
     return events;
   }
+
+  it('resolves each approval before its tool batch returns results', async () => {
+    const { core } = buildCore();
+    const approvals = collectApprovals(core);
+    const resolved = vi.fn();
+    core.getEventEmitter().on(AgentEventType.TOOL_APPROVAL_RESOLVED, resolved);
+    const { results } = recordToolEvents(core);
+    const req = request('first');
+    const sibling = request('sibling');
+    const siblingWaiting = execWaiting(sibling);
+
+    await whileScheduled(
+      core,
+      req,
+      [[execWaiting(req), siblingWaiting]],
+      async () => {
+        await vi.waitFor(() => expect(approvals).toHaveLength(2));
+        expect(resolved).not.toHaveBeenCalled();
+
+        currentScheduler().onToolCallsUpdate?.([
+          scheduled(req),
+          siblingWaiting,
+        ]);
+        expect(resolved).toHaveBeenCalledExactlyOnceWith({
+          subagentId: expect.any(String),
+          round: 1,
+          callId: req.callId,
+          timestamp: expect.any(Number),
+        });
+
+        // An automatic or IDE decision bypasses the inline respond callback.
+        currentScheduler().onToolCallsUpdate?.([
+          scheduled(req, 'executing'),
+          scheduled(sibling),
+        ]);
+        expect(resolved).toHaveBeenCalledTimes(2);
+        expect(resolved).toHaveBeenLastCalledWith(
+          expect.objectContaining({ callId: sibling.callId }),
+        );
+        expect(results).toEqual([]);
+      },
+    );
+  });
+
+  it('restores the frames of the tool step when an approval is answered outside them', async () => {
+    // The tool step parks a call for approval inside the agent's frames;
+    // the UI answers from its own async chain, outside them, and the
+    // approved call must run back inside them.
+    const { core } = buildCore('frames');
+    const approvals = collectApprovals(core);
+    const view = {} as RuntimeContentGeneratorView;
+    let seen: unknown;
+    const onConfirm = vi.fn(async () => {
+      seen = {
+        view: getRuntimeContentGenerator(),
+        agentId: getCurrentAgentId(),
+        depth: getCurrentAgentDepth(),
+        teammate: getTeammateContext()?.agentName,
+      };
+    });
+    const req = request('frames');
+    const scheduleSpy = mockScheduleUpdates([[execWaiting(req, onConfirm)]]);
+    let run: ReturnType<typeof startCall> | undefined;
+    try {
+      await runWithRuntimeContentGenerator(view, () =>
+        runWithAgentContext('outer', () =>
+          runWithAgentContext('inner', () =>
+            runWithTeammateIdentity(teammate('scribe', 'crew'), async () => {
+              run = startCall(core, directCall(req), req.prompt_id);
+              await vi.waitFor(() => expect(approvals).toHaveLength(1));
+            }),
+          ),
+        ),
+      );
+      expect(getCurrentAgentId()).toBeNull();
+      await approvals[0].respond(ToolConfirmationOutcome.ProceedOnce);
+      expect(onConfirm).toHaveBeenCalledOnce();
+      expect(seen).toEqual({
+        view,
+        agentId: 'inner',
+        depth: 1,
+        teammate: 'scribe',
+      });
+    } finally {
+      run?.abortController.abort();
+      await run?.processing;
+      scheduleSpy.mockRestore();
+    }
+  });
+
+  it('retires an old approval before delivering its replacement', async () => {
+    const { core } = buildCore();
+    const order: string[] = [];
+    onApproval(core, () => order.push('waiting'));
+    core
+      .getEventEmitter()
+      .on(AgentEventType.TOOL_APPROVAL_RESOLVED, () => order.push('resolved'));
+    const req = request('replacement');
+
+    await whileScheduled(
+      core,
+      req,
+      [[execWaiting(req)], [hookWaiting(req, vi.fn())]],
+      async () => {
+        await vi.waitFor(() =>
+          expect(order).toEqual(['waiting', 'resolved', 'waiting']),
+        );
+      },
+    );
+  });
+
   function recordToolEvents(core: AgentCore) {
     const calls: AgentToolCallEvent[] = [];
     const results: AgentToolResultEvent[] = [];
@@ -1067,13 +1470,9 @@ describe('AgentCore approval response deduplication', () => {
 
   function startCall(core: AgentCore, call: Call, promptId: string) {
     const abortController = new AbortController();
-    const processing = core.processFunctionCalls(
-      [call],
-      abortController,
-      promptId,
-      1,
-      [{ name: call.name } as FunctionDeclaration],
-    );
+    const processing = runToolStep(core, [call], abortController, promptId, [
+      { name: call.name } as FunctionDeclaration,
+    ]);
     return { abortController, processing };
   }
 
@@ -1090,6 +1489,11 @@ describe('AgentCore approval response deduplication', () => {
     const scheduleSpy = mockScheduleUpdates(batches);
     const run = startCall(core, toCall(req), req.prompt_id);
     try {
+      // The call is scheduled in the run's first round.
+      // Microtasks only: fake timers must not advance meanwhile.
+      for (let i = 0; i < 1000 && !scheduleSpy.mock.calls.length; i++) {
+        await Promise.resolve();
+      }
       await body(run);
     } finally {
       run.abortController.abort();
@@ -1322,90 +1726,90 @@ describe('AgentCore approval response deduplication', () => {
     expect(capturedPredicate?.(ToolNames.TOOL_CALL)).toBe(true);
   });
 
-  it.each([ToolNames.EXEC, ToolNames.TOOL_SEARCH])(
-    'keeps %s invocable in CodeModeOnly when the configured tools omit it',
-    async (gateway) => {
-      // R30-1: in CodeModeOnly the registry declares exec unconditionally
-      // (getCodeModeFunctionDeclarations keeps exposure 'exec' regardless of
-      // the allowed set), so a finite tools list without exec must not fold
-      // into an execution allowlist that refuses the only declared tool — the
-      // agent would degrade to text-only. Mutation check: removing the exec
-      // carve-out from the executionAllowedTools === undefined branch of
-      // isToolExecutionAllowed turns this red.
-      const config = {
-        getToolRegistry: vi.fn().mockReturnValue({
-          warmAll: vi.fn().mockResolvedValue(undefined),
-          getTool: vi.fn(),
-          getAllToolNames: vi
-            .fn()
-            .mockReturnValue([ToolNames.EXEC, ToolNames.READ_FILE]),
-          getFunctionDeclarationsFiltered: vi
-            .fn()
-            .mockReturnValue([{ name: ToolNames.EXEC }]),
-        }),
-        getDebugLogger: vi
+  it('keeps exec invocable in CodeModeOnly when the configured tools omit it', async () => {
+    const gateway = ToolNames.EXEC;
+    // R30-1: in CodeModeOnly the registry declares exec unconditionally
+    // (getCodeModeFunctionDeclarations keeps exposure 'exec' regardless of
+    // the allowed set), so a finite tools list without exec must not fold
+    // into an execution allowlist that refuses the only declared tool — the
+    // agent would degrade to text-only. Mutation check: removing the exec
+    // carve-out from the executionAllowedTools === undefined branch of
+    // isToolExecutionAllowed turns this red.
+    const config = {
+      getToolRegistry: vi.fn().mockReturnValue({
+        warmAll: vi.fn().mockResolvedValue(undefined),
+        getTool: vi.fn(),
+        getAllToolNames: vi
           .fn()
-          .mockReturnValue({ debug: vi.fn(), error: vi.fn() }),
-        getToolOutputBatchBudget: vi
+          .mockReturnValue([ToolNames.EXEC, ToolNames.READ_FILE]),
+        getFunctionDeclarationsFiltered: vi
           .fn()
-          .mockReturnValue(Number.POSITIVE_INFINITY),
-        getToolResultBytesWritten: vi.fn().mockReturnValue(0),
-        getSessionId: vi.fn().mockReturnValue('code-mode-exec-session'),
-        getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-        getToolMode: vi.fn().mockReturnValue(ToolMode.CodeModeOnly),
-      } as unknown as Config;
-      const core = new AgentCore(
-        'code-mode-exec-agent',
-        config,
-        { systemPrompt: '' },
-        { model: 'test-model' },
-        { max_turns: 1 },
-        { tools: [ToolNames.READ_FILE] },
-      );
+          .mockReturnValue([{ name: ToolNames.EXEC }]),
+      }),
+      getDebugLogger: vi
+        .fn()
+        .mockReturnValue({ debug: vi.fn(), error: vi.fn() }),
+      getToolOutputBatchBudget: vi
+        .fn()
+        .mockReturnValue(Number.POSITIVE_INFINITY),
+      getToolResultBytesWritten: vi.fn().mockReturnValue(0),
+      getSessionId: vi.fn().mockReturnValue('code-mode-exec-session'),
+      getMaxSubagentDepth: vi.fn().mockReturnValue(5),
+      getToolMode: vi.fn().mockReturnValue(ToolMode.CodeModeOnly),
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+    } as unknown as Config;
+    const core = new AgentCore(
+      'code-mode-exec-agent',
+      config,
+      { systemPrompt: '' },
+      { model: 'test-model' },
+      { max_turns: 1 },
+      { tools: [ToolNames.READ_FILE] },
+    );
 
-      let capturedPredicate: ((name: string) => boolean) | undefined;
-      const scheduleSpy = vi
-        .spyOn(CoreToolScheduler.prototype, 'schedule')
-        .mockImplementation(async function (this: CoreToolScheduler) {
-          capturedPredicate = (
-            this as unknown as {
-              isToolExecutionAllowed?: (name: string) => boolean;
-            }
-          ).isToolExecutionAllowed;
-        });
-      const abortController = new AbortController();
+    let capturedPredicate: ((name: string) => boolean) | undefined;
+    const scheduleSpy = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockImplementation(async function (this: CoreToolScheduler) {
+        capturedPredicate = (
+          this as unknown as {
+            isToolExecutionAllowed?: (name: string) => boolean;
+          }
+        ).isToolExecutionAllowed;
+      });
+    const abortController = new AbortController();
 
-      const processing = core.processFunctionCalls(
-        [
-          {
-            id: 'call-code-mode-exec',
-            name: gateway,
-            args: { source: 'await tools.read_file({ path: "x" })' },
-          },
-        ],
-        abortController,
-        'prompt-code-mode-exec',
-        1,
-        [{ name: gateway } as FunctionDeclaration],
-      );
-      await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
-      expect(scheduleSpy.mock.calls[0][0]).toEqual([
-        expect.objectContaining({
+    const processing = runToolStep(
+      core,
+      [
+        {
+          id: 'call-code-mode-exec',
           name: gateway,
-          codeModeAllowedToolNames: [ToolNames.READ_FILE],
-        }),
-      ]);
-      abortController.abort();
-      await processing;
-      scheduleSpy.mockRestore();
+          args: { source: 'await tools.read_file({ path: "x" })' },
+        },
+      ],
+      abortController,
+      'prompt-code-mode-exec',
+      [{ name: gateway } as FunctionDeclaration],
+    );
+    await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
+    expect(scheduleSpy.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        name: gateway,
+        codeModeAllowedToolNames: [ToolNames.READ_FILE],
+      }),
+    ]);
+    abortController.abort();
+    await processing;
+    scheduleSpy.mockRestore();
 
-      expect(capturedPredicate).toBeDefined();
-      // The one tool code mode always declares stays invocable …
-      expect(capturedPredicate?.(gateway)).toBe(true);
-      // … without widening the configured list for anything else.
-      expect(capturedPredicate?.('web_fetch')).toBe(false);
-    },
-  );
+    expect(capturedPredicate).toBeDefined();
+    // The one tool code mode always declares stays invocable …
+    expect(capturedPredicate?.(gateway)).toBe(true);
+    expect(capturedPredicate?.(ToolNames.TOOL_SEARCH)).toBe(false);
+    // … without widening the configured list for anything else.
+    expect(capturedPredicate?.('web_fetch')).toBe(false);
+  });
 
   it('retries only a transiently failed listener', async () => {
     const { core, errorSpy } = buildCore();
@@ -1658,9 +2062,10 @@ describe('AgentCore approval response deduplication', () => {
   });
 });
 
-describe('AgentCore.processFunctionCalls incomplete-argument marker', () => {
+describe('AgentCore tool step incomplete-argument marker', () => {
   it('forwards hadIncompleteArguments when the turn was not token-truncated', async () => {
     const config = {
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
       getToolRegistry: vi.fn().mockReturnValue({ getTool: vi.fn() }),
       getDebugLogger: vi
         .fn()
@@ -1699,18 +2104,15 @@ describe('AgentCore.processFunctionCalls incomplete-argument marker', () => {
       .mockResolvedValue(undefined);
     const abortController = new AbortController();
 
-    const processing = core.processFunctionCalls(
+    // The subagent turn saw no token cut, so the marker is the only thing
+    // left that can arm the scheduler's data-loss guard here — a subagent
+    // has no approval prompt between the response and the write (#12970).
+    const processing = runToolStep(
+      core,
       [functionCall, cleanFunctionCall],
       abortController,
       'prompt-incomplete',
-      1,
       [{ name: 'write_file' } as FunctionDeclaration],
-      undefined,
-      // The subagent turn saw finishReason STOP (delayed usage disproved a
-      // token cut), so the marker is the only thing left that can arm the
-      // scheduler's data-loss guard here — a subagent has no approval prompt
-      // between the response and the write (#12970).
-      false,
     );
     try {
       await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
@@ -1780,6 +2182,7 @@ describe('AgentCore.prepareTools', () => {
       getMaxSubagentDepth: vi.fn().mockReturnValue(maxSubagentDepth),
       getToolOutputBatchBudget: vi.fn().mockReturnValue(toolOutputBatchBudget),
       getToolResultBytesWritten: vi.fn().mockReturnValue(500 * 1024 * 1024),
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
     } as unknown as Config;
 
     const core = new AgentCore(
@@ -2098,7 +2501,8 @@ describe('AgentCore.prepareTools', () => {
 
       const result = await runWithAgentContext('test-subagent', () =>
         core.runInAgentFrames(() =>
-          core.processFunctionCalls(
+          runToolStep(
+            core,
             [
               {
                 name: toolName,
@@ -2108,7 +2512,6 @@ describe('AgentCore.prepareTools', () => {
             ],
             new AbortController(),
             'prompt-filtered-plan-tool',
-            1,
             [{ name: ToolNames.READ_FILE } as FunctionDeclaration],
           ),
         ),
@@ -2147,14 +2550,14 @@ describe('AgentCore.prepareTools', () => {
     );
 
     try {
-      const result = await core.processFunctionCalls(
+      const result = await runToolStep(
+        core,
         [
           { name: missingName, args: {} },
           { name: missingName, args: {} },
         ],
         new AbortController(),
         'prompt-budget',
-        1,
         [],
       );
 

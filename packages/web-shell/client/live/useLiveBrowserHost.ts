@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from '../utils/random-uuid.js';
+import { resumeAudioContextAfterMic } from '../utils/audio-context-resume.js';
 import {
   useCallback,
   useEffect,
@@ -11,9 +13,11 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import type { DaemonLiveStatus } from '@qwen-code/sdk';
+import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
+import type { DaemonLiveMuteUpdate, DaemonLiveStatus } from '@qwen-code/sdk';
+import { getTranslator, useI18n } from '../i18n';
 import {
-  describeMicError,
+  classifyMicError,
   floatToPcm16,
   MICROPHONE_CONSTRAINTS,
   toVoiceWebSocketUrl,
@@ -40,7 +44,7 @@ export const LIVE_WEB_HOST_PATH = '/live/web';
 const LIVE_HOST_PROTOCOL_VERSION = 9;
 const LIVE_WEB_HOST_BUNDLE_ID = 'com.alibaba.qwen-code.web-shell';
 const LIVE_INPUT_SAMPLE_RATE = 16_000;
-// 64 ms per frame. Dictation uses 4096 (256 ms), which is fine for a
+// 64 ms per frame. Dictation uses 2048 (128 ms), which is fine for a
 // transcript but far too laggy for a conversation.
 const LIVE_INPUT_FRAME_SIZE = 1024;
 const INPUT_EPOCH_BYTES = 8;
@@ -132,6 +136,10 @@ export interface UseLiveBrowserHostResult {
   /** Must run inside a user gesture: it asks for the microphone. */
   connect: (options?: { takeover?: boolean }) => void;
   disconnect: () => void;
+  muteLocally: (
+    update: DaemonLiveMuteUpdate,
+  ) => ((ack: DaemonLiveStatus) => void) | undefined;
+  localMute?: DaemonLiveMuteUpdate;
   /** What the model can see, and when it last looked. */
   screenShare: LiveScreenShareState;
   /** Must run inside a user gesture: it asks which screen to share. */
@@ -170,6 +178,7 @@ interface HostResources {
   worklet?: AudioWorkletNode;
   sink?: GainNode;
   player?: PcmPlayer;
+  localMute?: DaemonLiveMuteUpdate;
 }
 
 function closeReasonFor(
@@ -184,6 +193,18 @@ function closeReasonFor(
   return 'lost';
 }
 
+type HostErrorMessage =
+  | string
+  | { key: string; vars?: Record<string, number>; detail?: string };
+
+function audioInitError(error: unknown): HostErrorMessage {
+  return {
+    key: 'live.browser.mic.audioInit',
+    detail:
+      error instanceof Error ? error.message || error.name : String(error),
+  };
+}
+
 function describeShareError(error: unknown): string {
   if (error instanceof DOMException && error.name === 'NotAllowedError') {
     return 'Screen sharing was not allowed.';
@@ -194,9 +215,7 @@ function describeShareError(error: unknown): string {
 }
 
 function randomNonce(): string {
-  return typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return randomUUID();
 }
 
 export function useLiveBrowserHost({
@@ -205,9 +224,12 @@ export function useLiveBrowserHost({
   onStatus,
 }: UseLiveBrowserHostOptions): UseLiveBrowserHostResult {
   const [phase, setPhase] = useState<LiveBrowserHostPhase>('idle');
+  const availability = useDaemonAvailabilityController();
   const [closeReason, setCloseReason] = useState<LiveBrowserHostCloseReason>();
-  const [errorMessage, setErrorMessage] = useState<string>();
+  const { language } = useI18n();
+  const [errorMessage, setErrorMessage] = useState<HostErrorMessage>();
   const [captureMode, setCaptureMode] = useState<LiveCaptureMode>();
+  const [localMute, setLocalMute] = useState<DaemonLiveMuteUpdate>();
   const [screenShare, setScreenShare] = useState<LiveScreenShareState>(() => ({
     supported: canShareScreen(),
     sharing: false,
@@ -367,6 +389,7 @@ export function useLiveBrowserHost({
     setScreenFeed({ supported: false, phase: 'idle' });
     const resources = resourcesRef.current;
     resourcesRef.current = {};
+    setLocalMute(undefined);
     if (resources.processor) resources.processor.onaudioprocess = null;
     resources.processor?.disconnect();
     if (resources.worklet) {
@@ -411,7 +434,7 @@ export function useLiveBrowserHost({
       generation: number,
       next: LiveBrowserHostPhase,
       reason?: LiveBrowserHostCloseReason,
-      message?: string,
+      message?: HostErrorMessage,
     ) => {
       if (generationRef.current !== generation) return;
       generationRef.current += 1;
@@ -428,6 +451,44 @@ export function useLiveBrowserHost({
     end(generationRef.current, 'idle');
   }, [end]);
 
+  const muteLocally = useCallback((update: DaemonLiveMuteUpdate) => {
+    const resources = resourcesRef.current;
+    const status = statusRef.current;
+    if (!status) return undefined;
+    // A push has no request ID: it may acknowledge an older mute/unmute pair.
+    // Keep a local mute until this tab's explicit unmute succeeds.
+    const local = { ...resources.localMute };
+    if (update.inputMuted) {
+      local.inputMuted = true;
+      inputLevelRef.current = SILENT_INPUT;
+    }
+    if (update.outputMuted) {
+      local.outputMuted = true;
+      resources.player?.setMuted(true);
+    }
+    resources.localMute = local;
+    setLocalMute(local);
+    if (update.inputMuted !== false && update.outputMuted !== false)
+      return undefined;
+    return (ack: DaemonLiveStatus) => {
+      if (
+        resourcesRef.current.localMute !== local ||
+        ack.callId !== status.callId
+      )
+        return;
+      const next = { ...local };
+      if (update.inputMuted === false && ack.inputMuted === false)
+        delete next.inputMuted;
+      if (update.outputMuted === false && ack.outputMuted === false)
+        delete next.outputMuted;
+      resources.localMute = next;
+      setLocalMute(next);
+      resources.player?.setMuted(
+        Boolean(next.outputMuted || statusRef.current?.outputMuted),
+      );
+    };
+  }, []);
+
   const connect = useCallback(
     (options: { takeover?: boolean } = {}) => {
       if (phaseRef.current === 'connecting' || phaseRef.current === 'connected')
@@ -437,16 +498,24 @@ export function useLiveBrowserHost({
       setCloseReason(undefined);
       setErrorMessage(undefined);
       applyPhase('connecting');
-
-      if (!navigator.mediaDevices?.getUserMedia) {
+      try {
+        availability?.assertAvailable();
+      } catch (error) {
         end(
           generation,
           'error',
-          'microphone',
-          window.isSecureContext
-            ? 'Microphone capture is not supported in this browser.'
-            : 'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.',
+          'lost',
+          error instanceof Error ? error.message : String(error),
         );
+        return;
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        end(generation, 'error', 'microphone', {
+          key: window.isSecureContext
+            ? 'live.browser.mic.unsupported'
+            : 'live.browser.mic.insecure',
+        });
         return;
       }
 
@@ -460,30 +529,48 @@ export function useLiveBrowserHost({
         playback = new AudioContext({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
         resourcesRef.current.playback = playback;
         if (capture.sampleRate !== LIVE_INPUT_SAMPLE_RATE) {
-          throw new Error(
-            `Browser audio rate ${capture.sampleRate} Hz is not the required ${LIVE_INPUT_SAMPLE_RATE} Hz.`,
-          );
+          end(generation, 'error', 'microphone', {
+            key: 'live.browser.mic.sampleRate',
+            vars: {
+              actual: capture.sampleRate,
+              required: LIVE_INPUT_SAMPLE_RATE,
+            },
+          });
+          return;
         }
       } catch (error) {
-        end(
-          generation,
-          'error',
-          'microphone',
-          error instanceof Error ? error.message : String(error),
-        );
+        end(generation, 'error', 'microphone', audioInitError(error));
         return;
       }
 
       void (async () => {
+        const mic = navigator.mediaDevices.getUserMedia(MICROPHONE_CONSTRAINTS);
         let stream: MediaStream;
         try {
           [stream] = await Promise.all([
-            navigator.mediaDevices.getUserMedia(MICROPHONE_CONSTRAINTS),
+            mic,
             capture.state === 'suspended' ? capture.resume() : undefined,
             playback.state === 'suspended' ? playback.resume() : undefined,
           ]);
         } catch (error) {
-          end(generation, 'error', 'microphone', describeMicError(error));
+          // A resume leg can reject after the microphone was already granted
+          // but before the stream reached `resourcesRef`. `release()` cannot
+          // stop tracks it never saw, so the abandoned stream must be stopped
+          // here, however late it arrives.
+          void mic.then(
+            (abandoned) =>
+              abandoned.getTracks().forEach((track) => track.stop()),
+            () => undefined,
+          );
+          const issue = classifyMicError(error);
+          end(
+            generation,
+            'error',
+            'microphone',
+            issue
+              ? { key: `live.browser.mic.${issue}` }
+              : audioInitError(error),
+          );
           return;
         }
         if (!isCurrent()) {
@@ -491,6 +578,15 @@ export function useLiveBrowserHost({
           return;
         }
         resourcesRef.current.stream = stream;
+        // iOS Safari can interrupt or suspend existing AudioContexts while
+        // getUserMedia switches AVAudioSession to PlayAndRecord.
+        if (capture.state !== 'running' || playback.state !== 'running') {
+          await Promise.all([
+            resumeAudioContextAfterMic(capture),
+            resumeAudioContextAfterMic(playback),
+          ]);
+          if (!isCurrent()) return;
+        }
 
         const player = new PcmPlayer(playback);
         resourcesRef.current.player = player;
@@ -567,6 +663,7 @@ export function useLiveBrowserHost({
         // Only now, with a working microphone, take the Host lease.
         const url = new URL(toVoiceWebSocketUrl(baseUrl, LIVE_WEB_HOST_PATH));
         if (options.takeover) url.searchParams.set('takeover', '1');
+        availability?.assertAvailable();
         const ws = new WebSocket(
           url.toString(),
           voiceWebSocketProtocols(token),
@@ -597,6 +694,13 @@ export function useLiveBrowserHost({
           );
         };
 
+        // A new lease can initially see the *previous* host's stopping call.
+        let carriedCall = false;
+        // The daemon sends welcome and then the same initial snapshot as a
+        // host.state. Do not let that lagging duplicate outrank a start or
+        // stop response, but still forward terminal states after a call.
+        let welcomeSnapshot: string | undefined;
+        let skipDuplicateWelcomeState = false;
         ws.onmessage = (event: MessageEvent) => {
           if (!isCurrent()) return;
           if (typeof event.data !== 'string') {
@@ -616,32 +720,61 @@ export function useLiveBrowserHost({
             case 'host.welcome':
             case 'host.state': {
               const status = message['status'] as DaemonLiveStatus | undefined;
-              if (typeof message['epoch'] === 'number') {
-                if (message['epoch'] !== epochRef.current) {
-                  if (
-                    statusRef.current &&
-                    (STREAMING_STATES.has(statusRef.current.state) ||
-                      statusRef.current.state === 'starting')
-                  ) {
-                    stopSharingScreen();
-                  } else {
-                    stopScreenFeed();
-                  }
+              if (message['type'] === 'host.welcome') {
+                welcomeSnapshot = status ? JSON.stringify(status) : undefined;
+                skipDuplicateWelcomeState = status !== undefined;
+              } else if (skipDuplicateWelcomeState) {
+                skipDuplicateWelcomeState = false;
+                if (
+                  !carriedCall &&
+                  status &&
+                  JSON.stringify(status) === welcomeSnapshot
+                ) {
+                  return;
                 }
+              }
+              if (
+                carriedCall &&
+                status &&
+                (status.state === 'idle' ||
+                  status.state === 'error' ||
+                  status.state === 'unavailable')
+              ) {
+                end(generation, 'idle');
+                onStatusRef.current?.({
+                  ...status,
+                  host: undefined,
+                  available: false,
+                  blocker:
+                    status.state === 'idle'
+                      ? 'host_disconnected'
+                      : status.blocker,
+                });
+                return;
+              }
+              if (
+                typeof message['epoch'] === 'number' &&
+                message['epoch'] !== epochRef.current
+              ) {
+                if (carriedCall) stopSharingScreen();
+                else stopScreenFeed();
                 epochRef.current = message['epoch'];
               }
               if (status) {
-                if (!STREAMING_STATES.has(status.state)) stopScreenFeed();
                 if (
-                  statusRef.current &&
-                  (STREAMING_STATES.has(statusRef.current.state) ||
-                    statusRef.current.state === 'starting') &&
-                  !STREAMING_STATES.has(status.state) &&
-                  status.state !== 'starting'
+                  status.state === 'starting' ||
+                  STREAMING_STATES.has(status.state)
                 )
-                  stopSharingScreen();
+                  carriedCall = true;
+                if (status.state === 'stopping') stopSharingScreen();
+                if (!STREAMING_STATES.has(status.state)) stopScreenFeed();
                 statusRef.current = status;
-                player.setMuted(status.outputMuted === true);
+                player.setMuted(
+                  Boolean(
+                    resourcesRef.current.localMute?.outputMuted ||
+                      status.outputMuted,
+                  ),
+                );
                 onStatusRef.current?.(status);
               }
               if (message['type'] === 'host.welcome') {
@@ -813,6 +946,8 @@ export function useLiveBrowserHost({
         };
 
         ws.onclose = (event: CloseEvent) => {
+          if (isCurrent() && event.code < 4000 && event.code !== 1013)
+            void availability?.check();
           const reason = closeReasonFor(event.code, event.reason);
           end(generation, 'error', reason, event.reason || undefined);
         };
@@ -827,6 +962,7 @@ export function useLiveBrowserHost({
           if (
             ws.readyState !== WebSocket.OPEN ||
             !status ||
+            resourcesRef.current.localMute?.inputMuted ||
             status.inputMuted === true
           ) {
             // No socket, or muted: the meter reads zero rather than freezing
@@ -861,6 +997,7 @@ export function useLiveBrowserHost({
     },
     [
       applyPhase,
+      availability,
       baseUrl,
       end,
       token,
@@ -869,6 +1006,26 @@ export function useLiveBrowserHost({
       startScreenFeed,
     ],
   );
+
+  useEffect(() => {
+    const unsubscribe = availability?.subscribe(() => {
+      if (
+        availability.getSnapshot() !== 'available' &&
+        (phaseRef.current === 'connecting' || phaseRef.current === 'connected')
+      ) {
+        end(generationRef.current, 'error', 'lost');
+      }
+    });
+    return () => {
+      unsubscribe?.();
+      if (
+        phaseRef.current === 'connecting' ||
+        phaseRef.current === 'connected'
+      ) {
+        end(generationRef.current, 'idle');
+      }
+    };
+  }, [availability, end]);
 
   useEffect(() => {
     const onPageHide = () => end(generationRef.current, 'idle');
@@ -883,11 +1040,17 @@ export function useLiveBrowserHost({
   return {
     phase,
     closeReason,
-    errorMessage,
+    errorMessage:
+      typeof errorMessage === 'object'
+        ? getTranslator(language)(errorMessage.key, errorMessage.vars) +
+          (errorMessage.detail ? ` ${errorMessage.detail}` : '')
+        : errorMessage,
     captureMode,
     inputLevel: inputLevelRef,
     connect,
     disconnect,
+    muteLocally,
+    localMute,
     screenShare,
     startSharingScreen,
     stopSharingScreen,

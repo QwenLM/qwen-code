@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -29,9 +29,21 @@ const syncWorkflow = readFileSync(
   '.github/workflows/sync-desktop-to-oss.yml',
   'utf8',
 );
-const tauriConfig = JSON.parse(
-  readFileSync('packages/desktop/src-tauri/tauri.conf.json', 'utf8'),
+const tauriMain = readFileSync(
+  'packages/desktop/src-tauri/src/main.rs',
+  'utf8',
 );
+// The updater endpoints moved out of tauri.conf.json into `UPDATE_FEED_URLS`
+// (main.rs): the first entry is the default feed the sync workflow publishes to.
+const updateFeedUrls = (() => {
+  const declaration = tauriMain.match(
+    /const UPDATE_FEED_URLS: \[&str; \d+\] = \[([\s\S]*?)\];/,
+  );
+  if (!declaration) {
+    throw new Error('main.rs no longer declares UPDATE_FEED_URLS');
+  }
+  return [...declaration[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+})();
 const hasJq = (() => {
   try {
     execFileSync('jq', ['--version'], { stdio: 'ignore' });
@@ -97,22 +109,58 @@ exit 1
 set -euo pipefail
 target=''
 url=''
+attempts=1
+retry_delay=''
+retry_all_errors=false
+connect_timeout=''
+max_time=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then
     shift
     target="$1"
+  elif [ "$1" = '--retry' ]; then
+    shift
+    attempts=$(( $1 + 1 ))
+  elif [ "$1" = '--retry-delay' ]; then
+    shift
+    retry_delay="$1"
+  elif [ "$1" = '--retry-all-errors' ]; then
+    retry_all_errors=true
+  elif [ "$1" = '--connect-timeout' ]; then
+    shift
+    connect_timeout="$1"
+  elif [ "$1" = '--max-time' ]; then
+    shift
+    max_time="$1"
   elif [[ "$1" == https://* ]]; then
     url="$1"
   fi
   shift
 done
 [ "$url" = 'https://assets.example.test/desktop/latest/desktop-latest.json' ]
-case "$OSS_FEED_STATE" in
-  current) printf '%s\n' '{"version":"1.2.3"}' > "$target" ;;
-  different) printf '%s\n' '{"version":"1.2.2"}' > "$target" ;;
-  malformed) printf '%s\n' '{' > "$target" ;;
-  missing) exit 1 ;;
-esac
+[ "$attempts" -eq 3 ]
+[ "$retry_delay" = '2' ]
+[ "$retry_all_errors" = true ]
+[ "$connect_timeout" = '15' ]
+[ "$max_time" = '60' ]
+attempt=0
+while :; do
+  attempt=$(( attempt + 1 ))
+  case "$OSS_FEED_STATE" in
+    current) printf '%s\n' '{"version":"1.2.3"}' > "$target"; exit 0 ;;
+    different) printf '%s\n' '{"version":"1.2.2"}' > "$target"; exit 0 ;;
+    malformed) printf '%s\n' '{' > "$target"; exit 0 ;;
+    missing) exit 1 ;;
+    flaky)
+      if [ "$attempt" -eq 1 ]; then
+        [ "$attempts" -ge 2 ] || exit 1
+        continue
+      fi
+      printf '%s\n' '{"version":"1.2.3"}' > "$target"
+      exit 0
+      ;;
+  esac
+done
 `,
   );
   chmodSync(join(bin, 'gh'), 0o755);
@@ -223,6 +271,10 @@ describe('Desktop OSS mirror workflow', () => {
         name === 'Check whether stable release is already published',
     );
     expect(published.id).toBe('published');
+    const stepNames = prepare.steps.map(({ name }) => name);
+    expect(stepNames.indexOf('Resolve version')).toBeLessThan(
+      stepNames.indexOf('Check whether stable release is already published'),
+    );
     expect(published.env).toMatchObject({
       ALIYUN_OSS_PUBLIC_BASE_URL:
         "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}",
@@ -231,11 +283,12 @@ describe('Desktop OSS mirror workflow', () => {
       RELEASE_CLOBBER: '${{ inputs.clobber }}',
       RELEASE_DRAFT: '${{ inputs.draft }}',
       RELEASE_DRY_RUN: '${{ inputs.dry_run }}',
-      RELEASE_ELECTRON_BRIDGE: '${{ inputs.electron_bridge }}',
       RELEASE_PRERELEASE: '${{ inputs.prerelease }}',
       RELEASE_TAG: '${{ steps.version.outputs.tag }}',
       RELEASE_VERSION: '${{ steps.version.outputs.version }}',
     });
+    expect(published.env).not.toHaveProperty('RELEASE_ELECTRON_BRIDGE');
+    expect(published.run).not.toContain('$RELEASE_ELECTRON_BRIDGE');
     expect(published.run).toContain(
       '::notice::Desktop $RELEASE_VERSION is already published; skipping build, publish and sync-oss.',
     );
@@ -248,11 +301,11 @@ describe('Desktop OSS mirror workflow', () => {
     );
     expect(releaseYaml.jobs.publish.needs).toContain('prepare');
     expect(releaseYaml.jobs.publish.if).toBe(
-      "${{ (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+      "${{ !inputs.verify_only && (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
     );
     expect(releaseYaml.jobs['sync-oss'].needs).toContain('prepare');
     expect(releaseYaml.jobs['sync-oss'].if).toBe(
-      "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}",
+      "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}",
     );
   });
 
@@ -319,6 +372,11 @@ describe('Desktop OSS mirror workflow', () => {
       { OSS_FEED_STATE: 'malformed' },
       'already_published=false',
     ],
+    [
+      'OSS feed that recovers on retry',
+      { OSS_FEED_STATE: 'flaky' },
+      'already_published=true',
+    ],
     ['dry run', { RELEASE_DRY_RUN: 'true' }, 'already_published=false'],
     ['draft dispatch', { RELEASE_DRAFT: 'true' }, 'already_published=false'],
     [
@@ -332,12 +390,50 @@ describe('Desktop OSS mirror workflow', () => {
       'already_published=false',
     ],
     [
-      'Electron bridge dispatch',
+      'Electron bridge dispatch over a completed release',
       { RELEASE_ELECTRON_BRIDGE: 'true' },
-      'already_published=false',
+      'already_published=true',
     ],
   ])('reports %s conservatively', (_name, overrides, expected) => {
     expect(runAlreadyPublishedProbe(overrides).output).toBe(expected);
+  });
+
+  it.skipIf(!replayable).each([
+    [
+      'GitHub feed lags',
+      { GH_FEED_STATE: 'different' },
+      "the GitHub stable feed is '1.2.2', expected 1.2.3",
+    ],
+    [
+      'release is missing',
+      { RELEASE_STATE: 'missing' },
+      "release 'desktop-v1.2.3' could not be inspected",
+    ],
+    [
+      'release is not stable',
+      { RELEASE_STATE: 'draft' },
+      "release 'desktop-v1.2.3' is not a published stable release",
+    ],
+    [
+      'GitHub feed is missing',
+      { GH_FEED_STATE: 'missing' },
+      "the GitHub stable feed 'desktop-latest' has no readable desktop-latest.json",
+    ],
+    [
+      'OSS mirror lags',
+      { OSS_FEED_STATE: 'different' },
+      "the OSS mirror feed is '1.2.2', expected 1.2.3",
+    ],
+    [
+      'OSS mirror is unreachable',
+      { OSS_FEED_STATE: 'missing' },
+      'the OSS mirror feed could not be downloaded',
+    ],
+  ])('says why %s did not short-circuit', (_name, overrides, reason) => {
+    const { output, stdout } = runAlreadyPublishedProbe(overrides);
+    expect(output).toBe('already_published=false');
+    expect(stdout).toContain('::notice::Already-published check stopped:');
+    expect(stdout).toContain(reason);
   });
 
   it.skipIf(!replayable)('explains a successful short-circuit', () => {
@@ -349,8 +445,11 @@ describe('Desktop OSS mirror workflow', () => {
   it('mirrors only published stable Desktop releases', () => {
     expect(syncWorkflow).not.toContain('pull_request:');
     expect(releaseWorkflow).toContain(
-      "desktop-release-${{ inputs.dry_run && inputs.version || 'publish' }}",
+      "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}",
     );
+    // Both flags write the same tag; splitting the group would race them.
+    expect(releaseYaml.concurrency.group).not.toContain('inputs.draft');
+    expect(releaseYaml.concurrency.group).not.toContain('inputs.clobber');
     const prepare = getWorkflowStep(
       getWorkflowJob(releaseWorkflow, 'prepare'),
       'Resolve version',
@@ -358,6 +457,7 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain("IS_DRAFT: '${{ inputs.draft }}'");
     expect(prepare).toContain("IS_DRY_RUN: '${{ inputs.dry_run }}'");
     expect(prepare).toContain("IS_PRERELEASE: '${{ inputs.prerelease }}'");
+    expect(prepare).toContain('Use verify_only for a verification version');
     expect(prepare).toContain(
       'Published stable Desktop versions must use X.Y.Z',
     );
@@ -367,7 +467,7 @@ describe('Desktop OSS mirror workflow', () => {
 
     const syncOss = getWorkflowJob(releaseWorkflow, 'sync-oss');
     expect(syncOss).toContain(
-      "if: \"${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}\"",
+      "if: \"${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}\"",
     );
     expect(syncOss).toContain("- 'publish'");
     expect(syncOss).toContain("source: 'artifact'");
@@ -377,19 +477,45 @@ describe('Desktop OSS mirror workflow', () => {
     expect(syncOss).not.toContain('secrets: inherit');
   });
 
-  it('passes only the OSS credentials into the reusable workflow', () => {
+  it('uses OIDC instead of static OSS secrets in the reusable workflow', () => {
     expect(releaseWorkflow).toContain("permissions:\n  contents: 'read'");
     const syncOss = getWorkflowJob(releaseWorkflow, 'sync-oss');
     expect(syncOss).toContain(
-      "permissions:\n      actions: 'read'\n      contents: 'read'",
+      "permissions:\n      actions: 'read'\n      contents: 'read'\n      id-token: 'write'",
     );
+    expect(syncWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(syncWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(syncWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
     for (const secret of [
       'ALIYUN_OSS_ACCESS_KEY_ID',
       'ALIYUN_OSS_ACCESS_KEY_SECRET',
     ]) {
-      expect(syncWorkflow).toContain(`${secret}:\n        required: true`);
-      expect(syncOss).toContain(`${secret}: '\${{ secrets.${secret} }}'`);
+      expect(syncWorkflow).not.toContain(secret);
+      expect(syncOss).not.toContain(secret);
     }
+  });
+
+  it('grants the sync-oss permissions in the daily Desktop Checks caller', () => {
+    const checkWorkflow = readFileSync(
+      '.github/workflows/desktop-packaging-check.yml',
+      'utf8',
+    );
+    // A caller must grant every permission the called workflow's jobs declare,
+    // or the run fails to load before any `if` is evaluated.
+    expect(checkWorkflow).toContain("actions: 'read'");
+    expect(checkWorkflow).toContain("contents: 'write'");
+    expect(checkWorkflow).toContain("id-token: 'write'");
+  });
+
+  it('configures the STS session token and authenticates before configuring', () => {
+    expect(syncWorkflow).toContain('-t "$ALIBABA_CLOUD_SECURITY_TOKEN"');
+    expect(
+      syncWorkflow.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncWorkflow.indexOf("name: 'Configure Aliyun OSS credentials'"),
+    );
   });
 
   it('publishes verified versioned assets before advancing the OSS feed', () => {
@@ -403,7 +529,16 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain("SOURCE: '${{ steps.release.outputs.source }}'");
     expect(prepare).toContain(`if [ "$SOURCE" = 'release' ]; then`);
     expect(prepare).toContain(
-      'manifest_args=(--allow-missing-platform linux-aarch64)',
+      'for suffix in linux-x64-rpm-fedora44 linux-x64-rpm-rhel10; do',
+    );
+    expect(prepare).toContain(
+      'find . -maxdepth 1 -name "*-${suffix}.rpm" -print -quit',
+    );
+    expect(prepare).toContain(
+      'find . -maxdepth 1 -name "*-${suffix}.rpm.sig" -print -quit',
+    );
+    expect(prepare).toContain(
+      'manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb --allow-missing-platform linux-x86_64-rpm-fedora44 --allow-missing-platform linux-x86_64-rpm-rhel10)',
     );
     // Pin the containment, not only the pieces: hoisting the tolerant
     // assignment into the unconditional declaration above the guard leaves
@@ -414,7 +549,7 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain(
       'manifest_args=()\n' +
         `          if [ "$SOURCE" = 'release' ]; then\n` +
-        '            manifest_args=(--allow-missing-platform linux-aarch64)\n' +
+        '            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb --allow-missing-platform linux-x86_64-rpm-fedora44 --allow-missing-platform linux-x86_64-rpm-rhel10)\n' +
         '          fi',
     );
     // Pin the effect, not only the pieces: the declaration and the `if` guard
@@ -604,8 +739,8 @@ describe('Desktop OSS mirror workflow', () => {
   });
 
   it('keeps the workflow default aligned with the shipped updater endpoint', () => {
-    const firstEndpoint = tauriConfig.plugins.updater.endpoints[0];
-    expect(syncWorkflow).toContain(new URL(firstEndpoint).origin);
+    expect(updateFeedUrls.length).toBeGreaterThan(0);
+    expect(syncWorkflow).toContain(new URL(updateFeedUrls[0]).origin);
   });
 
   it('admits the release path in the reusable sync job gate', () => {
@@ -656,6 +791,144 @@ describe('Desktop OSS mirror workflow', () => {
 });
 
 describe('Desktop release event', () => {
+  it('limits the signing environment to official RPM builds outside dry runs', () => {
+    const { prepare, build } = releaseYaml.jobs;
+    const key = prepare.steps.find((step) => step.id === 'rpm_key');
+    expect(key.if).toBe(
+      "github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || inputs.dry_run == false)",
+    );
+    expect(key.run).toContain('packages/desktop/RPM-GPG-KEY-Qwen-Code');
+    const scope =
+      "matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != ''";
+    expect(build.environment).toEqual({
+      name: `\${{ ${scope} && 'production-release' || '' }}`,
+      deployment: false,
+    });
+    const installers = build.steps.find((step) => step.id === 'installers');
+    for (const secret of [
+      'TAURI_SIGNING_RPM_KEY',
+      'TAURI_SIGNING_RPM_KEY_PASSPHRASE',
+    ]) {
+      expect(installers.env[secret]).toBe(
+        `\${{ ${scope} && secrets.${secret} || '' }}`,
+      );
+    }
+    expect(installers.run).toContain(
+      'unset TAURI_SIGNING_RPM_KEY TAURI_SIGNING_RPM_KEY_PASSPHRASE',
+    );
+  });
+
+  it('checks the embedded RPM signature on every leg that signs', () => {
+    const { build } = releaseYaml.jobs;
+    const installers = build.steps.find((step) => step.id === 'installers');
+    expect(installers.run).toContain(
+      `else\n  echo 'rpm_signing=true' >> "$GITHUB_OUTPUT"\nfi`,
+    );
+    const whenSigned =
+      "if [ '${{ steps.installers.outputs.rpm_signing }}' = 'true' ]; then";
+    const runtimes = build.steps.find(
+      (step) => step.name === 'Verify Linux installer runtimes',
+    );
+    expect(runtimes.run).toContain(whenSigned);
+    expect(runtimes.run).toContain(
+      'rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig',
+    );
+    const collect = build.steps.find(
+      (step) => step.name === 'Collect artifacts',
+    );
+    expect(collect.run).toContain(whenSigned);
+    expect(collect.run).toContain(
+      'cp "$RUNNER_TEMP/RPM-GPG-KEY-Qwen-Code" "$destination/"',
+    );
+  });
+
+  it('compiles the RPM application before exposing signing credentials to the bundler', () => {
+    const { steps } = releaseYaml.jobs.build;
+    const compile = steps.find((step) => step.run?.includes('--no-bundle'));
+    const bundle = steps.find((step) => step.id === 'installers');
+    expect(compile.if).toBe(
+      "matrix.rpm == 'true' && (github.event_name == 'release' || inputs.dry_run == false)",
+    );
+    expect(steps.indexOf(compile)).toBeLessThan(steps.indexOf(bundle));
+    expect(compile.run).toContain('tauri build --ci --no-bundle --no-sign');
+    expect(JSON.stringify(compile)).not.toContain('secrets.');
+    expect(bundle.run).toContain(
+      `elif [ '\${{ matrix.rpm }}' = 'true' ] && [ "$DRY_RUN" != 'true' ]; then\n` +
+        '  ./node_modules/.bin/tauri bundle --ci "${args[@]}"',
+    );
+  });
+
+  it('restricts signed verification to a manual main snapshot', () => {
+    const { on, jobs } = releaseYaml;
+    expect(on.workflow_dispatch.inputs.verify_only.default).toBe(false);
+    expect(on.workflow_call.inputs).not.toHaveProperty('verify_only');
+    const guard = jobs.prepare.steps.find((step) => step.env?.ALLOWED);
+    expect(guard.if).toBe('inputs.verify_only');
+    expect(guard.env.ALLOWED).toBe(
+      "${{ github.event_name == 'workflow_dispatch' && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.qwen_code_ref == 'main' && !inputs.dry_run && inputs.draft && inputs.prerelease && !inputs.clobber && !inputs.electron_bridge }}",
+    );
+    const source = jobs.prepare.steps.find((step) => step.id === 'source');
+    expect(source.env.VERIFY_ONLY).toBe('${{ inputs.verify_only }}');
+    expect(source.run).toContain('INPUT_REF="$GITHUB_SHA"');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'stops official RPM packaging without signing credentials',
+    () => {
+      const step = releaseYaml.jobs.build.steps.find(
+        (step) => step.id === 'installers',
+      );
+      const script = step.run
+        .replaceAll('${{ matrix.rpm }}', 'true')
+        .replaceAll(/\$\{\{ .*? \}\}/g, '');
+      const result = spawnSync('bash', ['-c', script], {
+        encoding: 'utf8',
+        env: {
+          RUNNER_OS: 'Linux',
+          GITHUB_WORKSPACE: process.cwd(),
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          DRY_RUN: 'false',
+          TAURI_SIGNING_RPM_KEY: '',
+          TAURI_SIGNING_RPM_KEY_PASSPHRASE: '',
+        },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('RPM signing requires both');
+    },
+  );
+
+  it('keeps signed verification packages off Actions and out of release jobs', () => {
+    const { build, verify_manifest: manifest } = releaseYaml.jobs;
+    const uploads = build.steps.filter((step) =>
+      step.uses?.startsWith('actions/upload-artifact@'),
+    );
+    expect(uploads).toHaveLength(2);
+    const metadata = uploads.find((step) => step.if === 'inputs.verify_only');
+    expect(metadata.with).toMatchObject({
+      path: '${{ runner.temp }}/verified-updates/*',
+      'if-no-files-found': 'error',
+      'retention-days': 1,
+    });
+    expect(uploads.find((step) => step !== metadata).if).toContain(
+      '!inputs.verify_only',
+    );
+    const verifier = build.steps.find((step) =>
+      step.run?.includes('verify-desktop-updater.mjs'),
+    );
+    expect(verifier.if).toBe('inputs.verify_only');
+    expect(build.steps.indexOf(verifier)).toBeLessThan(
+      build.steps.indexOf(metadata),
+    );
+    expect(manifest.if).toBe('${{ inputs.verify_only }}');
+    expect(manifest.needs).toEqual(['prepare', 'desktop_shell', 'build']);
+    expect(manifest.permissions).toBeUndefined();
+    expect(manifest.steps.at(-1).run).toContain(
+      'create-desktop-update-manifest',
+    );
+    expect(manifest.steps.at(-1).run).not.toContain('--allow-missing');
+    expect(manifest.steps.at(-1).run).toContain('.platforms | length == 9');
+  });
+
   it('installs historical Qwen Code refs with their available lockfile', () => {
     const install = getWorkflowStep(
       getWorkflowJob(releaseWorkflow, 'build'),

@@ -287,11 +287,20 @@ export const githubReader: ReviewPlatformReader = {
       '--json',
       'headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,isCrossRepository,body',
     );
+    // gh pr view does not expose the author association.
+    const association = (
+      ghApi(`repos/${ownerRepo}/pulls/${prNumber}`) as {
+        author_association?: unknown;
+      } | null
+    )?.author_association;
+    const authorAssociation =
+      typeof association === 'string' ? association.trim() : undefined;
     return {
       headRefOid: view.headRefOid,
       headRefName: view.headRefName,
       baseRefName: view.baseRefName,
       isCrossRepository: view.isCrossRepository,
+      ...(authorAssociation ? { authorAssociation } : {}),
       body: view.body,
       additions: view.additions,
       deletions: view.deletions,

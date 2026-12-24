@@ -3,17 +3,24 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   SessionArtifactLibraryError,
   SessionStorageEntryError,
   SessionService,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
 } from './sessionService.js';
-import { SessionTranscriptTooLargeError } from './session-transcript-reader.js';
+import {
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptTooLargeError,
+  setSessionTranscriptMaxLineBytesForTest,
+} from './session-transcript-reader.js';
 import { saveArtifactSnapshot } from '../tools/artifact/artifact-snapshots.js';
 import { fileURLToPath } from 'node:url';
 import { Storage } from '../config/storage.js';
@@ -31,7 +38,10 @@ let artifactId: string;
 let service: SessionService;
 const stamp = '2026-10-20T00:00:00.000Z';
 
-async function seed(archived = false) {
+async function seed(
+  archived = false,
+  artifactPaths: readonly string[] = ['report.md'],
+) {
   const storage = new Storage(cwd, runtime);
   const dir = path.join(
     storage.getProjectDir(),
@@ -60,16 +70,20 @@ async function seed(archived = false) {
         sessionId: id,
         sequence: 1,
         recordedAt: stamp,
-        changes: [
-          {
+        changes: artifactPaths.map((workspacePath) => {
+          const currentArtifactId = stableSessionArtifactId(
+            id,
+            `workspace:${workspacePath}`,
+          );
+          return {
             action: 'created',
-            artifactId,
+            artifactId: currentArtifactId,
             artifact: {
-              id: artifactId,
+              id: currentArtifactId,
               title: 'Report',
               kind: 'file',
               storage: 'workspace',
-              workspacePath: 'report.md',
+              workspacePath,
               source: 'tool',
               status: 'available',
               retention: 'restorable',
@@ -77,8 +91,8 @@ async function seed(archived = false) {
               createdAt: stamp,
               updatedAt: stamp,
             },
-          },
-        ],
+          };
+        }),
       },
     },
     {
@@ -105,10 +119,116 @@ beforeEach(async () => {
   service = new SessionService(cwd, { runtimeBaseDir: runtime });
 });
 afterEach(async () => {
+  setArtifactLibraryRetainedRecordsHookForTest(undefined);
+  setArtifactLibraryMaxRetainedEstimateBytesForTest(undefined);
+  setSessionTranscriptMaxLineBytesForTest(undefined);
   await fs.rm(temp, { recursive: true, force: true });
 });
 
 describe('persisted artifact library', () => {
+  it.each([false, true])(
+    'removes a group once and preserves other artifacts across reload (%s)',
+    async (archived) => {
+      await seed(archived, ['report.md', 'second.md', 'keep.md']);
+      const secondId = stableSessionArtifactId(id, 'workspace:second.md');
+      const keptId = stableSessionArtifactId(id, 'workspace:keep.md');
+      await fs.appendFile(
+        file,
+        JSON.stringify({
+          sessionId: id,
+          cwd,
+          uuid: 'trailing-sources',
+          parentUuid: 'assistant-1',
+          timestamp: stamp,
+          version: '0.25.3',
+          type: 'system',
+          subtype: 'session_sources_snapshot',
+          systemPayload: { version: 1, revision: 1, sources: [] },
+        }) + '\n',
+      );
+      const before = await fs.readFile(file, 'utf8');
+      const options = {
+        processKind: 'daemon' as const,
+        reclaimPolicy: 'never' as const,
+      };
+      const lease = archived
+        ? await service.acquireSessionMaintenanceLease(id, options)
+        : await service.acquireSessionWriterLease(id, options);
+      const assertStorageUnchanged = vi.fn(() =>
+        lease.assertOwnedAndUnchanged(),
+      );
+      const assertCanMutate = vi.fn();
+      try {
+        await expect(
+          service.removeSessionArtifactsForLibrary(
+            id,
+            [artifactId, secondId, artifactId, 'absent'],
+            { assertStorageUnchanged, assertCanMutate },
+          ),
+        ).resolves.toEqual([artifactId, secondId]);
+      } finally {
+        await lease.release();
+      }
+      expect(assertStorageUnchanged).toHaveBeenCalledOnce();
+      expect(assertCanMutate).toHaveBeenCalledOnce();
+      const after = await fs.readFile(file, 'utf8');
+      expect(after.startsWith(before)).toBe(true);
+      const appended = after.slice(before.length).trim().split('\n');
+      expect(appended).toHaveLength(1);
+      expect(JSON.parse(appended[0])).toMatchObject({
+        parentUuid: 'assistant-1',
+        subtype: 'session_artifact_event',
+        systemPayload: {
+          sequence: 2,
+          changes: [
+            { action: 'removed', artifactId, reason: 'explicit' },
+            { action: 'removed', artifactId: secondId, reason: 'explicit' },
+          ],
+        },
+      });
+      const fresh = new SessionService(cwd, { runtimeBaseDir: runtime });
+      const snapshot = await fresh.readSessionArtifactSnapshot(id);
+      expect(snapshot?.artifacts.map((artifact) => artifact.id)).toEqual([
+        keptId,
+      ]);
+      expect(snapshot?.tombstonedIds).toEqual([artifactId, secondId]);
+      expect(snapshot?.markerArtifacts?.map((artifact) => artifact.id)).toEqual(
+        [artifactId, secondId],
+      );
+      const loaded = archived
+        ? await fresh.loadArchivedSession(id, { maxBytes: 1024 * 1024 })
+        : await fresh.loadSession(id);
+      expect(
+        loaded?.artifactSnapshot?.artifacts.map((artifact) => artifact.id),
+      ).toEqual([keptId]);
+      expect(await fresh.getSessionLocation(id)).toBe(
+        archived ? 'archived' : 'active',
+      );
+      await expect(
+        fresh.removeSessionArtifactsForLibrary(
+          id,
+          [artifactId, secondId, 'absent'],
+          { assertStorageUnchanged, assertCanMutate },
+        ),
+      ).resolves.toEqual([]);
+      expect(assertStorageUnchanged).toHaveBeenCalledOnce();
+      expect(await fs.readFile(file, 'utf8')).toBe(after);
+    },
+  );
+
+  it('rejects groups exceeding the persisted event limit before writing', async () => {
+    await seed();
+    const before = await fs.readFile(file, 'utf8');
+    await expect(
+      service.removeSessionArtifactsForLibrary(
+        id,
+        Array.from({ length: 801 }, (_, index) => `artifact-${index}`),
+        { assertStorageUnchanged: async () => {}, assertCanMutate: () => {} },
+      ),
+    ).rejects.toThrow('at most 800 unique ids');
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
+  });
+
   it.each([false, true])(
     'reads and unregisters cold artifacts without changing archive state (%s)',
     async (archived) => {
@@ -361,10 +481,225 @@ describe('persisted artifact library', () => {
 
   it('rejects an oversized transcript before reading its body', async () => {
     await seed();
-    await fs.truncate(file, 64 * 1024 * 1024 + 1);
+    await fs.truncate(file, SESSION_TRANSCRIPT_MAX_INDEX_BYTES + 1);
     await expect(service.readSessionArtifactSnapshot(id)).rejects.toThrow(
       SessionTranscriptTooLargeError,
     );
+  });
+
+  it('rebuilds and mutates artifact snapshots without retaining non-artifact message bodies', async () => {
+    await seed();
+    const heavyToolResult = {
+      uuid: 'tool-heavy',
+      parentUuid: 'assistant-1',
+      sessionId: id,
+      cwd,
+      timestamp: stamp,
+      version: '0.25.3',
+      type: 'tool_result',
+      message: {
+        role: 'user',
+        parts: [{ text: 'x'.repeat(256 * 1024) }],
+      },
+      toolCallResult: { output: 'y'.repeat(64 * 1024) },
+    };
+    const heavySystemRecord = {
+      uuid: 'sys-heavy',
+      parentUuid: 'tool-heavy',
+      sessionId: id,
+      cwd,
+      timestamp: stamp,
+      version: '0.25.3',
+      type: 'system',
+      subtype: 'file_history_snapshot',
+      systemPayload: { snapshot: 's'.repeat(64 * 1024) },
+    };
+    await fs.appendFile(
+      file,
+      `${JSON.stringify(heavyToolResult)}\n${JSON.stringify(heavySystemRecord)}\n`,
+    );
+
+    let retained: ReadonlyArray<Record<string, unknown>> = [];
+    setArtifactLibraryRetainedRecordsHookForTest((records) => {
+      retained = records.map((entry) => ({ ...entry }));
+    });
+
+    const snapshot = await service.readSessionArtifactSnapshot(id);
+    expect(snapshot?.artifacts.map((item) => item.id)).toEqual([artifactId]);
+
+    const retainedHeavy = retained.find(
+      (entry) => entry['uuid'] === 'tool-heavy',
+    );
+    expect(retainedHeavy).toBeDefined();
+    expect(retainedHeavy).not.toHaveProperty('message');
+    expect(retainedHeavy).not.toHaveProperty('toolCallResult');
+    const retainedSystem = retained.find(
+      (entry) => entry['uuid'] === 'sys-heavy',
+    );
+    expect(retainedSystem).toBeDefined();
+    expect(retainedSystem).not.toHaveProperty('systemPayload');
+    const retainedAssistant = retained.find(
+      (entry) => entry['uuid'] === 'assistant-1',
+    );
+    expect(retainedAssistant).toBeDefined();
+    expect(retainedAssistant).not.toHaveProperty('message');
+    const retainedArtifact = retained.find(
+      (entry) => entry['subtype'] === 'session_artifact_event',
+    );
+    expect(retainedArtifact).toHaveProperty('systemPayload');
+
+    const removed = await service.removeSessionArtifactsForLibrary(
+      id,
+      [artifactId],
+      {
+        assertStorageUnchanged: async () => {},
+        assertCanMutate: () => {},
+      },
+    );
+    expect(removed).toEqual([artifactId]);
+
+    const after = await service.readSessionArtifactSnapshot(id);
+    expect(after?.artifacts).toEqual([]);
+  });
+
+  it('accepts a valid transcript above the legacy 64 MiB cap and below 1 GiB', async () => {
+    await seed();
+    const legacyCap = 64 * 1024 * 1024;
+    const padChunk = 'z'.repeat(16 * 1024 * 1024);
+    let parentUuid = 'assistant-1';
+    for (let i = 0; i < 4; i += 1) {
+      const uuid = `large-pad-${i}`;
+      await fs.appendFile(
+        file,
+        JSON.stringify({
+          uuid,
+          parentUuid,
+          sessionId: id,
+          cwd,
+          timestamp: stamp,
+          version: '0.25.3',
+          type: 'tool_result',
+          message: { role: 'user', parts: [{ text: padChunk }] },
+        }) + '\n',
+      );
+      parentUuid = uuid;
+    }
+    const stats = await fs.stat(file);
+    expect(stats.size).toBeGreaterThan(legacyCap);
+    expect(stats.size).toBeLessThan(SESSION_TRANSCRIPT_MAX_INDEX_BYTES);
+
+    const snapshot = await service.readSessionArtifactSnapshot(id);
+    expect(snapshot?.artifacts.map((item) => item.id)).toEqual([artifactId]);
+  });
+
+  it('rejects a dense minimal-record transcript when retained estimates exceed the artifact-library budget', async () => {
+    expect(ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES).toBe(
+      128 * 1024 * 1024,
+    );
+    await seed();
+    let parentUuid = 'assistant-1';
+    const extra: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const uuid = `dense-art-${i}`;
+      extra.push(
+        JSON.stringify({
+          uuid,
+          parentUuid,
+          sessionId: id,
+          cwd,
+          timestamp: stamp,
+          version: '0.25.3',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `x${i}` }] },
+        }),
+      );
+      parentUuid = uuid;
+    }
+    await fs.appendFile(file, extra.join('\n') + '\n');
+    const stats = await fs.stat(file);
+
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(6 * 1024);
+
+    let caught: unknown;
+    try {
+      await service.readSessionArtifactSnapshot(id);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SessionTranscriptTooLargeError);
+    const err = caught as SessionTranscriptTooLargeError;
+    expect(err.dimension).toBe('artifact_library');
+    expect(err.snapshotSize).toBe(stats.size);
+    expect(err.maxBytes).toBe(6 * 1024);
+    // Aborting inside the streaming loop keeps measuredBytes just over the
+    // 6 KiB budget; hoisting the check after reading all 40 records yields >18 KiB.
+    expect(err.measuredBytes).toBeGreaterThan(6 * 1024);
+    expect(err.measuredBytes).toBeLessThan(8 * 1024);
+  });
+
+  it('rejects a single oversized line before parsing during artifact-library reads', async () => {
+    await seed();
+    await fs.appendFile(
+      file,
+      JSON.stringify({
+        uuid: 'giant-line',
+        parentUuid: 'assistant-1',
+        sessionId: id,
+        cwd,
+        timestamp: stamp,
+        version: '0.25.3',
+        type: 'tool_result',
+        message: { role: 'user', parts: [{ text: 'g'.repeat(16 * 1024) }] },
+      }) + '\n',
+    );
+    const stats = await fs.stat(file);
+
+    setSessionTranscriptMaxLineBytesForTest(4 * 1024);
+
+    let caught: unknown;
+    try {
+      await service.readSessionArtifactSnapshot(id);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SessionTranscriptTooLargeError);
+    const err = caught as SessionTranscriptTooLargeError;
+    expect(err.dimension).toBe('line');
+    expect(err.snapshotSize).toBe(stats.size);
+    expect(err.maxBytes).toBe(4 * 1024);
+    expect(err.measuredBytes).toBeGreaterThan(4 * 1024);
+    expect(err.measuredBytes).toBeLessThan(128 * 1024);
+  });
+
+  it('rejects an oversized unterminated cross-chunk line at the reader tail', async () => {
+    await seed();
+    await fs.appendFile(
+      file,
+      JSON.stringify({
+        uuid: 'giant-unterminated-line',
+        parentUuid: 'assistant-1',
+        sessionId: id,
+        cwd,
+        timestamp: stamp,
+        version: '0.25.3',
+        type: 'tool_result',
+        message: { role: 'user', parts: [{ text: 'h'.repeat(192 * 1024) }] },
+      }),
+    );
+    setSessionTranscriptMaxLineBytesForTest(64 * 1024);
+
+    let caught: unknown;
+    try {
+      await service.readSessionArtifactSnapshot(id);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SessionTranscriptTooLargeError);
+    const err = caught as SessionTranscriptTooLargeError;
+    expect(err.dimension).toBe('line');
+    expect(err.maxBytes).toBe(64 * 1024);
+    expect(err.measuredBytes).toBeGreaterThan(4 * 1024);
+    expect(err.measuredBytes).toBeLessThan(128 * 1024);
   });
 
   it('refuses legacy mutation of a managed-owned transcript', async () => {
@@ -722,4 +1057,81 @@ describe('persisted artifact library', () => {
       ),
     ).toEqual([artifactId]);
   });
+
+  it.each([false, true])(
+    'retains a shared preview until its last registration is removed (%s)',
+    async (removeTogether) => {
+      await seed();
+      const capture = await saveArtifactSnapshot(
+        '<html>Shared capture</html>',
+        'Shared capture',
+        'https://example.com',
+        id,
+        runtime,
+      );
+      const firstId = stableSessionArtifactId(id, `url:${capture.url}`);
+      const secondId = stableSessionArtifactId(
+        id,
+        `managed:${capture.managedId}`,
+      );
+      const artifacts = [firstId, secondId].map((id) => ({
+        ...capture,
+        id,
+        toolName: 'artifact',
+        source: 'tool',
+        status: 'available',
+        retention: 'restorable',
+        clientRetained: false,
+        createdAt: stamp,
+        updatedAt: stamp,
+      }));
+      await fs.appendFile(
+        file,
+        JSON.stringify({
+          sessionId: id,
+          cwd,
+          uuid: 'shared-capture',
+          parentUuid: 'assistant-1',
+          timestamp: stamp,
+          version: '0.25.3',
+          type: 'system',
+          subtype: 'session_artifact_event',
+          systemPayload: {
+            v: 2,
+            sessionId: id,
+            sequence: 2,
+            recordedAt: stamp,
+            changes: artifacts.map((artifact) => ({
+              action: 'created',
+              artifactId: artifact.id,
+              artifact,
+            })),
+          },
+        }) + '\n',
+      );
+      const captured = fileURLToPath(capture.url!);
+      const guards = {
+        assertStorageUnchanged: async () => {},
+        assertCanMutate: () => {},
+      };
+      const requested = removeTogether ? [firstId, secondId] : [firstId];
+      await expect(
+        service.removeSessionArtifactsForLibrary(id, requested, guards),
+      ).resolves.toEqual(requested);
+      if (!removeTogether) {
+        expect(await fs.readFile(captured, 'utf8')).toBe(
+          '<html>Shared capture</html>',
+        );
+        await expect(
+          service.removeSessionArtifactsForLibrary(id, [secondId], guards),
+        ).resolves.toEqual([secondId]);
+      }
+      await expect(fs.stat(captured)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(
+        (await service.readSessionArtifactSnapshot(id))?.artifacts.map(
+          (artifact) => artifact.id,
+        ),
+      ).toEqual([artifactId]);
+    },
+  );
 });

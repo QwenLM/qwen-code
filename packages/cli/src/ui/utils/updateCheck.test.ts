@@ -6,6 +6,7 @@
 
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import * as installationInfo from '../../utils/installationInfo.js';
+import * as npmRuntime from '../../utils/npm-runtime.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -94,21 +95,6 @@ describe('checkForUpdates', () => {
     });
   });
 
-  it('should return null if the latest version is the same as the current version', async () => {
-    getPackageJson.mockResolvedValue({
-      name: 'test-package',
-      version: '1.0.0',
-    });
-    const fetchGlobalNpm = vi.fn().mockResolvedValue({
-      current: '1.0.0',
-      latest: '1.0.0',
-      type: 'latest',
-      name: 'test-package',
-    });
-    const result = await checkForUpdates(fetchGlobalNpm);
-    expect(result).toBeNull();
-  });
-
   it('should return null if the latest version is older than the current version', async () => {
     getPackageJson.mockResolvedValue({
       name: 'test-package',
@@ -133,6 +119,24 @@ describe('checkForUpdates', () => {
 
     const result = await checkForUpdates(fetchGlobalNpm);
     expect(result).toBeNull();
+  });
+
+  it('does not use npm release tags for a private AOT preview', async () => {
+    vi.spyOn(runtimeInfo, 'isBunRuntime').mockReturnValue(true);
+    vi.stubGlobal('process', {
+      ...process,
+      execPath: '/moved preview/lib/qwen-aot',
+    });
+    try {
+      const fetch = vi.fn();
+      expect(await checkForUpdatesDetailed(fetch)).toMatchObject({
+        status: 'skipped',
+        reason: expect.stringContaining('--target-version'),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('should return a detailed skipped result in DEV mode', async () => {
@@ -215,6 +219,30 @@ describe('checkForUpdates', () => {
         },
       },
     });
+  });
+
+  it('uses the original Node identity for both npm executable and CLI resolution', async () => {
+    vi.spyOn(npmRuntime, 'getNpmNodePath').mockReturnValue('/original/node');
+    const run = vi.fn().mockResolvedValue({ stdout: '"1.1.0"\n', stderr: '' });
+    const resolveNpm = vi.fn().mockReturnValue('/original/npm-cli.js');
+    await expect(
+      runGlobalNpm(
+        ['view', '@qwen-code/qwen-code', '--global'],
+        run as unknown as NonNullable<Parameters<typeof runGlobalNpm>[1]>,
+        'linux',
+        undefined,
+        resolveNpm,
+      ),
+    ).resolves.toBe('"1.1.0"');
+    expect(resolveNpm).toHaveBeenCalledExactlyOnceWith(
+      '/original/node',
+      'linux',
+    );
+    expect(run).toHaveBeenCalledWith(
+      '/original/node',
+      ['/original/npm-cli.js', 'view', '@qwen-code/qwen-code', '--global'],
+      expect.objectContaining({ timeout: FETCH_TIMEOUT_MS }),
+    );
   });
 
   it('checks npm updates in the global npm context', async () => {

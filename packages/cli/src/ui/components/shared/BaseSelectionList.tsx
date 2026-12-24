@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Key } from '../../hooks/useKeypress.js';
 import type React from 'react';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Text, Box, type DOMElement } from 'ink';
@@ -32,6 +33,7 @@ export interface BaseSelectionListProps<
   onHighlight?: (value: T) => void;
   isFocused?: boolean;
   showNumbers?: boolean;
+  ignoreKey?: (key: Key) => boolean;
   showScrollArrows?: boolean;
   maxItemsToShow?: number;
   /** Gap (in rows) between each item. */
@@ -73,6 +75,7 @@ export function BaseSelectionList<
   onSelect,
   onHighlight,
   isFocused = true,
+  ignoreKey,
   showNumbers = true,
   showScrollArrows = false,
   maxItemsToShow = 10,
@@ -86,6 +89,7 @@ export function BaseSelectionList<
     onHighlight,
     isFocused,
     showNumbers,
+    ignoreKey,
   });
 
   const [scrollOffset, setScrollOffset] = useState(() =>
@@ -103,6 +107,14 @@ export function BaseSelectionList<
       setScrollOffset(activeIndex);
     } else if (activeIndex >= scrollOffset + maxItemsToShow) {
       setScrollOffset(newScrollOffset);
+    } else {
+      // The window grew or the list shrank: keep the offset inside the range
+      // that can actually be painted, so items that now fit are not left
+      // off-screen by a stale slice.
+      const maxOffset = Math.max(0, items.length - maxItemsToShow);
+      if (scrollOffset > maxOffset) {
+        setScrollOffset(maxOffset);
+      }
     }
   }, [activeIndex, items.length, scrollOffset, maxItemsToShow]);
 

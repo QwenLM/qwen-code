@@ -19,7 +19,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import wrapAnsi from 'wrap-ansi';
 import { useTerminalDimensions } from '@opentui/react';
-import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import type {
   StatusLineState,
@@ -32,7 +33,7 @@ import {
   SPINNER_INTERVAL_MS,
   WAITING_SPINNER_FRAME,
 } from '../constants.js';
-import { usePhraseCycler } from '../hooks/usePhraseCycler.js';
+import { useWorkflowMode } from '../hooks/use-workflow-mode.js';
 import { useTimer } from '../hooks/useTimer.js';
 import { useAnimationFrame } from '../hooks/useAnimationFrame.js';
 import { formatApprovalModeName } from '../utils/approvalModeDisplay.js';
@@ -113,36 +114,37 @@ export interface OpenTuiLoadingIndicatorProps {
   streamingCharsRef?: RefObject<number>;
   /** False while waiting on the API (↑), true once content arrives (↓). */
   isReceivingContent?: boolean;
-  /**
-   * False when `ui.accessibility.enableLoadingPhrases` is off. ink's `Composer`
-   * passes no phrase in that case and the row still renders, so the row is not
-   * what the setting removes — only its text.
-   */
-  showPhrase?: boolean;
+  screenReader?: boolean;
 }
 
-/** Spinner + witty phrase + elapsed time + token estimate, above the composer. */
+/** Spinner + waiting status / elapsed time + token estimate, above the composer. */
 export function OpenTuiLoadingIndicator({
   streaming,
   waiting = false,
   streamingCharsRef,
   isReceivingContent = false,
-  showPhrase = true,
+  screenReader = false,
 }: OpenTuiLoadingIndicatorProps) {
   const { width } = useTerminalDimensions();
-  // The shared cycler resolves the phrase list for all nine locales and owns
-  // the 15s rotation, so this renderer cannot drift from ink's.
-  const phrase = usePhraseCycler(streaming, waiting);
+  const phrase = waiting ? t('Waiting for user confirmation...') : '';
   // Paused rather than deactivated while a call is parked: useTimer zeroes its
   // accumulated elapsed on a false-to-true edge, so dropping `waiting` out of
   // `isActive` would restart the counter when the parked call resumes.
-  const elapsedTime = useTimer(streaming, 0, waiting);
+  const elapsedTime = useTimer(!screenReader && streaming, 0, waiting);
   const fallbackRef = useRef(0);
   const animatedChars = useAnimationFrame(
     streamingCharsRef ?? fallbackRef,
-    streamingCharsRef && streaming ? 100 : null,
+    !screenReader && streamingCharsRef && streaming ? 100 : null,
   );
   if (!streaming && !waiting) return null;
+  if (screenReader)
+    return (
+      <text id="screen-reader-loading">
+        {waiting
+          ? t('Waiting for confirmation')
+          : t('Working. Escape to cancel.')}
+      </text>
+    );
 
   const isNarrow = isNarrowWidth(width);
   const outputTokens = Math.round(animatedChars / 4);
@@ -163,29 +165,35 @@ export function OpenTuiLoadingIndicator({
             )} tokens`
           : '',
       });
-  // ink truncates the phrase (`wrap="truncate-end"`) rather than letting it wrap,
-  // so the cancel hint survives a narrow terminal. Budget = width − 2 padding −
-  // 2 spinner cells − 1 separating space − the suffix (which moves to its own
-  // row when narrow, so it costs nothing there).
+  // ink truncates the status text (`wrap="truncate-end"`) rather than letting
+  // it wrap, so the cancel hint survives a narrow terminal. Budget = width − 2
+  // padding − 2 spinner cells − 1 separating space − the suffix (which moves
+  // to its own row when narrow, so it costs nothing there).
   const phraseBudget = Math.max(
     0,
     width - 5 - (isNarrow ? 0 : getCachedStringWidth(suffix)),
   );
-  const phraseText = showPhrase ? truncateToWidth(phrase, phraseBudget) : '';
+  const phraseText = phrase ? truncateToWidth(phrase, phraseBudget) : '';
+  const stackSuffix = isNarrow && Boolean(phraseText);
+  const lineText =
+    stackSuffix || !suffix
+      ? phraseText
+      : phraseText
+        ? `${phraseText} ${suffix}`
+        : suffix;
   return (
     <box paddingLeft={2} flexDirection={isNarrow ? 'column' : 'row'}>
       <box flexDirection="row">
         <Spinner waiting={waiting} />
-        <text fg={C.dim}>
-          {isNarrow || !suffix ? phraseText : `${phraseText} ${suffix}`}
-        </text>
+        <text fg={C.dim}>{lineText}</text>
       </box>
-      {isNarrow && suffix ? <text fg={C.dim}>{suffix}</text> : null}
+      {stackSuffix && suffix ? <text fg={C.dim}>{suffix}</text> : null}
     </box>
   );
 }
 
 export interface OpenTuiFooterProps {
+  screenReader?: boolean;
   config: Config;
   settings: LoadedSettings;
   statusLine: ReturnType<typeof useStatusLineState>;
@@ -204,6 +212,7 @@ export interface OpenTuiFooterProps {
 
 /** The status line (ink `Footer` parity). */
 export function OpenTuiFooter({
+  screenReader = false,
   config,
   settings,
   statusLine,
@@ -216,6 +225,7 @@ export function OpenTuiFooter({
   vimMode,
   exitHint = null,
 }: OpenTuiFooterProps) {
+  const workflowMode = useWorkflowMode(config);
   const { width } = useTerminalDimensions();
   const generationConfig = config.getContentGeneratorConfig();
   const promptTokenCount = sessionStats.lastPromptTokenCount;
@@ -264,10 +274,11 @@ export function OpenTuiFooter({
               ]
             : []),
         ];
-  const queuedHint =
+  const queuedLabel =
     queueLength > 0
-      ? `⏳ ${t('{{count}} queued', { count: String(queueLength) })}`
+      ? t('{{count}} queued', { count: String(queueLength) })
       : null;
+  const queuedHint = queuedLabel ? `⏳ ${queuedLabel}` : null;
   // ink renders the badge as a sibling text node beginning with a literal
   // space, so it joins the hint with one space.
   const hintParts: HintPart[] = [
@@ -313,6 +324,64 @@ export function OpenTuiFooter({
   // its status line off while the warning is up, so the warning reads directly
   // under the composer with nothing above it. The queued-message segment sits
   // beside the warning rather than inside the hint it replaces, so it stays.
+  if (screenReader) {
+    const segments: Array<[string, string | null]> = exitHint
+      ? [
+          ['footer-exit', exitHint],
+          ['footer-queue', queuedLabel],
+        ]
+      : [
+          ['footer-sandbox', sandboxLabel ?? ''],
+          // The visual two-row clip keeps the footer from growing mid-turn.
+          // Speech has no such budget and the writer hard-wraps, so it takes
+          // the logical lines whole instead of the clipped display buffer.
+          // Command output is opaque and may refresh on a timer, so it rides
+          // the live lane instead of appending a scrollback line per tick.
+          ...statusLine.lines.map((line, index): [string, string] => [
+            `${statusLine.commandSourced ? 'live' : 'footer'}-status-${index}`,
+            line,
+          ]),
+          ['footer-context', contextLabel],
+          [
+            'footer-worktree',
+            activeWorktree && !settings.merged.ui?.hideBuiltinWorktreeIndicator
+              ? t('Worktree: {{value}}', {
+                  value: `${activeWorktree.branch || 'detached HEAD'} (${activeWorktree.slug})`,
+                })
+              : '',
+          ],
+          [
+            'footer-workflow',
+            workflowMode?.requested
+              ? t(
+                  workflowMode.effective
+                    ? 'Workflow mode: on'
+                    : 'Workflow mode: on (unavailable)',
+                )
+              : '',
+          ],
+          // The pause glyph is a visual marker; speech takes the mode label.
+          [
+            'footer-mode',
+            modeHint
+              .map((part) => part.text)
+              .join('')
+              .replace(pausePrefix, ''),
+          ],
+          ['footer-queue', queuedLabel],
+        ];
+    return (
+      <box flexDirection="column">
+        {segments.map(([key, text]) =>
+          text ? (
+            <text key={key} id={`screen-reader-${key}`}>
+              {text}
+            </text>
+          ) : null,
+        )}
+      </box>
+    );
+  }
   if (exitHint) {
     const warningLine = [exitHint, queuedHint]
       .filter((segment): segment is string => segment !== null)
@@ -342,10 +411,6 @@ export function OpenTuiFooter({
               <text
                 key={index}
                 content={statusLineStyledText(line, {
-                  color:
-                    !statusLine.respectUserColors && statusLine.useThemeColors
-                      ? C.accent
-                      : undefined,
                   dim:
                     !statusLine.respectUserColors && !statusLine.useThemeColors,
                 })}
@@ -355,11 +420,21 @@ export function OpenTuiFooter({
             !settings.merged.ui?.hideBuiltinWorktreeIndicator && (
               <text attributes={2}>
                 {truncateToWidth(
-                  `⎇ ${activeWorktree.branch} (${activeWorktree.slug})`,
+                  `⎇ ${activeWorktree.branch || 'detached HEAD'} (${activeWorktree.slug})`,
                   statusWidth,
                 )}
               </text>
             )}
+          {workflowMode?.requested && (
+            <text fg={workflowMode.effective ? C.accent : C.yellow}>
+              {truncateToWidth(
+                workflowMode.effective
+                  ? 'Workflow mode: on'
+                  : 'Workflow mode: on (unavailable)',
+                statusWidth,
+              )}
+            </text>
+          )}
           {hintRow.length > 0 && (
             <box flexDirection="row">
               {hintRow.map((part, i) => (

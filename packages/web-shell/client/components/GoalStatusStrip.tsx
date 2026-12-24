@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
-import { Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
+import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
+import { GitBranch, Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatRuntime } from '../utils/formatRuntime';
 import { formatContextTokens } from '../utils/formatTokenCount';
@@ -9,6 +9,34 @@ import styles from './GoalStatusStrip.module.css';
 
 const TICK_INTERVAL_MS = 1000;
 
+/**
+ * Lifecycle tone shared by the strip's status text and the Goals page's
+ * status pill / budget fills. Maps onto the shared execution-status palette
+ * (App.module.css) the cockpit and workflow inspector already use, so a
+ * goal's state reads the same colour everywhere: active = in flight,
+ * paused/blocked/usage_limited = needs attention, complete = done. Matches
+ * GoalStatusMessage's warning/success language.
+ */
+export function goalStatusTone(
+  status: GoalStatus,
+): 'running' | 'attention' | 'done' {
+  if (status === 'active') return 'running';
+  if (status === 'complete') return 'done';
+  return 'attention';
+}
+
+/**
+ * Whether a Goal is still a navigation aid: an absent or completed goal is
+ * hidden, matching the Goals listings' `complete` filter. The strip, the
+ * sidebar's reservation/marker decision and the marker's own guard all read
+ * this one predicate so the three surfaces cannot drift apart.
+ */
+export function hasVisibleGoal<T extends { status: GoalStatus }>(
+  goal: T | null | undefined,
+): goal is T {
+  return goal != null && goal.status !== 'complete';
+}
+
 export interface GoalStatusStripProps {
   snapshot: GoalSnapshotV2;
   busy?: boolean;
@@ -16,6 +44,11 @@ export interface GoalStatusStripProps {
   onPause: () => void;
   onResume: () => void;
   onClear: () => void;
+  /** Open the Goals page listing every goal. Absent on surfaces where that
+   * page is unavailable — the affordance then does not render. */
+  onOpenGoals?: () => void;
+  /** Open the right-hand Stage Progress panel when experimental.goalStages is enabled. */
+  onOpenStages?: () => void;
 }
 
 export function getGoalActiveTimeMs(
@@ -85,6 +118,8 @@ export function GoalStatusStrip({
   onPause,
   onResume,
   onClear,
+  onOpenGoals,
+  onOpenStages,
 }: GoalStatusStripProps) {
   const { t } = useI18n();
   const goal = snapshot.goal;
@@ -96,7 +131,7 @@ export function GoalStatusStrip({
     return () => window.clearInterval(id);
   }, [goal?.status]);
 
-  if (!goal || goal.status === 'complete') return null;
+  if (!hasVisibleGoal(goal)) return null;
 
   const canPause = goal.status === 'active';
   const canResume = canResumeGoal(goal);
@@ -111,7 +146,12 @@ export function GoalStatusStrip({
     >
       <Target className={styles.target} size={17} aria-hidden="true" />
       <div className={styles.summary}>
-        <span className={styles.status}>{t(`goal.status.${goal.status}`)}</span>
+        <span
+          className={styles.status}
+          data-status={goalStatusTone(goal.status)}
+        >
+          {t(`goal.status.${goal.status}`)}
+        </span>
         <span className={styles.activity}>
           {t(`goal.activity.${snapshot.activity}`)}
         </span>
@@ -146,6 +186,30 @@ export function GoalStatusStrip({
         ) : null}
       </div>
       <div className={styles.actions}>
+        {onOpenStages && (
+          <button
+            type="button"
+            className={`${styles.action} ${styles.goalsAction}`}
+            onClick={onOpenStages}
+            title={t('workflow.goal.openStages')}
+            aria-label={t('workflow.goal.openStages')}
+            data-testid="goal-open-stages"
+          >
+            <GitBranch size={16} aria-hidden="true" />
+          </button>
+        )}
+        {onOpenGoals && (
+          <button
+            type="button"
+            className={`${styles.action} ${styles.goalsAction}`}
+            onClick={onOpenGoals}
+            title={t('goals.viewAll')}
+            aria-label={t('goals.viewAll')}
+            data-testid="goal-open-goals"
+          >
+            <Target size={16} aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           className={styles.action}

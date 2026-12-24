@@ -143,6 +143,47 @@ function detectConfiguredProxy(
   }
 }
 
+export async function getMediaDownloadClient(detectProxy?: () => boolean) {
+  // Refuse outright on runtimes that cannot bind the connection. Bun accepts
+  // `dispatcher` and silently ignores it (its `fetch` is a native
+  // implementation, and it shims the `undici` module too, so neither the
+  // global nor undici's own `fetch` routes through the agent) — the request
+  // would resolve the name itself and connect wherever it landed, with the
+  // pinned lookup never called. Since this path uploads the fetched bytes to a
+  // third party, an unenforceable pin must be a refusal rather than a claim we
+  // cannot keep. The same runtime fact is merely a missed optimization for
+  // utils/apiPreconnect.ts, which skips non-Node runtimes for this reason.
+  const runtime = detectRuntime();
+  if (runtime !== 'node') {
+    throw new OmniDownloadError(
+      `URL media requires the Node runtime to verify the connection target ` +
+        `(refused for safety on ${runtime}): use a local file path instead of ` +
+        `a URL, or run under Node.`,
+    );
+  }
+
+  const undici = await loadUndici();
+
+  // Refuse outright behind a configured proxy, for the same reason as the
+  // Bun case above: the bare pinned Agent below dispatches DIRECTLY, so it
+  // would silently bypass the proxy config.ts installs process-wide (and any
+  // TLS-inspection policy riding on it) — while routing THROUGH the proxy
+  // would hand name resolution to the proxy's CONNECT handling, where the
+  // pinned `connect.lookup` never runs and the SSRF pin becomes
+  // unenforceable. Either way the promise cannot be kept, so refuse.
+  const proxied = detectProxy ? detectProxy() : detectConfiguredProxy(undici);
+  if (proxied) {
+    throw new OmniDownloadError(
+      `URL media fetching is not supported behind a proxy yet (refused): ` +
+        `the connection pinning that enforces SSRF protection cannot be ` +
+        `applied through a proxy. Download the file manually and use a ` +
+        `local path instead.`,
+    );
+  }
+
+  return undici;
+}
+
 /**
  * Stream a media URL into `downloads/<id>.part`.
  *
@@ -247,11 +288,8 @@ export async function downloadMediaUrl(params: {
     );
   }
 
-  // Credentials in the URL are refused explicitly. `resolveNetworkTarget`
-  // would also reject them, but its message says "extension network requests"
-  // (that helper's original caller), which misattributes the reason here. The
-  // check is deliberately silent about the values themselves: OmniDownloadError
-  // messages reach the UI and the debug log.
+  // Refuse credentials here with download-domain wording; never echo their
+  // values in the UI or debug log.
   if (parsed.username || parsed.password) {
     throw new OmniDownloadError(
       `URL media must not embed credentials (refused for safety): ` +
@@ -259,44 +297,7 @@ export async function downloadMediaUrl(params: {
     );
   }
 
-  // Refuse outright on runtimes that cannot bind the connection. Bun accepts
-  // `dispatcher` and silently ignores it (its `fetch` is a native
-  // implementation, and it shims the `undici` module too, so neither the
-  // global nor undici's own `fetch` routes through the agent) — the request
-  // would resolve the name itself and connect wherever it landed, with the
-  // pinned lookup never called. Since this path uploads the fetched bytes to a
-  // third party, an unenforceable pin must be a refusal rather than a claim we
-  // cannot keep. The same runtime fact is merely a missed optimization for
-  // utils/apiPreconnect.ts, which skips non-Node runtimes for this reason.
-  const runtime = detectRuntime();
-  if (runtime !== 'node') {
-    throw new OmniDownloadError(
-      `URL media requires the Node runtime to verify the connection target ` +
-        `(refused for safety on ${runtime}): use a local file path instead of ` +
-        `a URL, or run under Node.`,
-    );
-  }
-
-  const undici = await loadUndici();
-
-  // Refuse outright behind a configured proxy, for the same reason as the
-  // Bun case above: the bare pinned Agent below dispatches DIRECTLY, so it
-  // would silently bypass the proxy config.ts installs process-wide (and any
-  // TLS-inspection policy riding on it) — while routing THROUGH the proxy
-  // would hand name resolution to the proxy's CONNECT handling, where the
-  // pinned `connect.lookup` never runs and the SSRF pin becomes
-  // unenforceable. Either way the promise cannot be kept, so refuse.
-  const proxied = params.detectProxy
-    ? params.detectProxy()
-    : detectConfiguredProxy(undici);
-  if (proxied) {
-    throw new OmniDownloadError(
-      `URL media fetching is not supported behind a proxy yet (refused): ` +
-        `the connection pinning that enforces SSRF protection cannot be ` +
-        `applied through a proxy. Download the file manually and use a ` +
-        `local path instead.`,
-    );
-  }
+  const undici = await getMediaDownloadClient(params.detectProxy);
 
   // Local filesystem failures (ENOTDIR, EROFS, EACCES) must stay inside the
   // OmniDownloadError contract, and fs error text embeds the absolute
@@ -363,11 +364,8 @@ export async function downloadMediaUrl(params: {
         // Fail closed: unlike the general web-fetch path, these bytes are
         // uploaded to a third party, so "could not verify" must mean "do not
         // fetch" rather than "connect and hope". The resolver's own text is
-        // translated rather than echoed: resolveNetworkTarget phrases its
-        // errors as "Extension network host …" (that helper's original
-        // caller), the same misattribution the credentials check above
-        // avoids — and nothing server-controlled beyond the hostname may
-        // enter the message anyway.
+        // translated into download-domain phrasing rather than echoed, and
+        // nothing server-controlled beyond the hostname may enter the message.
         const text = err instanceof Error ? err.message : String(err);
         const reason = /blocked address/i.test(text)
           ? 'resolved to a non-public address'

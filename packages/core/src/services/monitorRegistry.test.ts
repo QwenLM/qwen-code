@@ -14,12 +14,19 @@ import {
   type Mock,
 } from 'vitest';
 import {
+  MAX_RECENT_MONITOR_EVENT_LINE_CHARS,
+  MAX_RECENT_MONITOR_EVENTS,
+  MAX_RECENT_MONITOR_EVENTS_BYTES,
   MAX_RETAINED_TERMINAL_MONITORS,
   MonitorRegistry,
   type MonitorNotificationMeta,
   type MonitorTaskRegistration,
 } from './monitorRegistry.js';
-import { todoWorkChainContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
+import { runWithInvocationContext } from '../utils/invocation-context.js';
 
 type Opts = Partial<MonitorTaskRegistration>;
 
@@ -141,6 +148,59 @@ describe('MonitorRegistry', () => {
     );
 
     expect(entry.todoWorkChainId).toBe('work-chain-1');
+  });
+
+  it('carries the registering turn on the terminal notification', () => {
+    const callback = vi.fn();
+    registry.setNotificationCallback(callback);
+    const entry = promptIdContext.run('turn-42', () =>
+      registry.register(createEntry()),
+    );
+
+    registry.complete('mon-1', 0);
+
+    expect(entry.sourceTurnId).toBe('turn-42');
+    expect(nth(callback)[2].sourceTurnId).toBe('turn-42');
+  });
+
+  it('leaves the registering turn unattributed without turn context', () => {
+    const callback = vi.fn();
+    registry.setNotificationCallback(callback);
+    const entry = registry.register(createEntry());
+
+    registry.complete('mon-1', 0);
+
+    expect(entry.sourceTurnId).toBeUndefined();
+    expect(nth(callback)[2].sourceTurnId).toBeUndefined();
+  });
+
+  // In a daemon/ACP session the two stores hold different values: the
+  // invocation store carries the bridge-minted promptId the consumer matches
+  // on, while `promptIdContext` carries `${sessionId}########${turn}`. Testing
+  // only the latter would let a regression that drops the invocation arm stay
+  // green while every result silently reverts to a separate automatic turn.
+  it('prefers the invocation-context turn over the prompt-id context', () => {
+    const callback = vi.fn();
+    registry.setNotificationCallback(callback);
+    const entry = promptIdContext.run('local-turn', () =>
+      runWithInvocationContext(
+        { version: 1, sessionId: 's', promptId: 'invocation-turn' },
+        () => registry.register(createEntry()),
+      ),
+    );
+
+    registry.complete('mon-1', 0);
+
+    expect(entry.sourceTurnId).toBe('invocation-turn');
+    expect(nth(callback)[2].sourceTurnId).toBe('invocation-turn');
+  });
+
+  it('keeps a caller-supplied turn instead of re-attributing it', () => {
+    const entry = promptIdContext.run('ctx-turn', () =>
+      registry.register(createEntry({ sourceTurnId: 'caller-turn' })),
+    );
+
+    expect(entry.sourceTurnId).toBe('caller-turn');
   });
 
   it('emits event notification via callback', () => {
@@ -807,6 +867,82 @@ describe('MonitorRegistry', () => {
       const { callback } = watch({ idleTimeoutMs: 100 });
       vi.advanceTimersByTime(100);
       expect(terminalCalls(callback)).toHaveLength(1);
+    });
+  });
+
+  describe('recentEvents ring buffer and cwd metadata', () => {
+    it('initializes recentEvents on register, preserves cwd, sanitizes and truncates event lines', () => {
+      vi.setSystemTime(1_700_000_000_000);
+      const entry = reg('mon-ring', { cwd: '/workspace/app' });
+      expect(entry.cwd).toBe('/workspace/app');
+      expect(entry.recentEvents).toEqual([]);
+
+      registry.emitEvent(
+        'mon-ring',
+        '\u001b[32mREADY\u001b[0m\u0007\u202e server started',
+      );
+      vi.advanceTimersByTime(1_500);
+      registry.emitEvent(
+        'mon-ring',
+        'x'.repeat(MAX_RECENT_MONITOR_EVENT_LINE_CHARS + 100),
+      );
+
+      expect(entry.recentEvents).toHaveLength(2);
+      expect(entry.recentEvents![0]).toEqual({
+        at: 1_700_000_000_000,
+        line: '[32mREADY[0m server started',
+      });
+      expect(entry.recentEvents![0]!.line.includes('\u001b')).toBe(false);
+      expect(entry.recentEvents![0]!.line.includes('\u0007')).toBe(false);
+      expect(entry.recentEvents![0]!.line.includes('\u202e')).toBe(false);
+      expect(entry.recentEvents![1]!.at).toBe(1_700_000_001_500);
+      expect(entry.recentEvents![1]!.line.length).toBe(
+        MAX_RECENT_MONITOR_EVENT_LINE_CHARS,
+      );
+      expect(entry.recentEvents![1]!.line.endsWith('…')).toBe(true);
+    });
+
+    it('caps recentEvents at MAX_RECENT_MONITOR_EVENTS keeping the newest events in order', () => {
+      const entry = reg('mon-cap', { maxEvents: 200 });
+      const total = MAX_RECENT_MONITOR_EVENTS + 15;
+      for (let i = 1; i <= total; i++) {
+        vi.advanceTimersByTime(10);
+        registry.emitEvent('mon-cap', `event-${i}`);
+      }
+
+      expect(entry.eventCount).toBe(total);
+      expect(entry.recentEvents).toHaveLength(MAX_RECENT_MONITOR_EVENTS);
+      expect(entry.recentEvents![0]!.line).toBe('event-16');
+      expect(entry.recentEvents![entry.recentEvents!.length - 1]!.line).toBe(
+        `event-${total}`,
+      );
+
+      registry.complete('mon-cap', 0);
+      registry.emitEvent('mon-cap', 'after-complete');
+      expect(entry.recentEvents).toHaveLength(MAX_RECENT_MONITOR_EVENTS);
+      expect(entry.recentEvents![entry.recentEvents!.length - 1]!.line).toBe(
+        `event-${total}`,
+      );
+    });
+
+    it('enforces MAX_RECENT_MONITOR_EVENTS_BYTES aggregate UTF-8 cap while keeping the newest event', () => {
+      const entry = reg('mon-bytes', { maxEvents: 100 });
+      const padding = 'y'.repeat(MAX_RECENT_MONITOR_EVENT_LINE_CHARS - 10);
+      for (let i = 1; i <= MAX_RECENT_MONITOR_EVENTS; i++) {
+        vi.advanceTimersByTime(10);
+        registry.emitEvent(
+          'mon-bytes',
+          `evt-${String(i).padStart(2, '0')}-${padding}`,
+        );
+      }
+      const events = entry.recentEvents!;
+      const totalBytes = events.reduce(
+        (sum, ev) => sum + Buffer.byteLength(ev.line, 'utf8'),
+        0,
+      );
+      expect(totalBytes).toBeLessThanOrEqual(MAX_RECENT_MONITOR_EVENTS_BYTES);
+      expect(events.length).toBeLessThan(MAX_RECENT_MONITOR_EVENTS);
+      expect(events[events.length - 1]!.line).toMatch(/^evt-50-/);
     });
   });
 });

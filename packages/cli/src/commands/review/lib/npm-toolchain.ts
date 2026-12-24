@@ -4,8 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { BuildTestReport, CommandResult } from '../build-test.js';
 import {
   BUILD_MIN_FREE_BYTES,
@@ -16,16 +27,22 @@ import {
 import {
   affectedWorkspaces,
   buildSetFor,
+  chainsCommands,
+  dependencyClosure,
   hasUnmodeledWorkspaceGlob,
   readRootPackage,
   readWorkspaceGlobs,
   readWorkspacePackages,
   reverseDependencyClosure,
+  rootBuildFanOutScript,
   scriptFansOut,
+  workspaceDirFor,
   type WorkspacePackage,
 } from './workspaces.js';
 import { resolveTestScope, type TestScope } from './workspace-scope.js';
 import { DEFAULT_WHOLE_CALL_BUDGET_S } from './build-budget.js';
+import { killedFromOutside, ranOutOfHeap } from './heap.js';
+import { relatedTests, type RelatedSelection } from './related-tests.js';
 import type { ReviewToolchainAdapter, ToolchainRunArgs } from './toolchain.js';
 
 /**
@@ -64,19 +81,214 @@ function testCommand(dir: string): string {
   return dir === '.' ? 'npm test' : `npm test --workspace=${shellArg(dir)}`;
 }
 /**
+ * The command that runs only `dir`'s tests related to the diff. `npm exec`
+ * runs it in the workspace, with the root's `vitest` — selection admits a
+ * suite only where that is the one its `npm test` runs (`sameVitest`).
+ * `--yes=false` overrides the run env's `npm_config_yes`, so a missing
+ * `vitest` is an error rather than a silent install. The paths are
+ * `PATH_TOKEN_RE`-clean, so quoting them is enough.
+ */
+function relatedCommand(dir: string, selection: RelatedSelection): string {
+  const workspace = dir === '.' ? '' : ` --workspace=${shellArg(dir)}`;
+  const config = selection.config ? ` --config "${selection.config}"` : '';
+  return (
+    `npm exec${workspace} --yes=false -- vitest related --run${config} ` +
+    selection.paths.map((p) => `"${p}"`).join(' ')
+  );
+}
+/** `relatedCommand`'s grammar; the dir is its first group. */
+const RELATED_COMMAND_RE =
+  /^npm exec(?: --workspace="([\w@./-]+)")? --yes=false -- vitest related --run(?: --config "(?![-/])[\w@./-]+")?(?: "(?![-/])[\w@./-]+")+$/;
+
+/** The dir a related run ran in (`.` for the root), or undefined for a whole suite. */
+export function relatedTestDir(command: string): string | undefined {
+  const m = RELATED_COMMAND_RE.exec(command);
+  return m ? (m[1] ?? '.') : undefined;
+}
+
+/**
+ * Whether a run found no test to run: vitest prints this and exits 0, unlike
+ * a whole suite that collects nothing (exit 1), so the exit code cannot say
+ * it. Every reader of that fact shares this predicate — one reworded message
+ * is one edit.
+ */
+export function foundNoTests(output: string | undefined): boolean {
+  return /No test files found/.test(output ?? '');
+}
+
+/**
+ * The whole-suite command a related run stands in for (`npm test
+ * --workspace="<dir>"`), or undefined for a command that is not one.
+ */
+export function suiteCommandOf(command: string): string | undefined {
+  const dir = relatedTestDir(command);
+  return dir === undefined ? undefined : testCommand(dir);
+}
+
+/**
+ * Each suite's test command for one run: the related run where `relatedTests`
+ * selects one, the whole suite otherwise. The fresh run and `--resume` build
+ * it from the same tree and plan, so a continuation runs what the first call
+ * would have.
+ */
+function testCommands(
+  root: string,
+  args: Pick<ToolchainRunArgs, 'changedFiles' | 'renamedFrom'>,
+  scope: { globs: string[]; singleRoot: boolean; graph: WorkspacePackage[] },
+): {
+  commandFor: (dir: string) => string;
+  /** Why the suites in `dirs` that could have run related ran whole. */
+  wholeReason: (dirs: string[]) => string | undefined;
+  /** Why nothing in `dirs` was narrowed, when something could have been. */
+  bailReason: (dirs: string[]) => string | undefined;
+} {
+  const related = relatedTests({
+    root,
+    changed: args.changedFiles,
+    renamedFrom: args.renamedFrom ?? [],
+    ownerOf: (file) =>
+      scope.singleRoot ? null : workspaceDirFor(file, scope.globs),
+    reachOf: (dir) => dependencyClosure([dir], scope.graph),
+  });
+  return {
+    commandFor: (dir) => {
+      const selection = related.select(dir);
+      if (!selection) return testCommand(dir);
+      // Only a command the grammar reads back: a dir outside it would run
+      // narrowed with nothing in `relatedTests` to say so.
+      const command = relatedCommand(dir, selection);
+      return RELATED_COMMAND_RE.test(command) ? command : testCommand(dir);
+    },
+    // The diff-level reason publishes only where a suite that could have
+    // narrowed did so BECAUSE of it; a suite that could never narrow under
+    // any diff is not evidence for it.
+    wholeReason: (dirs) =>
+      related.reason !== undefined &&
+      dirs.some(
+        (d) =>
+          related.narrowable(d) && related.bailReason(d) === related.reason,
+      )
+        ? related.reason
+        : undefined,
+    bailReason: (dirs) => {
+      for (const dir of dirs) {
+        if (!related.narrowable(dir)) continue;
+        const bail = related.bailReason(dir);
+        // The diff-level reason has its own sentence.
+        if (bail !== undefined && bail !== related.reason) return bail;
+      }
+      return undefined;
+    },
+  };
+}
+
+/** A test command as prose names it: a related run by its dir. */
+const commandName = (command: string): string => {
+  const dir = relatedTestDir(command);
+  return dir === undefined ? command : `${dirName(dir)} (related tests)`;
+};
+
+/** An outstanding entry: a workspace dir, or a test command, as prose. */
+const outstandingName = (item: string): string =>
+  item === '.' ? dirName(item) : commandName(item);
+
+/** A dir as prose names it: the root is not a workspace. */
+export const dirName = (dir: string): string =>
+  dir === '.' ? 'the root package' : dir;
+
+/**
+ * Why every suite ran whole, for the note — when one could have run related.
+ * Structural too (`wholeSuiteReason`), since a continuation rewrites the note.
+ */
+function wholeSuiteSentence(reason: string | undefined): string {
+  return reason
+    ? ` Every suite ran whole, not only the tests related to the diff, because ${reason}.`
+    : '';
+}
+
+/** Why nothing was narrowed, for the note — actionable, unlike a bare timeout. */
+function narrowNoneSentence(bail: string | undefined): string {
+  return bail
+    ? ` No suite's tests were narrowed to the diff (vitest related): ${bail}.`
+    : '';
+}
+
+/** The dirs whose suite ran only its related tests, sorted. */
+function relatedDirs(test: CommandResult[]): string[] {
+  const dirs = test
+    .map((t) => relatedTestDir(t.command))
+    .filter((d): d is string => d !== undefined);
+  return [...new Set(dirs)].sort();
+}
+
+/**
+ * What the related runs leave out, for the note. A related run that found
+ * nothing to run passes (vitest's `passWithNoTests`), and "Everything
+ * passed" beside it must not read as a suite that ran.
+ */
+function relatedTestsSentence(test: CommandResult[]): string {
+  // A run killed at its deadline returned no verdict, one that failed
+  // without naming a failing test file crashed before any, and one that found
+  // nothing ran nothing: none is coverage. The timeout and the failure have
+  // their own sentences; the empty run gets the second one below.
+  const none = relatedDirs(
+    test.filter(
+      (t) => t.exitCode === 0 && /No test files found/.test(t.output),
+    ),
+  );
+  const ran = relatedDirs(
+    test.filter(
+      (t) =>
+        !t.timedOut && (t.exitCode === 0 || (t.failingFiles?.length ?? 0) > 0),
+    ),
+  ).filter((d) => !none.includes(d));
+  const names = (dirs: string[]): string => dirs.map(dirName).join(', ');
+  return (
+    (ran.length > 0
+      ? ` In ${names(ran)}, only the tests related to the diff ran ` +
+        '(`vitest related`: the tests that import a changed file, name one, ' +
+        'or import a module that names one) — not the whole suite. A test ' +
+        'that reads a changed file without naming it, lists a directory, or ' +
+        'builds the name at run time is not among them.'
+      : '') +
+    (none.length > 0
+      ? ` In ${names(none)}, no test is related to the diff, so none ran.`
+      : '')
+  );
+}
+/**
+ * The effective npm lockfile `npm ci` reads: `npm-shrinkwrap.json` takes
+ * precedence over `package-lock.json` when both exist (R2-1). Uses `lstatSync`
+ * (via `pathEntryExists`) so a dangling symlink shrinkwrap is still detected
+ * and rejected fail-closed rather than silently skipped.
+ */
+export function effectiveNpmLockfile(
+  root: string,
+): 'npm-shrinkwrap.json' | 'package-lock.json' | null {
+  if (pathEntryExists(join(root, 'npm-shrinkwrap.json'))) {
+    return 'npm-shrinkwrap.json';
+  }
+  if (pathEntryExists(join(root, 'package-lock.json'))) {
+    return 'package-lock.json';
+  }
+  return null;
+}
+
+/**
  * The installer a repo's lockfile calls for, or null when it commits neither.
- * `pnpm-lock.yaml` alone means pnpm. Beside a `package-lock.json` (a repo
- * mid-migration commits both) the root manifest's `packageManager` decides,
- * and anything but `pnpm@…` keeps npm, so an npm repo installs exactly as
- * before. Only the install differs: scripts still run through `npm run`.
+ * `pnpm-lock.yaml` alone means pnpm. Beside an npm lockfile
+ * (`npm-shrinkwrap.json` or `package-lock.json`, e.g. a repo mid-migration)
+ * the root manifest's `packageManager` decides, and anything but `pnpm@…`
+ * keeps npm, so an npm repo installs exactly as before. Only the install
+ * differs: scripts still run through `npm run`.
  */
 export function lockfileInstaller(root: string): 'npm' | 'pnpm' | null {
-  const npmLock = existsSync(join(root, 'package-lock.json'));
+  const npmLock = effectiveNpmLockfile(root) !== null;
   if (!existsSync(join(root, 'pnpm-lock.yaml'))) return npmLock ? 'npm' : null;
   if (!npmLock) return 'pnpm';
   try {
     const manager: unknown = JSON.parse(
-      readFileSync(join(root, 'package.json'), 'utf8'),
+      stripUtf8Bom(readFileSync(join(root, 'package.json'), 'utf8')),
     )?.packageManager;
     return typeof manager === 'string' && manager.startsWith('pnpm@')
       ? 'pnpm'
@@ -84,6 +296,658 @@ export function lockfileInstaller(root: string): 'npm' | 'pnpm' | null {
   } catch {
     return 'npm';
   }
+}
+
+export const OFFLINE_SCRIPTS_STAMP = '.qwen-offline-scripts-complete';
+
+export function lockfileInstallCommand(
+  installer: 'npm' | 'pnpm',
+  opts?: { ignoreScripts?: boolean; storeDir?: string },
+): string {
+  const ignore = opts?.ignoreScripts === true;
+  if (installer === 'pnpm') {
+    if (ignore) {
+      const storeFlag = opts?.storeDir ? ` --store-dir ${opts.storeDir}` : '';
+      return `corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only${storeFlag}`;
+    }
+    return 'corepack pnpm install --frozen-lockfile --reporter=append-only';
+  }
+  return ignore
+    ? 'npm ci --no-audit --no-fund --ignore-scripts'
+    : 'npm ci --no-audit --no-fund';
+}
+
+export function lockfileOfflineRebuildCommand(
+  installer: 'npm' | 'pnpm',
+  opts?: { storeDir?: string },
+): string {
+  if (installer === 'pnpm') {
+    const storeFlag = opts?.storeDir ? ` --store-dir ${opts.storeDir}` : '';
+    return `corepack pnpm install --frozen-lockfile --offline --reporter=append-only${storeFlag}`;
+  }
+  return 'npm rebuild --no-audit --no-fund && npm run prepare --if-present';
+}
+
+function stripUtf8Bom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+const GIT_DEP_SPEC_RE =
+  /^(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|github:|gitlab:|bitbucket:|gist:|sourcehut:)/i;
+const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:[#?].*)?$/;
+const NPM_ALIAS_SPEC_RE = /^npm:(?:@[^/@]+\/)?[^@]+@(.+)$/i;
+const GIT_URL_SUFFIX_RE = /\.git(?:[#?]|$)/i;
+
+const MAX_NPM_ALIAS_DEPTH = 32;
+
+function isGitResolvedSpec(
+  value: unknown,
+  opts?: { allowBareShorthand?: boolean },
+): boolean {
+  if (typeof value !== 'string') return false;
+  let trimmed = value.trim();
+  if (!trimmed) return false;
+  let allowBareShorthand = opts?.allowBareShorthand === true;
+  // Unwrap nested `npm:` aliases iteratively with a fail-closed depth cap so a
+  // repository-controlled lockfile with deep `npm:a@npm:a@...` nesting cannot
+  // trigger a stack overflow `RangeError` (Verify R4 Finding 1).
+  for (let depth = 0; ; depth++) {
+    const aliasMatch = NPM_ALIAS_SPEC_RE.exec(trimmed);
+    if (!aliasMatch) break;
+    if (depth >= MAX_NPM_ALIAS_DEPTH) return true;
+    trimmed = aliasMatch[1]!.trim();
+    if (!trimmed) return false;
+    allowBareShorthand = true;
+  }
+  if (GIT_DEP_SPEC_RE.test(trimmed)) return true;
+  if (allowBareShorthand && GITHUB_SHORTHAND_RE.test(trimmed)) {
+    return true;
+  }
+  // Catch https://.../repo.git or https://.../repo.git#<sha> (not registry .tgz tarballs).
+  if (
+    /^https?:\/\//i.test(trimmed) &&
+    GIT_URL_SUFFIX_RE.test(trimmed) &&
+    !/\.tgz(?:[?#]|$)/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findGitDepInNpmLock(lock: Record<string, unknown>): string | null {
+  const packages = lock['packages'];
+  if (packages && typeof packages === 'object') {
+    for (const [pkgKey, entry] of Object.entries(
+      packages as Record<string, unknown>,
+    )) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const isLocalLink = rec['link'] === true;
+      if (
+        isGitResolvedSpec(rec['resolved'], {
+          allowBareShorthand: !isLocalLink,
+        })
+      ) {
+        return `package "${pkgKey || '(root)'}" resolves via git (${String(rec['resolved'])})`;
+      }
+      if (isGitResolvedSpec(rec['version'], { allowBareShorthand: true })) {
+        return `package "${pkgKey || '(root)'}" uses git version spec (${String(rec['version'])})`;
+      }
+    }
+  }
+  const scanLegacyDeps = (deps: unknown): string | null => {
+    if (!deps || typeof deps !== 'object') return null;
+    for (const [name, entry] of Object.entries(
+      deps as Record<string, unknown>,
+    )) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (isGitResolvedSpec(rec['resolved'], { allowBareShorthand: true })) {
+        return `dependency "${name}" resolves via git (${String(rec['resolved'])})`;
+      }
+      if (isGitResolvedSpec(rec['version'], { allowBareShorthand: true })) {
+        return `dependency "${name}" uses git version spec (${String(rec['version'])})`;
+      }
+      const nested = scanLegacyDeps(rec['dependencies']);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  return scanLegacyDeps(lock['dependencies']);
+}
+
+function pathEntryExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Path-component containment check (R3-12): unlike a bare `startsWith('..')`,
+ * an in-tree directory whose name starts with two dots (e.g. `..vendor` or
+ * `..cache`) stays inside `canonicalRoot`.
+ */
+function isInsideCanonicalRoot(
+  canonicalRoot: string,
+  realPath: string,
+): boolean {
+  const rel = relative(canonicalRoot, realPath);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+const MAX_CONFIG_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_LOCKFILE_BYTES = 64 * 1024 * 1024;
+
+type SafeReadResult =
+  | { kind: 'absent' }
+  | { kind: 'ok'; text: string }
+  | { kind: 'error'; reason: string };
+
+/**
+ * Bounded, symlink-contained file reader for untrusted repository files
+ * inspected before Phase 1 (R3-11): refuses dangling symlinks, symlinks
+ * escaping `canonicalRoot`, non-regular files (e.g. `/dev/zero`), and files
+ * exceeding `maxBytes`.
+ */
+function readSafeRepoFile(
+  canonicalRoot: string,
+  root: string,
+  relPath: string,
+  maxBytes: number,
+): SafeReadResult {
+  const filePath = join(root, relPath);
+  if (!pathEntryExists(filePath)) return { kind: 'absent' };
+  let real: string;
+  try {
+    real = realpathSync(filePath);
+  } catch {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` is an unresolvable symlink`,
+    };
+  }
+  if (!isInsideCanonicalRoot(canonicalRoot, real)) {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` resolves outside the repository root`,
+    };
+  }
+  let st;
+  try {
+    st = statSync(real);
+  } catch {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` could not be inspected`,
+    };
+  }
+  if (!st.isFile()) {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` is not a regular file`,
+    };
+  }
+  if (st.size > maxBytes) {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` exceeds the ${Math.round(maxBytes / (1024 * 1024))} MiB preflight size limit`,
+    };
+  }
+  try {
+    return { kind: 'ok', text: stripUtf8Bom(readFileSync(real, 'utf8')) };
+  } catch {
+    return {
+      kind: 'error',
+      reason: `repository \`${relPath}\` could not be read`,
+    };
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasNonEmptyKey(
+  obj: Record<string, unknown>,
+  lowerNames: ReadonlySet<string>,
+): string | null {
+  for (const [k, v] of Object.entries(obj)) {
+    if (!lowerNames.has(k.toLowerCase())) continue;
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'object' && Object.keys(v as object).length === 0) {
+      continue;
+    }
+    return k;
+  }
+  return null;
+}
+
+/**
+ * Structural preflight gate before online Phase 1 (`isolateInstallScriptsOffline`).
+ *
+ * Returns a human-readable refusal reason (fail-closed) whenever the repository
+ * contains an execution surface that cannot be proved script-free while network
+ * egress and the read-write Corepack mount are open (R2-1, R3-10, R3-11):
+ * - npm: unparseable/out-of-tree/oversized effective lockfile
+ *   (`npm-shrinkwrap.json` when present, otherwise `package-lock.json`) or
+ *   git-protocol / bare-shorthand dependencies (which execute `prepare` inside
+ *   npm's git fetch cache during `npm ci --ignore-scripts`).
+ * - pnpm: `configDependencies` (in YAML-parsed `pnpm-workspace.yaml`,
+ *   `package.json`, or YAML-parsed `pnpm-lock.yaml`, which pnpm fetches before
+ *   `pnpm fetch`), `hooks` in `pnpm-workspace.yaml`, or unreadable/dangling/
+ *   out-of-tree/non-regular `.npmrc`, `pnpm-workspace.yaml`, `package.json`, or
+ *   `pnpm-lock.yaml`. Git-resolved pnpm lockfile entries are allowed because
+ *   `pnpm fetch --ignore-scripts --ignore-pnpmfile` suppresses git-dep build
+ *   scripts (R3-10); `.pnpmfile.{cjs,mjs}` and `pnpmfileChecksum` also pass
+ *   because Phase 1 suppresses them and Phase 2 executes them offline.
+ */
+export function checkOnlineInstallSafety(
+  root: string,
+  installer: 'npm' | 'pnpm',
+): string | null {
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch {
+    return 'repository root could not be canonicalised for online install preflight';
+  }
+
+  if (installer === 'npm') {
+    const lockName = effectiveNpmLockfile(root) ?? 'package-lock.json';
+    const lockRead = readSafeRepoFile(
+      canonicalRoot,
+      root,
+      lockName,
+      MAX_LOCKFILE_BYTES,
+    );
+    if (lockRead.kind === 'absent') {
+      return `${lockName} is missing and cannot be verified for script-free online acquisition`;
+    }
+    if (lockRead.kind === 'error') {
+      return `${lockRead.reason} and cannot be verified for script-free online acquisition`;
+    }
+    let parsedLock: unknown;
+    try {
+      parsedLock = JSON.parse(lockRead.text);
+    } catch {
+      return `${lockName} could not be parsed to verify script-free online acquisition`;
+    }
+    if (!isPlainRecord(parsedLock)) {
+      return `${lockName} is not a valid JSON object`;
+    }
+    const gitHit = findGitDepInNpmLock(parsedLock);
+    if (gitHit) {
+      return (
+        `${gitHit}; \`npm ci --ignore-scripts\` still executes \`prepare\` ` +
+        'inside npm’s git fetch cache while network egress is open'
+      );
+    }
+    return null;
+  }
+
+  // installer === 'pnpm'
+  const npmrcRead = readSafeRepoFile(
+    canonicalRoot,
+    root,
+    '.npmrc',
+    MAX_CONFIG_FILE_BYTES,
+  );
+  if (npmrcRead.kind === 'error') {
+    return `${npmrcRead.reason} to verify safe online acquisition`;
+  }
+
+  const wsYamlRead = readSafeRepoFile(
+    canonicalRoot,
+    root,
+    'pnpm-workspace.yaml',
+    MAX_CONFIG_FILE_BYTES,
+  );
+  if (wsYamlRead.kind === 'error') {
+    return `${wsYamlRead.reason} to verify absence of online pnpm hooks`;
+  }
+  if (wsYamlRead.kind === 'ok') {
+    let parsedWs: unknown;
+    try {
+      parsedWs = parseYaml(wsYamlRead.text);
+    } catch {
+      return 'repository `pnpm-workspace.yaml` could not be parsed as YAML to verify absence of online pnpm hooks';
+    }
+    if (parsedWs !== null && parsedWs !== undefined) {
+      if (!isPlainRecord(parsedWs)) {
+        return 'repository `pnpm-workspace.yaml` is not a YAML mapping and cannot be verified safe for online fetch';
+      }
+      const forbiddenWsKey = hasNonEmptyKey(
+        parsedWs,
+        new Set(['configdependencies', 'hooks']),
+      );
+      if (forbiddenWsKey) {
+        return `repository \`pnpm-workspace.yaml\` configures \`${forbiddenWsKey}\` that can execute during online fetch`;
+      }
+    }
+  }
+
+  const rootPkgRead = readSafeRepoFile(
+    canonicalRoot,
+    root,
+    'package.json',
+    MAX_CONFIG_FILE_BYTES,
+  );
+  if (rootPkgRead.kind === 'error') {
+    return `${rootPkgRead.reason} to verify absence of \`pnpm.configDependencies\``;
+  }
+  if (rootPkgRead.kind === 'ok') {
+    let parsedPkg: unknown;
+    try {
+      parsedPkg = JSON.parse(rootPkgRead.text);
+    } catch {
+      return 'repository `package.json` could not be parsed to verify absence of `pnpm.configDependencies`';
+    }
+    if (!isPlainRecord(parsedPkg)) {
+      return 'repository `package.json` is not a JSON object';
+    }
+    const pnpmSection = parsedPkg['pnpm'];
+    if (isPlainRecord(pnpmSection)) {
+      const cfgKey = hasNonEmptyKey(
+        pnpmSection,
+        new Set(['configdependencies']),
+      );
+      if (cfgKey) {
+        return 'repository `package.json` configures `pnpm.configDependencies`, which execute during online fetch';
+      }
+    }
+  }
+
+  const pnpmLockRead = readSafeRepoFile(
+    canonicalRoot,
+    root,
+    'pnpm-lock.yaml',
+    MAX_LOCKFILE_BYTES,
+  );
+  if (pnpmLockRead.kind === 'absent') {
+    return 'pnpm-lock.yaml is missing and cannot be verified for script-free online acquisition';
+  }
+  if (pnpmLockRead.kind === 'error') {
+    return `${pnpmLockRead.reason} to verify script-free online acquisition`;
+  }
+  let parsedPnpmLock: unknown;
+  try {
+    parsedPnpmLock = parseYaml(pnpmLockRead.text);
+  } catch {
+    return '`pnpm-lock.yaml` could not be parsed as YAML to verify script-free online acquisition';
+  }
+  if (!isPlainRecord(parsedPnpmLock)) {
+    return '`pnpm-lock.yaml` is not a YAML mapping and cannot be verified for script-free online acquisition';
+  }
+  if (hasNonEmptyKey(parsedPnpmLock, new Set(['configdependencies']))) {
+    return '`pnpm-lock.yaml` pins `configDependencies`, which cannot be proved script-free during online fetch';
+  }
+  return null;
+}
+
+/**
+ * Atomic file write via sibling temp file + rename so an EACCES/ENOSPC error
+ * never truncates the original repository manifest in place (R3-2).
+ */
+function atomicWriteFile(targetPath: string, data: string | Buffer): void {
+  const dir = dirname(targetPath);
+  const tmpPath = join(
+    dir,
+    `.qwen-manifest-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`,
+  );
+  let mode: number | undefined;
+  try {
+    mode = statSync(targetPath).mode & 0o777;
+  } catch {
+    mode = undefined;
+  }
+  try {
+    writeFileSync(tmpPath, data);
+    if (mode !== undefined) {
+      try {
+        chmodSync(tmpPath, mode);
+      } catch {
+        // Best-effort permission preservation.
+      }
+    }
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    throw err;
+  }
+}
+
+type StripScriptsOutcome<T> =
+  | { ok: true; value: T; restoreErrors: string[] }
+  | { ok: false; reason: string };
+
+/**
+ * Temporarily strip `scripts` from the root `package.json`, every workspace
+ * `package.json`, every local `file:` dependency `package.json`, and every
+ * non-`node_modules` local package recorded in the effective npm lockfile
+ * (`npm-shrinkwrap.json` or `package-lock.json`) during online npm Phase 1,
+ * then restore every modified file byte-for-byte via atomic temp+rename in
+ * `finally` before offline Phase 2 runs.
+ *
+ * Handles UTF-8 BOM manifests (preserving the exact original bytes on restore)
+ * and resolves in-tree symlinked manifests. Fails closed on out-of-tree or
+ * dangling symlinks, corrupt JSON, unwritable manifests, or restoration
+ * failures (R2-1, R3-2, R3-12).
+ */
+function withStrippedManifestScripts<T>(
+  root: string,
+  workspaceDirs: readonly string[],
+  fn: () => T,
+): StripScriptsOutcome<T> {
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch {
+    return {
+      ok: false,
+      reason:
+        'repository root could not be canonicalised before stripping manifest scripts',
+    };
+  }
+
+  const candidates = new Set<string>([join(root, 'package.json')]);
+  for (const dir of workspaceDirs) {
+    if (dir && dir !== '.') candidates.add(join(root, dir, 'package.json'));
+  }
+  const npmLockName = effectiveNpmLockfile(root);
+  if (npmLockName) {
+    const lockRead = readSafeRepoFile(
+      canonicalRoot,
+      root,
+      npmLockName,
+      MAX_LOCKFILE_BYTES,
+    );
+    if (lockRead.kind === 'ok') {
+      try {
+        const lock = JSON.parse(lockRead.text) as {
+          packages?: Record<string, unknown>;
+        };
+        if (isPlainRecord(lock) && isPlainRecord(lock.packages)) {
+          for (const pkgKey of Object.keys(lock.packages)) {
+            if (
+              !pkgKey ||
+              pkgKey.startsWith('node_modules/') ||
+              pkgKey.includes('/node_modules/')
+            ) {
+              continue;
+            }
+            candidates.add(join(root, pkgKey, 'package.json'));
+          }
+        }
+      } catch {
+        // Already checked fail-closed by `checkOnlineInstallSafety()`.
+      }
+    }
+  }
+
+  // BFS-collect local `file:` dependencies across root, workspaces, lockfile
+  // local packages, and transitive `file:` -> `file:` chains (never reading
+  // manifests outside `canonicalRoot`).
+  const queue = [...candidates];
+  const scanned = new Set<string>();
+  while (queue.length > 0) {
+    const manifestPath = queue.shift()!;
+    if (scanned.has(manifestPath)) continue;
+    scanned.add(manifestPath);
+    try {
+      const real = realpathSync(manifestPath);
+      if (!isInsideCanonicalRoot(canonicalRoot, real)) continue;
+      const st = statSync(real);
+      if (!st.isFile() || st.size > MAX_CONFIG_FILE_BYTES) continue;
+      const parsed = JSON.parse(
+        stripUtf8Bom(readFileSync(real, 'utf8')),
+      ) as Record<string, unknown>;
+      if (!isPlainRecord(parsed)) continue;
+      const manifestDir = dirname(manifestPath);
+      for (const field of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+      ] as const) {
+        const deps = parsed[field];
+        if (!isPlainRecord(deps)) continue;
+        for (const spec of Object.values(deps)) {
+          if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+          const targetDir = resolve(manifestDir, spec.slice('file:'.length));
+          const childManifest = join(targetDir, 'package.json');
+          if (!candidates.has(childManifest)) {
+            candidates.add(childManifest);
+            queue.push(childManifest);
+          }
+        }
+      }
+    } catch {
+      // Unparseable or dangling manifest will be caught fail-closed in the strip loop below.
+    }
+  }
+
+  const backups: Array<{ path: string; raw: Buffer }> = [];
+  const restoreAll = (): string[] => {
+    const failed: string[] = [];
+    for (const { path: file, raw } of backups) {
+      try {
+        atomicWriteFile(file, raw);
+      } catch {
+        failed.push(relative(canonicalRoot, file) || 'package.json');
+      }
+    }
+    return failed;
+  };
+
+  const seenRealPaths = new Set<string>();
+  for (const file of candidates) {
+    let lst;
+    try {
+      lst = lstatSync(file);
+    } catch {
+      // Candidate does not exist on disk.
+      continue;
+    }
+    let real: string;
+    try {
+      real = realpathSync(file);
+    } catch {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(root, file) || 'package.json'}\` is an unresolvable symlink and cannot be neutralized`,
+      };
+    }
+    if (!isInsideCanonicalRoot(canonicalRoot, real)) {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(root, file) || 'package.json'}\` resolves outside the repository root and cannot be neutralized`,
+      };
+    }
+    let st;
+    try {
+      st = statSync(real);
+    } catch {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(root, file) || 'package.json'}\` could not be inspected`,
+      };
+    }
+    if (lst.isSymbolicLink()) {
+      if (!st.isFile()) {
+        restoreAll();
+        return {
+          ok: false,
+          reason: `symlinked manifest \`${relative(root, file) || 'package.json'}\` does not target a regular file`,
+        };
+      }
+    } else if (!lst.isFile()) {
+      continue;
+    }
+    if (st.size > MAX_CONFIG_FILE_BYTES) {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(canonicalRoot, real) || 'package.json'}\` exceeds the manifest size limit`,
+      };
+    }
+
+    if (seenRealPaths.has(real)) continue;
+    seenRealPaths.add(real);
+
+    let raw: Buffer;
+    let parsed: unknown;
+    try {
+      raw = readFileSync(real);
+      parsed = JSON.parse(stripUtf8Bom(raw.toString('utf8')));
+    } catch {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(canonicalRoot, real) || 'package.json'}\` could not be parsed as JSON to strip lifecycle scripts`,
+      };
+    }
+    if (!isPlainRecord(parsed)) {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(canonicalRoot, real) || 'package.json'}\` is not a JSON object`,
+      };
+    }
+    if (!('scripts' in parsed)) continue;
+    const stripped = { ...parsed };
+    delete stripped['scripts'];
+    const relLabel = relative(canonicalRoot, real) || 'package.json';
+    try {
+      atomicWriteFile(real, `${JSON.stringify(stripped, null, 2)}\n`);
+    } catch (err) {
+      restoreAll();
+      const detail =
+        err instanceof Error && err.message ? err.message : String(err);
+      return {
+        ok: false,
+        reason: `manifest \`${relLabel}\` could not be rewritten to strip lifecycle scripts (${detail})`,
+      };
+    }
+    backups.push({ path: real, raw });
+  }
+
+  let value: T;
+  let restoreErrors: string[] = [];
+  try {
+    value = fn();
+  } finally {
+    restoreErrors = restoreAll();
+  }
+  return { ok: true, value, restoreErrors };
 }
 
 /**
@@ -112,8 +976,12 @@ export function npmInstallComplete(root: string): boolean {
  * The character class covers every workspace dir this repo shape produces;
  * a dir exotic enough to fall outside it costs that report its resume (a
  * named refusal, pointing at a fresh run), never a verbatim re-execution.
+ * The related run (`relatedCommand`) is the second form: its paths are
+ * quoted tokens of the same character class, none of them a flag.
  */
-export const TEST_COMMAND_RE = /^npm test(?: --workspace="[\w@./-]+")?$/;
+export const TEST_COMMAND_RE = new RegExp(
+  `${/^npm test(?: --workspace="[\w@./-]+")?$/.source}|${RELATED_COMMAND_RE.source}`,
+);
 
 /**
  * Workspace packages the compiler said it could not resolve.
@@ -167,6 +1035,85 @@ function installFailureFraming(install: CommandResult | null): string {
     'The install failure is an environment/infrastructure result — report it as ' +
     'informational, never as a Critical, and never against this PR. '
   );
+}
+
+/**
+ * What a skipped root build left undone, for the note: `work` is the script
+ * it hands off to, or the root build's own text when it chains more than one
+ * command. Says what the skip was based on — the script was TAKEN for a
+ * whole-monorepo build, read off its text — and what that leaves unknown,
+ * rather than claiming what neither the text nor the manifests can show.
+ */
+function rootBuildSkipNote(work: string): string {
+  return (
+    ` The root \`build\` did not run: it runs \`${work}\`, taken for a build of ` +
+    'every workspace, and this run built only the ones in `buildSet`. Whatever ' +
+    `else \`${work}\` does did not run either — a failure over a file it writes ` +
+    'may come from that, not from the diff.'
+  );
+}
+
+/**
+ * How a failed command died, when it died of memory: of heap exhaustion, or
+ * SIGKILLed from outside. One precedence — heap first — so the build arm, the
+ * test arm and a continuation say the same thing about the same command.
+ */
+function memoryDeath(r: CommandResult): 'heap' | 'killed' | undefined {
+  if (r.timedOut) return undefined;
+  if (ranOutOfHeap(r)) return 'heap';
+  return killedFromOutside(r) ? 'killed' : undefined;
+}
+
+const MEMORY_DEATH = {
+  heap: 'ran out of JavaScript heap.',
+  killed:
+    "was killed (SIGKILL) — most often the kernel's OOM killer or a memory cap.",
+} as const;
+
+/**
+ * What to make of a memory death. `reached`: whether the diff can have
+ * changed what the command compiles or runs — a package it changes, one that
+ * depends on such a package, or the root when it changes a root-level file.
+ * Only a command outside that reach is called infrastructure outright: a type
+ * too big to compile surfaces in its consumers' compile, exactly as a
+ * breaking one does.
+ */
+function memoryDeathVerdict(reached: boolean): string {
+  return reached
+    ? "It is within the diff's reach: if what the diff adds can grow the compile or " +
+        'the run — a deeply recursive or very large type, a big generated file, a ' +
+        'suite that holds far more — that is a finding; otherwise it is an ' +
+        'infrastructure result — report it as informational.'
+    : 'That is an infrastructure result, not a defect in the diff — report it as ' +
+        'informational.';
+}
+
+/**
+ * The note's sentences for failed commands that did not time out, split by
+ * `memoryDeath`. Shared by the fresh run's test phase and by a continuation,
+ * whose note REPLACES the fresh one — a split only the fresh path made would
+ * be undone by the first `--resume`. Every suite ran because the diff reaches
+ * it (the test scope is the reverse-dependency closure of what it changes),
+ * and a continuation cannot recompute the reach of a carried build failure,
+ * so a memory death here gets the reached verdict: the one that cannot
+ * certify a death the diff caused away.
+ */
+function failureSentences(failures: CommandResult[]): string[] {
+  const heap = failures.filter((r) => memoryDeath(r) === 'heap').length;
+  const killed = failures.filter((r) => memoryDeath(r) === 'killed').length;
+  const defects = failures.length - heap - killed;
+  return [
+    defects > 0
+      ? `${defects} command(s) failed. Correlate each error with the diff: a failure ` +
+        'in a file the PR changed is a Critical; one in a file it did not touch is ' +
+        'pre-existing.'
+      : '',
+    heap > 0 ? `${heap} command(s) ${MEMORY_DEATH.heap}` : '',
+    killed > 0
+      ? `${killed} command(s) ${MEMORY_DEATH.killed.replace('was', 'were')}`
+      : '',
+    heap + killed > 0 ? memoryDeathVerdict(true) : '',
+  ].filter(Boolean);
 }
 
 /**
@@ -235,9 +1182,13 @@ function resumeNpmToolchain(
     ...pendingDirs.filter((d) => affectedSet.has(d)),
     ...pendingDirs.filter((d) => !affectedSet.has(d)),
   ];
+  const commands = testCommands(root, args, scopeOf(root));
   const work: Array<{ command: string; dir: string | null }> = [
     ...retryCommands.map((command) => ({ command, dir: null })),
-    ...orderedPending.map((dir) => ({ command: testCommand(dir), dir })),
+    ...orderedPending.map((dir) => ({
+      command: commands.commandFor(dir),
+      dir,
+    })),
   ];
   if (work.length === 0) {
     // "Every suite ran" and "no suite ever ran" both reach here with nothing
@@ -375,7 +1326,7 @@ function resumeNpmToolchain(
       liveSegments.push(
         `a --resume call ran ${ranDirs.length + replaced.size} more ` +
           `command(s), ${outstanding.length} still to run: ` +
-          outstanding.join(', '),
+          outstanding.map(outstandingName).join(', '),
       );
     }
     // NOT an else: a resume can leave BOTH unattempted work and suites
@@ -394,7 +1345,7 @@ function resumeNpmToolchain(
       liveSegments.push(
         `a --resume call left ${provisionalOnly.length} command(s) ` +
           `provisional (killed on a budget-shortened deadline): ` +
-          `${provisionalOnly.join(', ')}`,
+          `${provisionalOnly.map(commandName).join(', ')}`,
       );
     }
     const caveat = liveSegments.join('; ');
@@ -413,6 +1364,24 @@ function resumeNpmToolchain(
     ...previous.timedOut.filter((c) => !replaced.has(c)),
     ...fresh.filter((r) => r.timedOut).map((r) => r.command),
   ];
+  // Recomputed like `relatedTests`: the same diff gives the same reason, and
+  // only for a continuation that has suites in hand — a merged run with an
+  // empty `test[]` has nothing it can say ran whole.
+  const related = relatedDirs(mergedTest);
+  const whole =
+    mergedTest.length > 0
+      ? commands.wholeReason([
+          ...(prevScope?.workspaces ?? previous.affected),
+          ...pendingDirs,
+        ])
+      : undefined;
+  const notNarrowed =
+    mergedTest.length > 0 && related.length === 0
+      ? commands.bailReason([
+          ...(prevScope?.workspaces ?? previous.affected),
+          ...pendingDirs,
+        ])
+      : undefined;
   const merged: BuildTestReport = {
     ...previous,
     test: mergedTest,
@@ -442,10 +1411,43 @@ function resumeNpmToolchain(
         timedOut,
         [...stillPending, ...unattemptedRetries],
         stillClamped,
-      ) + (testScope?.caveat ? ` Caveat: ${testScope.caveat}.` : ''),
+      ) +
+      relatedTestsSentence(mergedTest) +
+      wholeSuiteSentence(whole) +
+      narrowNoneSentence(notNarrowed) +
+      (testScope?.caveat ? ` Caveat: ${testScope.caveat}.` : ''),
     ...(testScope ? { testScope } : {}),
   };
+  // Read off the merged commands, not carried: a continuation's suites are
+  // related or whole by the same selection, and the field names both.
+  if (related.length > 0) merged.relatedTests = related;
+  else delete merged.relatedTests;
+  if (whole) merged.wholeSuiteReason = whole;
+  else delete merged.wholeSuiteReason;
   return merged;
+}
+
+/**
+ * The scope graph as the fresh run reads it, for a continuation: it runs no
+ * scope decision of its own, but its related runs need what each suite can
+ * import from.
+ */
+function scopeOf(root: string): {
+  globs: string[];
+  singleRoot: boolean;
+  graph: WorkspacePackage[];
+} {
+  const globs = readWorkspaceGlobs(root);
+  const rootPkg = readRootPackage(root);
+  const singleRoot = globs.length === 0 && rootPkg !== null;
+  const { packages } = readWorkspacePackages(root);
+  const graph =
+    singleRoot && rootPkg
+      ? [rootPkg]
+      : rootPkg
+        ? [rootPkg, ...packages]
+        : packages;
+  return { globs, singleRoot, graph };
 }
 
 /** The merged report's one-line story, rewritten for the continued run. */
@@ -469,15 +1471,15 @@ function resumedNote(
     // a brief whose standing rule is to correlate failures with the diff.
     installFailureFraming(previous.install) +
       `Continued from a previous build-test call (install and build reused: ` +
-      `${previous.build.length} build command(s) already ran).`,
+      `${previous.build.length} build command(s) already ran).` +
+      // The reused build is the one that skipped it: say so again.
+      (previous.skippedRootBuild
+        ? rootBuildSkipNote(previous.skippedRootBuild)
+        : ''),
   ];
-  if (failures.length > 0) {
-    parts.push(
-      `${failures.length} command(s) failed. Correlate each error with the ` +
-        `diff: a failure in a file the PR changed is a Critical; one in a file ` +
-        `it did not touch is pre-existing.`,
-    );
-  }
+  // Split the way the fresh note is: the heap and outside-kill readings ride
+  // on the carried results, and this note replaces the one that said them.
+  parts.push(...failureSentences(failures));
   if (timedOut.length > 0) {
     parts.push(
       `${timedOut.length} command(s) ran out of time — infrastructure, not a ` +
@@ -494,7 +1496,8 @@ function resumedNote(
   if (stillPending.length > 0) {
     parts.push(
       `The budget was spent with ${stillPending.length} command(s) still to ` +
-        `run — not run: ${stillPending.join(', ')}. Resume again to reach them.`,
+        `run — not run: ${stillPending.map(commandName).join(', ')}. Resume ` +
+        'again to reach them.',
     );
   }
   // An unattempted retry rides BOTH lists — its command is still-to-run, and
@@ -510,7 +1513,8 @@ function resumedNote(
     parts.push(
       `${provisionalOnly.length} command(s) are still provisional — killed ` +
         `on a deadline the budget shortened, not on their own: ` +
-        `${provisionalOnly.join(', ')}. Resume again to give them a full one.`,
+        `${provisionalOnly.map(commandName).join(', ')}. Resume again to ` +
+        'give them a full one.',
     );
   }
   if (stillPending.length === 0 && stillClamped.length === 0) {
@@ -648,8 +1652,7 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // cannot drift apart — and it is the same graph for a build-only probe as
   // for the full run, or the merge-base probe measures a different tree than
   // the run it is the baseline for ("same set, same commands, same verdict").
-  // The root goes FIRST: on a name collision a member must win (this repo's
-  // root and packages/cli share the name `@qwen-code/qwen-code`).
+  // On a name collision a member wins over the root (`dependencyEdges`).
   const scopeGraph = !singleRoot && rootPkg ? [rootPkg, ...packages] : packages;
 
   // With no affected workspace there is nothing to run at all. Three diffs land
@@ -776,7 +1779,8 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // is incomplete; a yarn/bun repo that already has a tree is trusted — the build
   // is the authoritative signal, by this command's own argument.
   const installer = lockfileInstaller(root);
-  const installComplete = (): boolean => npmInstallComplete(root);
+  const installComplete =
+    args.installComplete ?? ((): boolean => npmInstallComplete(root));
 
   // A yarn or bun repo (`workspaces` is their syntax too) with no installed tree
   // cannot be installed here: neither installer reads its lockfile, and
@@ -785,7 +1789,10 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // prevent. A review worktree is cold by construction, so this is the common case,
   // not an edge. Hand it to the brief, naming the tool to install with. (The warm
   // case — a tree already present — is trusted below and never reaches here.)
-  if (args.install && !installer && !existsSync(join(root, 'node_modules'))) {
+  const hasExistingDeps = args.installComplete
+    ? args.installComplete()
+    : existsSync(join(root, 'node_modules'));
+  if (args.install && !installer && !hasExistingDeps) {
     const altLock = [
       ['yarn.lock', 'yarn install --frozen-lockfile'],
       ['bun.lockb', 'bun install --frozen-lockfile'],
@@ -801,17 +1808,27 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
             'build/test precedence in your brief.',
     );
   }
-  if (args.install && installer && !installComplete()) {
+  const splitOfflineScripts = args.isolateInstallScriptsOffline === true;
+  const offlineStampPath = join(root, 'node_modules', OFFLINE_SCRIPTS_STAMP);
+  const installReady = (): boolean =>
+    installComplete() &&
+    (!splitOfflineScripts ||
+      Boolean(args.installComplete) ||
+      existsSync(offlineStampPath));
+
+  if (args.install && installer && !installReady()) {
     // Disk preflight. The deadline already treats "cannot finish in time" as an
     // infrastructure result and skips ahead with a disclosure; "cannot fit on
     // the disk" is the same class of result, discovered before the command runs
     // instead of 33 seconds into it. An `npm ci` that dies on ENOSPC is
     // strictly worse than one that never starts: it leaves a partial tree AND a
     // full disk that fails every agent scheduled after this one.
-    const installCmd =
-      installer === 'pnpm'
-        ? 'corepack pnpm install --frozen-lockfile --reporter=append-only'
-        : 'npm ci --no-audit --no-fund';
+    const installCmd = lockfileInstallCommand(installer, {
+      ignoreScripts: splitOfflineScripts,
+      ...(splitOfflineScripts && installer === 'pnpm' && args.pnpmStoreDir
+        ? { storeDir: args.pnpmStoreDir }
+        : {}),
+    });
     const free = freeDiskBytes(root);
     if (free !== null && free < INSTALL_MIN_FREE_BYTES) {
       results.ok = false;
@@ -833,23 +1850,85 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         'result, not a defect in the diff — report it as informational.';
       return results;
     }
-    const install = exec(
-      installCmd,
-      root,
-      Math.min(perCommandMs, remainingMs()),
-      // The one command that needs the registry. Everything else this adapter
-      // runs is offline under the sandbox policy — see `containerCommand`.
-      'install',
-    );
+    if (splitOfflineScripts) {
+      if (
+        installer === 'pnpm' &&
+        !args.pnpmStoreDir &&
+        args.pnpmStageUnavailableReason
+      ) {
+        results.ok = false;
+        results.note =
+          `Refused online Phase 1 install (\`${installCmd}\`) fail-closed: ` +
+          `${args.pnpmStageUnavailableReason}. Without a per-run shared pnpm ` +
+          'staging directory, offline Phase 2 cannot link fetched packages — ' +
+          'report this environment refusal as informational rather than a code defect.';
+        return results;
+      }
+      const unsafeReason = checkOnlineInstallSafety(root, installer);
+      if (unsafeReason) {
+        results.ok = false;
+        results.note =
+          `Refused online Phase 1 install (\`${installCmd}\`) fail-closed: ${unsafeReason}. ` +
+          'Cannot guarantee script-free execution while network egress and the ' +
+          'read-write Corepack mount are open — report this boundary refusal as ' +
+          'informational rather than a code defect.';
+        return results;
+      }
+    }
+    const runPhase1 = (): CommandResult =>
+      exec(
+        installCmd,
+        root,
+        Math.min(perCommandMs, remainingMs()),
+        // The one command that needs the registry. When `splitOfflineScripts` is
+        // active, `--ignore-scripts` plus stripped manifest `scripts` (for npm
+        // workspaces) prevent any PR or dependency lifecycle hook from executing
+        // while egress is open; hooks run offline immediately below under
+        // `kind: 'build'`.
+        'install',
+      );
+    let install: CommandResult;
+    let restoreErrors: string[] = [];
+    if (splitOfflineScripts && installer === 'npm') {
+      const outcome = withStrippedManifestScripts(
+        root,
+        [...packages.map((p) => p.dir), ...skipped],
+        runPhase1,
+      );
+      if (!outcome.ok) {
+        results.ok = false;
+        results.note =
+          `Refused online Phase 1 install (\`${installCmd}\`) fail-closed: ${outcome.reason}. ` +
+          'Cannot guarantee script-free execution while network egress is open — ' +
+          'report this boundary refusal as informational rather than a code defect.';
+        return results;
+      }
+      install = outcome.value;
+      restoreErrors = outcome.restoreErrors;
+    } else {
+      install = runPhase1();
+    }
     results.install = install;
     if (install.timedOut) results.timedOut.push(install.command);
-    // A timeout leaves a partial tree — remove it, so this is not mistaken next time
-    // for a complete install to build against. `spawnSync`'s SIGTERM only kills the
-    // direct shell; the orphaned `npm`/`node` grandchildren keep writing the tree, so
-    // `rmSync` can race them and throw `ENOTEMPTY` — which must not replace the whole
-    // report with a raw error. Best-effort with retries; the marker gate below still
-    // decides the outcome.
-    if (install.timedOut) {
+    const clearInstallMarkers = (): void => {
+      for (const marker of [
+        OFFLINE_SCRIPTS_STAMP,
+        '.package-lock.json',
+        '.modules.yaml',
+      ]) {
+        try {
+          rmSync(join(root, 'node_modules', marker), { force: true });
+        } catch {
+          // Best effort.
+        }
+      }
+    };
+    const discardPartialNodeModules = (): void => {
+      // Unlink completeness markers first: if a deep read-only directory
+      // causes recursive `rmSync(node_modules)` to fail with EACCES, clearing
+      // the markers guarantees the next run will never mistake a partial or
+      // un-rebuilt tree for a completed install.
+      clearInstallMarkers();
       try {
         rmSync(join(root, 'node_modules'), {
           recursive: true,
@@ -857,20 +1936,180 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
           maxRetries: 3,
         });
       } catch {
-        // Best effort — a partial tree left behind is caught by the marker gate.
+        // Best effort — markers above are already cleared.
+      }
+    };
+    if (restoreErrors.length > 0) {
+      // R3-2: fail closed if manifest restoration failed — never proceed to
+      // Phase 2 against script-less manifests or stamp the tree complete.
+      clearInstallMarkers();
+      results.ok = false;
+      results.note =
+        `Failed to restore stripped manifest(s) after Phase 1 (${restoreErrors.join(', ')}), ` +
+        'so offline Phase 2 and build/test were skipped to avoid running against ' +
+        'script-less manifests. This is an environment failure, not a defect in ' +
+        'the diff — report it as informational.';
+      return results;
+    }
+    // A timeout leaves a partial tree — remove it, so this is not mistaken next time
+    // for a complete install to build against. `spawnSync`'s SIGTERM only kills the
+    // direct shell; the orphaned `npm`/`node` grandchildren keep writing the tree, so
+    // `rmSync` can race them and throw `ENOTEMPTY` — which must not replace the whole
+    // report with a raw error. Best-effort with retries; the marker gate below still
+    // decides the outcome.
+    // For split pnpm installs, Phase 1 is `pnpm fetch` (which populates the
+    // store rather than linking `node_modules`), so Phase 1 completion is
+    // decided by `exitCode === 0` rather than `installComplete()`; on failure
+    // we clear only the offline stamp without wiping a pre-existing warm
+    // `node_modules` tree (R3-8). Phase 2 (`pnpm install --frozen-lockfile
+    // --offline`) then links `node_modules` and is gated by `installComplete()`.
+    const splitPnpmFetch = splitOfflineScripts && installer === 'pnpm';
+    const phase1Failed = splitPnpmFetch
+      ? install.timedOut || install.exitCode !== 0
+      : install.timedOut || !installComplete();
+    if (!splitPnpmFetch && install.timedOut) {
+      discardPartialNodeModules();
+    } else if (splitPnpmFetch && phase1Failed) {
+      try {
+        rmSync(offlineStampPath, { force: true });
+      } catch {
+        // Best effort.
       }
     }
-    if (install.timedOut || !installComplete()) {
+    if (phase1Failed) {
       results.ok = false;
-      results.note = install.timedOut
-        ? `\`${install.command}\` ran out of time (${deadlineSecs(install)}s) and left an ` +
-          'incomplete `node_modules`, so nothing could be built or tested against it. ' +
-          'This is an infrastructure result, not a defect in the diff — report it as ' +
-          'informational.'
-        : 'The install failed and left no usable `node_modules`, so nothing could be ' +
+      results.note = splitPnpmFetch
+        ? install.timedOut
+          ? `Online dependency fetch (\`${install.command}\`) ran out of time (${deadlineSecs(install)}s), ` +
+            'so offline install and build/test could not run. This is an infrastructure ' +
+            'result, not a defect in the diff — report it as informational.'
+          : `Online dependency fetch (\`${install.command}\`) failed (exit ${String(install.exitCode)}), ` +
+            'so offline install and build/test could not run. This is an environment ' +
+            'failure, not a defect in the diff — report it as informational.'
+        : install.timedOut
+          ? `\`${install.command}\` ran out of time (${deadlineSecs(install)}s) and left an ` +
+            'incomplete `node_modules`, so nothing could be built or tested against it. ' +
+            'This is an infrastructure result, not a defect in the diff — report it as ' +
+            'informational.'
+          : 'The install failed and left no usable `node_modules`, so nothing could be ' +
+            'built or tested. This is an environment failure, not a defect in the diff — ' +
+            'report it as informational.';
+      return results;
+    }
+
+    if (splitOfflineScripts) {
+      const rebuildCmd = lockfileOfflineRebuildCommand(installer, {
+        ...(installer === 'pnpm' && args.pnpmStoreDir
+          ? { storeDir: args.pnpmStoreDir }
+          : {}),
+      });
+      if (remainingMs() < BUDGET_MIN_ATTEMPT_MS) {
+        // Remove the marker-bearing tree so a later run does not skip the
+        // unexecuted offline lifecycle hooks (patch-package / native builds).
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note =
+          `The whole-call budget was spent before offline lifecycle scripts (\`${rebuildCmd}\`) could run ` +
+          `(${args.budget != null ? `--budget ${args.budget}s` : 'default budget'}), ` +
+          'so nothing could be built or tested. This is an infrastructure ' +
+          'result, not a defect in the diff — report it as informational.';
+        return results;
+      }
+      const rebuild = exec(
+        rebuildCmd,
+        root,
+        Math.min(perCommandMs, remainingMs()),
+        // Offline (`--network none` / `--unshare-net`) with build heap ceiling.
+        'build',
+      );
+      const teardownRank = (s: CommandResult['teardownStatus']): number =>
+        s === 'failed' ? 3 : s === 'partial' ? 2 : s === 'clean' ? 1 : 0;
+      const mergedTeardown =
+        teardownRank(install.teardownStatus) >=
+        teardownRank(rebuild.teardownStatus)
+          ? install.teardownStatus
+          : rebuild.teardownStatus;
+      const combinedOutput = [
+        install.output.trimEnd(),
+        rebuild.output.trimEnd()
+          ? `[offline rebuild: ${rebuildCmd}]\n${rebuild.output.trimEnd()}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const mergedFailing = [
+        ...(install.failingFiles ?? []),
+        ...(rebuild.failingFiles ?? []),
+      ];
+      results.install = {
+        command: `${install.command} && ${rebuild.command}`,
+        exitCode:
+          rebuild.exitCode === null
+            ? null
+            : install.exitCode !== 0
+              ? install.exitCode
+              : rebuild.exitCode,
+        seconds: +(install.seconds + rebuild.seconds).toFixed(2),
+        timedOut: rebuild.timedOut,
+        output: combinedOutput,
+        ...(rebuild.deadlineMs !== undefined
+          ? { deadlineMs: rebuild.deadlineMs }
+          : install.deadlineMs !== undefined
+            ? { deadlineMs: install.deadlineMs }
+            : {}),
+        ...(mergedFailing.length > 0 ? { failingFiles: mergedFailing } : {}),
+        ...(install.heapExhausted || rebuild.heapExhausted
+          ? { heapExhausted: true }
+          : {}),
+        ...((rebuild.signal ?? install.signal)
+          ? { signal: rebuild.signal ?? install.signal }
+          : {}),
+        ...((rebuild.spawnError ?? install.spawnError)
+          ? { spawnError: rebuild.spawnError ?? install.spawnError }
+          : {}),
+        ...(mergedTeardown !== undefined
+          ? { teardownStatus: mergedTeardown }
+          : {}),
+      };
+      if (rebuild.timedOut || rebuild.exitCode === null) {
+        if (rebuild.timedOut) results.timedOut.push(rebuild.command);
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note = rebuild.timedOut
+          ? `Offline lifecycle scripts (\`${rebuild.command}\`) ran out of time ` +
+            `(${deadlineSecs(rebuild)}s) and left an incomplete \`node_modules\`, ` +
+            'so nothing could be built or tested against it. This is an ' +
+            'infrastructure result, not a defect in the diff — report it as ' +
+            'informational.'
+          : `Offline lifecycle scripts (\`${rebuild.command}\`) terminated ` +
+            `abnormally${rebuild.spawnError ? ` (${rebuild.spawnError})` : rebuild.signal ? ` (${rebuild.signal})` : ''} ` +
+            'and left an incomplete `node_modules`, so nothing could be built ' +
+            'or tested against it. This is an infrastructure result, not a ' +
+            'defect in the diff — report it as informational.';
+        return results;
+      }
+      if (splitPnpmFetch && !installComplete()) {
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note =
+          'The offline install failed and left no usable `node_modules`, so nothing could be ' +
           'built or tested. This is an environment failure, not a defect in the diff — ' +
           'report it as informational.';
-      return results;
+        return results;
+      }
+      if (rebuild.exitCode === 0) {
+        try {
+          writeFileSync(offlineStampPath, 'ok\n', 'utf8');
+        } catch {
+          // Best effort — missing stamp simply causes a future run to re-verify.
+        }
+      } else {
+        // Non-zero Phase 2 exit: clear completeness markers so a future run
+        // does not treat a tree whose offline lifecycle scripts failed as
+        // cleanly installed, while still letting this run evaluate build/test
+        // with `frameInstallFailure()` informational framing.
+        clearInstallMarkers();
+      }
     }
   }
 
@@ -908,14 +2147,63 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // it is exactly the whole-monorepo build this module exists to stop
   // running. Only a NON-fan-out root build — one that compiles the root's own
   // sources — is worth its deadline.
+  const rootBuildText = rootPkg?.scriptsText['build'];
+  const rootBuildFansOut = scriptFansOut(rootBuildText);
+  // A root build that hands off to a local script which fans out (`node
+  // scripts/build.js` running `pnpm -r … run build`) is the same whole-monorepo
+  // build, but the script can do work of its own as well — generate a file
+  // the root's suite reads — and its source cannot prove otherwise. It is
+  // skipped only when nothing in the repository reads what the ROOT package
+  // makes, as far as the manifests can say: no root suite of its own (a
+  // fan-out root `test` runs no root suite) and no member that depends on the
+  // root. Otherwise it runs as written, and costs what it costs. Either way
+  // the note says what a skip left undone (`skippedRootWork`).
+  //
+  // Read from the tree, not from this run's scope, so a build-only probe of
+  // the same tree decides the same way. The merge-base probe reads the BASE
+  // tree, though, and decides differently when the PR changes the root
+  // scripts, the script handed off to, or a member's dependency on the root.
+  const handOff =
+    rootPkg && !rootBuildFansOut
+      ? rootBuildFanOutScript(root, rootBuildText)
+      : undefined;
+  const rootOutputRead =
+    (!!rootPkg?.scripts.includes('test') &&
+      !scriptFansOut(rootPkg.scriptsText['test'])) ||
+    reverseDependencyClosure(['.'], scopeGraph).length > 1;
+  const skippedHandOff = handOff && !rootOutputRead ? handOff : undefined;
   const rootBuildRuns =
     !!rootPkg?.scripts.includes('build') &&
-    !scriptFansOut(rootPkg.scriptsText['build']);
+    !rootBuildFansOut &&
+    !skippedHandOff;
   // One predicate for both the loop skip and the reported set: a fan-out
   // root's build does not run — never in single-root mode, where the root is
   // the only package there is.
   const rootBuildSkipped = !singleRoot && !rootBuildRuns;
+  // What a skipped root build does besides building the members: the script
+  // it hands off to, or — when it chains more than one command (`pnpm -r run
+  // build && node copy-assets.js`, `node scripts/build.js | tee log`) — its
+  // whole text, so a sibling command is named too. Only a bare fan-out does
+  // nothing else. Disclosed on every report that carries the root in its set
+  // — see `rootBuildSkipNote`.
+  const skippedRootWork = !rootBuildSkipped
+    ? undefined
+    : typeof rootBuildText === 'string' && chainsCommands(rootBuildText)
+      ? rootBuildText
+      : skippedHandOff;
+  const discloseRootSkip = (): void => {
+    if (!skippedRootWork || !set.includes('.')) return;
+    results.skippedRootBuild = skippedRootWork;
+    results.note += rootBuildSkipNote(skippedRootWork);
+  };
   const notBuilt: string[] = [];
+  // What the diff can have changed the compile of: the packages it changes,
+  // everything that depends on them, and the root when it changes a file no
+  // workspace owns. A memory death outside this is the machine's.
+  const diffReach = new Set(reverseDependencyClosure(affected, scopeGraph));
+  if (!singleRoot && changed.some((f) => workspaceDirFor(f, globs) === null)) {
+    diffReach.add('.');
+  }
 
   // Build, and let the compiler correct the set. Three widenings is generous: each
   // one is a package the graph could not have known about, and a fourth would mean
@@ -924,6 +2212,7 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // outer shell kill a report the budget exists to save.
   for (let attempt = 0; attempt <= 3; attempt++) {
     let failure: CommandResult | null = null;
+    let failedDir = '';
 
     for (const dir of set) {
       if (built.has(dir)) continue;
@@ -955,11 +2244,13 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         buildCommand(dir),
         root,
         Math.min(perCommandMs, remainingMs()),
+        'build',
       );
       results.build.push(r);
       if (r.timedOut) results.timedOut.push(r.command);
       if (r.exitCode !== 0) {
         failure = r;
+        failedDir = dir;
         break;
       }
       built.add(dir);
@@ -982,24 +2273,35 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     // would look like a too-small build set and trigger a retry — another full
     // deadline, and another, up to the attempt cap. A timeout is infrastructure, not
     // a graph gap: report it and stop, the same way the install path does.
-    const missing = failure.timedOut
+    // Nor must a heap death or an outside kill, for the same reason: their
+    // partial output can name a module too, and a retry would only die again.
+    const death = memoryDeath(failure);
+    const infraKill = failure.timedOut || death !== undefined;
+    const missing = infraKill
       ? []
       : unresolvedWorkspaceDeps(failure.output, packages).filter((name) => {
           const dir = packages.find((p) => p.name === name)?.dir;
           return dir && !built.has(dir);
         });
-    if (missing.length === 0 || failure.timedOut || attempt === 3) {
+    if (missing.length === 0 || infraKill || attempt === 3) {
       results.ok = false;
       results.note = failure.timedOut
         ? `\`${failure.command}\` ran out of time (${deadlineSecs(failure)}s). That is an ` +
           'infrastructure result, not a defect in the diff — report it as informational.'
-        : `\`${failure.command}\` failed. Correlate the errors below with the diff: a ` +
-          'compile error in a file the PR changed is a Critical; one in a file it did not ' +
-          'touch is a pre-existing failure, and belongs in the terminal, not on the PR.';
+        : death
+          ? // A package outside the diff's reach compiles as it did before:
+            // its memory death is the machine's. One inside it may have grown
+            // by what the diff added.
+            `\`${failure.command}\` ${MEMORY_DEATH[death]} ` +
+            memoryDeathVerdict(diffReach.has(failedDir))
+          : `\`${failure.command}\` failed. Correlate the errors below with the diff: a ` +
+            'compile error in a file the PR changed is a Critical; one in a file it did not ' +
+            'touch is a pre-existing failure, and belongs in the terminal, not on the PR.';
       results.buildSet = (
         rootBuildSkipped ? set.filter((d) => d !== '.') : set
       ).filter((d) => !notBuilt.includes(d));
       results.widenedWith = [...widened];
+      discloseRootSkip();
       frameInstallFailure();
       return results;
     }
@@ -1088,12 +2390,20 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
       ? new Set(reverseDependencyClosure(notBuilt, scopeGraph))
       : new Set<string>();
   const notRun: string[] = [];
+  const commands = testCommands(root, args, {
+    globs,
+    singleRoot,
+    graph: scopeGraph,
+  });
   for (let i = 0; i < runnableDirs.length; i++) {
     const dir = runnableDirs[i];
     if (untestable.has(dir)) {
       notRun.push(dir);
       continue;
     }
+    // Selected before the clock is read: the name scan it may run is spent
+    // from the budget, and the deadline must be what is left after it.
+    const command = commands.commandFor(dir);
     const remaining = remainingMs();
     if (remaining < BUDGET_MIN_ATTEMPT_MS) {
       // Below the floor an "attempt" cannot even boot npm — it would
@@ -1113,12 +2423,25 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     // 401s) was admitted with 286s of its 300s deadline and killed, and
     // nothing downstream could tell that from a suite that genuinely hangs.
     const deadline = Math.min(perCommandMs, remaining);
-    const r = exec(testCommand(dir), root, deadline);
+    const r = exec(command, root, deadline);
     const clamped = r.timedOut && deadline < perCommandMs;
     results.test.push(clamped ? { ...r, clamped: true } : r);
     if (r.timedOut) results.timedOut.push(r.command);
     if (r.exitCode !== 0) results.ok = false;
   }
+  const related = relatedDirs(results.test);
+  if (related.length > 0) results.relatedTests = related;
+  // Only a suite that RAN can say why it ran whole: a call whose budget
+  // stopped before the first suite scheduled them and ran none.
+  const whole =
+    results.test.length > 0 ? commands.wholeReason(runnableDirs) : undefined;
+  if (whole) results.wholeSuiteReason = whole;
+  // Nothing narrowed although a suite could have: name the gate that stopped
+  // it, or a deadline overrun reads as infrastructure with no actionable knob.
+  const notNarrowed =
+    results.test.length > 0 && related.length === 0
+      ? commands.bailReason(runnableDirs)
+      : undefined;
 
   // The test phase ran NOTHING and left work behind: stamp it. A single-root
   // run in this state writes no testScope and keeps ok: true (the build
@@ -1173,6 +2496,8 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
   // above, carries the scope precisely because the empty scope IS the answer.
   if (testScope) results.testScope = testScope;
 
+  // Structural, not a content match: a PR-authored path can contain any text.
+  let caveatAppended = false;
   if (!results.note) {
     const failed = [...results.build, ...results.test].filter(
       (r) => r.exitCode !== 0,
@@ -1212,7 +2537,14 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
           'the changed workspaces and every workspace declared to depend on ' +
           'them that defines a test script. Everything passed.';
       }
-      if (testScope?.caveat) testsClause += ` Caveat: ${testScope.caveat}.`;
+      testsClause +=
+        relatedTestsSentence(results.test) +
+        wholeSuiteSentence(results.wholeSuiteReason) +
+        narrowNoneSentence(notNarrowed);
+      if (testScope?.caveat) {
+        testsClause += ` Caveat: ${testScope.caveat}.`;
+        caveatAppended = true;
+      }
       // The root is not a workspace: count it separately, or a 22-member repo
       // reports "of 23" — a number in a report whose thesis is honest numbers.
       // (A single-root repo's one package IS '.', and counts as the one.)
@@ -1235,19 +2567,32 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         `${failed.length} command(s) ran out of time (${deadlineSecs(failed[0])}s). A timeout is an ` +
         'infrastructure result, not a defect in the diff — report it as informational.';
     } else {
-      results.note =
-        `${realFailures.length} command(s) failed. Correlate each error with the diff: a failure in a ` +
-        'file the PR changed is a Critical; one in a file it did not touch is pre-existing.' +
-        (failed.length > realFailures.length
-          ? ' (Commands that timed out are infrastructure, not findings.)'
-          : '');
+      // A memory death is not a timeout and not, by itself, a defect either:
+      // it gets its own sentence, as the build phase gives it one.
+      results.note = [
+        ...failureSentences(realFailures),
+        failed.length > realFailures.length
+          ? '(Commands that timed out are infrastructure, not findings.)'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
+    // The ok branch says it inside its tests clause, ahead of the caveat.
+    if (!results.ok) {
+      results.note +=
+        relatedTestsSentence(results.test) +
+        wholeSuiteSentence(results.wholeSuiteReason) +
+        narrowNoneSentence(notNarrowed);
     }
   }
 
   // A failure note must carry the caveat too — the note is what the brief
   // renders first, and "a test failed AND the budget dropped suites" must not
-  // read as a plain failure. (The ok branch already appended it above.)
-  if (results.testScope?.caveat && !results.note.includes('Caveat:')) {
+  // read as a plain failure. (The ok branch already appended it above.) The
+  // decision is the boolean, not a search of prose: the whole-suite reason
+  // interpolates a PR-authored path, which may itself contain "Caveat:".
+  if (results.testScope?.caveat && !caveatAppended) {
     results.note += ` Caveat: ${results.testScope.caveat}.`;
   }
 
@@ -1258,6 +2603,8 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
       ? `${results.note} ${partialNote}.`
       : partialNote;
   }
+
+  discloseRootSkip();
 
   // The build and test results below are real, and the install failure is
   // not a finding about this PR. (A `prepare` script that builds the whole

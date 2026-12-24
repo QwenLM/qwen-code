@@ -21,7 +21,8 @@ import { performStandaloneUpdate } from './standalone-update.js';
 import { t } from '../i18n/index.js';
 import type { spawn } from 'node:child_process';
 import os from 'node:os';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { getNpmNodePath } from '../utils/npm-runtime.js';
 
 const debugLogger = createDebugLogger('AUTO_UPDATE');
 
@@ -85,7 +86,17 @@ export async function handleAutoUpdate(
     installationInfo.standaloneDir &&
     isAutoUpdateEnabled
   ) {
-    performStandaloneUpdate(installationInfo.standaloneDir, info.update.latest)
+    (info.update.releaseTag
+      ? performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+          { releaseTag: info.update.releaseTag },
+        )
+      : performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+        )
+    )
       .then((result) => {
         const message =
           result === 'deferred'
@@ -121,7 +132,7 @@ export async function handleAutoUpdate(
   const isManagedNpmUpdate =
     installationInfo.packageManager === PackageManager.NPM;
   const command = isManagedNpmUpdate
-    ? process.execPath
+    ? getNpmNodePath()
     : isWindows
       ? 'cmd.exe'
       : 'bash';

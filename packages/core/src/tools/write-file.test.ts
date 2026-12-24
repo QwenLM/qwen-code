@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import {
   describe,
   it,
@@ -39,6 +40,15 @@ import { FileReadCache } from '../services/fileReadCache.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type { TextFileIo } from '../services/fileSystemService.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
+import {
+  canonicalWorktreePath,
+  grantUnattendedFixes,
+  openBackgroundFix,
+  recordConfirmedWatch,
+  recordWatchTask,
+  resetUnattendedFixGrantsForTests,
+} from './autofix-pr-grants.js';
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 
 // A unique per-run root: a fixed path under os.tmpdir() breaks whenever a
 // previous run by another user (e.g. a sandboxed root run on a shared CI
@@ -55,6 +65,7 @@ let mockLlmClientInstance: Mocked<LlmClient>;
 const fsService = new StandardFileSystemService();
 const fileReadCache = new FileReadCache();
 const mockFileHistoryService = { trackEdit: vi.fn() };
+let commitAttributionService = new CommitAttributionService();
 const mockConfigInternal = {
   getTargetDir: () => rootDir,
   getProjectRoot: () => rootDir,
@@ -88,6 +99,7 @@ const mockConfigInternal = {
   getFileReadCache: () => fileReadCache,
   getFileReadCacheDisabled: () => false,
   getFileHistoryService: () => mockFileHistoryService,
+  getCommitAttributionService: () => commitAttributionService,
   isRecordArtifactEnabled: vi.fn(() => false),
 };
 const mockConfig = mockConfigInternal as unknown as Config;
@@ -132,6 +144,7 @@ describe('WriteFileTool', () => {
     // it to start each test from an empty cache. CI surfaced the leak on
     // Linux only because file-creation order across tests differs by platform.
     fileReadCache.clear();
+    commitAttributionService = new CommitAttributionService();
     // A unique directory for files created outside the root.
     tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'write-file-test-external-'),
@@ -371,6 +384,50 @@ describe('WriteFileTool', () => {
       return confirmation;
     }
 
+    it("asks the user for a write into a background fix's worktree, but for its own agent", async () => {
+      const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-wt-'));
+      try {
+        await openFixAt(worktree, 'fix-agent');
+        const file = path.join(worktree, 'src', 'a.ts');
+        expect(
+          tool
+            .build({ file_path: file, content: 'x' })
+            .requiresUserInteraction?.(),
+        ).toBe(true);
+        expect(
+          await runWithAgentContext('fix-agent', async () =>
+            tool
+              .build({ file_path: file, content: 'x' })
+              .requiresUserInteraction?.(),
+          ),
+        ).toBe(false);
+        // An agent the fix agent started is its own; another agent is not.
+        expect(
+          await runWithAgentContext('fix-agent-child', async () =>
+            tool
+              .build({ file_path: file, content: 'x' })
+              .requiresUserInteraction?.(),
+          ),
+        ).toBe(false);
+        expect(
+          await runWithAgentContext('session-agent', async () =>
+            tool
+              .build({ file_path: file, content: 'x' })
+              .requiresUserInteraction?.(),
+          ),
+        ).toBe(true);
+        const outside = path.join(path.dirname(worktree), 'elsewhere.ts');
+        expect(
+          tool
+            .build({ file_path: outside, content: 'x' })
+            .requiresUserInteraction?.(),
+        ).toBe(false);
+      } finally {
+        resetUnattendedFixGrantsForTests();
+        fs.rmSync(worktree, { recursive: true, force: true });
+      }
+    });
+
     it('should always return ask from getDefaultPermission', async () => {
       const params = {
         file_path: p('confirm_permission_file.txt'),
@@ -385,8 +442,10 @@ describe('WriteFileTool', () => {
       process.env['QWEN_CODE_MEMORY_LOCAL'] = '1';
       clearAutoMemoryRootCache();
       try {
+        const validTopic =
+          '---\nname: Note\ndescription: Short note\ntype: feedback\n---\nBody\n';
         const permissionFor = (filePath: string) =>
-          build(filePath, 'c').getDefaultPermission();
+          build(filePath, validTopic).getDefaultPermission();
         expect(await permissionFor(p('.qwen', 'memory', 'user', 'x.md'))).toBe(
           'allow',
         );
@@ -415,7 +474,10 @@ describe('WriteFileTool', () => {
 
     it('blocks a secret added to team-memory content before execute', async () => {
       const filePath = p('.qwen', 'team-memory', 'feedback.md');
-      const invocation = build(filePath, 'clean content');
+      const invocation = build(
+        filePath,
+        '---\nname: Clean\ndescription: Clean\ntype: feedback\n---\nclean content',
+      );
       invocation.params.content = `token = ghp_${'a'.repeat(36)}`;
 
       const result = await invocation.execute(abortSignal);
@@ -485,7 +547,9 @@ describe('WriteFileTool', () => {
     }
 
     function expectRecordedHint(result: ToolResult, workspacePath: string) {
-      expect(result.llmContent).toContain('automatically recorded');
+      expect(result.llmContent).toContain(
+        'submitted to be automatically recorded',
+      );
       expect(result.llmContent).toContain(`workspacePath "${workspacePath}"`);
     }
 
@@ -534,7 +598,10 @@ describe('WriteFileTool', () => {
       const filePath = p('execute_new_file.txt');
       const proposedContent = 'Proposed new content for execute.';
 
-      const result = await confirmAndRun(filePath, proposedContent);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        confirmAndRun(filePath, proposedContent),
+      );
+      expect(result.codeModeData).toEqual({ fields: { created: true } });
 
       expect(result.llmContent).toMatch(CREATED);
       expect(mockFileHistoryService.trackEdit).toHaveBeenCalledWith(filePath);
@@ -671,6 +738,34 @@ describe('WriteFileTool', () => {
       expectNotRecorded(result, true);
     });
 
+    it('registers a text file only when explicitly requested', async () => {
+      const ordinary = await writeArtifact(p('draft.txt'), 'Draft');
+      expectUpdateOnly(ordinary, 'draft.txt');
+
+      const result = await writeArtifact(p('sms.txt'), 'Welcome', {
+        record_as_artifact: true,
+      });
+      expectRecordedHint(result, 'sms.txt');
+      expect(result.artifacts).toMatchObject([
+        { workspacePath: 'sms.txt', storage: 'workspace', kind: 'file' },
+      ]);
+      expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
+    });
+
+    it('keeps registration exclusions even when explicitly requested', async () => {
+      const options = { record_as_artifact: true };
+      const skipped = await writeArtifact(
+        p('.qwen', 'tmp', 'draft.txt'),
+        'Draft',
+        options,
+      );
+      expectNotRecorded(skipped, true);
+
+      mockConfigInternal.isRecordArtifactEnabled.mockReturnValue(false);
+      const disabled = await run(p('sms.txt'), 'Welcome', options);
+      expectNotRecorded(disabled, true);
+    });
+
     it('only refreshes ordinary source files that are already artifacts', async () => {
       const result = await writeArtifact(
         p('src', 'index.ts'),
@@ -684,7 +779,43 @@ describe('WriteFileTool', () => {
         path.join(tempDir, 'outside.html'),
         html('Outside'),
       );
-      expectNotRecorded(result, false);
+      expectNotRecorded(result, true);
+      expect(result.llmContent).toContain(
+        'not registered as a session artifact',
+      );
+      expect(result.llmContent).toContain('outside the current workspace');
+    });
+
+    it('explains why an explicitly requested external text artifact was skipped', async () => {
+      const result = await writeArtifact(
+        path.join(tempDir, 'outside.txt'),
+        'Report',
+        { record_as_artifact: true },
+      );
+      expectNotRecorded(result, true);
+      expect(result.llmContent).toContain('outside the current workspace');
+    });
+
+    it('keeps intentional external writes quiet', async () => {
+      const disabled = await run(
+        path.join(tempDir, 'disabled.html'),
+        html('Disabled'),
+      );
+      const intermediate = await writeArtifact(
+        path.join(tempDir, 'scratch.html'),
+        html('Scratch'),
+        { record_as_artifact: false },
+      );
+      const source = await writeArtifact(
+        path.join(tempDir, 'source.ts'),
+        'export const n = 1;',
+      );
+      for (const result of [disabled, intermediate, source]) {
+        expectNotRecorded(result, true);
+        expect(result.llmContent).not.toContain(
+          'not registered as a session artifact',
+        );
+      }
     });
 
     it('records workspace-root-relative path inside a worktree', async () => {
@@ -763,7 +894,10 @@ describe('WriteFileTool', () => {
       const proposedContent = 'Proposed overwrite for execute.';
       const filePath = seeded('execute_existing_file.txt', initialContent);
 
-      const result = await confirmAndRun(filePath, proposedContent);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        confirmAndRun(filePath, proposedContent),
+      );
+      expect(result.codeModeData).toEqual({ fields: { created: false } });
 
       expect(result.llmContent).toMatch(/Successfully overwrote file/);
       expect(await readBack(filePath)).toBe(proposedContent);
@@ -1020,12 +1154,8 @@ describe('WriteFileTool', () => {
   // empty file (`''` old content); these tests pin both shapes so the
   // distinction can't drift silently.
   describe('commit-attribution wiring', () => {
-    beforeEach(() => {
-      CommitAttributionService.resetInstance();
-    });
-
     const attributionFor = (filePath: string) =>
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+      commitAttributionService.getFileAttribution(filePath);
 
     it('records AI-originated writes in the attribution service', async () => {
       const filePath = p('attr_write.txt');
@@ -1385,3 +1515,35 @@ describe('workspace artifact metadata guard', () => {
     expect(buildWorkspaceArtifactMetadata(mockConfig, filePath)).toBeNull();
   });
 });
+
+async function openFixAt(worktree: string, agentId: string) {
+  grantUnattendedFixes('s-write', {
+    pr: 3,
+    worktree: canonicalWorktreePath(worktree),
+    check: async () => true,
+    open: async () => ({ task: 't' }),
+    close: async () => {},
+  });
+  recordConfirmedWatch('s-write', {
+    pr: 3,
+    repo: 'o/r',
+    host: null,
+    targetDir: path.dirname(worktree),
+    preparedAt: null,
+    worktree: canonicalWorktreePath(worktree),
+    authorCanPush: true,
+  });
+  recordWatchTask('s-write', 3, { task: 't', reply: true, instructions: '' });
+  const fix = await openBackgroundFix(
+    's-write',
+    worktree,
+    new AbortController().signal,
+  );
+  // The fix agent started `${agentId}-child`.
+  fix.attach(
+    agentId,
+    () => {},
+    (id) => id === `${agentId}-child`,
+  );
+  return fix;
+}

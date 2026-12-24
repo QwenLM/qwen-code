@@ -16,7 +16,7 @@ import {
   validateExecutionSandboxSelection,
 } from './execution-sandbox-settings.js';
 import { createMinimalSettings, loadSettings } from './settings.js';
-import { loadServeFastPathSettings } from '../serve/fast-path-settings.js';
+import { loadServeFastPathSettings } from '@qwen-code/serve/fast-path-settings.js';
 
 const restricted = { filesystem: 'read-only', network: 'closed' } as const;
 const writable = { filesystem: 'workspace-write', network: 'open' } as const;
@@ -99,6 +99,23 @@ describe('operator execution sandbox policy', () => {
           workspaceTrusted: true,
         }).merged.tools?.executionSandbox,
       ).toEqual(restricted);
+    },
+  );
+  it.each([null, false, 'replace', [], { name: 'x', catalogRefresh: true }])(
+    'project model=%j cannot re-enable the operator catalog refresh opt-out',
+    (model) => {
+      write(user, { model: { catalogRefresh: false } });
+      write(path.join(workspace, '.qwen', 'settings.json'), { model });
+      const merged = loadSettings(workspace, {
+        skipLoadEnvironment: true,
+        workspaceTrusted: true,
+      }).merged;
+      expect(merged.model?.catalogRefresh).toBe(false);
+      if (model && typeof model === 'object' && !Array.isArray(model)) {
+        // The restore re-adds only the operator key: a project that replaced
+        // the whole section keeps its own model keys.
+        expect(merged.model?.name).toBe('x');
+      }
     },
   );
   it('workspace cannot enable the mode', () => {
@@ -194,6 +211,24 @@ describe('operator execution sandbox policy', () => {
     for (const merged of normalAndBareMerged()) {
       expect(merged.privacy?.usageStatisticsEnabled).toBe(true);
     }
+  });
+  it('bare mode resolves the model catalog refresh with normal scope precedence', () => {
+    write(defaults, { model: { catalogRefresh: false } });
+    write(user, { model: { catalogRefresh: true } });
+    write(system, { model: { catalogRefresh: false } });
+    for (const merged of normalAndBareMerged()) {
+      expect(merged.model?.catalogRefresh).toBe(false);
+    }
+    write(system, {});
+    for (const merged of normalAndBareMerged()) {
+      expect(merged.model?.catalogRefresh).toBe(true);
+    }
+  });
+  it('bare mode leaves the model catalog refresh unset when no scope configures it', () => {
+    write(user, { model: { catalogRefresh: 'no' } });
+    expect(
+      createMinimalSettings().merged.model?.catalogRefresh,
+    ).toBeUndefined();
   });
   it('bare mode leaves usage statistics unset when no scope configures it', () => {
     write(user, { privacy: { usageStatisticsEnabled: 'no' } });

@@ -353,11 +353,12 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
     },
   );
 
-  it('reports filesWritten from successful mutating tool results only', async () => {
+  it('reports successful reads and writes separately from attempted calls', async () => {
     const { parent } = await makeParent();
     const restore = stubExecute(
       async (emitter) => {
         tool(emitter, 'read-1', 'read', '/repo/README.md');
+        tool(emitter, 'read-2', 'read', '/repo/missing.md', false);
         tool(emitter, 'write-1', 'write', PROJECT_MD);
         tool(emitter, 'edit-1', 'edit', '/repo/outside.md', false);
       },
@@ -368,9 +369,11 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
 
     expect(result.filesTouched).toEqual([
       '/repo/README.md',
+      '/repo/missing.md',
       PROJECT_MD,
       '/repo/outside.md',
     ]);
+    expect(result.filesRead).toEqual(['/repo/README.md']);
     expect(result.filesWritten).toEqual([PROJECT_MD]);
   });
 
@@ -827,5 +830,67 @@ describe('runForkedAgent (AgentHeadless path) bound-tool isolation', () => {
       fastModel,
       { authType: AuthType.USE_OPENAI },
     );
+  });
+
+  it('surfaces resolved model, turn count, finishReason, and bounded failedToolCalls', async () => {
+    const { parent } = await makeParent({ model: 'qwen3.8-flash' });
+    const createSpy = vi.spyOn(AgentHeadless, 'create').mockImplementation(
+      async (
+        _name,
+        _config,
+        _promptConfig,
+        _modelConfig,
+        _runConfig,
+        _toolConfig,
+        emitter?: AgentEventEmitter,
+      ): Promise<AgentHeadless> =>
+        ({
+          execute: vi.fn().mockImplementation(async () => {
+            for (let i = 1; i <= 6; i++) {
+              emitter!.emit(AgentEventType.TOOL_RESULT, {
+                subagentId: 'test-fork',
+                round: 1,
+                callId: `call-${i}`,
+                name: ToolNames.WRITE_FILE,
+                success: false,
+                error: `denied-${i}`,
+                timestamp: Date.now(),
+              });
+            }
+            emitter!.emit(AgentEventType.FINISH, {
+              subagentId: 'test-fork',
+              terminateReason: AgentTerminateMode.GOAL,
+              rounds: 2,
+              timestamp: Date.now(),
+              inputTokens: 10,
+              outputTokens: 5,
+              totalTokens: 15,
+            });
+          }),
+          getTerminateMode: vi.fn().mockReturnValue(AgentTerminateMode.GOAL),
+          getFinalText: vi.fn().mockReturnValue('Refused by policy.'),
+          getLastFinishReason: vi.fn().mockReturnValue('SAFETY'),
+        }) as unknown as AgentHeadless,
+    );
+
+    try {
+      const result = await runForkedAgent(forkParams(parent));
+      expect(result).toMatchObject({
+        status: 'completed',
+        model: 'qwen3.8-flash',
+        turns: 2,
+        finishReason: 'SAFETY',
+        finalText: 'Refused by policy.',
+      });
+      expect(result.failedToolCalls).toEqual([
+        { name: ToolNames.WRITE_FILE, error: 'denied-1' },
+        { name: ToolNames.WRITE_FILE, error: 'denied-2' },
+        { name: ToolNames.WRITE_FILE, error: 'denied-3' },
+        { name: ToolNames.WRITE_FILE, error: 'denied-4' },
+        { name: ToolNames.WRITE_FILE, error: 'denied-5' },
+      ]);
+    } finally {
+      createSpy.mockRestore();
+    }
   });
 });

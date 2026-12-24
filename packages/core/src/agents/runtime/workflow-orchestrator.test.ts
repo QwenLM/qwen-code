@@ -6,6 +6,15 @@
 
 // T7 (PR #4732 R1): `vi` directly, like every other test file in the repo.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  grantUnattendedFixes,
+  openBackgroundFix,
+  recordConfirmedWatch,
+  recordWatchTask,
+  resetUnattendedFixGrantsForTests,
+} from '../../tools/autofix-pr-grants.js';
+import { runWithAgentContext } from './agent-context.js';
+import { getToolApprovalMode } from '../../core/permissionFlow.js';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -23,10 +32,10 @@ import {
   type WorkflowAgentDispatch,
   type WorkflowRunRequest,
 } from './workflow-orchestrator.js';
-import type {
+import {
   ApprovalMode,
-  Config,
-  SessionWorkflowPlanRevision,
+  type Config,
+  type SessionWorkflowPlanRevision,
 } from '../../config/config.js';
 import { AgentEventType, type AgentEventEmitter } from './agent-events.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
@@ -1955,6 +1964,7 @@ describe('createProductionDispatch', () => {
   it('bubbles a production subagent approval through the run registry and resumes after ProceedOnce', async () => {
     const registry = new WorkflowRunRegistry();
     registry.setApprovalChangeCallback(() => {});
+    registry.setApprovalRequestCallback(() => {});
     const config = {
       getWorkflowRunRegistry: () => registry,
     } as unknown as Config;
@@ -2140,6 +2150,22 @@ describe('createProductionDispatch', () => {
     const caught = await dispatchHello().catch((e) => e);
     expect(caught).toBeInstanceOf(Error);
     expect(isWorkflowAgentFailedError(caught)).toBe(false);
+  });
+
+  it('reports the hook stop reason while settling the workflow agent to null', async () => {
+    nextTerminateMode.value = 'HOOK_STOPPED';
+    nextFinalText.value = 'A hook stopped the agent: budget spent';
+    const agentCompleted = vi.fn();
+    const outcome = await runWf({
+      dispatch: createProductionDispatch(fakeConfig()),
+      script: "return await agent('read');",
+      emitter: { agentCompleted },
+    });
+    expect(outcome.result).toBeNull();
+    expect(agentCompleted).toHaveBeenCalledWith(
+      undefined,
+      expect.stringContaining('A hook stopped the agent: budget spent'),
+    );
   });
 
   // ── R1 (#1 + #3): token reporting across all terminate modes ──────────
@@ -3071,6 +3097,10 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       }),
       getSessionId: () => 'sess_fake_test_id',
       getProjectRoot: () => opts.transcriptDir ?? '/fake/repo',
+      getProjectMemoryOwner: () => ({
+        cwd: opts.transcriptDir ?? '/fake/repo',
+        memoryBaseDir: '/fake/runtime',
+      }),
       getCliVersion: () => '9.9.9',
       storage: opts.transcriptDir
         ? { getProjectDir: () => opts.transcriptDir }
@@ -4584,6 +4614,145 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     expect(worktreeStubs.instances).toHaveLength(0);
   });
 
+  it('workingDir refuses a worktree a background fix of /autofix-pr works in', async () => {
+    const wt = '/fake/repo/.qwen/tmp/review-pr-7';
+    grantUnattendedFixes('wf-session', {
+      pr: 7,
+      worktree: wt,
+      check: async () => true,
+      open: async () => ({ task: 't' }),
+      close: async () => {},
+    });
+    recordConfirmedWatch('wf-session', {
+      pr: 7,
+      repo: 'o/r',
+      host: null,
+      targetDir: '/fake/repo',
+      preparedAt: null,
+      worktree: wt,
+      authorCanPush: true,
+    });
+    recordWatchTask('wf-session', 7, {
+      task: 't',
+      reply: true,
+      instructions: '',
+    });
+    try {
+      await openBackgroundFix('wf-session', wt, new AbortController().signal);
+      await expectRefused(
+        {},
+        'hi',
+        PINNED,
+        /a background fix agent of \/autofix-pr is working/,
+      );
+    } finally {
+      resetUnattendedFixGrantsForTests();
+    }
+  });
+
+  it("refuses an agent in the session's own directory when it is a background fix's worktree", async () => {
+    const wt = '/fake/repo';
+    grantUnattendedFixes('wf-session', {
+      pr: 7,
+      worktree: wt,
+      check: async () => true,
+      open: async () => ({ task: 't' }),
+      close: async () => {},
+    });
+    recordConfirmedWatch('wf-session', {
+      pr: 7,
+      repo: 'o/r',
+      host: null,
+      targetDir: '/fake/repo',
+      preparedAt: null,
+      worktree: wt,
+      authorCanPush: true,
+    });
+    recordWatchTask('wf-session', 7, {
+      task: 't',
+      reply: true,
+      instructions: '',
+    });
+    try {
+      await openBackgroundFix('wf-session', wt, new AbortController().signal);
+      await expectRefused(
+        {},
+        'hi',
+        {},
+        /a background fix agent of \/autofix-pr is working/,
+      );
+    } finally {
+      resetUnattendedFixGrantsForTests();
+    }
+  });
+
+  /** A background fix of /autofix-pr at `wt`, its agent `agent-x`. */
+  const fixAt = async (wt: string) => {
+    grantUnattendedFixes('wf-session', {
+      pr: 7,
+      worktree: wt,
+      check: async () => true,
+      open: async () => ({ task: 't' }),
+      close: async () => {},
+    });
+    recordConfirmedWatch('wf-session', {
+      pr: 7,
+      repo: 'o/r',
+      host: null,
+      targetDir: '/fake/repo',
+      preparedAt: null,
+      worktree: wt,
+      authorCanPush: true,
+    });
+    recordWatchTask('wf-session', 7, {
+      task: 't',
+      reply: true,
+      instructions: '',
+    });
+    const fix = await openBackgroundFix(
+      'wf-session',
+      wt,
+      new AbortController().signal,
+    );
+    fix.attach('agent-x', () => {});
+    return fix;
+  };
+
+  // Only the top-level session dispatches (no subagent runs a workflow), but
+  // the guard is the agent tool's: a fix's own agent is not held off.
+  it("dispatches what the fix's own agent asks for in the session's directory there", async () => {
+    try {
+      await fixAt('/fake/repo');
+      await expect(
+        runWithAgentContext(
+          'agent-x',
+          () =>
+            dispatchVia({ onCreate: ends('own') }, 'hi', { model: 'qwen3-max' })
+              .result,
+        ),
+      ).resolves.toBe('own');
+    } finally {
+      resetUnattendedFixGrantsForTests();
+    }
+  });
+
+  it("waits for a dropped fix's agent to settle before it pins an agent to that worktree", async () => {
+    try {
+      const fix = await fixAt('/fake/repo/.qwen/tmp/review-pr-7');
+      fix.drop();
+      let returned = false;
+      const pinned = dispatchVia({ onCreate: ends('pinned') }, 'hi', PINNED);
+      void pinned.result.then(() => (returned = true));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(returned).toBe(false);
+      expect(pinned.calls).toHaveLength(0);
+      fix.bodySettled();
+      await expect(pinned.result).resolves.toBe('pinned');
+    } finally {
+      resetUnattendedFixGrantsForTests();
+    }
+  });
+
   // A refused pin must not fall through to an agent in the parent tree.
   it('workingDir surfaces the resolver refusal and dispatches nothing', async () => {
     pinStub.resolve.value = async () => ({
@@ -4648,6 +4817,67 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   }
   const isolated = (mgrOpts: MgrOpts = {}) =>
     dispatchVia(mgrOpts, 'hi', { isolation: 'worktree' });
+
+  it('reports a pending worktree tool timeout before dispatch settlement', async () => {
+    let releaseTool!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    const message = 'Tool write_file timed out. Waiting for it to stop.';
+    const { config } = fakeConfigWithMgr({
+      onCreate: async () => ({
+        finalText: 'done',
+        terminateMode: 'GOAL',
+        runWithEmitter: async (emitter) => {
+          emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: 'sub-1',
+            callId: 'write-1',
+            outputChunk: message,
+            pendingTimeout: { toolName: 'write_file', message },
+          });
+          reportStarted();
+          await held;
+        },
+      }),
+    });
+    const toolTimeoutPending = vi.fn();
+    const dispatchSettled = vi.fn();
+    const orchestrator = new WorkflowOrchestrator(
+      createProductionDispatch(config),
+    );
+    const running = orchestrator.run({
+      script: `return await agent('write', { label: 'writer', isolation: 'worktree' });`,
+      args: {},
+      emitter: { logAppended: toolTimeoutPending, dispatchSettled },
+    });
+    try {
+      await Promise.race([started, running]);
+      expect(toolTimeoutPending).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(message),
+        true,
+      );
+      expect(dispatchSettled).not.toHaveBeenCalled();
+      expect(
+        worktreeStubs.instances.flatMap(
+          (stub) => stub.removeUserWorktree.mock.calls,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      releaseTool();
+      await running;
+    }
+    expect((await running).logs).toEqual([expect.stringContaining(message)]);
+    expect(dispatchSettled).toHaveBeenCalledOnce();
+    expect(
+      worktreeStubs.instances.flatMap(
+        (stub) => stub.removeUserWorktree.mock.calls,
+      ),
+    ).toHaveLength(1);
+  });
 
   it("isolation:'worktree' refuses when parent cwd is already inside a worktree", async () => {
     const { config } = fakeConfigWithMgr({});
@@ -4899,6 +5129,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     },
   );
 
+  it.each([{ model: 'other-model' }, { schema: { type: 'object' } }])(
+    'reports the hook stop reason with dispatch overrides %o',
+    async (opts) => {
+      const reason = 'A hook stopped the agent: budget spent';
+      const { result } = dispatchVia(
+        { onCreate: ends(reason, 'HOOK_STOPPED') },
+        'read',
+        opts,
+      );
+      await expect(result).rejects.toThrow(reason);
+    },
+  );
+
   // T6 [M2] companion: the real 3-failure path names the count and the last
   // error.
   it('schema-mode: 3 failed structured_output calls → stopped after 3 failed submissions', async () => {
@@ -4972,6 +5215,29 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       });
       return { ...setup, dispatch: createProductionDispatch(setup.config) };
     }
+
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'preserves Plan policy %s through the schema override',
+      async (policy) => {
+        const { config, calls, dispatch } = dispatchWith([
+          { success: true, args: {} },
+        ]);
+        Object.assign(config, {
+          planExecutionMode: policy,
+          getApprovalMode: () => ApprovalMode.PLAN,
+          getPrePlanMode: () => ApprovalMode.YOLO,
+          getPlanExecutionMode(this: { planExecutionMode?: ApprovalMode }) {
+            return Object.hasOwn(this, 'planExecutionMode')
+              ? this.planExecutionMode
+              : undefined;
+          },
+        });
+        await dispatch('extract', { schema: { type: 'object' } });
+        expect(
+          getToolApprovalMode(calls[0].runtimeContext, ToolNames.SHELL),
+        ).toBe(policy);
+      },
+    );
 
     it.each([
       ['a non-string type', { type: 42 }],

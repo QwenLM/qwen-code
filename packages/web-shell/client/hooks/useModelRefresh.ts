@@ -53,7 +53,11 @@ export function useModelRefresh(
       connection.sessionContext.kind === 'workspace') &&
     connection.capabilities?.features.includes('workspace_model_reload');
   return useMemo(
-    () => ({ refresh: available ? refresh : undefined, refreshing, error }),
+    () => ({
+      refresh: available ? refresh : undefined,
+      refreshing,
+      error,
+    }),
     [available, refresh, refreshing, error],
   );
 }
