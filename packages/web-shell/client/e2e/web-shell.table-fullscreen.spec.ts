@@ -412,6 +412,11 @@ test.describe('enhanced table fullscreen', () => {
     await page.goForward();
     await expect(page.getByTestId('goals-page')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
 
     await page.goBack();
     await expect(table).toBeVisible();
@@ -427,6 +432,8 @@ test.describe('enhanced table fullscreen', () => {
     expect(
       await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
     ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
 
     await page.goBack();
     await expect(table).toBeVisible();
