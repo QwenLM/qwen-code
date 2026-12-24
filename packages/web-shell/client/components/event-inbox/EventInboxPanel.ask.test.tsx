@@ -155,7 +155,7 @@ function makeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
     correlationKey: 'key:case-scope',
     eventRefs: [
       { id: 'evt-a', version: 'v1' },
-      { id: 'evt-a', version: 'v1' },
+      { id: 'evt-a', version: 'v2' },
       { id: 'evt-b', version: 'v1' },
     ],
     policyIds: ['triage'],
