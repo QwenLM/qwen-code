@@ -1038,7 +1038,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String executionCallId, String payloadJson,
             String publicationId, String publicationToken) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
                     context.lock();
@@ -1151,7 +1151,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<ToolExecutionRecord> startExecution(
             String harnessSessionId, String runtimeSessionId, String executionCallId) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(
                 harnessSessionId, runtimeSessionId)
                 .thenApply(context -> {
@@ -1197,8 +1197,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessSessionId, String runtimeSessionId,
             String executionCallId) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             ToolExecutionRecord saved = executionState.requireOwnedExecution(harnessSessionId,
                     runtimeSessionId, executionId);
@@ -1320,7 +1319,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessSessionId, String runtimeSessionId,
             String executionCallId, Map<String, Object> receipt) {
         requireOpen(closed);
-        String id = BrokerValues.requireId(executionCallId, "executionCallId");
+        String id = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> observationCoordinator.requireRequestSession(
                         harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
@@ -1800,8 +1799,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     }
 
     private String nextExecutionId() {
-        return BrokerValues.requireId(executionIdSupplier.get(),
-                "executionCallId");
+        return TerminalHolds.checkedExecutionCallId(
+                executionIdSupplier.get());
     }
 
     private boolean shouldDriveDispatch(ToolExecutionRecord record) {
