@@ -20,7 +20,9 @@ const SED_VALUE_OPTIONS = '-f --file -e --expression -l --line-length'.split(
 );
 const AWK_STATIC_WRITE =
   /^\s*(?:print|printf)\b(?!\s*\()(?:(?:"(?:\\[\s\S]|[^"\\])*")|[^">|])*>>?\s*"[^"]*"\s*$/;
-const AWK_UNKNOWN_OPERATION = /(?:system|close)\s*\(|getline\b/;
+// ENVIRON holds the environment variables, and gawk's SYMTAB lists ENVIRON.
+const AWK_UNKNOWN_OPERATION =
+  /(?:system|close)\s*\(|getline\b|\b(?:ENVIRON|SYMTAB)\b/;
 const AWK_PRINT = /\b(?:print|printf)\b/;
 
 function scanDelimitedSection(
@@ -312,6 +314,25 @@ export function classifyAwkCommandSafety(args: string[]): AwkScriptSafety {
   return classifyAwkScriptSafety(args.join(' ')) === 'read-only'
     ? 'read-only'
     : 'unknown';
+}
+
+/**
+ * Whether `ps` may print the environment variables of processes, as a BSD-style
+ * `e` does, and `-E` on macOS. When an option does not fit the others, procps
+ * reads all of them again in BSD style, so `-axe` and `-ef --format=pid` print
+ * them too. Outside a list of columns an `e` is therefore only accepted in the
+ * common ways to list every process.
+ */
+export function psMayPrintEnvironment(args: string[]): boolean {
+  if (args.some((arg) => !/^[\w ,.:=%+/-]*$/.test(arg))) return true;
+  const [first = '', ...rest] = args.filter(
+    (_, i) => !/^-[Aaex]*o$/.test(args[i - 1] ?? ''),
+  );
+  if (![first, ...rest].some((arg) => /^(?!--).*e/i.test(arg))) return false;
+  return (
+    !/^-e[fo]?$/.test(first) ||
+    !rest.every((arg) => /^--(?:forest|no-headers?|sort=\S+)$/.test(arg))
+  );
 }
 
 export function hasShellBraceExpansion(text: string): boolean {

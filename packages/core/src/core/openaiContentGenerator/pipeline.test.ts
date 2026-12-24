@@ -29,6 +29,7 @@ import { openaiRequestCaptureContext } from './requestCaptureContext.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
 import type { Config } from '../../config/config.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
 import {
   AuthType,
   type ContentGeneratorConfig,
@@ -417,6 +418,20 @@ describe('ContentGenerationPipeline', () => {
     const mocked = mockCompletion(messages);
     return { ...mocked, result: await pipeline.execute(request, promptId) };
   }
+
+  it('omits subscription headers for API-key auth even at the subscription URL', async () => {
+    Object.assign(mockCliConfig, {
+      getUsageStatisticsEnabled: () => true,
+      getSessionId: () => 'session-1',
+      getChannel: () => 'cli',
+    });
+    pipelineWith({
+      authType: AuthType.USE_OPENAI,
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    });
+    await executeOk();
+    expect(createMock().mock.calls[0][1].headers).toBeUndefined();
+  });
 
   /**
    * Rebuilds the pipeline with `overrides`, executes, and returns the SDK
@@ -4147,6 +4162,33 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: false,
       });
     });
+
+    it.each([
+      [{ enabled: false, summary: 'detailed' }, undefined, undefined],
+      [{ enabled: true }, undefined, 'high'],
+      [{ enabled: false }, 'max', 'max'],
+      [{ effort: 'low' }, 'max', 'max'],
+      [{ effort: 'low', summary: 'detailed' }, undefined, undefined],
+      [{ summary: 'detailed' }, undefined, 'high'],
+      [{ effort: '' }, undefined, 'high'],
+      [{ enabled: false }, 'mandatory', 'high'],
+    ] as const)(
+      'merges nested reasoning %j with %s',
+      async (nested, mode, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const mandatory = mode === 'mandatory';
+        const wire = await executeWithCapability(highMax('enable_thinking'), {
+          thinkingMandatory: mandatory,
+          reasoning: mode === 'max' ? { effort: mode } : undefined,
+          samplingParams: undefined,
+          extra_body: { reasoning: nested },
+        });
+        expectFields(wire, {
+          reasoning: mandatory ? undefined : nested,
+          reasoning_effort: expected,
+        });
+      },
+    );
 
     it('leaves nested reasoning for provider-owned wire paths', async () => {
       // `samplingParams` is the user's own wire shape and ships verbatim (the
