@@ -7,6 +7,12 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Falha no envio da mídia. Nenhuma solicitação de geração de vídeo foi enviada.',
+  'Video submission timed out.':
+    'O tempo limite para o envio do vídeo foi excedido.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON inválida. Verifique a URL base e o protocolo de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Cota ou saldo do serviço de vídeo esgotado. Verifique seus créditos e o faturamento.',
   'Reopen this session to resume tracking.':
@@ -345,6 +351,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  '{{count}} file changed': '{{count}} arquivo alterado',
+  '{{count}} files changed': '{{count}} arquivos alterados',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':

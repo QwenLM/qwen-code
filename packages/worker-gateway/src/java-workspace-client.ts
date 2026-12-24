@@ -5,6 +5,7 @@
  */
 
 import { GatewayError } from './errors.js';
+import { clampWorkerErrorStatus } from './http-utils.js';
 import type {
   JavaWorkspaceApiConfig,
   WorkspaceIsolationClass,
@@ -214,9 +215,7 @@ export class HttpJavaWorkspaceClient
           ? upstreamError['code']
           : errorCode;
       throw new GatewayError(
-        response.status >= 400 && response.status <= 599
-          ? response.status
-          : 502,
+        clampWorkerErrorStatus(response.status, 502),
         upstreamCode,
         upstreamMessage,
       );

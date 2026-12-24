@@ -61,6 +61,7 @@ import { WORKTREE_LOCK_MESSAGES_JA } from './components/dialogs/worktree-lock-me
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
+import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -1570,6 +1571,9 @@ ${v.url}`
   'restartRecovery.inFlight': 'プロセスが中断されました',
   'restartRecovery.daemonShutdown': 'デーモンを再起動しました',
   'restartRecovery.interrupted': '中断',
+  'restartRecovery.workspaceRemoved': 'ワークスペースが削除されました',
+  'restartRecovery.trustReconfigured':
+    'ワークスペースの信頼設定が変更されました',
   'restartRecovery.cancellationNeedsConversation':
     'このキャンセルを確認するには、会話を開いてください。',
   'restartRecovery.notContinuable': 'このタスクは復旧待ちではなくなりました。',
@@ -6306,6 +6310,7 @@ ${v?.facts ?? ''}`,
   ...WORKTREE_LOCK_MESSAGES_JA,
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
+  ...GOAL_STAGES_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,
