@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilityFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -10,8 +12,10 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Response;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -30,8 +34,14 @@ public class ActionResponseCoordinator {
     private final ManagedAgentSettings.Dispatch dispatch;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("action-response-renewal");
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    @jakarta.annotation.PreDestroy
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @PreDestroy
     void stopRenewals() {
         runner.close();
     }
@@ -81,7 +91,7 @@ public class ActionResponseCoordinator {
         long period = LeaseRenewalRunner.renewalPeriodMillis(
                 dispatch.getLeaseRenewInterval(), dispatch.getLeaseDuration());
         var renewal = runner.startFixedDelay(
-                period,
+                dispatch.getLeaseDuration(), period,
                 () -> sessions.renewLifecycleOperation(tenant, session, operation, owner,
                         op.claimGeneration(), dispatch.getLeaseDuration()),
                 error -> LOG.warn("Action response lease renewal failed operation={}", operation, error));
@@ -93,34 +103,59 @@ public class ActionResponseCoordinator {
         // of that attempt — Java's own projection read or completion write —
         // is not a delivery failure; the attempt keeps retrying until the
         // projection heals or the Action's own end state settles it.
+        try (var span = OperationTracing.startOperationExecute(tracer, op)) {
+            deliverClaimed(op, owner, renewal, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord op, String owner,
+            LeaseRenewalRunner.RenewalHandle renewal,
+            ManagedTracer.SpanScope span) {
+        String tenant = op.tenantId();
+        String session = op.sessionId();
+        String operation = op.operationId();
         boolean harnessAnswered = false;
         try (renewal) {
             Response response = actions.response(tenant, session, operation);
             if (settled(op, response)) {
+                span.setAttribute("managed_agent.outcome", "already_settled");
                 return;
             }
             if (!renewal.isLive()) {
+                span.setAttribute("managed_agent.outcome", "lease_lost");
+                span.setAttribute("managed_agent.error_code", "operation_lease_lost");
+                span.setError("operation_lease_lost", null);
                 return;
             }
             try {
-                harness.resolveAction(tenant, session, response.actionId(), response.body());
+                if (!resolve(op, response, renewal)) {
+                    span.setAttribute("managed_agent.outcome", "already_settled");
+                    return;
+                }
                 harnessAnswered = true;
             } catch (HarnessHttpFailure error) {
                 if (settled(op, response)) {
+                    span.setAttribute("managed_agent.outcome", "already_settled");
                     return;
                 }
                 if (error.getStatusCode() == 400) {
                     harnessAnswered = true;
+                    span.setAttribute("managed_agent.outcome", "invalid_action_response");
+                    span.setAttribute("managed_agent.error_code", "invalid_action_response");
+                    span.setError("invalid_action_response", null);
                     actions.complete(op, owner, "invalid_action_response", null, true, clock.millis());
                     return;
                 }
                 throw error;
             }
             if (settled(op, response)) {
+                span.setAttribute("managed_agent.outcome", "completed");
                 return;
             }
             throw new DecisionNotYetProjected();
         } catch (HarnessCapabilityFailure error) {
+            span.setAttribute("managed_agent.outcome", "capability_mismatch");
+            span.recordSafeError(error);
             // A Harness whose capability digest no longer matches will
             // still mismatch on every future negotiation, so returning
             // this command to the outbox would retry it forever. Complete
@@ -154,6 +189,10 @@ public class ActionResponseCoordinator {
             if (settled(op, current, currentAction)) {
                 return;
             }
+            boolean projectionLag = error instanceof DecisionNotYetProjected;
+            if (!projectionLag) {
+                span.recordSafeError(error);
+            }
             // The answer is durable, not per-attempt: an answered attempt
             // reschedules budget-exempt, and the row's watermark keeps every
             // later attempt of the same answer waiting on the projection
@@ -171,7 +210,11 @@ public class ActionResponseCoordinator {
             // false here (the Harness did answer), so an expired decision
             // records its own. It stays java_durable: with no projection
             // there is nothing the Harness confirmed that Java could certify.
-            if (answered && decisionExpired(currentAction)) {
+            // A response that found no Harness until then ends the same way.
+            if ((answered || error instanceof HarnessClaimWait) && decisionExpired(currentAction)) {
+                if (projectionLag) {
+                    span.recordSafeError(error);
+                }
                 LOG.error(
                         "Action response outlived its Action tenant={} session={}"
                                 + " operation={} attempts={}",
@@ -251,6 +294,30 @@ public class ActionResponseCoordinator {
                     "Action response will retry operation={} failure={}",
                     operation,
                     error.toString());
+        }
+    }
+
+    /**
+     * Hands the decision to the Session's Harness; false when the Action settled first. While no poller has claimed
+     * the Session it waits on within this attempt, as a Turn's dispatch does, until the Action expires: that wait
+     * must not spend the retries meant for failed deliveries, and the decision leaves as soon as the claim commits.
+     */
+    private boolean resolve(OperationRecord op, Response response, LeaseRenewalRunner.RenewalHandle renewal) {
+        while (true) {
+            try {
+                harness.resolveAction(op.tenantId(), op.sessionId(), response.actionId(), response.body());
+                return true;
+            } catch (HarnessClaimWait wait) {
+                Action current = action(op, response);
+                if (settled(op, response, current)) {
+                    return false;
+                }
+                Thread thread = Thread.currentThread();
+                // Only a virtual thread waits inside the call; another one would spin here.
+                if (!thread.isVirtual() || thread.isInterrupted() || !renewal.isLive() || decisionExpired(current)) {
+                    throw wait;
+                }
+            }
         }
     }
 

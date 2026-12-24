@@ -16,12 +16,10 @@ import type {
   LlmClient,
   ShellExecutionResult,
 } from '@qwen-code/qwen-code-core';
-import {
-  compactToolResultDisplayForHistory,
-  createDebugLogger,
-  isSignalTermination,
-  isBinary,
-} from '@qwen-code/qwen-code-core';
+import { isSignalTermination } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isBinary } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { type PartListUnion } from '@google/genai';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import { SHELL_COMMAND_NAME } from '../constants.js';

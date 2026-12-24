@@ -16,6 +16,7 @@ import {
 } from './gitWorktreeService.js';
 import {
   cleanupStaleAgentWorktrees,
+  cleanupStaleAgentWorktreesWithStats,
   STALE_WORKTREE_CUTOFF_MS,
   __test__,
 } from './worktreeCleanup.js';
@@ -649,6 +650,88 @@ describe('cleanupStaleAgentWorktrees', () => {
     await fs.mkdir(orphan);
     await expect(worktreeHasWork(orphan)).resolves.toBe(true);
   });
+
+  it('counts stale clean agent worktrees in dryRun mode without deleting them', async () => {
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    await agePastCutoff(wtPath);
+    cleanupLogger.debug.mockClear();
+
+    const preview = await cleanupStaleAgentWorktrees(repoRoot, {
+      dryRun: true,
+    });
+
+    expect(preview).toBe(1);
+    await expect(fs.access(wtPath)).resolves.toBeUndefined();
+    // A preview must not claim deletions it did not perform.
+    expect(cleanupLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('would remove 1 stale worktree(s)'),
+    );
+    expect(cleanupLogger.debug).not.toHaveBeenCalledWith(
+      'cleanupStaleAgentWorktrees: removed 1 stale worktree(s)',
+    );
+  });
+
+  it('measures reclaimed bytes without following symlinks in dryRun and real cleanup', async () => {
+    await fs.writeFile(path.join(repoRoot, 'payload.bin'), 'z'.repeat(4096));
+    execFileSync('git', ['add', 'payload.bin'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-q', '-m', 'payload', '--no-verify'], {
+      cwd: repoRoot,
+    });
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    const payloadPath = path.join(wtPath, 'payload.bin');
+    const externalDir = await fs.mkdtemp(path.join(repoParent, 'external-'));
+    await fs.writeFile(path.join(externalDir, 'outside.bin'), 'y'.repeat(8192));
+    await fs.symlink(externalDir, path.join(wtPath, 'external-link'));
+    await agePastCutoff(wtPath);
+
+    const preview = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(preview.removed).toBe(1);
+    expect(preview.reclaimedBytes).toBeGreaterThanOrEqual(4096);
+    expect(preview.reclaimedBytes).toBeLessThan(8192);
+    await expect(fs.access(payloadPath)).resolves.toBeUndefined();
+
+    const actual = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: false,
+      measureBytes: true,
+    });
+    expect(actual).toEqual(preview);
+    await expect(fs.access(wtPath)).rejects.toThrow();
+    await expect(
+      fs.access(path.join(externalDir, 'outside.bin')),
+    ).resolves.toBeUndefined();
+  });
+  it('preserves live workspaces without exempting their stale siblings', async () => {
+    const liveRoot = await createAgentWorktree('agent-aabbccd');
+    const staleRoot = await createAgentWorktree('agent-aabbccf');
+    await agePastCutoff(liveRoot);
+    await agePastCutoff(staleRoot);
+    await expect(worktreeHasWork(liveRoot)).resolves.toBe(false);
+    await expect(worktreeHasWork(staleRoot)).resolves.toBe(false);
+    const protectedWorkspaceCwds = [
+      repoRoot,
+      path.join(liveRoot, 'packages', 'cli'),
+    ];
+
+    const protectedResult = await cleanupStaleAgentWorktreesWithStats(
+      repoRoot,
+      {
+        protectedWorkspaceCwds,
+      },
+    );
+    expect(protectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).resolves.toMatchObject({
+      isDirectory: expect.any(Function),
+    });
+    await expect(fs.stat(staleRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const unprotectedResult =
+      await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(unprotectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
 
 describe('worktreeHasWork', () => {
@@ -661,5 +744,143 @@ describe('worktreeHasWork', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
+  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+
+  let parent: string;
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    parent = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-wt-complete-')),
+    );
+    repoRoot = path.join(parent, 'repo');
+    await fs.mkdir(repoRoot);
+    execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+  });
+
+  afterEach(async () => {
+    const worktreesDir = path.join(repoRoot, '.qwen', 'worktrees');
+    await fs.chmod(worktreesDir, 0o700).catch(() => {});
+    await fs.rm(parent, { recursive: true, force: true });
+  });
+
+  it('reports a completed sweep for a workspace that never used worktrees', async () => {
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(res.removed).toBe(0);
+    expect(res.completed).toBeUndefined();
+  });
+
+  it('marks an invalid worktree.root incomplete instead of certifying zero', async () => {
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      worktreeRoot: '../outside',
+    });
+    expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+  });
+
+  it('marks an unsafe worktree.root containment incomplete', async () => {
+    // A path component of the configured root is a regular file, so the
+    // containment check cannot certify the sweep.
+    await fs.writeFile(path.join(repoRoot, '.qwen'), 'not-a-directory');
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      worktreeRoot: '.qwen/worktrees',
+    });
+    expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'marks an unreadable worktrees directory incomplete',
+    async () => {
+      const worktreesDir = path.join(repoRoot, '.qwen', 'worktrees');
+      await fs.mkdir(worktreesDir, { recursive: true });
+      await fs.chmod(worktreesDir, 0o000);
+      const res = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+      expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+      await fs.chmod(worktreesDir, 0o700);
+      // Control: the same workspace sweeps cleanly once it is readable again.
+      const after = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+      expect(after.completed).toBeUndefined();
+    },
+  );
+});
+
+describe('cleanupStaleAgentWorktreesWithStats protected-cwd canonicalization', () => {
+  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+
+  let parent: string;
+  let linkParent: string;
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    parent = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-wt-prot-')),
+    );
+    linkParent = path.join(
+      await fs.realpath(os.tmpdir()),
+      `qwen-wt-prot-link-${path.basename(parent)}`,
+    );
+    await fs.symlink(parent, linkParent, 'dir');
+    repoRoot = path.join(parent, 'repo');
+    await fs.mkdir(repoRoot);
+    execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+    execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], {
+      cwd: repoRoot,
+    });
+    execFileSync('git', ['config', 'user.email', 't@e.com'], { cwd: repoRoot });
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: repoRoot });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: repoRoot,
+    });
+    await fs.writeFile(path.join(repoRoot, '.gitignore'), 'node_modules/\n');
+    execFileSync('git', ['add', '.'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-q', '-m', 'init', '--no-verify'], {
+      cwd: repoRoot,
+    });
+  });
+
+  afterEach(async () => {
+    await fs.rm(linkParent, { force: true });
+    await fs.rm(parent, { recursive: true, force: true });
+  });
+
+  it('protects a workspace whose cwd leaf is gone under a symlinked prefix', async () => {
+    const service = new GitWorktreeService(repoRoot);
+    const created = await service.createUserWorktree('agent-aabbccd', 'main');
+    expect(created.success).toBe(true);
+    const liveRoot = created.worktree!.path;
+    const aged = new Date(
+      Date.now() - STALE_WORKTREE_CUTOFF_MS - 24 * 60 * 60 * 1000,
+    );
+    await fs.utimes(liveRoot, aged, aged);
+    await expect(worktreeHasWork(liveRoot)).resolves.toBe(false);
+
+    // The registered cwd is spelled through the symlink and its leaf no longer
+    // exists (an agent just deleted the subdirectory). The worktree base is
+    // realpath'd, so a lexical fallback here compares unequal and reaps the
+    // checkout this workspace is running from.
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      protectedWorkspaceCwds: [
+        path.join(
+          linkParent,
+          'repo',
+          '.qwen',
+          'worktrees',
+          'agent-aabbccd',
+          'packages',
+          'cli',
+        ),
+      ],
+    });
+    expect(res.removed).toBe(0);
+    await expect(fs.stat(liveRoot)).resolves.toBeDefined();
+
+    // Control: without the protection the same stale sibling is reaped, so the
+    // zero above is the guard's doing and not an unrelated skip.
+    const unprotected = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(unprotected.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

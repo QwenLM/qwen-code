@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { theme } from '../../semantic-colors.js';
 import {
   useState,
   useRef,
@@ -442,10 +443,13 @@ function VirtualizedList<T>(
       prevTotalHeight.current <= prevContainerHeight.current;
     const wasScrolledToBottomPixels =
       prevScrollTop.current >=
-      prevTotalHeight.current - prevContainerHeight.current - 1;
+      prevTotalHeight.current - prevContainerHeight.current;
     const wasAtBottom = contentPreviouslyFit || wasScrolledToBottomPixels;
 
-    if (wasAtBottom && actualScrollTop >= prevScrollTop.current) {
+    if (
+      wasAtBottom &&
+      actualScrollTop >= totalHeight - scrollableContainerHeight
+    ) {
       if (!isStickingToBottom) {
         setIsStickingToBottom(true);
       }
@@ -663,7 +667,7 @@ function VirtualizedList<T>(
           debugLogger.debug(`renderItem threw at index ${i}`, err);
           content = (
             <Box flexDirection="column" flexShrink={0}>
-              <Text color="red">[render error]</Text>
+              <Text color={theme.status.error}>[render error]</Text>
             </Box>
           );
         }

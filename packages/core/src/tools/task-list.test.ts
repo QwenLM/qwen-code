@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { TaskListTool } from './task-list.js';
 import { createTask, updateTask } from '../agents/team/tasks.js';
+import { runWithTeammateIdentity } from '../agents/team/identity.js';
 
 vi.mock('../config/storage.js', () => {
   let mockDir = '/tmp/test';
@@ -60,7 +61,25 @@ describe('TaskListTool', () => {
     const invocation = tool.build({});
     const result = await invocation.execute(new AbortController().signal);
     expect(result.error).toBeUndefined();
-    expect(result.llmContent).toContain('No tasks found');
+    expect(result.llmContent).toBe('No tasks found.');
+    expect(result.returnDisplay).toBe('No tasks found.');
+  });
+
+  it('tells teammates not to poll when the task list is empty (#20991)', async () => {
+    const invocation = tool.build({});
+    const result = await runWithTeammateIdentity(
+      {
+        agentId: 'explore@test-team',
+        agentName: 'explore',
+        teamName: TEAM,
+        isTeamLead: false,
+      },
+      () => invocation.execute(new AbortController().signal),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.llmContent).toContain('No tasks found.');
+    expect(result.llmContent).toContain('Do NOT poll task_list repeatedly');
+    expect(result.returnDisplay).toBe('No tasks found.');
   });
 
   it('lists created tasks', async () => {
@@ -271,5 +290,39 @@ describe('TaskListTool', () => {
 
   it('accepts empty params (all optional)', () => {
     expect(() => tool.build({})).not.toThrow();
+  });
+
+  it('lists session-scoped goal stages when no team is active and goalStages is enabled', async () => {
+    await createTask('goal-session-7', {
+      subject: 'Stage A',
+      description: 'desc A',
+    });
+    const goalStagesTool = new TaskListTool({
+      getTeamContext: () => null,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_7',
+    } as unknown as import('../config/config.js').Config);
+
+    const result = await goalStagesTool
+      .build({})
+      .execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    expect(result.llmContent).toContain('Stage A');
+  });
+
+  it('returns error when neither team nor goalStages is active', async () => {
+    const disabledTool = new TaskListTool({
+      getTeamContext: () => null,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => false,
+      getSessionId: () => 'Session_7',
+    } as unknown as import('../config/config.js').Config);
+
+    const result = await disabledTool
+      .build({})
+      .execute(new AbortController().signal);
+    expect(result.error).toBeDefined();
+    expect(result.llmContent).toBe('No active team. Create a team first.');
   });
 });

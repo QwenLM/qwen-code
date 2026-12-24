@@ -314,7 +314,7 @@ listing 在同一 tick 稍后才跑）。drain 的扫描继续独立，沿用其
    会在其中一些上触发 `ci_failure`。保留单一定义正是 PR A 已发布的形状，而排除它们
    需要枚举 rollup contexts 并对这些结论做特判，而不是读取每个条目自己的 state 或
    conclusion。这份反复出现的噪声已在下方
-   **决策与待定问题**里被明确接受。
+   **决策与待定问题**里被明确接受*（已于 2026-12-08 取代，见下方决策 2）*。
 9. **该设置是 operator-only。** 它花费 daemon 全局的 `gh` 预算并向跨 workspace 的会话
    注入提示词，因此一个仓库不得为整个 daemon 打开它；受信任门控的别名才是按 workspace
    的路径。这使它位列 `WORKSPACE_RESTRICTED_SETTINGS` 中 `serve.maxSessions` 之侧，
@@ -355,7 +355,11 @@ listing 在同一 tick 稍后才跑）。drain 的扫描继续独立，沿用其
 ## 验收标准
 
 1. 无设置且无别名时，daemon 不跑 view、不写 watch 文件、不声明所有权；适配器的状态
-   检测已去除。
+   检测已去除。**已被
+   [Web Shell 会话 PR 关注信号](2026-12-01-web-shell-pr-attention-signals.zh-CN.md)
+   §1 取代：** 无订阅事件时 daemon 仍会在按工作区隔离的 `pr-watch-ui/<hash>` 目录中
+   运行 UI 观察（跑 view、写 watch 文件、声明所有权）以支撑会话列表徽章，仅提示词
+   投递保持关闭。
 2. 设了 `events` 时，绑定会话对每个订阅的跃迁恰收一次，未订阅的类型由**两个**生产者
    都不记录、不投递。
 3. `actions` 产生角色化投递；`wakeDormant: false` 把休眠接收者的条目保留到其下一次
@@ -375,6 +379,11 @@ listing 在同一 tick 稍后才跑）。drain 的扫描继续独立，沿用其
 2. **保留 core 的 CI 谓词**，含 `cancelled` 与 `stale`（决策 8）。渠道相反的理由已在该处
    引用、并未被驳倒：本仓库经常取消被取代的 run，所以被接受的代价是反复出现的噪声，
    而不是罕见边界。排除它们意味着枚举 rollup contexts 并改动 PR A 已定案的谓词。
+   **2026-12-08 取代：** core 的 `aggregateChecks` 与 `parseGhPrView`
+   （`packages/core/src/utils/github-prs.ts`）现将 `CANCELLED` 与 `STALE` 移出失败
+   结论，并按同一检查项（`workflowName` + `name` / `context`）折叠到最新的决定性或
+   活跃运行，使并发取消以及已转绿/进行中的重跑不再误报 `failing`，同时 `SKIPPED` /
+   `CANCELLED` / `STALE` 仍无法掩盖先前的失败。
 3. **接受 `%title%` 陈旧，并记录文档。** 替代方案会给一条本增量承诺不增加开销的车道按
    PR 增加一次 API 调用。空值情形已为 comment-only 渠道记录在文档里；§7 扩展它，用户页
    一并重写为「标题不再刷新」。

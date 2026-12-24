@@ -15,7 +15,7 @@ import {
   fakeToolCall,
   type FakeOpenAIResponse,
 } from '../fake-openai-server.js';
-import { parseSubmittedInputs } from './cases.js';
+import { parseSubmittedInputs, sentByView } from './cases.js';
 import { SHOW_TOOL, showCalls, type RecordedRequest } from './harness.js';
 import {
   COMPARATOR_RESET_PROMPT,
@@ -74,16 +74,34 @@ export async function activityFormReplay(
 ): Promise<FakeOpenAIResponse> {
   if (lastIsToolResult(request)) return { content: 'The form is ready.' };
   if (showCalls(request) === 0) return show(request, activityFormDocument);
-  const inputs = parseSubmittedInputs(request.lastUserText);
-  if (Object.keys(inputs).length) {
+  const submitted = sentByView(request.lastUserText);
+  if (submitted !== undefined) {
+    const values = Object.fromEntries(
+      Array.from(submitted.matchAll(/^(\w+): (.*)$/gm), (line) => [
+        line[1],
+        line[2],
+      ]),
+    );
     await new Promise((resolve) =>
       setTimeout(resolve, SUBMISSION_REPLY_DELAY_MS),
     );
     return {
-      content: `Participants: ${inputs['participants']?.value}\nPlan: ${inputs['activity']?.value} on ${inputs['date']?.value} at CNY ${inputs['budget']?.value} per person. Notes: "${inputs['notes']?.value}".`,
+      content: `Participants: ${values['participants']}\nPlan: ${values['activity']} on ${values['date']} at CNY ${values['budget']} per person. Notes: "${values['notes']}".`,
     };
   }
   return { content: 'Noted.' };
+}
+
+/** The newest card id a tool result in the conversation named. */
+function latestCardId(request: RecordedRequest): string | undefined {
+  for (const message of [...request.messages].reverse()) {
+    if (message.role !== 'tool') continue;
+    const match = /cardId\\?"\s*:\s*\\?"(gc_[A-Za-z0-9_-]{16,64})/.exec(
+      JSON.stringify(message.content ?? ''),
+    );
+    if (match) return match[1];
+  }
+  return undefined;
 }
 
 const COMPARATOR_INITIAL = {
@@ -105,9 +123,8 @@ export function comparatorReplay(request: RecordedRequest): FakeOpenAIResponse {
     const inputs = parseSubmittedInputs(request.lastUserText);
     const checked = (prefix: string, values: string[], fallback: string) =>
       values.find((value) => inputs[`${prefix}-${value}`]?.checked) ?? fallback;
-    return show(
-      request,
-      comparatorDocument({
+    return show(request, {
+      ...comparatorDocument({
         seats: Number(inputs['seats']?.value ?? COMPARATOR_INITIAL.seats),
         billing: checked(
           'billing',
@@ -121,13 +138,14 @@ export function comparatorReplay(request: RecordedRequest): FakeOpenAIResponse {
         ) as 'basic' | 'pro' | 'team',
         withSupport: true,
       }),
-    );
+      revises: latestCardId(request),
+    });
   }
   if (request.lastUserText.includes(COMPARATOR_RESET_PROMPT.slice(0, 12))) {
-    return show(
-      request,
-      comparatorDocument({ ...COMPARATOR_INITIAL, withSupport: false }),
-    );
+    return show(request, {
+      ...comparatorDocument({ ...COMPARATOR_INITIAL, withSupport: false }),
+      revises: latestCardId(request),
+    });
   }
   return { content: 'Noted.' };
 }

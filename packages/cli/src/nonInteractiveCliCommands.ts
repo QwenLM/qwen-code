@@ -10,16 +10,16 @@ import {
   parseSlashCommand,
   parseStackedSlashCommands,
 } from './ui/commands/commands.js';
-import {
-  Logger,
-  uiTelemetryService,
-  type Config,
-  type GoalStateCause,
-  type GoalStateResponse,
-  type ToolArtifact,
-  createDebugLogger,
-  recordSkillInvocation,
+import type {
+  Config,
+  GoalStateCause,
+  GoalStateResponse,
+  ToolArtifact,
 } from '@qwen-code/qwen-code-core';
+import { Logger } from '@qwen-code/qwen-code-core/core/logger.js';
+import { recordSkillInvocation } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { CommandService } from './services/CommandService.js';
 import type { ICommandLoader } from './services/types.js';
 import { commandRestrictionNames } from './services/commandUtils.js';
@@ -431,6 +431,8 @@ async function registerModelInvocableCommands(
 export interface NonInteractiveSlashCommandSessionHooks {
   /** @see CommandContext['session']['startNewSession'] */
   startNewSession?: (sessionId: string) => void;
+  confirmAction?: CommandContext['confirmAction'];
+  setReasoningEffort?: CommandContext['session']['setReasoningEffort'];
 }
 
 export const handleSlashCommand = async (
@@ -701,6 +703,7 @@ export const handleSlashCommand = async (
       : uiTelemetryService.getMetrics(),
     lastPromptTokenCount: 0,
     promptCount: 1,
+    userPromptCount: 1,
   };
 
   const logger = new Logger(config?.getSessionId() || '', config?.storage);
@@ -716,7 +719,14 @@ export const handleSlashCommand = async (
     executionMode,
     ...(executionPolicy ? { executionPolicy } : {}),
     abortSignal:
-      commandToExecute.name === 'advisor' ? abortController.signal : undefined,
+      commandToExecute.name === 'advisor' ||
+      (commandToExecute.kind === CommandKind.BUILT_IN &&
+        ['memory', 'compress', 'summarize'].includes(commandToExecute.name))
+        ? abortController.signal
+        : undefined,
+    ...(sessionHooks?.confirmAction
+      ? { confirmAction: sessionHooks.confirmAction }
+      : {}),
     services: {
       config,
       settings,
@@ -726,6 +736,9 @@ export const handleSlashCommand = async (
     session: {
       stats: sessionStats,
       sessionShellAllowlist: new Set(),
+      ...(sessionHooks?.setReasoningEffort
+        ? { setReasoningEffort: sessionHooks.setReasoningEffort }
+        : {}),
       ...(sessionHooks?.startNewSession
         ? { startNewSession: sessionHooks.startNewSession }
         : {}),
@@ -767,6 +780,11 @@ export const handleSlashCommand = async (
   }
 
   if (!result) {
+    if (abortController.signal.aborted) {
+      const cancellation = new Error('Operation cancelled.');
+      cancellation.name = 'AbortError';
+      throw cancellation;
+    }
     // Command executed but returned no result (e.g., void return)
     return {
       type: 'message',

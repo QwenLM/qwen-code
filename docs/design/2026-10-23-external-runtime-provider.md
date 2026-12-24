@@ -34,11 +34,14 @@ Provision request:
     "isolationKey": "broker-isolation-key"
   },
   "boot": { "type": "boot", "version": 1 },
-  "handle": { "requestId": "broker-minted-request" }
+  "handle": { "requestId": "broker-minted-request" },
+  "workerVersion": "0.29.7"
 }
 ```
 
 The example abbreviates `boot`: production sends the existing closed boot-v1 document with runtime identity, incarnation, lease, epoch, token, capability digest, tenant, Workspace identity/generation and cwd. The Broker persists the deterministic logical `handle` before sending the first provision request. `ensureResource` performs no remote I/O; `provision` performs the idempotent POST. Never log boot credentials. The provider must durably deduplicate `provisionRequestId`, bind it to `identity`, and reject a conflicting request. It must not replace an existing physical resource after a lost response or worker loss.
+
+`workerVersion` is the Maven version of the Broker's build. The Managed runtime release sets it to the CLI release version, so the provider can start the worker (its image tag or CLI package) from the same release instead of `latest` or a separately configured version. Other builds keep the source placeholder `0.1.0-alpha` unless they set a version the same way; the placeholder names no release, so pin such a worker by source revision. The field is not part of `identity`: a provision retried after a Broker upgrade may name a newer release than the original worker, and the provider still returns that original. Only `provision` carries it, because `observe` and `reattach` never start a worker.
 
 Provision response is `{protocolVersion:1, handle:{requestId:provisionRequestId}, endpoint?:"https://worker.example/"}`. The provider privately binds that logical handle to the immutable physical resource ID; physical IDs and credentials are not returned as the handle. The Broker persists an envelope binding it to provider ID, provision request and token-free identity digest. A response with another handle is rejected. The identity digest covers provider ID, isolation key and canonical boot without the token. This ordering lets a retry reach provider deduplication after the first HTTP response is lost, without leaving the Broker with a null resource handle.
 

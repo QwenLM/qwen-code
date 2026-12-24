@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
@@ -13,14 +14,14 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -32,13 +33,14 @@ import java.util.Optional;
 import java.util.Set;
 
 final class AgentSessionQueries {
+    private static final int SESSION_BATCH = 500;
     private final AgentStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
+    private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
     private final List<WebShellModelOption> modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
+            WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
             List<WebShellModelOption> modelCatalog) {
         this.storeRows = storeRows;
@@ -55,6 +57,14 @@ final class AgentSessionQueries {
     static final String QUALIFIED_TURN_SUMMARY_COLUMNS =
             "turn_record." + String.join(", turn_record.",
                     TURN_SUMMARY_COLUMNS.split(", "));
+
+    boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, sessionId);
+    }
+
+    Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        return ManagedReceipts.externalPackageChildAdmissions(jdbc, tenantId, sessionIds);
+    }
 
     JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
         return JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenantId, sessionId);
@@ -96,6 +106,37 @@ final class AgentSessionQueries {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    Map<String, StoreModels.SessionLineage> findChildLineages(String tenantId,
+            List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> unique = sessionIds.stream().distinct().toList();
+        Map<String, StoreModels.SessionLineage> lineages = new HashMap<>();
+        for (int from = 0; from < unique.size(); from += SESSION_BATCH) {
+            List<String> batch = unique.subList(from, Math.min(unique.size(), from + SESSION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 1);
+            arguments.add(tenantId);
+            arguments.addAll(batch);
+            jdbc.query(
+                    "SELECT session_id, parent_session_id, root_session_id,"
+                            + " parent_child_run_id, child_depth"
+                            + " FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id IN ("
+                            + AgentStoreRows.placeholders(batch.size())
+                            + ") AND parent_session_id IS NOT NULL",
+                    (RowCallbackHandler) result -> lineages.put(
+                            result.getString("session_id"),
+                            new StoreModels.SessionLineage(
+                                    result.getString("parent_session_id"),
+                                    result.getString("root_session_id"),
+                                    result.getString("parent_child_run_id"),
+                                    result.getInt("child_depth"))),
+                    arguments.toArray());
+        }
+        return lineages;
+    }
+
     boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
         return completedWorkspaceCloses(tenantId, List.of(sessionId))
                 .contains(sessionId);
@@ -109,10 +150,11 @@ final class AgentSessionQueries {
         }
         List<Object> arguments = new ArrayList<>(sessionIds.size() + 1);
         arguments.add(tenantId);
-        sessionIds.forEach(id -> arguments.add(ManagedSessionStore.sessionScopeKey(tenantId, id)));
+        sessionIds.forEach(id -> arguments.add(
+                ManagedSchemaKeys.identity(id)));
         return new HashSet<>(jdbc.queryForList("SELECT session_id FROM"
                         + " ma_operation WHERE tenant_id = ?"
-                        + " AND scope_key IN (" + AgentStoreRows.placeholders(sessionIds.size())
+                        + " AND scope_kind = 'SESSION' AND scope_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                         + ") AND operation_kind = 'CLOSE' AND state = 'COMPLETED'"
                         + " AND receipt_id IS NOT NULL",
                 String.class, arguments.toArray()));
@@ -134,7 +176,7 @@ final class AgentSessionQueries {
 
     /** The batch twin of {@link #hasExecutionRegistryFacts}. */
     Set<String> sessionsWithExecutionRegistryFacts(String tenantId,
-            java.util.Collection<String> sessionIds) {
+            Collection<String> sessionIds) {
         if (sessionIds.isEmpty()) {
             return Set.of();
         }
@@ -156,7 +198,8 @@ final class AgentSessionQueries {
                                 + " s.workspace_storage_id AND r.state = 'ACTIVE' LEFT JOIN"
                                 + " ma_workspace_access a ON a.tenant_id = r.tenant_id AND"
                                 + " a.workspace_id = r.workspace_id AND a.actor_id ="
-                                + " s.creator_actor_key AND a.role IN ('OPERATOR', 'OWNER') WHERE"
+                                + " s.creator_actor_key"
+                                + " AND a.role IN ('OPERATOR', 'OWNER') WHERE"
                                 + " s.tenant_id = ? AND s.session_id IN ("
                                     + AgentStoreRows.placeholders(pending.size())
                                     + ")",
@@ -219,12 +262,15 @@ final class AgentSessionQueries {
 
     SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState, String titleQuery) {
+        if (actorId != null) {
+            ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+        }
         List<Object> arguments = new ArrayList<>();
         arguments.add(tenantId);
-        arguments.add(actorId == null ? null
-                : ManagedWorkspaceRegistry.actorKey(tenantId, actorId));
-        arguments.add(actorId == null ? null
-                : ManagedWorkspaceRegistry.actorKey(tenantId, actorId));
+        arguments.add(actorId);
+        arguments.add(actorId);
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         String archiveClause = switch (archiveState) {
             case "archived" -> " AND ma_session.status = 'ARCHIVED'";
             case "unarchived" -> " AND ma_session.status <> 'ARCHIVED'";
@@ -250,30 +296,9 @@ final class AgentSessionQueries {
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
         List<SessionRecord> rows =
                 jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", COALESCE(es.last_sequence, 0) AS list_last_sequence,"
-                            + " COALESCE(es.replay_floor_sequence, 0) AS list_floor_sequence,"
-                            + " w.tenant_id AS worktree_tenant_id, w.session_id AS worktree_session_id,"
-                            + " w.workspace_id AS worktree_workspace_id, w.worktree_id AS worktree_worktree_id,"
-                            + " w.state AS worktree_state, w.plan_json AS worktree_plan_json,"
-                            + " w.identity_json AS worktree_identity_json, w.operation_id AS worktree_operation_id,"
-                            + " w.revision AS worktree_revision, w.failure_code AS worktree_failure_code,"
-                            + " w.owner_actor_key AS worktree_owner_actor_key, o.claim_owner AS worktree_claim_owner,"
-                            + " o.claim_generation AS worktree_claim_generation, o.claim_until AS worktree_claim_until,"
-                            + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
-                            + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
-                            + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
-                            + " es.stream_kind = 'SESSION' AND es.stream_id = X''"
-                            + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
-                            + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
-                            + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
-                            + " AND o.operation_id = w.operation_id WHERE"
-                            + " ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                            + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                            + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
-                            + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
-                            + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
-                            + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
-                            + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)"
+                        AgentStoreRows.SESSION_LIST_SELECT_FROM
+                                + AgentStoreRows.AUTHORIZED_SESSION_WHERE
+                                + privateClause
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
@@ -290,7 +315,7 @@ final class AgentSessionQueries {
             rows = new ArrayList<>(rows.subList(0, limit));
         }
         var selectedWorktrees = rows.stream().map(row -> worktrees.get(row.sessionId()))
-                .filter(java.util.Objects::nonNull).toList();
+                .filter(Objects::nonNull).toList();
         return new SessionPage(List.copyOf(rows), hasMore, JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, selectedWorktrees));
     }
 
@@ -363,12 +388,13 @@ final class AgentSessionQueries {
                                 + " event.turn_id FROM ma_public_event event JOIN (SELECT"
                                 + " accepted.session_id, MAX(accepted.sequence_id) AS max_sequence FROM"
                                 + " ma_public_event accepted WHERE accepted.stream_kind = 'SESSION' AND accepted.stream_id ="
-                                + " X'' AND accepted.tenant_id = ? AND accepted.session_id IN ("
+                                + " '' AND accepted.tenant_id = ? AND accepted.session_id IN ("
                                 + AgentStoreRows.placeholders(sessionIds.size())
                                 + ") AND accepted.event_type = 'turn.accepted' GROUP BY"
                                 + " accepted.session_id) latest ON latest.session_id ="
                                 + " event.session_id AND latest.max_sequence ="
-                                + " event.sequence_id WHERE event.tenant_id = ?)"
+                                + " event.sequence_id WHERE event.tenant_id = ? AND event.stream_kind = 'SESSION'"
+                                + " AND event.stream_id = '')"
                                 + " latest_turn ON latest_turn.session_id ="
                                 + " turn_record.session_id AND latest_turn.turn_id ="
                                 + " turn_record.turn_id WHERE turn_record.tenant_id ="
@@ -399,22 +425,24 @@ final class AgentSessionQueries {
         args.add(tenantId);
         args.addAll(sessionIds);
         Map<String, WebShellModelSelection> result = new HashMap<>();
-        jdbc.query("SELECT session_id, model_id, model_revision FROM ma_session WHERE tenant_id = ?"
+        jdbc.query("SELECT session_id, model_id, model_revision, reasoning_effort FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                 + ") AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
                 row -> {
                     result.put(row.getString("session_id"), new WebShellModelSelection(
-                            row.getString("model_id"), row.getLong("model_revision")));
+                            row.getString("model_id"), row.getLong("model_revision"),
+                            row.getString("reasoning_effort")));
                 }, args.toArray());
         return result;
     }
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision FROM ma_turn WHERE tenant_id = ?"
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
                 + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
                         ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision")), tenantId, sessionId, promptId);
+                                row.getLong("model_revision"), row.getString("reasoning_effort")),
+                tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
@@ -445,7 +473,7 @@ final class AgentSessionQueries {
         }
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
-        args.add(ManagedWorkspaceRegistry.actorKey(tenantId, actorId));
+        args.add(actorId);
         args.addAll(sessionIds);
         return new HashSet<>(jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id=?"
                         + " AND COALESCE(owner_actor_key, creator_actor_key)=? AND session_id IN ("
@@ -459,12 +487,12 @@ final class AgentSessionQueries {
                         + " s.workspace_id, s.tool_profile, s.parent_session_id, s.public_child_agents_version FROM ma_turn t JOIN ma_session s"
                         + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
                         + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?", (row, index) -> {
-                    if (("qwen-code".equals(row.getString("agent_id"))
-                            ? row.getString("agent_definition_digest") != null
-                            : row.getString("agent_definition_digest") == null) || row.getString("workspace_id") == null
-                            || !(WorkspaceToolProfiles.EXTERNAL_FILES.equals(row.getString("tool_profile"))
-                                    ? "qwen-code".equals(row.getString("agent_id")) && row.getString("agent_definition_digest") == null
-                                            && row.getString("parent_session_id") == null && row.getInt("public_child_agents_version") == 0
+                    if (!WorkspaceToolProfiles.hasAgentIdentity(
+                                    row.getString("agent_id"), row.getString("agent_definition_digest"))
+                            || row.getString("workspace_id") == null
+                            || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
+                                    ? row.getString("parent_session_id") == null
+                                            && row.getInt("public_child_agents_version") == 0
                                     : WorkspaceToolProfiles.FILES.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V3.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V4.equals(row.getString("tool_profile"))
@@ -524,13 +552,13 @@ final class AgentSessionQueries {
     Optional<String> findLastVisibleStatusBeforeDelete(String tenantId,
             String sessionId) {
         return jdbc.query("SELECT session_status_before FROM ma_operation"
-                        + " WHERE scope_key = ? AND operation_kind = 'DELETE'"
-                        + " AND target_key = ? AND tenant_id = ? AND session_id = ?"
+                        + " WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind = 'DELETE'"
+                        + " AND target_id = ? AND tenant_id = ? AND session_id = ?"
                         + " AND session_status_before IS NOT NULL"
                         + " ORDER BY gmt_create DESC LIMIT 1",
                 (rows, row) -> rows.getString(1),
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId), tenantId, sessionId)
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), tenantId, sessionId)
                 .stream().findFirst();
     }
 

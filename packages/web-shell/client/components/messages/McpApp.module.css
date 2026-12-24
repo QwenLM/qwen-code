@@ -59,18 +59,24 @@
   font-size: 12px;
 }
 
-.builtInBar {
+.replacedNote {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 6px 0 12px;
-  color: var(--muted-foreground);
+  gap: 4px 8px;
+  margin-top: 8px;
   font-size: 12px;
+  white-space: normal;
 }
 
-.saveStatus {
-  margin-left: auto;
+.builtInBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0 14px 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
 }
 
 .loading {

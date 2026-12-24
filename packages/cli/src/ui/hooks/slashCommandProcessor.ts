@@ -81,6 +81,7 @@ import {
 import {
   hasSlashCommandPathSeparator,
   isBtwCommand,
+  isPrivateBuiltinSlashCommand,
   SLASH_COMMANDS_SKIP_RECORDING,
 } from '../utils/commandUtils.js';
 import { clearScreen } from '../../utils/stdioHelpers.js';
@@ -90,7 +91,7 @@ import {
 } from '../utils/textUtils.js';
 import { isPickerOnlyModelInvocation } from '../commands/modelCommand.js';
 import { quitCommand } from '../commands/quitCommand.js';
-import { useSubscriptionCommandVisibility } from './use-subscription-command-visibility.js';
+import { usePresentedCommands } from './use-presented-commands.js';
 import {
   type ExtensionUpdateAction,
   type ExtensionUpdateStatus,
@@ -124,6 +125,7 @@ function serializeHistoryItemForRecording(
 
 const SLASH_COMMAND_ROOTS_HIDE_INVOCATION = new Set([
   'auth',
+  'artifacts',
   'diff',
   'editor',
   'help',
@@ -195,6 +197,7 @@ export interface SlashCommandProcessorActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
     persistScope?: 'workspace' | 'user';
   }) => void;
   openTrustDialog: () => void;
@@ -218,6 +221,7 @@ export interface SlashCommandProcessorActions {
   openHooksDialog: () => void;
   openStatsDialog: () => void;
   openRewindSelector: (origin?: 'slash-command') => void;
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
@@ -268,7 +272,7 @@ export const useSlashCommandProcessor = (
 
   const { stats: sessionStats, startNewSession } = useSessionStats();
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const availableCommands = useSubscriptionCommandVisibility(commands, config);
+  const availableCommands = usePresentedCommands(commands, config);
   const [recentCommands, setRecentCommands] = useState<
     ReadonlyMap<string, RecentSlashCommand>
   >(new Map());
@@ -407,10 +411,8 @@ export const useSlashCommandProcessor = (
         approvedCommands?: string[],
       ) => void;
     }>(null);
-  const [confirmationRequest, setConfirmationRequest] = useState<null | {
-    prompt: React.ReactNode;
-    onConfirm: (confirmed: boolean) => void;
-  }>(null);
+  const [confirmationRequest, setConfirmationRequest] =
+    useState<ConfirmationRequest | null>(null);
 
   const [sessionShellAllowlist, setSessionShellAllowlist] = useState(
     new Set<string>(),
@@ -609,22 +611,23 @@ export const useSlashCommandProcessor = (
   );
 
   useEffect(() => {
-    if (!config || config.getShellExecutionSandbox?.()) {
+    if (!config) {
       return;
     }
 
+    const sandboxed = Boolean(config.getShellExecutionSandbox?.());
     const listener = () => {
       reloadCommands();
     };
 
     (async () => {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       ideClient.addStatusChangeListener(listener);
     })();
 
     return () => {
       (async () => {
-        const ideClient = await IdeClient.getInstance();
+        const ideClient = await IdeClient.getInstance({ sandboxed });
         ideClient.removeStatusChangeListener(listener);
       })();
     };
@@ -1169,6 +1172,31 @@ export const useSlashCommandProcessor = (
             });
           }
           if (commandToExecute.action) {
+            const requestConfirmation = (
+              prompt: React.ReactNode,
+              allowHistoryScroll = false,
+            ) =>
+              new Promise<boolean>((resolve) => {
+                const signal = abortController.signal;
+                if (signal.aborted) {
+                  resolve(false);
+                  return;
+                }
+                const onAbort = () => request.onConfirm(false);
+                const request: ConfirmationRequest = {
+                  prompt,
+                  allowHistoryScroll,
+                  onConfirm: (confirmed) => {
+                    signal.removeEventListener('abort', onAbort);
+                    setConfirmationRequest((current) =>
+                      current === request ? null : current,
+                    );
+                    resolve(confirmed);
+                  },
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                setConfirmationRequest(request);
+              });
             const fullCommandContext: CommandContext = {
               ...commandContext,
               ui: {
@@ -1208,6 +1236,7 @@ export const useSlashCommandProcessor = (
               },
               overwriteConfirmed,
               abortSignal: abortController.signal,
+              confirmAction: (title) => requestConfirmation(title, true),
               beginCommit() {
                 if (
                   activeCommandRef.current !== activeCommand ||
@@ -1387,9 +1416,12 @@ export const useSlashCommandProcessor = (
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
+                    case 'video-model':
                     case 'image-model':
                       actions.openModelDialog({
-                        imageModelMode: true,
+                        ...(result.dialog === 'video-model'
+                          ? { videoModelMode: true }
+                          : { imageModelMode: true }),
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
@@ -1460,6 +1492,9 @@ export const useSlashCommandProcessor = (
                           ? 'slash-command'
                           : undefined,
                       );
+                      return { type: 'handled' };
+                    case 'artifacts':
+                      actions.openArtifactsDialog();
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();
@@ -1605,21 +1640,7 @@ export const useSlashCommandProcessor = (
                   );
                 }
                 case 'confirm_action': {
-                  const { confirmed } = await new Promise<{
-                    confirmed: boolean;
-                  }>((resolve) => {
-                    const request: ConfirmationRequest = {
-                      prompt: result.prompt,
-                      onConfirm: (resolvedConfirmed) => {
-                        setConfirmationRequest((current) =>
-                          current === request ? null : current,
-                        );
-                        resolve({ confirmed: resolvedConfirmed });
-                      },
-                    };
-                    setConfirmationRequest(request);
-                    void abortPromise.then(() => request.onConfirm(false));
-                  });
+                  const confirmed = await requestConfirmation(result.prompt);
 
                   if (abortController.signal.aborted) {
                     return { type: 'handled' };
@@ -1718,15 +1739,12 @@ export const useSlashCommandProcessor = (
             resolvedCommandPath[0] ||
             trimmed.replace(/^[/?]/, '').split(/\s+/u)[0] ||
             trimmed;
-          // The built-in /advisor is skipped by identity (kind + name) so a
-          // user-defined command shadowing the name is still recorded like
-          // any other custom command.
-          const isBuiltInAdvisor =
-            primaryCommand === 'advisor' &&
-            commandToExecute?.kind === CommandKind.BUILT_IN;
+          const privateBuiltin =
+            commandToExecute?.kind === CommandKind.BUILT_IN &&
+            isPrivateBuiltinSlashCommand(trimmed, primaryCommand);
           const shouldRecord =
             !delegatedToRecursiveInvocation &&
-            !isBuiltInAdvisor &&
+            !privateBuiltin &&
             !SLASH_COMMANDS_SKIP_RECORDING.has(primaryCommand);
           try {
             if (shouldRecord) {

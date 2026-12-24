@@ -23,7 +23,7 @@ import {
 } from './lib/test-utils.js';
 
 const stderrLines: string[] = [];
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn((line: string) => {
     stderrLines.push(line);

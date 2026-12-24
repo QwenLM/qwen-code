@@ -6,6 +6,7 @@
 import { getUpdates } from './api.js';
 import { MessageType, MessageItemType } from './types.js';
 import type { WeixinMessage } from './types.js';
+import { extractWeixinInboundText } from './weixin-protocol.js';
 import { getStateDir } from './accounts.js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -153,17 +154,13 @@ async function processMessage(
   }
 
   // Extract text, image, file CDN references, and referenced message
-  let textContent = '';
+  const textContent = extractWeixinInboundText(msg);
   let image: CdnRef | undefined;
   let file: FileCdnRef | undefined;
   let refText: string | undefined;
 
   if (msg.item_list) {
     for (const item of msg.item_list) {
-      if (item.type === MessageItemType.TEXT && item.text_item?.text) {
-        textContent += (textContent ? '\n' : '') + item.text_item.text;
-      }
-
       // Extract referenced message text
       if (item.ref_msg) {
         const refItem = item.ref_msg.message_item;

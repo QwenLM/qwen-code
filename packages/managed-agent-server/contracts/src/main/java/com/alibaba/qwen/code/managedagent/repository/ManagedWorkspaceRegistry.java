@@ -1,21 +1,24 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
-            com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord session,
+            StoreModels.SessionRecord session,
             String actorId, ManagedWorkspaceRegistry workspaces) {
         if (session.ownerOnly() && !workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())) {
-            throw new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(
+            throw new ManagedAgentException(
                     404, "session_not_found", "The Session was not found.");
         }
     }
@@ -50,6 +53,32 @@ public interface ManagedWorkspaceRegistry {
     public boolean externalFilesAvailable();
 
     public boolean externalFilesAllowed(ContextBinding binding);
+
+    /** Whether this binding still identifies a registered, shared external package Workspace. */
+    default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
+
+    /** Includes the operator opt-in and the negotiated Harness contract for a new launch. */
+    default boolean externalPackageChildrenAllowed(ContextBinding binding) { return false; }
+
+    /** Batch form of {@link #externalPackageChildrenAllowed(ContextBinding)} for one page. */
+    default Map<ContextBinding, Boolean> externalPackageChildrenAllowed(
+            Collection<ContextBinding> bindings) {
+        Map<ContextBinding, Boolean> allowed = new HashMap<>(bindings.size() * 2);
+        for (ContextBinding binding : bindings) {
+            if (binding != null) {
+                allowed.put(binding, externalPackageChildrenAllowed(binding));
+            }
+        }
+        return allowed;
+    }
+
+    /** Whether the external foreground-Shell profile is negotiated and current. */
+    public boolean externalShellAllowed(ContextBinding binding);
+
+    /** Whether the external foreground-Shell profile is negotiated at all. */
+    public default boolean externalShellAvailable() {
+        return false;
+    }
 
     public record WorkspaceSummary(String workspaceId, String displayName,
             String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory) {
