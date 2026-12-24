@@ -772,10 +772,11 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       compactSignal = ctx.signal;
       return new Promise<void>(() => {});
     });
+    const submit = vi.fn(() => true);
     const options: PrSuggestionOptions = {
       watch: null,
       fill: vi.fn(() => true),
-      submit: vi.fn(() => true),
+      submit,
       clear: vi.fn(),
       sessionTarget: {
         sessionId: 'sess-conflict-int',
@@ -833,6 +834,76 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(
       screen.getByTestId('details').querySelectorAll('button').length,
     ).toBeGreaterThan(0);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a deferred pending dispatch and settles when commit arrives', async () => {
+    let deferredCommit: (() => void) | undefined;
+    const compactSession = vi.fn(async () => undefined);
+    const submit = vi.fn((_prompt: string, commit?: () => void) => {
+      deferredCommit = commit;
+      return 'deferred' as const;
+    });
+    render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={{
+          watch: null,
+          fill: vi.fn(() => true),
+          submit,
+          clear: vi.fn(),
+          sessionTarget: {
+            sessionId: 'sess-conflict-int',
+            workspaceCwd: '/repo/qwen-code',
+          },
+          conflictPreflight: {
+            status: 'conflicting',
+            headSha: '91c4e2b156ed',
+            behindCount: 1,
+            conflictedFiles: ['a.ts'],
+            totalConflictedFiles: 1,
+            truncated: false,
+          },
+          precompress: {
+            sessionId: 'sess-conflict-int',
+            workspaceCwd: '/repo/qwen-code',
+            tokenCount: 329_118,
+            contextWindow: 400_000,
+            cooldownStore: new Map(),
+            compactSession,
+          },
+        }}
+      />,
+    );
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(deferredCommit).toBeTruthy();
+    });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await act(async () => {
+      deferredCommit?.();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Resolving…')).toBeTruthy();
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it('precompresses non-read-only changes requested fix actions before dispatch', async () => {

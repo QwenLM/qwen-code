@@ -99,6 +99,7 @@ import {
   createWorkspaceConflictPreflightFetcher,
   hasModelSwitchSinceLastTurn,
 } from './components/status-actions/pr-suggestion-runtime';
+import { createPrSubmit } from './components/status-actions/pr-suggestion-submit';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -22909,6 +22910,7 @@ export function App({
     ],
   );
 
+  const lastSubmitDeferredRef = useRef(false);
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -22917,6 +22919,7 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
     ) => {
+      lastSubmitDeferredRef.current = false;
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
       if (sessionWriteBlockedRef.current) return false;
@@ -23231,6 +23234,7 @@ export function App({
         if (!clearComposerOnPromptStart)
           markPastedImagesSubmitted(promptImages);
         void attempt().finally(releaseUnusedImages);
+        lastSubmitDeferredRef.current = clearComposerOnPromptStart;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -27007,8 +27011,7 @@ export function App({
               preparing:
                 isPreparingPrompt && connected && !sessionHasActivePrompt,
               fill: fillFollowup,
-              submit: (prompt, commit) =>
-                editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+              submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
               clear: clearFollowup,
               preflightConflict: conflictPreflightFetcher,
               precompress: buildPrSuggestionPrecompressInput({

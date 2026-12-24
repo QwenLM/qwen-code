@@ -20,7 +20,6 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
 import {
   formatPrReasonSummary,
@@ -155,7 +154,7 @@ export interface PrSuggestionOptions {
   fillRecord?: (record: PrSuggestionFillRecord) => boolean;
   /** Actual active session/workspace, independent of PR bar visibility. */
   readonly sessionTarget?: PrSuggestionTarget;
-  submit: EditorHandle['selectFollowupChip'];
+  submit: (text: string, commitAccepted: () => void) => boolean | 'deferred';
   clear: () => void;
   /** Optional model output language for generated prompts; UI labels still use `language`. */
   promptLanguage?: WebShellLanguage;
@@ -858,7 +857,7 @@ function computePrSuggestions({
                 });
               return true;
             }
-            return submit(prompt, commit);
+            return submit(prompt, commit) !== false;
           }}
         />
       );
@@ -1229,8 +1228,12 @@ export function usePrSuggestions(
     }
     if (pendingAttemptedVersionRef.current === pendingDispatchVersion) return;
     pendingAttemptedVersionRef.current = pendingDispatchVersion;
-    let accepted = false;
-    let dispatchCommit = pending.commit;
+    let accepted: boolean | 'deferred' = false;
+    const settlePending = (latestObservedAt?: string) => {
+      if (pendingDispatchRef.current === pending) clearPendingDispatch();
+      pending.commit(latestObservedAt);
+    };
+    let dispatchCommit = settlePending;
     if (pending.conflictHead) {
       const current = session.prs?.find(
         (pr) =>
@@ -1239,13 +1242,17 @@ export function usePrSuggestions(
       );
       const latestObservedAt = current?.activity?.observedAt;
       if (latestObservedAt) {
-        dispatchCommit = () => pending.commit(latestObservedAt);
+        dispatchCommit = () => settlePending(latestObservedAt);
       }
     }
     try {
       accepted = options.submit(pending.prompt, dispatchCommit);
     } catch {
       accepted = false;
+    }
+    if (accepted === 'deferred') {
+      if (pendingDispatchRef.current === pending) clearPendingDispatch();
+      return;
     }
     if (accepted) {
       if (pendingDispatchRef.current === pending) clearPendingDispatch();
