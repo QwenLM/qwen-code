@@ -2233,12 +2233,18 @@ export const ChatEditor = memo(
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
     const preparedInsertRef = useRef<((text: string) => void) | null>(null);
+    const workflowSignature = [
+      workflowMode?.requested,
+      workflowMode?.effective,
+      workflowMode?.available,
+      workflowModePending,
+      modeControlsDisabled,
+      planControlsDisabled,
+    ].join(':');
     const core = useComposerCore({
       preparedInsertRef,
       planMode,
-      workflowSignature: workflowMode
-        ? `${workflowMode.requested}:${workflowMode.effective}:${workflowMode.available}`
-        : '',
+      workflowSignature,
       collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,

@@ -41,6 +41,7 @@ async function startSend(
   initial = 'draft',
   collapsed = false,
   seed?: (handle: EditorHandle) => void,
+  initialProps?: Partial<ComponentProps<typeof ChatEditor>>,
 ) {
   mockComposerPointerDevice(touch);
   const { root, container } = createComposerMount();
@@ -98,7 +99,7 @@ async function startSend(
       );
     });
   };
-  await render();
+  await render(initialProps);
   const send = container.querySelector<HTMLButtonElement>(
     '[data-web-shell-composer-submit]',
   )!;
@@ -268,18 +269,44 @@ it.each([
   expect(ref.current!.getText()).toBe('draft transcript ');
 });
 
-it('does not send when the effective workflow mode flips while requested stays true', async () => {
-  const { render, onSubmit, ref, finish } = await startSend();
-  await render({
-    workflowMode: { requested: true, available: true, effective: false },
-  });
-  await render({
-    workflowMode: { requested: true, available: true, effective: true },
-  });
+it('does not send when only the effective workflow mode flips while waiting', async () => {
+  const workflow = { requested: true, available: true, effective: false };
+  const { render, onSubmit, ref, finish } = await startSend(
+    false,
+    false,
+    'draft',
+    false,
+    undefined,
+    { workflowMode: workflow },
+  );
+  await render({ workflowMode: { ...workflow, effective: true } });
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(ref.current!.getText()).toBe('draft transcript ');
 });
+
+it.each([
+  { modeControlsDisabled: true },
+  { planControlsDisabled: true },
+  { workflowModePending: true },
+])(
+  'withholds a final transcript while a mode change is pending (%j)',
+  async (busy) => {
+    const { render, send, onSubmit, ref, finish } = await startSend();
+    await render(busy);
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+    await render({
+      modeControlsDisabled: false,
+      planControlsDisabled: false,
+      workflowModePending: false,
+    });
+    act(() => send.click());
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onSubmit.mock.calls[0][0]).toBe('draft transcript');
+  },
+);
 
 it.each([{ touch: false }, { touch: true }])(
   'clears the prepared insert boundary after a send that needed review ($touch)',
