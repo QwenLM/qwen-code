@@ -14,7 +14,19 @@
 // docs/design/2026-11-16-managed-channel-wecom-adapter.md.
 
 /** The adapters the managed path enables. */
-export type ManagedChannelAdapter = 'email' | 'dingtalk' | 'github' | 'wecom';
+export type ManagedChannelAdapter =
+  | 'email'
+  | 'dingtalk'
+  | 'github'
+  | 'wecom'
+  | 'feishu'
+  | 'weixin'
+  | 'qq'
+  | 'aone'
+  | 'msteams'
+  | 'gitlab'
+  | 'dws'
+  | 'telegram';
 
 /**
  * What a managed adapter can render beyond plain text segments (H5e of

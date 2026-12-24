@@ -4,11 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useCallback, useMemo, useRef, type ReactNode } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  Fragment,
+  useCallback,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import {
+  DaemonHttpError,
+  type DaemonClient,
+  type DaemonSessionSummary,
+  type DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { peekSessionCatalogSummary } from '../../session-catalog/session-catalog-store';
+import { RunningRingIcon } from './SessionStatusIcon';
+import {
+  getSessionCatalogStore,
+  isSessionCatalogDeleted,
+  markSessionCatalogDeleted,
+  peekSessionCatalogSummary,
+} from '../../session-catalog/session-catalog-store';
 import {
   countSessionTreeRoots,
   sliceSessionTreeRows,
@@ -18,19 +36,75 @@ import {
 } from './sessionTree';
 import type { SessionStackInfo } from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
-import type { SessionPrWorkspaceScope } from './session-pr-refresh';
+import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
+import {
+  canOpenParentWorkspace,
+  type ParentWorkspaceScopeKind,
+} from './parent-workspace-gate';
 
-export type ParentWorkspaceScopeKind = SessionPrWorkspaceScope['kind'];
+export { canOpenParentWorkspace };
+export type { ParentWorkspaceScopeKind };
 
-const NAVIGABLE_KNOWN_SCOPE_KINDS: Record<
-  Exclude<ParentWorkspaceScopeKind, 'unknown'>,
-  boolean
-> = {
-  primary: true,
-  locked: true,
-  restricted: true,
-  untrusted: false,
+/**
+ * Workspace facts the chat header resolves parent navigation against. They are
+ * the exact inputs the sidebar feeds its own scope resolver, so both surfaces
+ * classify a parent workspace identically.
+ */
+export interface ParentNavigationWorkspaceSource {
+  /** The advertised workspace catalog, including `kind: 'live'` entries. */
+  workspaces: readonly DaemonWorkspaceCapability[] | undefined;
+  workspaceCatalogAdvertised: boolean;
+  primaryWorkspaceCwd: string | undefined;
+  lockedWorkspaceCwd: string | undefined;
+}
+
+type ParentNavigationCapabilities =
+  | {
+      workspaces?: readonly DaemonWorkspaceCapability[];
+      workspaceCwd?: string;
+    }
+  | null
+  | undefined;
+
+export type ParentNavigationContext = {
+  capabilities?: ParentNavigationCapabilities;
+  workspaceCwd?: string;
 };
+
+/**
+ * Single derivation of the workspace facts parent navigation resolves against.
+ * Returns primitive fields only: `useHeaderParentSession` memoizes on them, so
+ * a helper returning a fresh object per render would recompute every render.
+ */
+export function resolveParentNavigationWorkspaceFacts(options: {
+  workspaces: readonly DaemonWorkspaceCapability[] | undefined;
+  workspace?: ParentNavigationContext;
+  connection?: ParentNavigationContext;
+  workspaceCapabilities?: ParentNavigationCapabilities;
+  connectionCapabilities?: ParentNavigationCapabilities;
+  connectionWorkspaceCwd?: string | undefined;
+}): {
+  workspaceCatalogAdvertised: boolean;
+  primaryWorkspaceCwd: string | undefined;
+} {
+  const workspaces = options.workspaces ?? [];
+  const workspaceCapabilities =
+    options.workspaceCapabilities ?? options.workspace?.capabilities;
+  const connectionCapabilities =
+    options.connectionCapabilities ?? options.connection?.capabilities;
+  return {
+    workspaceCatalogAdvertised:
+      workspaces.length > 0 ||
+      workspaceCapabilities?.workspaces !== undefined ||
+      connectionCapabilities?.workspaces !== undefined,
+    primaryWorkspaceCwd:
+      workspaces.find((entry) => entry.primary)?.cwd ??
+      workspaceCapabilities?.workspaceCwd ??
+      options.connectionWorkspaceCwd ??
+      options.connection?.workspaceCwd ??
+      connectionCapabilities?.workspaceCwd,
+  };
+}
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -103,7 +177,9 @@ export function SessionTreeToggleButton({
       }}
     >
       {collapsedStatus ? (
-        <span className={dotClassName} aria-hidden="true" />
+        <span className={dotClassName} aria-hidden="true">
+          {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
+        </span>
       ) : null}
       <span aria-hidden="true">{tree.childCount}</span>
       {tree.expanded ? (
@@ -126,6 +202,8 @@ export interface ResolvedParentSession {
   label: string;
   /** True when a real parent display name was resolved; false for the generic fallback. */
   hasResolvedName: boolean;
+  /** True when an actual parent record, not just the child's cwd, supplied the workspace. */
+  hasWorkspaceOwner: boolean;
   artifactCount?: number;
 }
 
@@ -134,6 +212,28 @@ export interface ResolvedParentSession {
  * already-loaded session lists or the shared catalog cache without issuing a
  * network request.
  */
+export function isPermanentlyMissingSessionError(error: unknown): boolean {
+  if (error instanceof DaemonHttpError && error.status === 404) {
+    const body =
+      error.body && typeof error.body === 'object'
+        ? (error.body as Record<string, unknown>)
+        : undefined;
+    return body?.['code'] === 'session_not_found';
+  }
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>;
+    if (record['code'] === 'session_not_found') return true;
+    const body =
+      record['body'] && typeof record['body'] === 'object'
+        ? (record['body'] as Record<string, unknown>)
+        : undefined;
+    if (record['status'] === 404 && body?.['code'] === 'session_not_found') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveParentSessionInfo(options: {
   parentSessionId: string | undefined;
   workspaceCwd: string | undefined;
@@ -143,26 +243,37 @@ export function resolveParentSessionInfo(options: {
 }): ResolvedParentSession | undefined {
   const { parentSessionId, workspaceCwd, client, t, knownSessions } = options;
   if (!parentSessionId) return undefined;
+  const isDeleted = (candidateCwd: string | undefined): boolean =>
+    Boolean(
+      client && isSessionCatalogDeleted(client, parentSessionId, candidateCwd),
+    );
   const fallbackLabel = t('sidebar.parentSession');
   const fromSameWorkspace = knownSessions?.find(
     (candidate) =>
       candidate.sessionId === parentSessionId &&
       (!workspaceCwd ||
         !candidate.workspaceCwd ||
-        candidate.workspaceCwd === workspaceCwd),
+        candidate.workspaceCwd === workspaceCwd) &&
+      !isDeleted(candidate.workspaceCwd ?? workspaceCwd),
   );
   const fromCache =
     fromSameWorkspace ??
     (client
       ? peekSessionCatalogSummary(client, parentSessionId, workspaceCwd)
       : undefined) ??
-    knownSessions?.find((candidate) => candidate.sessionId === parentSessionId);
+    knownSessions?.find(
+      (candidate) =>
+        candidate.sessionId === parentSessionId &&
+        !isDeleted(candidate.workspaceCwd ?? workspaceCwd),
+    );
+  if (!fromCache && isDeleted(workspaceCwd)) return undefined;
   const resolvedName = fromCache?.displayName?.trim();
   return {
     sessionId: parentSessionId,
     workspaceCwd: fromCache?.workspaceCwd || workspaceCwd,
     label: resolvedName || fallbackLabel,
     hasResolvedName: Boolean(resolvedName),
+    hasWorkspaceOwner: Boolean(fromCache),
     artifactCount: fromCache?.artifactCount,
   };
 }
@@ -174,7 +285,10 @@ export function buildParentSessionDetails(options: {
   t: Translate;
   knownSessions?: readonly DaemonSessionSummary[];
   readOnly: boolean;
-  canOpenWorkspace: (workspaceCwd: string) => boolean;
+  canOpenWorkspace: (
+    workspaceCwd: string,
+    hasWorkspaceOwner?: boolean,
+  ) => boolean;
   onOpenSession: (
     sessionId: string,
     workspaceCwd: string | undefined,
@@ -194,7 +308,10 @@ export function buildParentSessionDetails(options: {
   const openable =
     !options.readOnly &&
     Boolean(parentInfo.workspaceCwd) &&
-    options.canOpenWorkspace(parentInfo.workspaceCwd!);
+    options.canOpenWorkspace(
+      parentInfo.workspaceCwd!,
+      parentInfo.hasWorkspaceOwner,
+    );
   return {
     label: parentInfo.label,
     hasResolvedName: parentInfo.hasResolvedName,
@@ -209,22 +326,22 @@ export function buildParentSessionDetails(options: {
   };
 }
 
-export function resolveHeaderParentSession(options: {
-  enabled: boolean;
-  sessionId: string | undefined;
-  sessionContextKind: string | undefined;
-  currentSessionSummary: DaemonSessionSummary | undefined;
-  workspaceCwd: string | undefined;
-  client: DaemonClient | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>;
-  t: Translate;
-  onOpen: (
-    sessionId: string,
-    workspaceCwd: string | undefined,
-    artifactCount?: number,
-  ) => void;
-}):
+export function resolveHeaderParentSession(
+  options: {
+    enabled: boolean;
+    sessionId: string | undefined;
+    sessionContextKind: string | undefined;
+    currentSessionSummary: DaemonSessionSummary | undefined;
+    workspaceCwd: string | undefined;
+    client: DaemonClient | undefined;
+    t: Translate;
+    onOpen: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => void;
+  } & ParentNavigationWorkspaceSource,
+):
   | { label: string; hasResolvedName: boolean; onOpen?: () => void }
   | undefined {
   if (
@@ -249,32 +366,46 @@ export function resolveHeaderParentSession(options: {
     : undefined;
   const parentSessionId =
     matchingSummary?.parentSessionId ?? cachedCurrent?.parentSessionId;
+  // Match the details' normalization before an uncached parent inherits cwd.
+  const currentWorkspaceCwd = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
+    workspaces: options.workspaces,
+    workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+    primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  }).cwd;
   const parentInfo = resolveParentSessionInfo({
     parentSessionId,
-    workspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
+    workspaceCwd: currentWorkspaceCwd,
     client: options.client,
     t: options.t,
   });
   if (!parentInfo) return undefined;
-  const blockedByLock = Boolean(
-    options.lockedWorkspaceCwd &&
-      parentInfo.workspaceCwd &&
-      parentInfo.workspaceCwd !== options.lockedWorkspaceCwd,
-  );
-  const targetWorkspace = parentInfo.workspaceCwd
-    ? options.ordinaryWorkspaces.find(
-        (entry) => entry.cwd === parentInfo.workspaceCwd,
-      )
-    : undefined;
-  // A known workspace must be trusted; an unadvertised cwd is only navigable
-  // when it is the workspace this session already runs in. A refused parent
-  // keeps its read-only label so lineage stays visible across both surfaces.
-  const blockedByScope =
-    !parentInfo.workspaceCwd ||
-    (targetWorkspace
-      ? !targetWorkspace.trusted
-      : parentInfo.workspaceCwd !== options.workspaceCwd);
-  if (blockedByLock || blockedByScope) {
+  // Same resolver, workspace source, and predicate as the sidebar details
+  // surfaces, so lock, trust, and unadvertised-cwd policy cannot diverge. A
+  // refused parent keeps its read-only label so lineage stays visible.
+  const parentWorkspaceScope = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd: parentInfo.workspaceCwd,
+    workspaces: options.workspaces,
+    workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+    primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  });
+  const openable =
+    (parentInfo.hasWorkspaceOwner ||
+      !options.client ||
+      parentWorkspaceScope.kind === 'primary' ||
+      parentWorkspaceScope.kind === 'locked' ||
+      parentWorkspaceScope.kind === 'unknown') &&
+    canOpenParentWorkspace({
+      kind: parentWorkspaceScope.kind,
+      targetCwd: parentInfo.workspaceCwd,
+      lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+      currentWorkspaceCwd,
+    });
+  if (!openable) {
     return {
       label: parentInfo.label,
       hasResolvedName: parentInfo.hasResolvedName,
@@ -291,26 +422,6 @@ export function resolveHeaderParentSession(options: {
         parentInfo.artifactCount,
       ),
   };
-}
-
-/**
- * Parent navigation must agree across the chat header and the details
- * surfaces: only a known, trusted workspace is navigable, and a locked sidebar
- * may not link out to another workspace. An `unknown` scope means the cwd is
- * absent from the advertised catalog, so it is only navigable when it is the
- * workspace the session already runs in (the catalog-less primary case).
- */
-export function canOpenParentWorkspace(options: {
-  kind: ParentWorkspaceScopeKind;
-  targetCwd: string | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  currentWorkspaceCwd: string | undefined;
-}): boolean {
-  const { kind, targetCwd, lockedWorkspaceCwd, currentWorkspaceCwd } = options;
-  if (!targetCwd) return false;
-  if (lockedWorkspaceCwd && targetCwd !== lockedWorkspaceCwd) return false;
-  if (kind === 'unknown') return targetCwd === currentWorkspaceCwd;
-  return NAVIGABLE_KNOWN_SCOPE_KINDS[kind];
 }
 
 export function useParentSessionDetails(options: {
@@ -334,25 +445,72 @@ export function useParentSessionDetails(options: {
     lockedWorkspaceCwd,
     onOpenSession,
   } = options;
+  const catalog = client ? getSessionCatalogStore(client) : undefined;
+  const catalogRevision = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        catalog ? catalog.subscribeCatalog(listener) : () => undefined,
+      [catalog],
+    ),
+    () => (catalog ? catalog.getCatalogRevision() : 0),
+    () => 0,
+  );
   return useCallback(
-    (s: DaemonSessionSummary, cwd: string | undefined, readOnly: boolean) =>
-      buildParentSessionDetails({
+    (s: DaemonSessionSummary, cwd: string | undefined, readOnly: boolean) => {
+      void catalogRevision;
+      return buildParentSessionDetails({
         session: s,
         workspaceCwd: cwd,
         client,
         t,
         knownSessions,
         readOnly,
-        canOpenWorkspace: (targetCwd) =>
-          canOpenParentWorkspace({
-            kind: resolveWorkspaceScope({ ...s, workspaceCwd: targetCwd }).kind,
-            targetCwd,
-            lockedWorkspaceCwd,
-            currentWorkspaceCwd: cwd,
-          }),
-        onOpenSession,
-      }),
+        canOpenWorkspace: (targetCwd, hasWorkspaceOwner) => {
+          const scope = resolveWorkspaceScope({
+            ...s,
+            workspaceCwd: targetCwd,
+          });
+          return (
+            (hasWorkspaceOwner !== false ||
+              !client ||
+              scope.kind === 'primary' ||
+              scope.kind === 'locked' ||
+              scope.kind === 'unknown') &&
+            canOpenParentWorkspace({
+              kind: scope.kind,
+              targetCwd,
+              lockedWorkspaceCwd,
+              currentWorkspaceCwd: cwd,
+            })
+          );
+        },
+        onOpenSession: (targetId, targetCwd, artifactCount) => {
+          try {
+            const result = onOpenSession(
+              targetId,
+              targetCwd,
+              artifactCount,
+            ) as unknown;
+            if (
+              result &&
+              typeof (result as PromiseLike<unknown>).then === 'function'
+            ) {
+              void Promise.resolve(result).catch((error: unknown) => {
+                if (client && isPermanentlyMissingSessionError(error)) {
+                  markSessionCatalogDeleted(client, [targetId], targetCwd);
+                }
+              });
+            }
+          } catch (error) {
+            if (client && isPermanentlyMissingSessionError(error)) {
+              markSessionCatalogDeleted(client, [targetId], targetCwd);
+            }
+          }
+        },
+      });
+    },
     [
+      catalogRevision,
       client,
       knownSessions,
       lockedWorkspaceCwd,
@@ -546,36 +704,56 @@ export function useSidebarSessionTree(options: {
   return { tree, primaryActiveSessionId, activeSessionIdFor };
 }
 
-/** Chat-header parent breadcrumb, resolved from already-cached catalog pages. */
-export function useHeaderParentSession(options: {
-  enabled: boolean;
-  connection: {
-    sessionId?: string;
-    workspaceCwd?: string;
-    sessionContext?: { kind?: string } | null;
-  };
-  currentSessionSummary: DaemonSessionSummary | undefined;
-  client: DaemonClient | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>;
-  onOpen: (
-    sessionId: string,
-    workspaceCwd: string | undefined,
-    artifactCount?: number,
-  ) => Promise<unknown> | void;
-  onError?: (error: unknown) => void;
-}) {
+/**
+ * Chat-header parent breadcrumb, resolved from already-cached catalog pages.
+ * The precomputed-facts signature is preserved for legacy callers without the
+ * full workspace context; supplying that context derives the same primitive
+ * facts through the shared helper instead.
+ */
+export function useHeaderParentSession(
+  options: {
+    enabled: boolean;
+    workspace?: ParentNavigationContext;
+    connection: {
+      sessionId?: string;
+      workspaceCwd?: string;
+      sessionContext?: { kind?: string } | null;
+      capabilities?: ParentNavigationCapabilities;
+    };
+    currentSessionSummary: DaemonSessionSummary | undefined;
+    client: DaemonClient | undefined;
+    onOpen: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => Promise<unknown> | void;
+    onError?: (error: unknown) => void;
+  } & (
+    | (ParentNavigationWorkspaceSource & {
+        workspace?: undefined;
+      })
+    | (Pick<
+        ParentNavigationWorkspaceSource,
+        'workspaces' | 'lockedWorkspaceCwd'
+      > & {
+        workspace: ParentNavigationContext;
+      })
+  ),
+) {
   const { t } = useI18n();
   const {
     enabled,
     connection,
     currentSessionSummary,
     client,
+    workspaces,
     lockedWorkspaceCwd,
-    ordinaryWorkspaces,
     onOpen,
     onError,
   } = options;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd } = options.workspace
+    ? resolveParentNavigationWorkspaceFacts(options)
+    : options;
   // Callers pass inline closures. Keeping them out of the memo deps avoids
   // re-walking every cached catalog page on each parent render (streaming
   // re-renders the app many times per second).
@@ -583,40 +761,68 @@ export function useHeaderParentSession(options: {
   onOpenRef.current = onOpen;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
-  return useMemo(
-    () =>
-      resolveHeaderParentSession({
-        enabled,
-        sessionId: connection.sessionId,
-        sessionContextKind: connection.sessionContext?.kind,
-        currentSessionSummary,
-        workspaceCwd: connection.workspaceCwd,
-        client,
-        lockedWorkspaceCwd,
-        ordinaryWorkspaces,
-        t,
-        onOpen: (sessionId, workspaceCwd, artifactCount) => {
-          void Promise.resolve()
-            .then(() =>
-              onOpenRef.current(sessionId, workspaceCwd, artifactCount),
-            )
-            .catch((error: unknown) => {
-              onErrorRef.current?.(error);
-            });
-        },
-      }),
-    [
-      client,
-      connection.sessionContext?.kind,
-      connection.sessionId,
-      connection.workspaceCwd,
-      currentSessionSummary,
-      enabled,
-      lockedWorkspaceCwd,
-      ordinaryWorkspaces,
-      t,
-    ],
+  const catalog = useMemo(
+    () => (client ? getSessionCatalogStore(client) : undefined),
+    [client],
   );
+  const subscribeCatalog = useCallback(
+    (listener: () => void) => {
+      if (!enabled || !catalog) return () => undefined;
+      return catalog.subscribeCatalog(listener);
+    },
+    [catalog, enabled],
+  );
+  const getCatalogRevision = useCallback(
+    () => catalog?.getCatalogRevision() ?? 0,
+    [catalog],
+  );
+  const catalogRevision = useSyncExternalStore(
+    subscribeCatalog,
+    getCatalogRevision,
+    () => 0,
+  );
+  // This lookup depends on opaque committed catalog state. The counter is an
+  // intentional invalidation input, not a redundant dependency.
+  /* eslint-disable react-hooks/exhaustive-deps */
+  return useMemo(() => {
+    return resolveHeaderParentSession({
+      enabled,
+      sessionId: connection.sessionId,
+      sessionContextKind: connection.sessionContext?.kind,
+      currentSessionSummary,
+      workspaceCwd: connection.workspaceCwd,
+      client,
+      workspaces,
+      workspaceCatalogAdvertised,
+      primaryWorkspaceCwd,
+      lockedWorkspaceCwd,
+      t,
+      onOpen: (sessionId, workspaceCwd, artifactCount) => {
+        void Promise.resolve()
+          .then(() => onOpenRef.current(sessionId, workspaceCwd, artifactCount))
+          .catch((error: unknown) => {
+            if (client && isPermanentlyMissingSessionError(error)) {
+              markSessionCatalogDeleted(client, [sessionId], workspaceCwd);
+            }
+            onErrorRef.current?.(error);
+          });
+      },
+    });
+  }, [
+    catalogRevision,
+    client,
+    connection.sessionContext?.kind,
+    connection.sessionId,
+    connection.workspaceCwd,
+    currentSessionSummary,
+    enabled,
+    lockedWorkspaceCwd,
+    primaryWorkspaceCwd,
+    t,
+    workspaces,
+    workspaceCatalogAdvertised,
+  ]);
+  /* eslint-enable react-hooks/exhaustive-deps */
 }
 
 export function resolveWorkspaceActiveSessionId(

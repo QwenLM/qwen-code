@@ -412,6 +412,41 @@ export default tseslint.config(
     },
   },
   {
+    // The protocol package must stay usable without the old core, and in a
+    // browser. The hoisted node_modules resolves every workspace package, so an
+    // import the manifest does not declare would still work here.
+    files: ['packages/acp-protocol/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: String.raw`^(?!\.{1,2}/|@agentclientprotocol/sdk$)`,
+              message:
+                'acp-protocol may import only its own modules and types from @agentclientprotocol/sdk.',
+            },
+            {
+              regex: '^@agentclientprotocol/sdk$',
+              allowTypeImports: true,
+              message:
+                'acp-protocol may import only types from @agentclientprotocol/sdk.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...generalRestrictedSyntaxSelectors,
+        {
+          selector: 'ImportExpression, TSImportType',
+          message: 'Use a static import, which the rule above can check.',
+        },
+      ],
+    },
+  },
+  {
     // no-restricted-imports only sees static import/export declarations, so a
     // dynamic `await import('../serve/...')` would slip past the #8084 guard
     // above. Kept after the general TS block because flat config applies only
@@ -541,6 +576,7 @@ export default tseslint.config(
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
       'packages/settings/src/**/*.ts',
+      'packages/acp-protocol/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
@@ -606,7 +642,7 @@ export default tseslint.config(
       // Verification reproducer scripts under docs/ also run with `node`.
       'docs/**/*.mjs',
       // Plan C CDP-tunnel acceptance harness (issue #5626) runs with `node`.
-      'packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs',
+      'packages/serve/src/cdp-tunnel/acceptance/**/*.mjs',
       // Desktop skill helper scripts also run with `node`.
       'packages/desktop/.agents/skills/**/scripts/**/*.mjs',
     ],
@@ -724,7 +760,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },

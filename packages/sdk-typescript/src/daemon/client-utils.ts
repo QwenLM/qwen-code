@@ -12,8 +12,22 @@
  */
 
 import { DaemonHttpError } from './DaemonHttpError.js';
-import type { DaemonEvent, PromptResult } from './types.js';
+import type {
+  DaemonEvent,
+  DaemonSessionAttachmentData,
+  DaemonSessionAttachmentReference,
+  PromptResult,
+} from './types.js';
 import type { NonBlockingPromptAccepted } from './DaemonClient.js';
+
+/** Release an unread response without masking the caller's result or error. */
+export async function discardResponseBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // Best effort, including when the transport has already closed the body.
+  }
+}
 
 /**
  * `AbortSignal.timeout` is in every Node version this package supports
@@ -188,6 +202,31 @@ export function isNonBlockingAccepted(
   result: NonBlockingPromptAccepted | PromptResult,
 ): result is NonBlockingPromptAccepted {
   return 'promptId' in result && 'lastEventId' in result;
+}
+
+export function parseAttachmentListResponse(
+  body: unknown,
+): DaemonSessionAttachmentReference[] {
+  const attachments = (body as { attachments?: unknown } | null)?.attachments;
+  return Array.isArray(attachments)
+    ? (attachments as DaemonSessionAttachmentReference[])
+    : [];
+}
+
+export async function decodeAttachmentResponse(
+  res: Response,
+): Promise<DaemonSessionAttachmentData> {
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // This package also targets browsers, where Node's Buffer is absent.
+  // Chunking keeps the spread call below the engine's argument limit.
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return {
+    data: btoa(binary),
+    mimeType: res.headers.get('content-type') ?? 'application/octet-stream',
+  };
 }
 
 export function waitForAttachmentRequest<T>(

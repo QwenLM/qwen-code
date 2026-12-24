@@ -8,6 +8,44 @@ export interface DaemonSessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export interface DaemonSessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
+export type DaemonSessionPrVerificationStatus =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type DaemonSessionPrVerificationReason =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface DaemonSessionPrVerification {
+  status: DaemonSessionPrVerificationStatus;
+  reason?: DaemonSessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type DaemonSessionPrReviewDecision =
@@ -37,12 +75,17 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: DaemonSessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
@@ -126,6 +169,82 @@ export interface DaemonSessionPrDismissReviewOptions {
 export interface DaemonSessionPrDismissReviewResult {
   dismissed: boolean;
   reviewId: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export type DaemonSessionPrMergeMethod = 'merge' | 'squash' | 'rebase';
+
+export interface DaemonSessionPrAutoMergeRequest {
+  enabledAt?: string;
+  mergeMethod?: DaemonSessionPrMergeMethod;
+  enabledBy?: string;
+}
+
+export interface DaemonSessionPrMergeCommitDefault {
+  title?: string;
+  message?: string;
+  /** True when the default message exceeded the preview transfer cap. */
+  messageTruncated?: boolean;
+}
+
+export interface DaemonSessionPrMergeDefaultCommitMessages {
+  squash?: DaemonSessionPrMergeCommitDefault;
+  merge?: DaemonSessionPrMergeCommitDefault;
+}
+
+export interface DaemonSessionPrMergeInfo {
+  state: 'open' | 'merged' | 'closed';
+  isDraft: boolean;
+  title?: string;
+  headSha?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
+  allowedMergeMethods: DaemonSessionPrMergeMethod[];
+  autoMergeAllowed: boolean;
+  autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;
+  viewerCanMergeAsAdmin?: boolean;
+  viewerLogin?: string;
+  defaultCommitMessages?: DaemonSessionPrMergeDefaultCommitMessages;
+}
+
+export interface DaemonSessionPrMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrMergeResult {
+  merged: boolean;
+  method: DaemonSessionPrMergeMethod;
+  sha?: string;
+  message: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrEnableAutoMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrEnableAutoMergeResult {
+  autoMergeEnabled: boolean;
+  method: DaemonSessionPrMergeMethod;
+  enabledAt?: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrDisableAutoMergeResult {
+  autoMergeDisabled: boolean;
   /** Refreshed binding snapshot when post-action refresh succeeded. */
   pr?: DaemonSessionPrInfo;
 }

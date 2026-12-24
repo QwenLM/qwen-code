@@ -36,7 +36,6 @@ import {
 } from '../../utils/subagentNameContext.js';
 import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
-import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
   getAgentLaunchPromptId,
   getCurrentAgentDepth,
@@ -68,7 +67,8 @@ import {
 } from '../../core/agent-loop.js';
 import { SendMessageType } from '../../core/client.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
-import { LoopType } from '../../telemetry/types.js';
+import { logLoopDetected } from '../../telemetry/loggers.js';
+import { LoopDetectedEvent, LoopType } from '../../telemetry/types.js';
 import {
   CoreToolScheduler,
   type ToolCall,
@@ -99,6 +99,7 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { LlmChat } from '../../core/llm-chat.js';
+import { StalledToolError } from '../../core/stalled-tool-guard.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
@@ -166,6 +167,56 @@ export {
 const EXECUTION_ALLOWLIST_ERROR_MAX_ITEMS = 8;
 const EXECUTION_ALLOWLIST_ERROR_MAX_CHARS = 240;
 const APPROVAL_DELIVERY_MAX_ATTEMPTS = 3;
+const MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS = 3;
+const EMPTY_TASK_LIST_TEXT_PREFIX = 'No tasks found.';
+
+function stableArgsSignature(
+  args: Record<string, unknown> | undefined,
+): string {
+  if (!args) return '{}';
+  const keys = Object.keys(args).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (args[key] !== undefined) {
+      normalized[key] = args[key];
+    }
+  }
+  return JSON.stringify(normalized);
+}
+
+function isEmptyTaskListCall(call: AgentLoopSettledCall): boolean {
+  if (call.status !== 'success') return false;
+  if (canonicalToolName(call.request.name) !== ToolNames.TASK_LIST) {
+    return false;
+  }
+  if (call.response.resultDisplay === EMPTY_TASK_LIST_TEXT_PREFIX) {
+    return true;
+  }
+  return call.response.responseParts.some((part) => {
+    const output = part.functionResponse?.response?.['output'];
+    return (
+      typeof output === 'string' &&
+      output.startsWith(EMPTY_TASK_LIST_TEXT_PREFIX)
+    );
+  });
+}
+
+function resolveEmptyTaskListBatchSignature(
+  calls: readonly AgentLoopSettledCall[],
+): string | undefined {
+  if (calls.length === 0) return undefined;
+  let signature: string | undefined;
+  for (const call of calls) {
+    if (!isEmptyTaskListCall(call)) return undefined;
+    const callSig = stableArgsSignature(call.request.args);
+    if (signature === undefined) {
+      signature = callSig;
+    } else if (signature !== callSig) {
+      return undefined;
+    }
+  }
+  return signature;
+}
 
 interface ApprovalDeliveryState {
   readonly callId: string;
@@ -278,6 +329,8 @@ export interface ReasoningLoopResult {
   terminateMode: AgentTerminateMode | null;
   /** Number of model round-trips completed. */
   turnsUsed: number;
+  /** Last provider finish reason observed during the loop, when reported. */
+  finishReason?: FinishReason;
   /**
    * Which loop stop fired, when terminateMode is LOOP_DETECTED (issue
    * #9450 — attribution for stops that all render as one generic message
@@ -292,6 +345,11 @@ interface ToolStepResult {
   repeatedDuplicateProviderToolCall: boolean;
   /** A tool hook returned `continue: false`: the run ends with this reason. */
   hookStopReason?: string;
+  /**
+   * Normalized args signature when every tool call in the round was an
+   * identical `task_list` call that returned an empty task list.
+   */
+  emptyTaskListSignature?: string;
 }
 
 /** A call of a batch that settled, or that an abort cut off. */
@@ -304,6 +362,8 @@ interface SharedRoundResult {
   /** The time limit passed after the model round. */
   timedOut: boolean;
   text: string;
+  /** Provider finish reason observed on this round, when reported. */
+  finishReason?: FinishReason;
   /** The batch's results, when it ran. */
   toolStep?: ToolStepResult;
 }
@@ -557,6 +617,8 @@ export class AgentCore {
   >();
   private readonly liveOutputs = new Map<string, ToolResultDisplay>();
   private readonly shellPids = new Map<string, number>();
+  // Each batch runs on a new scheduler, so its counts have to outlive it.
+  private readonly validationRetryCounts = new Map<string, number>();
 
   /**
    * Legacy execution stats maintained for aggregate tracking.
@@ -763,7 +825,12 @@ export class AgentCore {
    * (excluding AgentTool to prevent recursion). An explicit empty tools
    * array denies all tools.
    */
-  async prepareTools(): Promise<FunctionDeclaration[]> {
+  prepareTools(): Promise<FunctionDeclaration[]> {
+    // The first tool list is built before the reasoning loop enters this view.
+    return this.withRuntimeView(() => this.prepareToolsForCurrentModel());
+  }
+
+  private async prepareToolsForCurrentModel(): Promise<FunctionDeclaration[]> {
     const toolRegistry = this.runtimeContext.getToolRegistry();
     await toolRegistry.warmAll();
     const toolsList: FunctionDeclaration[] = [];
@@ -1114,6 +1181,10 @@ export class AgentCore {
     let turnCounter = 0;
     let finalText = '';
     let terminateMode: AgentTerminateMode | null = null;
+    let detectedLoopType: LoopType | null = null;
+    let lastFinishReason: FinishReason | undefined;
+    let consecutiveEmptyTaskListRounds = 0;
+    let lastEmptyTaskListSignature: string | undefined;
     // Fresh map per call today; copy so a future cached accessor cannot
     // turn this loop's cross-round recording into shared-state mutation.
     const handledToolCallFingerprints = new Map(
@@ -1136,8 +1207,6 @@ export class AgentCore {
 
     // Each model round is the shared agent loop's round on a `Turn` over this
     // agent's chat.
-    logAgentLoopEntry(this.runtimeContext, 'agent-core');
-
     while (true) {
       // Check abort before starting a new round — prevents unnecessary API
       // calls after a tool batch was unblocked by an abort signal.
@@ -1158,6 +1227,7 @@ export class AgentCore {
         break;
       }
 
+      const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
       // Per-round child controller so model-SDK retry layers don't accumulate
       // listeners on the long-lived parent. createChildAbortController handles
       // parent propagation; the try/finally below guarantees reverse-cleanup
@@ -1166,7 +1236,6 @@ export class AgentCore {
       let retryWaitScope: RetryWaitScope | undefined;
 
       try {
-        const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
         turnCounter += 1;
         retryWaitScope = this.createRetryWaitScope(
           turnCounter,
@@ -1255,6 +1324,9 @@ export class AgentCore {
           },
           finishModelRound,
         });
+        if (sharedRound.finishReason !== undefined) {
+          lastFinishReason = sharedRound.finishReason;
+        }
         // A round cancelled before its batch ends the run at once; a
         // cancelled batch keeps its results, and the run ends at the next
         // round's check.
@@ -1265,6 +1337,9 @@ export class AgentCore {
               ? AgentTerminateMode.TIMEOUT
               : AgentTerminateMode.CANCELLED,
             turnsUsed: turnCounter,
+            ...(lastFinishReason !== undefined
+              ? { finishReason: lastFinishReason }
+              : {}),
           };
         }
         const roundText = sharedRound.text;
@@ -1293,6 +1368,49 @@ export class AgentCore {
             break;
           }
           currentMessages = toolCallResult.messages;
+
+          if (toolCallResult.emptyTaskListSignature !== undefined) {
+            if (
+              toolCallResult.emptyTaskListSignature ===
+              lastEmptyTaskListSignature
+            ) {
+              consecutiveEmptyTaskListRounds += 1;
+            } else {
+              lastEmptyTaskListSignature =
+                toolCallResult.emptyTaskListSignature;
+              consecutiveEmptyTaskListRounds = 1;
+            }
+            if (
+              consecutiveEmptyTaskListRounds >=
+              MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS
+            ) {
+              for (const message of toolCallResult.messages) {
+                chat.addHistory(message);
+              }
+              detectedLoopType = LoopType.EMPTY_TASK_LIST_LOOP;
+              logLoopDetected(
+                this.runtimeContext,
+                new LoopDetectedEvent(LoopType.EMPTY_TASK_LIST_LOOP, promptId),
+              );
+              terminateMode = AgentTerminateMode.LOOP_DETECTED;
+              break;
+            }
+            if (
+              consecutiveEmptyTaskListRounds ===
+              MAX_CONSECUTIVE_EMPTY_TASK_LIST_ROUNDS - 1
+            ) {
+              const last = currentMessages[currentMessages.length - 1];
+              last?.parts?.push({
+                text:
+                  '\n[System note]: task_list returned no tasks on consecutive ' +
+                  'rounds. Stop calling task_list immediately and return your ' +
+                  'final text response now.',
+              });
+            }
+          } else {
+            consecutiveEmptyTaskListRounds = 0;
+            lastEmptyTaskListSignature = undefined;
+          }
 
           const externalInputs = this.drainExternalInputs(options);
           if (externalInputs.length > 0) {
@@ -1403,6 +1521,19 @@ export class AgentCore {
           terminateMode = AgentTerminateMode.TIMEOUT;
           break;
         }
+        // Background turns propagate errors directly instead of yielding events.
+        if (
+          error instanceof StalledToolError &&
+          !roundAbortController.signal.aborted
+        ) {
+          detectedLoopType = LoopType.STALLED_TOOL_CALLS;
+          logLoopDetected(
+            this.runtimeContext,
+            new LoopDetectedEvent(detectedLoopType, promptId),
+          );
+          terminateMode = AgentTerminateMode.LOOP_DETECTED;
+          break;
+        }
         throw error;
       } finally {
         retryWaitScope?.close();
@@ -1418,11 +1549,14 @@ export class AgentCore {
       text: finalText,
       terminateMode,
       turnsUsed: turnCounter,
+      ...(lastFinishReason !== undefined
+        ? { finishReason: lastFinishReason }
+        : {}),
       ...(terminateMode === AgentTerminateMode.LOOP_DETECTED
         ? {
-            loopType: toolCallCap.getStop()
-              ? LoopType.TURN_TOOL_CALL_CAP
-              : null,
+            loopType:
+              detectedLoopType ??
+              (toolCallCap.getStop() ? LoopType.TURN_TOOL_CALL_CAP : null),
           }
         : {}),
     };
@@ -1515,9 +1649,8 @@ export class AgentCore {
 
   /**
    * One round on the shared agent loop: the model round and its tool batch
-   * run in one `runAgentLoop` call, on the event-bus kernel under
-   * `experimental.eventBusAgentLoop`. The round is a `Turn` over this agent's
-   * chat; the batch runs on this agent's scheduler.
+   * run in one `runAgentLoop` call on the event-bus kernel. The round is a
+   * `Turn` over this agent's chat; the batch runs on this agent's scheduler.
    */
   private async runSharedRound(params: {
     chat: LlmChat;
@@ -1556,6 +1689,7 @@ export class AgentCore {
         | GenerateContentResponseUsageMetadata
         | undefined,
       responseId: undefined as string | undefined,
+      finishReason: undefined as FinishReason | undefined,
       wasOutputTruncated: false,
       stopped: false,
       timedOut: false,
@@ -1616,10 +1750,8 @@ export class AgentCore {
         );
       },
     };
-    const useEventBus =
-      this.runtimeContext.isEventBusAgentLoopEnabled?.('agent-core') === true;
     debugLogger.debug(
-      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop${useEventBus ? ' on the event bus' : ''} (prompt ${promptId})`,
+      `[AgentCore] subagent ${this.subagentId} round ${round} on the shared agent loop (prompt ${promptId})`,
     );
 
     const resetAttempt = () => {
@@ -1627,6 +1759,7 @@ export class AgentCore {
       model.thoughtText = '';
       model.usageMetadata = undefined;
       model.responseId = undefined;
+      model.finishReason = undefined;
       model.wasOutputTruncated = false;
     };
     const stopRound = (): AgentLoopStopReason => {
@@ -1644,7 +1777,6 @@ export class AgentCore {
       },
       maxRounds: 1,
       ...step.options,
-      useEventBus,
       host: {
         ...step.host,
         onModelEvent: (event): AgentLoopStopReason | void => {
@@ -1716,6 +1848,9 @@ export class AgentCore {
               return;
             case LlmEventType.Finished: {
               const { reason, usageMetadata } = event.value;
+              if (reason !== undefined) {
+                model.finishReason = reason;
+              }
               if (reason === FinishReason.MAX_TOKENS) {
                 model.wasOutputTruncated = true;
               }
@@ -1759,6 +1894,9 @@ export class AgentCore {
         : { stop: loop.reason }),
       timedOut: model.timedOut,
       text: model.text,
+      ...(model.finishReason !== undefined
+        ? { finishReason: model.finishReason }
+        : {}),
       // A batch ran: its results, kept even when it was cancelled.
       ...(loop.parts ? { toolStep: step.finish(loop) } : {}),
     };
@@ -1788,6 +1926,7 @@ export class AgentCore {
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
     const durations = new Map<string, number>();
+    const settledCalls: AgentLoopSettledCall[] = [];
     let replayIndex = 0;
     return {
       request: (fc) => {
@@ -1811,6 +1950,7 @@ export class AgentCore {
       reset: () => {
         declaredNames.clear();
         callIds.clear();
+        settledCalls.length = 0;
       },
       settle: ({ responseId, wasOutputTruncated }) => {
         for (const request of declaredNames.keys()) {
@@ -1912,7 +2052,11 @@ export class AgentCore {
                 },
               });
             }
-            return calls.flatMap(({ callId }) => settled.get(callId) ?? []);
+            const batchResults = calls.flatMap(
+              ({ callId }) => settled.get(callId) ?? [],
+            );
+            settledCalls.push(...batchResults);
+            return batchResults;
           },
         },
       },
@@ -1963,9 +2107,14 @@ export class AgentCore {
           }),
           timestamp: Date.now(),
         });
+        const emptyTaskListSignature =
+          resolveEmptyTaskListBatchSignature(settledCalls);
         return {
           messages: [{ role: 'user', parts: batch.parts ?? [] }],
           repeatedDuplicateProviderToolCall: false,
+          ...(emptyTaskListSignature !== undefined
+            ? { emptyTaskListSignature }
+            : {}),
           ...(batch.hookStopReason !== undefined
             ? { hookStopReason: batch.hookStopReason }
             : {}),
@@ -2569,6 +2718,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
         trackToolSettlement: (work) => {

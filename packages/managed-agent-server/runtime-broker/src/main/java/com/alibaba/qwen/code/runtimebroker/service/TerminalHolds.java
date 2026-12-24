@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapStoreFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
@@ -47,6 +48,17 @@ final class TerminalHolds {
      * enumerate it (they do not filter by turn kind).
      */
     public static final String TERMINAL_TURN_KIND = "terminal";
+    /** Server-reserved execution call-id namespace for terminal attach holds. */
+    public static final String RESERVED_CALL_ID_PREFIX = "terminal-attach:";
+
+    static String checkedExecutionCallId(String executionCallId) {
+        String id = BrokerValues.requireId(executionCallId, "executionCallId");
+        if (id.startsWith(RESERVED_CALL_ID_PREFIX)) {
+            throw invalid("runtime_reference_invalid",
+                    "executionCallId uses the reserved terminal hold namespace");
+        }
+        return id;
+    }
 
     private final RuntimeBrokerService broker;
     private final RuntimeBindingRegistry bindingRegistry;
@@ -63,6 +75,7 @@ final class TerminalHolds {
     // the hold dischargeable, or the Session close wedges permanently. The
     // mark is re-established whenever a reusing attach reconnects, so it
     // survives a broker restart (old relay connections drop on restart).
+    private static final int REUSED_HOLDS_PRUNE_THRESHOLD = 256;
     private final Set<String> reusedHolds = ConcurrentHashMap.newKeySet();
 
     TerminalHolds(RuntimeBrokerService broker,
@@ -102,7 +115,7 @@ final class TerminalHolds {
         // that no longer protects a PTY.
         String terminalKey = DigestUtils.sha256Hex(harness + ":" + terminal);
         String runtime = "terminal-" + terminalKey;
-        String baseInvocationId = "terminal-attach:" + terminalKey;
+        String baseInvocationId = RESERVED_CALL_ID_PREFIX + terminalKey;
         String baseProcessId = baseInvocationId + ":process";
         return mapStoreFailure(safeStage(() -> {
             ToolExecutionRecord base = executionRepository.findByExecutionCallId(baseProcessId);
@@ -224,6 +237,12 @@ final class TerminalHolds {
                         ToolExecutionRecord active = activeTerminalHold(context);
                         if (active != null) {
                             requireTerminalHoldOwner(active, harness, runtime);
+                            if (reusedHolds.size() >= REUSED_HOLDS_PRUNE_THRESHOLD) {
+                                reusedHolds.removeIf(id -> {
+                                    ToolExecutionRecord row = executionRepository.findByExecutionCallId(id);
+                                    return row == null || row.isTerminal();
+                                });
+                            }
                             reusedHolds.add(active.getExecutionCallId());
                         }
                     } finally {
@@ -274,7 +293,6 @@ final class TerminalHolds {
                         result.put("capture", null);
                         settled = executionRepository.settlePrepared(
                                 active, result, clock.instant());
-                        reusedHolds.remove(callId);
                     } finally {
                         context.unlock();
                     }
@@ -296,5 +314,11 @@ final class TerminalHolds {
                     }
                     throw new CompletionException(cause);
                 });
+    }
+
+    void clearReused(String executionCallId) {
+        if (executionCallId != null) {
+            reusedHolds.remove(executionCallId);
+        }
     }
 }

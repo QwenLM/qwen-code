@@ -212,6 +212,17 @@ function workerPids(daemonPid: number): number[] {
 }
 
 function isAlive(pid: number): boolean {
+  // Signal 0 also succeeds for a zombie until it is reaped.
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return (
+        stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+      );
+    } catch {
+      return false;
+    }
+  }
   try {
     process.kill(pid, 0);
     return true;

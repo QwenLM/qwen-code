@@ -268,9 +268,15 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await sheet.getByRole('button', { name: /^close$/i }).tap();
   await expect(sheet).toHaveCount(0);
 
-  // Workspace header actions are visible without hover and expose WorkspaceMenu.
+  // Workspace header actions are visible without hover, exposing both inline
+  // New session and WorkspaceMenu (with New session first in the sheet).
   const wsActions = sidebar.locator('[data-workspace-actions]').first();
   await expect(wsActions).toBeVisible();
+  const wsNewSession = wsActions.getByRole('button', {
+    name: 'New session: touch-sidebar-workspace',
+    exact: true,
+  });
+  await expect(wsNewSession).toBeVisible();
   const wsTrigger = wsActions.getByRole('button', {
     name: 'Workspace actions',
     exact: true,
@@ -280,6 +286,12 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const wsSummary = page.locator('[data-web-shell-workspace-menu-summary]');
   await expect(wsSummary).toBeVisible();
   await expect(wsSummary).toContainText(workspaceCwd);
+  const wsSheet = page.locator('[data-web-shell-workspace-menu-sheet]');
+  await expect(wsSheet.getByRole('menuitem').first()).toHaveText('New session');
+  await wsSheet.getByRole('button', { name: /^close$/i }).tap();
+  await expect(wsSheet).toHaveCount(0);
+  await wsNewSession.tap();
+  await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });
 
 test('branches the current chat and dismisses the mobile sidebar @smoke', async ({

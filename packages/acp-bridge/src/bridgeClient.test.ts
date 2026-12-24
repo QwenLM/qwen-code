@@ -64,12 +64,8 @@ import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
-  PendingPromptEntry,
 } from './bridgeTypes.js';
-import {
-  MID_TURN_RECONCILIATION_RING_SIZE,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-} from './bridgeTypes.js';
+import { MID_TURN_RECONCILIATION_RING_SIZE } from './bridgeTypes.js';
 import type {
   ClientMcpMessageSender,
   CurrentSessionScheduledTaskCreateInfo,
@@ -79,79 +75,13 @@ import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import {
   CANCEL_VOTE_SENTINEL,
   MultiClientPermissionMediator,
-} from './permissionMediator.js';
-import { SessionArtifactStore } from './sessionArtifacts.js';
+} from './permission/permissionMediator.js';
+import { SessionArtifactStore } from './session/sessionArtifacts.js';
 import {
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
-} from './sessionAttachments.js';
-
-/**
- * Minimal-stub constructor for a `BridgeClient` whose only purpose is
- * to exercise `writeTextFile` / `readTextFile`. The 5 callback args
- * before `fileSystem` are filled with thrower-defaults so any test
- * that accidentally hits the permission path (instead of the fs path)
- * fails loudly instead of silently. F3 Commit 3 replaced the pre-F3
- * `registerPending` + `rollbackPending` callbacks with a single
- * `MultiClientPermissionMediator` reference; the test stub provides
- * a thrower-Mediator that fails any unexpected `request()` /
- * `vote()` / `forgetSession()` call.
- */
-function makeClient(
-  fileSystem?: BridgeFileSystem,
-  managedGuard?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: ExternalToolGuardHandler;
-  },
-  currentSessionTask?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: NonNullable<
-      import('./bridgeOptions.js').BridgeOptions['onCreateCurrentSessionScheduledTask']
-    >;
-  },
-): BridgeClient {
-  const noPermissionFlow = () => {
-    throw new Error('test: permission flow should not run in fs-path tests');
-  };
-  // Wenshao review #4335 / 3272581569 — `BridgeClient.mediator` is
-  // narrowed to `Pick<PermissionMediator, 'request'>`, so the
-  // thrower stub only needs to provide `request`. Eliminates the
-  // 5 unused-method placeholders the pre-narrowing version
-  // required (policy/vote/forgetSession/peekSessionFor/pendingCount).
-  const throwerMediator = { request: noPermissionFlow } as never;
-  return new BridgeClient(
-    (managedGuard?.resolveEntry ??
-      currentSessionTask?.resolveEntry ??
-      noPermissionFlow) as never, // resolveEntry
-    noPermissionFlow as never, // resolvePendingRestoreEvents
-    throwerMediator, // mediator (F3 Commit 3)
-    0, // permissionTimeoutMs (disabled)
-    Infinity, // maxPendingPerSession (disabled)
-    fileSystem,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.ownsSession ??
-      currentSessionTask?.ownsSession ??
-      (() => true),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => false,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.handler,
-    undefined,
-    undefined,
-    undefined,
-    currentSessionTask?.handler,
-  );
-}
+} from './session/sessionAttachments.js';
+import { makeClient } from './internal/bridge-client-test-fixtures.js';
 
 function makeLiveSpeakClient(
   handler: LiveSpeakToUserHandler,
@@ -285,7 +215,7 @@ describe('BridgeClient — background notification turn boundary', () => {
     expect(entry.goalTurnActive).toBe(false);
   });
 
-  it('publishes a real turn_complete for a goal-turn end signal', async () => {
+  it('publishes a single turn_complete for repeated goal-turn end signals', async () => {
     const sessionId = 'session-goal';
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId, events: { publish } };
@@ -300,14 +230,17 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
-    await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+    const goal = { sessionId, source: 'goal' };
+    const end = {
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
       promptId: 'session-goal########3',
-    });
+    };
+    await client.extNotification('_qwencode/start_turn', goal);
+    await client.extNotification('_qwencode/end_turn', end);
+    await client.extNotification('_qwencode/end_turn', end);
 
-    expect(publish).toHaveBeenCalledWith({
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
       type: 'turn_complete',
       promptId: 'session-goal########3',
       data: {
@@ -333,10 +266,11 @@ describe('BridgeClient — background notification turn boundary', () => {
       Infinity,
     );
 
+    const goal = { sessionId, source: 'goal' };
+    await client.extNotification('_qwencode/start_turn', goal);
     await client.extNotification('_qwencode/end_turn', {
-      sessionId,
+      ...goal,
       reason: 'end_turn',
-      source: 'goal',
     });
 
     expect(publish).not.toHaveBeenCalled();
@@ -1000,7 +934,7 @@ describe('BridgeClient — BridgeFileSystem injection seam (F1 step 5)', () => {
     // the ACP SDK serialized only `error.message` so SDK consumers
     // lost the discriminator and had to regex-match the message.
     //
-    // FsError lives in `cli/src/serve/fs/errors.ts` — acp-bridge can't
+    // FsError lives in `serve/src/fs/errors.ts` — acp-bridge can't
     // import it (cross-package dep inversion), so we synthesize the
     // shape directly here. The duck typing in
     // `preserveFsErrorOverAcp` keys on `err.name === 'FsError'` +
@@ -4294,7 +4228,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           sessionId: string;
           midTurnMessageQueue: MidTurnQueueEntry[];
           settledMidTurnMessageIds?: string[];
-          pendingPromptList?: PendingPromptEntry[];
           events: { publish: ReturnType<typeof vi.fn> };
           backgroundTurn?: BridgeClientSessionEntry['backgroundTurn'];
           activePromptId?: string;
@@ -4308,7 +4241,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       ? {
           ...entry,
           attachments: entry.attachments ?? new SessionAttachmentStore(),
-          pendingPromptList: entry.pendingPromptList ?? [],
           settledMidTurnMessageIds: entry.settledMidTurnMessageIds ?? [],
         }
       : undefined;
@@ -4368,7 +4300,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     },
   );
 
-  it('lets a background-only execution drain and claim its continuation', async () => {
+  it('lets a background-only execution drain its queue', async () => {
     const queue = [{ messageId: 'mid-1', text: 'Check the result' }];
     const settledMidTurnMessageIds: string[] = [];
     const client = makeClientWithEntry('sess:drain', {
@@ -4382,20 +4314,8 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       },
       midTurnMessageQueue: queue,
       settledMidTurnMessageIds,
-      pendingPromptList: [],
       events: { publish: vi.fn().mockReturnValue(true) },
     });
-    await expect(
-      client.extMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'sess:drain',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      client.extMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'sess:drain',
-        promptId: 'old-auto',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
     const result = await client.extMethod('craft/drainMidTurnQueue', {
       sessionId: 'sess:drain',
       promptId: 'old-auto',
@@ -4427,7 +4347,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       },
       midTurnMessageQueue: queue,
       settledMidTurnMessageIds,
-      pendingPromptList: [],
       events: { publish },
     });
 
@@ -4508,7 +4427,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           content: [{ type: 'text', text: 'second' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     // Queue emptied so the same messages can't be re-injected on the next batch.
     expect(entry.midTurnMessageQueue).toEqual([]);
@@ -5075,7 +4993,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           queueOnly: true,
         },
       ],
-      hasQueuedPrompt: false,
     });
     expect(entry.settledMidTurnMessageIds).toEqual(['internal']);
     expect(publish).not.toHaveBeenCalled();
@@ -5131,7 +5048,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           content: [{ type: 'text', text: 'c' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     expect(entry.midTurnMessageQueue).toEqual([]);
     expect(entry.settledMidTurnMessageIds).toEqual(['mid-a', 'mid-b', 'mid-c']);
@@ -5186,7 +5102,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
             content: [{ type: 'text', text: 'still-delivered' }],
           },
         ],
-        hasQueuedPrompt: false,
       });
       expect(entry.midTurnMessageQueue).toEqual([]);
       // The ring records the handoff even when the echo is dropped — this is
@@ -5217,7 +5132,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     expect(result).toEqual({
       messages: [],
       items: [],
-      hasQueuedPrompt: false,
     });
     expect(publish).not.toHaveBeenCalled();
   });
@@ -5264,7 +5178,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     const result = await client.extMethod('craft/drainMidTurnQueue', {
       sessionId: 'sess:absent',
     });
-    expect(result).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    expect(result).toEqual({ messages: [], items: [] });
   });
 
   it('short-circuits to an empty drain when no sessionId is supplied', async () => {
@@ -5284,7 +5198,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       Infinity,
     );
     const result = await client.extMethod('craft/drainMidTurnQueue', {});
-    expect(result).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    expect(result).toEqual({ messages: [], items: [] });
   });
 
   it('does not drain a session not owned by this channel', async () => {
@@ -5308,188 +5222,10 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     ).resolves.toEqual({
       messages: [],
       items: [],
-      hasQueuedPrompt: false,
     });
     expect(entry.midTurnMessageQueue).toHaveLength(1);
     expect(entry.settledMidTurnMessageIds).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
-  });
-
-  it('reports only complete, non-aborted queued prompts', async () => {
-    const publish = vi.fn().mockReturnValue(true);
-    const queued = {
-      promptId: 'queued',
-      queuedAt: Date.now(),
-      text: 'next',
-      state: 'queued' as const,
-      abortController: new AbortController(),
-    };
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const entry = {
-      sessionId: 'sess:queued',
-      midTurnMessageQueue: [] as MidTurnQueueEntry[],
-      settledMidTurnMessageIds: [] as string[],
-      pendingPromptList: [running, queued],
-      events: { publish },
-    };
-    const client = makeClientWithEntry('sess:queued', entry);
-
-    await expect(
-      client.extMethod('craft/drainMidTurnQueue', {
-        sessionId: 'sess:queued',
-      }),
-    ).resolves.toEqual({ messages: [], items: [], hasQueuedPrompt: true });
-
-    queued.abortController.abort();
-    await expect(
-      client.extMethod('craft/drainMidTurnQueue', {
-        sessionId: 'sess:queued',
-      }),
-    ).resolves.toEqual({ messages: [], items: [], hasQueuedPrompt: false });
-  });
-
-  it('claims only for the live running owner and reports queued competition', async () => {
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const queued = {
-      promptId: 'queued',
-      queuedAt: Date.now(),
-      text: 'next',
-      state: 'queued' as const,
-      abortController: new AbortController(),
-    };
-    const entry = {
-      sessionId: 'sess:claim',
-      activePromptId: 'running',
-      promptActive: true,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [running, queued],
-      events: { publish: vi.fn() },
-      todoStopGuardAwaitingQueuedPromptOwnerPromptId: undefined as
-        | string
-        | undefined,
-    };
-    const client = new BridgeClient(
-      ((sessionId: string) =>
-        sessionId === 'sess:claim' ? entry : undefined) as never,
-      thrower as never,
-      { request: thrower } as never,
-      0,
-      Infinity,
-    );
-
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'wrong-owner',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: true });
-
-    queued.abortController.abort();
-    const competing = {
-      promptId: 'competing',
-      queuedAt: Date.now(),
-      text: 'competing',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    entry.pendingPromptList.push(competing);
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    expect(entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId).toBe(
-      'running',
-    );
-
-    competing.abortController.abort();
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
-  });
-
-  it('allows ownerless automatic claims only while no bridge prompt is live', async () => {
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const activeClient = makeClientWithEntry('sess:active', {
-      sessionId: 'sess:active',
-      activePromptId: 'running',
-      promptActive: true,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [running],
-      events: { publish: vi.fn() },
-    });
-    const idleClient = makeClientWithEntry('sess:idle', {
-      sessionId: 'sess:idle',
-      promptActive: false,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [],
-      events: { publish: vi.fn() },
-    });
-
-    await expect(
-      activeClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:active',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      idleClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:idle',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
-    await expect(
-      idleClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'missing',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-  });
-
-  it('rejects claims for sessions not owned by this ACP channel', async () => {
-    const entry = {
-      sessionId: 'sess:not-owned',
-      promptActive: false,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [],
-      events: { publish: vi.fn() },
-    };
-    const client = makeClientWithEntry('sess:not-owned', entry, () => false);
-
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:not-owned',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
   });
 
   it('rejects an unknown ext-method with JSON-RPC methodNotFound (-32601)', async () => {

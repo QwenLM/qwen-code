@@ -72,7 +72,8 @@ public class ContextCompressionService {
                 "history_maintenance", operation.operationId()).orElse(null);
         return new PublicContextCompressionOperation(operation.operationId(), operation.sessionId(),
                 "context_compression", operation.state().toLowerCase(Locale.ROOT), expected(operation),
-                revision(record, expected(operation)), outcome(record), operation.failureCode(), replayed);
+                revision(record, expected(operation)), outcome(record), operation.failureCode(),
+                apiErrorDetail(record), replayed);
     }
 
     public WebShellContextCompressionOperation webOperation(OperationRecord operation, boolean replayed) {
@@ -80,7 +81,8 @@ public class ContextCompressionService {
                 "history_maintenance", operation.operationId()).orElse(null);
         return new WebShellContextCompressionOperation(operation.operationId(), operation.sessionId(),
                 "context_compression", operation.state().toLowerCase(Locale.ROOT), expected(operation),
-                revision(record, expected(operation)), outcome(record), operation.failureCode(), replayed);
+                revision(record, expected(operation)), outcome(record), operation.failureCode(),
+                apiErrorDetail(record), replayed);
     }
 
     private long expected(OperationRecord operation) {
@@ -102,5 +104,10 @@ public class ContextCompressionService {
         }
         String outcome = record.path("outcome").textValue();
         return "failed".equals(outcome) ? null : outcome;
+    }
+
+    private static String apiErrorDetail(JsonNode record) {
+        return record == null || !record.path("apiErrorDetail").isTextual()
+                ? null : record.get("apiErrorDetail").textValue();
     }
 }

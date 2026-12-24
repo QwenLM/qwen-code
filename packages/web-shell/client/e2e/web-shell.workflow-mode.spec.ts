@@ -146,6 +146,7 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
 
   await expect(page.getByTestId('composer-add-menu-workflow')).toBeHidden();
   await page.locator('[data-web-shell-model-button]').click();
+  await page.locator('[data-model-id][aria-pressed="true"]').first().hover();
   await page.locator('[data-web-shell-effort="low"]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
   await expect(page.locator('[data-web-shell-model-reasoning]')).toBeHidden();

@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
+import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.PackageChildGrant;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,10 +27,12 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -40,10 +43,13 @@ public class ManagedActionService {
     private static final int INPUT_PREVIEW_BYTES = 8192;
     private static final int MAX_CURSOR_LENGTH = 512;
     private static final Pattern CURSOR_TIMESTAMP = Pattern.compile("0|[1-9][0-9]{0,18}");
+    private static final Pattern MCP_SERVER_ID = Pattern.compile("[A-Za-z0-9_.-]{1,128}:[A-Za-z0-9_.-]{1,128}");
+    private static final Pattern MCP_OPERATION_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
     private static final Pattern CURSOR_SESSION = Pattern.compile("[0-9a-f-]{36}");
     private static final Pattern UPPERCASE_LETTER = Pattern.compile("([A-Z])");
+    private static final Pattern MCP_TOOL_ALIAS = Pattern.compile("mcp_[0-9a-f]{32}");
     private static final Set<String> PREVIEW_TOOLS =
-            Set.of("web_fetch", "read_file", "write_file", "edit", "run_shell_command",
+            Set.of("web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
                     "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
                     "agent", "send_message", "team_create", "task_create",
                     "task_update", "workflow", "request_shutdown", "exit_plan_mode",
@@ -92,8 +98,10 @@ public class ManagedActionService {
         var rows = childPage(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         var page = rows.subList(0, Math.min(limit, rows.size()));
-        return new PublicActionList(page.stream().map(row -> view(tenant, row.sessionId(), row.action(), false)).toList(),
-                more, more ? childCursor(tenant, session, page.getLast()) : null);
+        return new PublicActionList(
+                renderChildActions(tenant, actor, session, page, false),
+                more,
+                more ? childCursor(tenant, session, page.getLast()) : null);
     }
 
     public WebShellPage<JsonNode> listWebShell(String tenant, String actor, String session,
@@ -104,8 +112,30 @@ public class ManagedActionService {
         var rows = childPage(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         var page = rows.subList(0, Math.min(limit, rows.size()));
-        return new WebShellPage<>(page.stream().map(row -> view(tenant, row.sessionId(), row.action(), true)).toList(),
-                more ? childCursor(tenant, session, page.getLast()) : null, more);
+        return new WebShellPage<>(
+                renderChildActions(tenant, actor, session, page, true),
+                more ? childCursor(tenant, session, page.getLast()) : null,
+                more);
+    }
+
+    private List<JsonNode> renderChildActions(String tenant, String actor, String session,
+            List<ManagedActionStore.ScopedAction> page, boolean web) {
+        var grants = new HashMap<String, Optional<PackageChildGrant>>();
+        return page.stream().map(row -> {
+            JsonNode result = view(tenant, row.sessionId(), row.action(), web);
+            if (actor != null && !actor.isBlank()
+                    && !session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
+                grants.computeIfAbsent(row.sessionId(), child -> actions.packageChildGrant(tenant, actor, session, child))
+                        .filter(grant -> grant.childPromptId().equals(row.action().options().path("turnId").textValue()))
+                        .ifPresent(grant -> {
+                            ObjectNode childNode = ((ObjectNode) result).putObject(web ? "packageChild" : "package_child");
+                            childNode.put(web ? "parentSessionId" : "parent_session_id", session)
+                                    .put(web ? "parentTurnId" : "parent_turn_id", grant.parentTurnId())
+                                    .put(web ? "parentChildRunId" : "parent_child_run_id", grant.parentChildRunId());
+                        });
+            }
+            return result;
+        }).toList();
     }
 
     private String childCursorScope(String tenant, String session) {
@@ -385,9 +415,10 @@ public class ManagedActionService {
     private JsonNode inputPreview(String tenant, String session, Action action, boolean web) {
         JsonNode options = action.options();
         String tool = options.path("toolName").asText();
+        boolean mcp = MCP_TOOL_ALIAS.matcher(tool).matches();
         if (!"requested".equals(action.state())
                 || options.path("v").asLong() != 3
-                || !PREVIEW_TOOLS.contains(tool)) {
+                || !mcp && !PREVIEW_TOOLS.contains(tool)) {
             return null;
         }
         try {
@@ -408,6 +439,9 @@ public class ManagedActionService {
             }
             String text;
             if (command) {
+                if (mcp) {
+                    return null;
+                }
                 text = wrapper.toString();
             } else {
                 if (wrapper.size() != 3
@@ -421,9 +455,16 @@ public class ManagedActionService {
                 JsonNode payload = ManagedExtensionRecordStore.parse(text);
                 if (payload == null
                         || payload.size() != 2
-                        || !tool.equals(payload.path("toolName").asText())
+                        || !(mcp ? "managed_mcp_call" : tool).equals(payload.path("toolName").asText())
                         || !payload.path("input").isObject()) {
                     return null;
+                }
+                if (mcp) {
+                    JsonNode preview = mcpInputPreview(tenant, session, tool, payload.get("input"));
+                    if (preview == null) {
+                        return null;
+                    }
+                    text = preview.toString();
                 }
             }
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
@@ -449,6 +490,34 @@ public class ManagedActionService {
                     error.getMessage());
             return null;
         }
+    }
+
+    private JsonNode mcpInputPreview(String tenant, String session, String alias, JsonNode input) {
+        JsonNode request = input.path("request");
+        String server = input.path("serverId").asText("");
+        String operation = request.path("name").asText("");
+        if (!"mcp-invoke".equals(input.path("kind").textValue()) || !"tool_call".equals(request.path("kind").textValue())
+                || !tenant.equals(input.path("sessionKey").path("tenantId").textValue())
+                || !session.equals(input.path("sessionKey").path("sessionId").textValue()) || !request.path("arguments").isObject()
+                || !MCP_SERVER_ID.matcher(server).matches() || !MCP_OPERATION_NAME.matcher(operation).matches()) {
+            return null;
+        }
+        var identity = json.createArrayNode().add(server);
+        for (String field : List.of("serverRevision", "catalogRevision", "connectionGeneration")) {
+            JsonNode revision = input.path(field);
+            if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
+                    || revision.longValue() > 9_007_199_254_740_991L) {
+                return null;
+            }
+            identity.add(revision.longValue());
+        }
+        identity.add(operation);
+        if (!alias.equals("mcp_" + DigestUtils.sha256Hex(identity.toString()).substring(0, 32))) {
+            return null;
+        }
+        ObjectNode result = json.createObjectNode().put("toolName", "managed_mcp_call");
+        result.putObject("input").put("serverId", server).put("operation", operation).set("arguments", request.get("arguments"));
+        return result;
     }
 
     private static String lower(String value) {

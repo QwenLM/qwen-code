@@ -4,6 +4,8 @@
 
 **Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `5811a5829ae7` (2026-12-14)
 
+**Update (2026-12-16):** The default persistent worker budget now sets `total_budget = pool_threads <= 8` (instead of `default_threads().max(pool_threads)`), capping the default worker at `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 7) <= 16` OS threads; the explicit `--threads N` cap remains unchanged. The TypeScript client now injects `MALLOC_ARENA_MAX=2` into the worker child environment, and the worker calls glibc `malloc_trim(0)` once `pending_tasks` drains to zero. The historical 24-thread measurements below record the state before this update.
+
 ## Problem Statement
 
 Production telemetry from a 7.24-hour live `qwen serve` (0.30.0) run exposed two structural bottlenecks in the native Rust scanner (`packages/core/vendor/session-scan/`):

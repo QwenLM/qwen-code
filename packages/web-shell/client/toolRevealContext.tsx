@@ -123,6 +123,33 @@ export function ToolRevealProvider({
   );
 }
 
+const ToolRevealFollowPauseContext = createContext<(() => void) | undefined>(
+  undefined,
+);
+
+export function useToolRevealFollowPause() {
+  return useContext(ToolRevealFollowPauseContext);
+}
+
+/**
+ * Lets a tool group that expands and scrolls its own row pause the owning
+ * list's tail follow first, so the height change cannot pull the viewport
+ * away from the revealed row.
+ */
+export function ToolRevealFollowPauseProvider({
+  pause,
+  children,
+}: {
+  pause: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <ToolRevealFollowPauseContext.Provider value={pause}>
+      {children}
+    </ToolRevealFollowPauseContext.Provider>
+  );
+}
+
 const noopSubscribe = () => () => {};
 const zeroVersion = () => 0;
 

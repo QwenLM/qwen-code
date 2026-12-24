@@ -5,9 +5,16 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import {
+  mergeSameHeadPrActivity,
+  type MergeablePrActivity,
+} from '../../utils/prAttention';
 
 export interface LinkedPrSession {
   sessionId: string;
@@ -17,6 +24,7 @@ export interface LinkedPrSession {
 export interface RawPrLinkRecord {
   url: string;
   sessionId: string;
+  activity?: MergeablePrActivity;
 }
 
 function shortSessionLabel(sessionId: string, title?: string): string {
@@ -92,6 +100,54 @@ export function mergePrSessionLinkMaps(
   return merged;
 }
 
+function pickNewerActivity(
+  current: DaemonSessionPrActivity | undefined,
+  candidate: MergeablePrActivity,
+): DaemonSessionPrActivity {
+  return mergeSameHeadPrActivity(current, candidate)!;
+}
+
+export function indexPrActivitiesFromLinks(
+  links: readonly RawPrLinkRecord[],
+): Map<string, DaemonSessionPrActivity> {
+  const map = new Map<string, DaemonSessionPrActivity>();
+  for (const link of links) {
+    if (!link.url || !link.activity) continue;
+    const key = canonicalSessionPrUrl(link.url);
+    if (!key) continue;
+    map.set(key, pickNewerActivity(map.get(key), link.activity));
+  }
+  return map;
+}
+
+export function indexPrActivitiesFromSessions(
+  sessions: readonly DaemonSessionSummary[],
+): Map<string, DaemonSessionPrActivity> {
+  const map = new Map<string, DaemonSessionPrActivity>();
+  for (const session of sessions) {
+    if (!session.prs?.length) continue;
+    for (const bound of session.prs) {
+      if (!bound.url || !bound.activity) continue;
+      const key = canonicalSessionPrUrl(bound.url);
+      if (!key) continue;
+      map.set(key, pickNewerActivity(map.get(key), bound.activity));
+    }
+  }
+  return map;
+}
+
+export function mergePrActivityMaps(
+  primary: ReadonlyMap<string, DaemonSessionPrActivity>,
+  fallback: ReadonlyMap<string, DaemonSessionPrActivity>,
+): Map<string, DaemonSessionPrActivity> {
+  const merged = new Map<string, DaemonSessionPrActivity>();
+  for (const [key, activity] of primary) merged.set(key, activity);
+  for (const [key, activity] of fallback) {
+    merged.set(key, pickNewerActivity(merged.get(key), activity));
+  }
+  return merged;
+}
+
 export function findLinkedSessionsForPr(
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>,
   prUrl: string,
@@ -107,6 +163,9 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
   const listPrLinks = workspace.actions?.listPrLinks;
   const [linksByPrUrl, setLinksByPrUrl] = useState<
     ReadonlyMap<string, readonly LinkedPrSession[]>
+  >(() => new Map());
+  const [activityByPrUrl, setActivityByPrUrl] = useState<
+    ReadonlyMap<string, DaemonSessionPrActivity>
   >(() => new Map());
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
 
@@ -144,6 +203,16 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
           ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
         setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
+
+        const activitiesFromLinks = prLinksRes
+          ? indexPrActivitiesFromLinks(prLinksRes.links)
+          : new Map<string, DaemonSessionPrActivity>();
+        const activitiesFromSessions = Array.isArray(sessions)
+          ? indexPrActivitiesFromSessions(sessions)
+          : new Map<string, DaemonSessionPrActivity>();
+        setActivityByPrUrl(
+          mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
+        );
       },
     );
 
@@ -171,5 +240,5 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
     });
   }, []);
 
-  return { linksByPrUrl, recordBoundSession };
+  return { linksByPrUrl, activityByPrUrl, recordBoundSession };
 }

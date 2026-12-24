@@ -6,7 +6,6 @@
 
 import type { Content } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
-import { recompressedRetryOutputTokens } from './llm-chat-repetitive-recovery.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
@@ -14,6 +13,12 @@ import {
   estimateContentTokens,
 } from '../services/tokenEstimation.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
+import {
+  authorizedMemoryCatalog,
+  getAutoMemorySnapshot,
+  projectMemoryCatalogHistory,
+  type CatalogConfig,
+} from '../memory/request-context.js';
 
 /**
  * Pad added when sizing the output clamp from an estimate-derived prompt
@@ -55,10 +60,13 @@ export function getHardRescueFailureMessage(
           localPromptTokensAfterCompression,
         )
       : Math.max(effectiveTokens, localPromptTokensAfterCompression);
+  const detail = compressionInfo.apiErrorDetail
+    ? ` (${compressionInfo.apiErrorDetail})`
+    : '';
   return (
     `Context is too large to send safely after automatic compression. ` +
     `Estimated prompt tokens: ${tokenCount}; hard limit: ${hardLimit}; ` +
-    `compression status: ${compressionStatus}. ` +
+    `compression status: ${compressionStatus}${detail}. ` +
     `Start a new session or reduce the resumed history before continuing.`
   );
 }
@@ -68,29 +76,25 @@ export interface WindowBudget {
   promptEstimate: number;
   window: number;
   estimationPad?: number;
-  /** The output cap to send unless restored startup context lowers it. */
+  /** The output cap to clamp instead of the request's current one. */
   maxOutputTokens?: number;
 }
 
 /**
  * Fits the startup context that the compaction event's consumer put back
- * into the request that follows. The output cap shrinks to make room; when
- * the window has none, the request leaves it out and the live history keeps
- * it for later requests.
+ * into the request that follows, and clamps the output cap to the prompt
+ * that is sent. When the window has no room for the startup context, the
+ * request leaves it out and the live history keeps it for later requests.
  */
 export function fitRestoredStartupContext(
   history: readonly Content[],
   startupContextWasMissing: boolean,
   currentMaxOutputTokens: number,
   { promptEstimate, window, estimationPad = 0, maxOutputTokens }: WindowBudget,
-): { startupContextLengthToSkip: number; maxOutputTokens?: number } {
+): { startupContextLengthToSkip: number; maxOutputTokens: number } {
   const startupContextLength = startupContextWasMissing
     ? getStartupContextLength(history)
     : 0;
-  if (!startupContextLength) {
-    return { startupContextLengthToSkip: 0, maxOutputTokens };
-  }
-
   const restoredStartupTokens = Math.ceil(
     estimateContentTokens(history.slice(0, startupContextLength)) *
       CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
@@ -102,20 +106,55 @@ export function fitRestoredStartupContext(
     promptEstimate + estimationPad < window
       ? promptForClamp
       : promptWithStartup;
-  if (promptForDeferral >= window) {
-    return {
-      startupContextLengthToSkip: startupContextLength,
-      maxOutputTokens,
-    };
-  }
+  const startupContextLengthToSkip =
+    promptForDeferral >= window ? startupContextLength : 0;
   return {
-    startupContextLengthToSkip: 0,
+    startupContextLengthToSkip,
     maxOutputTokens: clampOutputTokensToWindow(
       maxOutputTokens ?? currentMaxOutputTokens,
       window,
-      promptForClamp,
+      startupContextLengthToSkip
+        ? Math.max(0, promptEstimate) + estimationPad
+        : promptForClamp,
     ),
   };
+}
+
+export function fitCatalogAfterCompaction(
+  config: CatalogConfig,
+  history: Content[],
+  startupContextWasMissing: boolean,
+  outputCap: number,
+  budget: WindowBudget,
+): ReturnType<typeof fitRestoredStartupContext> {
+  const catalog = authorizedMemoryCatalog(config);
+  const snapshotTokens = (skip = 0) => {
+    const part = getAutoMemorySnapshot(
+      projectMemoryCatalogHistory(config, history, catalog, skip),
+      catalog,
+    );
+    return part ? estimateContentTokens([{ role: 'user', parts: [part] }]) : 0;
+  };
+  const reseedTokens = snapshotTokens();
+  const fit = fitRestoredStartupContext(
+    history,
+    startupContextWasMissing,
+    outputCap,
+    {
+      ...budget,
+      promptEstimate: budget.promptEstimate + reseedTokens,
+    },
+  );
+  const skip = fit.startupContextLengthToSkip;
+  return skip
+    ? {
+        ...fit,
+        maxOutputTokens: fitRestoredStartupContext(history, false, outputCap, {
+          ...budget,
+          promptEstimate: budget.promptEstimate + snapshotTokens(skip),
+        }).maxOutputTokens,
+      }
+    : fit;
 }
 
 export function reactiveRetryBudget(
@@ -126,25 +165,18 @@ export function reactiveRetryBudget(
   repetitiveToolCalls: boolean,
   outputCeiling: number,
 ): WindowBudget {
-  const compactedPromptEstimate =
-    promptTokens - info.originalTokenCount + info.newTokenCount;
+  // A local history estimate can exceed the previous provider count.
+  // Only a positive remainder represents system and tool overhead.
+  const promptEstimate =
+    info.newTokenCount + Math.max(0, promptTokens - info.originalTokenCount);
   const window =
     overflow.limitKind === 'total'
       ? Math.min(contextWindow, overflow.limitTokens ?? contextWindow)
       : contextWindow;
-  return repetitiveToolCalls
-    ? {
-        promptEstimate: compactedPromptEstimate,
-        window,
-        maxOutputTokens: recompressedRetryOutputTokens(
-          outputCeiling,
-          contextWindow,
-          promptTokens,
-          info,
-        ),
-      }
-    : {
-        promptEstimate: Math.max(compactedPromptEstimate, info.newTokenCount),
-        window,
-      };
+  // fitRestoredStartupContext clamps once, after it knows what will be sent.
+  return {
+    promptEstimate,
+    window,
+    ...(repetitiveToolCalls && { maxOutputTokens: outputCeiling }),
+  };
 }

@@ -183,10 +183,16 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
         '[data-web-shell-session-pr-action-feedback="success"]',
       )?.textContent,
     ).toContain('Branch updated.');
-    // Refreshed PR transitioned to clean, so the behind-only inline button hides.
+    // Refreshed PR transitioned to clean: Update branch stays directly
+    // accessible without behind emphasis, and no overflow menu trigger exists.
+    const refreshedUpdateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+    );
+    expect(refreshedUpdateBtn).not.toBeNull();
+    expect(refreshedUpdateBtn?.getAttribute('data-variant')).toBe('outline');
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
       ),
     ).toBeNull();
   });
@@ -236,7 +242,7 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
     expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
   });
 
-  it('hides inline update-branch on merge conflicts', () => {
+  it('renders disabled inline update-branch with conflict hint on merge conflicts', () => {
     const pr = makePr({
       activity: {
         observedAt: nowIso,
@@ -254,16 +260,29 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
         .click();
     });
 
-    expect(
-      portalRoot.querySelector(
-        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
-      ),
-    ).toBeNull();
+    const updateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+    );
+    expect(updateBtn).not.toBeNull();
+    expect(updateBtn!.disabled).toBe(true);
+    const wrapper = portalRoot.querySelector<HTMLElement>(
+      `[data-web-shell-session-pr-update-branch-wrapper="${pr.url}"]`,
+    );
+    expect(wrapper?.getAttribute('title')).toContain(
+      'Resolve merge conflicts locally first',
+    );
+    const conflictHint = portalRoot.querySelector<HTMLElement>(
+      `[data-web-shell-session-pr-update-branch-conflict-hint="${pr.url}"]`,
+    );
+    expect(conflictHint?.textContent).toContain(
+      'Resolve merge conflicts locally first',
+    );
+    expect(updateBtn!.getAttribute('aria-describedby')).toBe(conflictHint?.id);
     expect(
       portalRoot.querySelector(
         `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
       ),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
   it('auto-selects a single blocking review, fills preset reason, and dismisses it', async () => {
@@ -729,7 +748,7 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
     });
   });
 
-  it('paints the PR action menu and both dialogs above the hosting popover z-index layer', async () => {
+  it('paints both PR action dialogs above the hosting popover z-index layer without an overflow menu', async () => {
     const pr = makePr({
       activity: {
         observedAt: nowIso,
@@ -749,29 +768,13 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
         .click();
     });
 
-    // Open overflow menu via pointerdown (Radix DropdownMenu trigger) and verify popover-layer z-index.
-    act(() => {
-      const trigger = portalRoot.querySelector<HTMLButtonElement>(
+    expect(
+      portalRoot.querySelector(
         `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
-      )!;
-      trigger.dispatchEvent(
-        new MouseEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-        }),
-      );
-      trigger.click();
-    });
-    const menu = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-session-pr-actions-menu="42"]',
-    );
-    expect(menu).not.toBeNull();
-    expect(menu!.className).toContain(
-      'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
-    );
+      ),
+    ).toBeNull();
 
-    // Open Update branch confirm dialog and assert popover-layer z-index.
+    // Open Update branch confirm dialog directly and assert popover-layer z-index.
     act(() => {
       portalRoot
         .querySelector<HTMLButtonElement>(
@@ -866,5 +869,125 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
         '[data-web-shell-session-pr-action-feedback="success"]',
       )?.textContent,
     ).toContain('Branch updated.');
+  });
+
+  it('exposes inline Merge directly for blocked PRs (outline) and omits it for drafts or when merge handlers are absent', async () => {
+    const blockedPr = makePr({
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'blocked',
+        checks: 'pending',
+        reviewDecision: 'changes_requested',
+      },
+    });
+    const mergeHandlers = {
+      getMergeInfo: vi.fn(async () => ({
+        state: 'open' as const,
+        isDraft: false,
+        title: 'Blocked PR',
+        headSha: 'a'.repeat(40),
+        allowedMergeMethods: ['squash' as const],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+      })),
+      merge: vi.fn(async () => ({
+        merged: true,
+        method: 'squash' as const,
+        message: 'Merged.',
+      })),
+      enableAutoMerge: vi.fn(async () => ({
+        autoMergeEnabled: true,
+        method: 'squash' as const,
+      })),
+      disableAutoMerge: vi.fn(async () => ({ autoMergeDisabled: true })),
+    };
+
+    const withMerge = mountTooltip({
+      pr: blockedPr,
+      prActions: { ...makePrActions(), merge: mergeHandlers },
+    });
+    act(() => {
+      withMerge.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    const inlineMerge = withMerge.portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
+    )!;
+    expect(inlineMerge).not.toBeNull();
+    expect(inlineMerge.getAttribute('data-variant')).toBe('outline');
+    expect(inlineMerge.getAttribute('title')).toBe('Merge / Auto-merge…');
+    expect(
+      withMerge.portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${blockedPr.url}"]`,
+      ),
+    ).toBeNull();
+    await act(async () => {
+      inlineMerge.click();
+      await Promise.resolve();
+    });
+    expect(
+      withMerge.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-dialog="42"]',
+      ),
+    ).not.toBeNull();
+    expect(mergeHandlers.getMergeInfo).toHaveBeenCalledTimes(1);
+
+    const draftPr = makePr({
+      activity: {
+        observedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        isDraft: true,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'draft',
+      },
+    });
+    const withDraft = mountTooltip({
+      pr: draftPr,
+      prActions: { ...makePrActions(), merge: mergeHandlers },
+    });
+    act(() => {
+      withDraft.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    expect(
+      withDraft.portalRoot.querySelector(
+        `[data-web-shell-session-pr-merge="${draftPr.url}"]`,
+      ),
+    ).toBeNull();
+    const draftUpdate = withDraft.portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${draftPr.url}"]`,
+    );
+    expect(draftUpdate).not.toBeNull();
+    expect(draftUpdate!.disabled).toBe(false);
+
+    const withoutMerge = mountTooltip({
+      pr: blockedPr,
+      prActions: makePrActions(),
+    });
+    act(() => {
+      withoutMerge.container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    expect(
+      withoutMerge.portalRoot.querySelector(
+        '[data-web-shell-session-pr-merge]',
+      ),
+    ).toBeNull();
+    expect(
+      withoutMerge.portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${blockedPr.url}"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      withoutMerge.portalRoot.querySelector(
+        `[data-web-shell-session-pr-dismiss-review="${blockedPr.url}"]`,
+      ),
+    ).not.toBeNull();
   });
 });

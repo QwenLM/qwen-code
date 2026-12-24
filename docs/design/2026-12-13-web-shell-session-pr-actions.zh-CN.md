@@ -2,7 +2,7 @@
 
 [English](2026-12-13-web-shell-session-pr-actions.md) | [简体中文](2026-12-13-web-shell-session-pr-actions.zh-CN.md)
 
-状态：已实现（2026-12-13）。
+状态：已实现 — 已合入 #20346（2026-12-15）。
 
 ## 问题与现状
 
@@ -62,7 +62,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
 1. `POST /workspaces/:workspace/session/:id/prs/:number/update-branch`
    - 所有权分类：**selected-runtime**；受 `mutate({ strict: true })` 与 `requireTrustedRuntimeForWorkspaceRoute` 保护。
    - 请求体：`{}` 或 `{ expectedHeadSha?: string }`；拒绝未知字段或非法类型（返回 `400`）。
-   - 严格从选定 runtime 中该会话的 PR sidecar 解析绑定（恰好 1 条匹配 `:number`、合法 GitHub URL、`isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })` 通过、非终态、generation guard 处于开启态）。
+   - 严格从选定 runtime 中该会话的 PR sidecar 解析绑定（恰好 1 条匹配 `:number`、合法 GitHub URL 且解析出的 PR 编号与 `:number` 一致、`isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })` 通过、非终态、generation guard 处于开启态）。
    - 使用 `runtime.env.effectiveEnv` 执行 `updateGitHubPullRequestBranch`，随后尽力而为调用 `sessionPrRefreshBound(runtime, sessionId, prNumber)`，返回 `{ updated: true, message, pr?: refreshedPr }`。
 2. `GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews`
    - 所有权分类：**selected-runtime**；受 `requireTrustedRuntimeForWorkspaceRoute` 与 `applyReadHeaders` 保护。
@@ -88,11 +88,11 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - 沿用 `session-pr-refresh.ts` 的工作区作用域判定（受信任的 `primary` / `locked` / `restricted` 工作区、非 standalone、已广播 `session_pr_actions`）。
    - 接入 `WebShellSidebar.tsx`、`App.tsx` → `SessionPrHeaderStatus.tsx`（同步补齐 `onRefreshPr`）、`ChatPane.tsx` 与 `SessionOverviewPanel.tsx`。
 2. **单 PR 动作控件**（`SessionPrActionControls.tsx`）：
-   - 仅在 `prActions` 可用、`!readOnly` 且目标为 open GitHub PR 时渲染在 `SessionDetailsContent` 内。
-   - **PR 行尾 `···` 溢出菜单**（基于共享 Radix `DropdownMenu` 与 `useWebShellPortalRoot()`）：提供 `Update branch`（存在冲突时禁用并说明原因）与 `Dismiss requested changes…`（`reviewDecision === 'changes_requested'` 时展示）。
-   - **上下文内联按钮**（无关状态零常驻占位）：
-     - `attention.isBehind && !attention.hasConflict` 时内联展示 `Update branch`；
+   - 仅在 `prActions` 可用、`!readOnly` 且目标为 open GitHub PR 时渲染在 `SessionDetailsContent` 内的快捷动作行，直接呈现写操作按钮，不再折叠进二级 `···` 溢出菜单。
+   - **直出内联按钮**：
+     - 所有 open GitHub PR（含 Draft 与非 `behind` 状态）均直接展示 `Update branch`；当 `attention.isBehind && !isMergeReady && !hasConflict` 时以 `secondary` 温和突出；存在合并冲突（`hasConflict`）时渲染为**禁用态**，并配外层 hover `title` 与内联说明（`aria-describedby`），确保桌面与触屏端都清晰传达阻断原因；
      - `attention.reviewDecision === 'changes_requested'` 时内联展示 `Dismiss review…`。
+   - **PR 标题行工具图标瘦身**（`SessionDetailsTooltip.tsx`）：桌面悬停浮层（`variant="popover"`）中将 `在右侧栏打开`、外链与 `刷新` 收为紧凑 `icon-xs` 图标组（保留完整 `title` / `aria-label`），将标题行压回单行以抵消下方动作条的纵向占位；移动端抽屉（`variant="sheet"`）保留 `sm` 按钮与 `44 px` 触控热区。
    - **Update branch 确认策略**：当前未获批准时点击直接执行；若 `reviewDecision === 'approved'` 或 `approvedByCount > 0`，先弹出轻量确认 `Dialog` 提示会重跑 CI 并可能使现有批准失效。
    - **结果反馈**：按 PR 独立展示加载、成功与失败状态，成功拿到 `result.pr` 后立即写入 `SessionDetailsContent` 覆盖快照并异步刷新目录。
 3. **解除评审确认弹窗**（`DismissPrReviewDialog.tsx`）：
@@ -103,7 +103,7 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - 必填解除理由输入框，并附快捷填充短语芯片（`已在最新提交中修复`、`评审意见已过时`、`不再阻断合并`）。
    - 按顺序逐条提交，任意成功即刷新 `SessionDetailsContent`；若部分失败则保持弹窗打开，仅保留失败条目与逐条错误原因。
 4. **悬停浮层保活**：
-   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开或 `Update branch` 请求进行中时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，并通过 `MutationObserver` 监听上述属性/子树清除，在弹层关闭且指针未重新进入时自动恢复正常关闭延迟，既避免误卸载也不留下常驻卡片。
+   - 当 Update Branch 确认弹窗、Dismiss Review 弹窗、Merge 弹窗任一打开、`Update branch` 请求进行中或有界 4 秒反馈保活（`FEEDBACK_KEEPALIVE_MS = 4_000`）生效期间（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，并通过 `MutationObserver` 监听上述属性/子树清除，在弹层或反馈保活结束且指针未重新进入时自动恢复正常关闭延迟，既避免误卸载也不留下常驻卡片。
 5. **国际化**：
    - 新增文案全部放在 `packages/web-shell/client/components/sidebar/pr-attention-messages.ts`（EN / ZH / RU）、`packages/web-shell/client/i18n-zh-tw.ts` 与 `packages/web-shell/client/i18n/ar-interactive.ts`，借助既有 `pr-attention-messages.transcript-stub.ts` 保持文档导出运行包体积增量严格为 `0 B`。
 
