@@ -856,8 +856,7 @@ const EXPECTED_REGISTERED_FEATURES = [
     if (feature === 'workspace_file_upload') {
       return [
         feature,
-        'turn_skill_file_snapshot',
-        'turn_skill_session_effects_check',
+        'turn_extension_lease_only',
         'turn_extension_store_lease',
         'session_retire_if_idle',
       ];
