@@ -35,6 +35,7 @@ vi.mock('../../daemon-discovery.js', async (importOriginal) => ({
 vi.mock('../../daemon-link-grants.js', () => ({
   createDaemonLinkGrant: vi.fn(),
   daemonLinkGrantsPath: vi.fn(),
+  sessionTransferGrantsPath: () => TRANSFER_GRANTS,
   readDaemonLinkGrants: vi.fn(),
   revokeDaemonLinkGrant: vi.fn(),
 }));
@@ -42,6 +43,7 @@ vi.mock('../../daemon-link-grants.js', () => ({
 vi.mock('../../daemon-links.js', () => ({
   addDaemonLink: vi.fn(),
   daemonLinksPath: () => '/home/me/.qwen/daemon-links.json',
+  sessionTransferLinksPath: () => TRANSFER_LINKS,
   readDaemonLinks: vi.fn(),
   removeDaemonLink: vi.fn(),
 }));
@@ -54,6 +56,8 @@ vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
 }));
 
 const DISCOVERY_DIR = '/tmp/link-test-runtime/daemon';
+const TRANSFER_GRANTS = `${DISCOVERY_DIR}/session-transfers/grants.json`;
+const TRANSFER_LINKS = `${DISCOVERY_DIR}/session-transfers/links.json`;
 const GRANTS_FILE = `${DISCOVERY_DIR}/grants.json`;
 
 function entry(port: number): DaemonDiscoveryEntry {
@@ -148,6 +152,59 @@ describe('qwen daemon link', () => {
       'Linked "devbox" (https://devbox.example).',
     );
     expect(readDaemonDiscoveries).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit workspace for a session transfer grant', async () => {
+    await expect(invoke('--session-transfer', 'grant', 'peer')).rejects.toThrow(
+      '--workspace',
+    );
+    expect(createDaemonLinkGrant).not.toHaveBeenCalled();
+  });
+
+  it('routes all transfer commands to the dedicated stores', async () => {
+    const transfer = (...args: string[]) =>
+      invoke('--session-transfer', ...args);
+    const workspace = '0123456789abcdef';
+    await transfer('grant', 'peer', '--workspace', workspace);
+    expect(createDaemonLinkGrant).toHaveBeenCalledWith(
+      TRANSFER_GRANTS,
+      'peer',
+      [workspace],
+    );
+
+    const link = { name: 'peer', url: 'https://peer.example', secret: 's' };
+    vi.mocked(addDaemonLink).mockResolvedValueOnce({ ...link, createdAt: '' });
+    const restore = withStdin(Readable.from([link.secret]));
+    try {
+      await transfer('add', link.name, link.url);
+    } finally {
+      restore();
+    }
+    expect(addDaemonLink).toHaveBeenCalledWith(TRANSFER_LINKS, link);
+    await transfer('list');
+    expect(readDaemonLinks).toHaveBeenCalledWith(TRANSFER_LINKS);
+    expect(readDaemonLinkGrants).toHaveBeenCalledWith(TRANSFER_GRANTS);
+    vi.mocked(removeDaemonLink).mockResolvedValueOnce(true);
+    await transfer('remove', 'peer');
+    await transfer('revoke', 'peer');
+    expect(removeDaemonLink).toHaveBeenCalledWith(TRANSFER_LINKS, 'peer');
+    expect(revokeDaemonLinkGrant).toHaveBeenCalledWith(TRANSFER_GRANTS, 'peer');
+    expect(writeStderrLine).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects --allow-http for transfers before reading the secret', async () => {
+    await invoke(
+      'add',
+      'peer',
+      'http://peer.example',
+      '--session-transfer',
+      '--allow-http',
+    );
+    expect(process.exitCode).toBe(1);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('--allow-http'),
+    );
+    expect(addDaemonLink).not.toHaveBeenCalled();
   });
 
   it('refuses a secret typed at a terminal', async () => {

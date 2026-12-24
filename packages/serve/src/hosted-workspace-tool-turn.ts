@@ -226,6 +226,7 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 import {
   hostedShellHookInputError,
   hostedShellInputError,
@@ -1963,6 +1964,7 @@ export class HostedWorkspaceToolTurn {
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private readonly deliverablePublisher?: HostedDeliverablePublisher;
   private readonly recordArtifactEnabled: boolean;
+  private readonly workerRestart: HostedWorkerRestart;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
@@ -2072,6 +2074,8 @@ export class HostedWorkspaceToolTurn {
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
       recoveryBroker?: HostedWorkspaceBroker;
+      /** Loads the Session's packages again on a restarted External worker. */
+      restorePackages?: () => Promise<void>;
       deliverables?: ManagedDeliverableStoreClient;
       deliverableTracking?: HostedDeliverableTrackingState;
       recordArtifactEnabled?: boolean;
@@ -2162,6 +2166,16 @@ export class HostedWorkspaceToolTurn {
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.workerRestart = new HostedWorkerRestart({
+      session,
+      promptId,
+      broker: () => this.broker,
+      acquired: () => this.acquired,
+      mcp: this.mcp,
+      hooks: this.hooks,
+      restorePackages: extras?.restorePackages,
+      registerPublisher: () => this.registerPublisher(),
+    });
     this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
@@ -2573,7 +2587,11 @@ export class HostedWorkspaceToolTurn {
       this.advertised.push(...this.clientFilesDeclarations());
       return this.advertised;
     }
-    if (this.mcp) await waitForTurn(this.mcp.refresh(signal), signal);
+    if (this.mcp) {
+      // A package server connects again only once its package is loaded.
+      await this.workerRestart.restore();
+      await waitForTurn(this.mcp.refresh(signal), signal);
+    }
     const search = isHostedWorkspaceSearchProfile(this.profile);
     // b3c: a member's widened send_message rides the same gate as its
     // board commands — resolved once, both declarations follow it.
@@ -3203,6 +3221,18 @@ export class HostedWorkspaceToolTurn {
     this.uncertain = false;
   }
 
+  private async registerPublisher(): Promise<void> {
+    if (!this.publisher) return;
+    const writer = this.shell
+      ? await this.shell.writerOwner?.()
+      : await this.publication!.owner.owner();
+    this.bindingGeneration = await this.broker.registerPublisher(
+      await this.publisher.start(),
+      writer?.writerGeneration,
+    );
+    this.workerOwnsObservation = this.broker.observationOwned;
+  }
+
   private async acquire(
     recovering = false,
     signal?: AbortSignal,
@@ -3284,17 +3314,8 @@ export class HostedWorkspaceToolTurn {
       }
       this.acquired = true;
       if (this.fileBackupsEnabled) {
-        const saved = await readHostedFileHistory(this.session);
-        if (saved?.pendingUndo)
-          throw new Error('Hosted file history requires recovery.');
-        if (saved?.pendingTurn)
-          throw new Error('Hosted file history requires recovery.');
         try {
-          await this.broker.fileHistory({
-            kind: 'raw-file-history',
-            action: 'bind',
-            state: saved?.state ?? null,
-          });
+          await this.workerRestart.bindFileHistory();
         } catch (cause) {
           // A saved continuation still needs this original runtime ID.
           if (recovering || !isHostedFileHistoryRefusal(cause)) throw cause;
@@ -3346,8 +3367,16 @@ export class HostedWorkspaceToolTurn {
           (part) => part.functionCall?.id === calls[0]?.callId,
         ),
     );
-    const intents = this.session.authority
-      .eventsInSequenceRange(1, this.session.authority.committedSequence)
+    const { authority } = this.session;
+    const committedBatch = authority
+      .eventOutline(authority.committedSequence)
+      .filter((entry) => entry.kind === 'message.committed')
+      .find((entry) => entry.payload['messageId'] === assistant?.uuid);
+    const intents = authority
+      .eventsInSequenceRange(
+        committedBatch?.sequence ?? Infinity,
+        authority.committedSequence,
+      )
       .filter(
         (entry) =>
           entry.kind === 'tool.intent' &&
@@ -4235,6 +4264,7 @@ export class HostedWorkspaceToolTurn {
             plan.runtime.workspaceGeneration
         )
           throw new Error('Original Workspace generation changed.');
+        await this.workerRestart.loadPackages();
       }
       const declarations =
         plan.runtime === null
@@ -5687,6 +5717,7 @@ export class HostedWorkspaceToolTurn {
       // Acquisition may have taken effect even when its reply is lost.
       await this.acquire(false, signal);
     }
+    await this.workerRestart.restore();
     if (signal.aborted) {
       this.uncertain = false;
       signal.throwIfAborted();
@@ -5744,12 +5775,7 @@ export class HostedWorkspaceToolTurn {
             this.monitors,
             () => this.shell!.monitorWakeKick?.(),
           );
-          const writer = await this.shell.writerOwner?.();
-          this.bindingGeneration = await this.broker.registerPublisher(
-            await this.publisher.start(),
-            writer?.writerGeneration,
-          );
-          this.workerOwnsObservation = this.broker.observationOwned;
+          await this.registerPublisher();
         } else if (
           this.publication &&
           this.backgroundLane &&
@@ -5770,12 +5796,7 @@ export class HostedWorkspaceToolTurn {
               this.monitors,
               () => this.backgroundLane!.monitorWakeKick?.(),
             );
-          const writer = await this.publication.owner.owner();
-          this.bindingGeneration = await this.broker.registerPublisher(
-            await this.publisher.start(),
-            writer.writerGeneration,
-          );
-          this.workerOwnsObservation = this.broker.observationOwned;
+          await this.registerPublisher();
         }
       };
       // A Hook can move a call to a background lane, so a Hook turn picks
@@ -5861,6 +5882,8 @@ export class HostedWorkspaceToolTurn {
               restored?.nextApprovalOrdinal ?? 0,
               asks,
             );
+      if (refusals.some((reason) => reason === undefined))
+        await this.workerRestart.restore();
       this.nativeBatch.requests = requests;
       this.nativeBatch.refusals = refusals;
       if (restored?.saved.plan.stage !== 'final')
@@ -5912,12 +5935,9 @@ export class HostedWorkspaceToolTurn {
     );
     if (paths.length) {
       try {
-        const state = await this.broker.fileHistory({
-          kind: 'raw-file-history',
-          action: 'prepare',
-          promptId: this.promptId,
-          paths: [...new Set(paths)],
-        });
+        const state = await this.workerRestart.prepareFileHistory([
+          ...new Set(paths),
+        ]);
         const prepared = {
           schemaVersion: 1 as const,
           state,
@@ -7438,6 +7458,7 @@ export class HostedWorkspaceToolTurn {
           saved.publicationToken,
           signal,
         );
+        this.workerRestart.noteRefusal(result);
       } catch (failure) {
         // Only the first call's publication-open refusal is in scope.
         // Native tools may commit effects without a Broker record.
@@ -7516,6 +7537,7 @@ export class HostedWorkspaceToolTurn {
           : undefined,
       this.mcp !== undefined,
     );
+    this.workerRestart.noteRefusal(result);
     const shellResult =
       request.isShell && !this.confined
         ? parseToolResultEnvelope(result)
@@ -10300,6 +10322,7 @@ export class HostedWorkspaceToolTurn {
         request.inputBytes,
       );
       inputRefs.set(index, inputRef);
+      this.workerRestart.due = true;
       refusals[index] = await this.ask(
         approval,
         request.call,
