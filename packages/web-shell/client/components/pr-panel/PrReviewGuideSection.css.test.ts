@@ -13,6 +13,20 @@ const css = readFileSync(
   'utf8',
 );
 const appCss = readFileSync(resolve(__dirname, '../../App.module.css'), 'utf8');
+const globalsCss = readFileSync(
+  resolve(__dirname, '../../styles/globals.css'),
+  'utf8',
+);
+
+function extractDarkCascadeVars(): Record<string, string> {
+  const match = globalsCss.match(/(?:^|\n)[^{]*\.dark\s*\{([\s\S]*?)\n\}/);
+  expect(match, '.dark cascade block').not.toBeNull();
+  const vars: Record<string, string> = {};
+  for (const entry of match![1]!.matchAll(/--([a-z0-9-]+):\s*([^;]+);/gi)) {
+    vars[`--${entry[1]!}`] = entry[2]!.trim();
+  }
+  return vars;
+}
 
 function extractThemeVars(themeClass: string): Record<string, string> {
   const start = appCss.indexOf(`.${themeClass} {`);
@@ -43,6 +57,50 @@ function parseHexColor(raw: string): [number, number, number] {
     ];
   }
   throw new Error(`Expected hex color token, got: ${raw}`);
+}
+
+function parseOklchColor(raw: string): [number, number, number] {
+  const match = raw
+    .trim()
+    .match(/^oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:°|\s+deg)?\s*\)$/i);
+  if (!match) {
+    throw new Error(`Expected oklch color token, got: ${raw}`);
+  }
+  const lightness = Number(match[1]);
+  const chroma = Number(match[2]);
+  const hue = (Number(match[3]) * Math.PI) / 180;
+  const a = chroma * Math.cos(hue);
+  const b = chroma * Math.sin(hue);
+  const l_ = lightness + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = lightness - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = lightness - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ ** 3;
+  const m = m_ ** 3;
+  const s = s_ ** 3;
+  const linearToSrgb = (value: number) => {
+    const clamped = Math.min(1, Math.max(0, value));
+    return clamped <= 0.0031308
+      ? 12.92 * clamped
+      : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  };
+  const rgb = [
+    linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  ];
+  return rgb.map((channel) => Math.round(channel * 255)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+function parseColor(raw: string): [number, number, number] {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('oklch(')) {
+    return parseOklchColor(trimmed);
+  }
+  return parseHexColor(trimmed);
 }
 
 function luminance([r, g, b]: [number, number, number]): number {
@@ -90,18 +148,38 @@ describe('PrReviewGuideSection CSS', () => {
       ['--success-color', '--background'],
       ['--error-color', '--background'],
     ];
-    for (const themeClass of ['themeLight', 'themeDark']) {
-      const vars = extractThemeVars(themeClass);
+    const lightVars = extractThemeVars('themeLight');
+    const darkForegroundVars = extractThemeVars('themeDark');
+    const darkCascadeVars = extractDarkCascadeVars();
+    // Tailwind's `.dark` cascade wins over App.module.css's `.themeDark` for
+    // background/muted tokens, so compute dark contrast against the live
+    // values: oklch(0.269 0 0) ≈ rgb(38,38,38), oklch(0.145 0 0) ≈ rgb(10,10,10).
+    const themeVars: Array<{
+      theme: string;
+      vars: Record<string, string>;
+      backgroundVars: Record<string, string>;
+    }> = [
+      { theme: 'themeLight', vars: lightVars, backgroundVars: lightVars },
+      {
+        theme: 'themeDark(cascade)',
+        vars: darkForegroundVars,
+        backgroundVars: darkCascadeVars,
+      },
+    ];
+    expect(parseColor(darkCascadeVars['--muted']!)).toEqual([38, 38, 38]);
+    expect(parseColor(darkCascadeVars['--background']!)).toEqual([10, 10, 10]);
+
+    for (const { theme, vars, backgroundVars } of themeVars) {
       for (const [fgToken, bgToken] of tokenPairs) {
-        expect(vars[fgToken], `${themeClass} ${fgToken}`).toBeDefined();
-        expect(vars[bgToken], `${themeClass} ${bgToken}`).toBeDefined();
+        expect(vars[fgToken], `${theme} ${fgToken}`).toBeDefined();
+        expect(backgroundVars[bgToken], `${theme} ${bgToken}`).toBeDefined();
         const ratio = contrastRatio(
-          parseHexColor(vars[fgToken]!),
-          parseHexColor(vars[bgToken]!),
+          parseColor(vars[fgToken]!),
+          parseColor(backgroundVars[bgToken]!),
         );
         expect(
           ratio,
-          `${themeClass} ${fgToken} on ${bgToken} ratio`,
+          `${theme} ${fgToken} on ${bgToken} ratio`,
         ).toBeGreaterThanOrEqual(4.5);
       }
     }

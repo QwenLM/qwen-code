@@ -587,6 +587,60 @@ describe('PrReviewGuideSection', () => {
     expect(onAddToChatText.mock.calls[0]![0]).toContain('其他变更文件');
   });
 
+  it('resets state and reads the new PR cache when prNumber changes during generation', async () => {
+    let resolveGenerate!: (value: DaemonGitHubPrReviewGuideResponse) => void;
+    const generateGuide = vi.fn(
+      () =>
+        new Promise<DaemonGitHubPrReviewGuideResponse>((resolve) => {
+          resolveGenerate = resolve;
+        }),
+    );
+    const fetchGuide = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'empty',
+      stale: false,
+      cached: false,
+      inFlight: false,
+      currentHeadSha: HEAD_SHA_1,
+      guide: null,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+
+    mount({
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_1,
+      refreshSeq: 0,
+    });
+    await flush();
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+
+    await act(async () => byId('pr-guide-generate-btn')!.click());
+    expect(byId('pr-guide-generating')).not.toBeNull();
+
+    rerender({
+      prNumber: 109,
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_1,
+      refreshSeq: 0,
+    });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(byId('pr-guide-generating')).toBeNull();
+    expect(byId('pr-guide-empty')).not.toBeNull();
+
+    await act(async () => {
+      resolveGenerate(SAMPLE_GUIDE_RESPONSE);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(byId('pr-guide-active-stop')).toBeNull();
+    expect(byId('pr-guide-empty')).not.toBeNull();
+  });
+
   it('shows unsupported notice when daemon lacks capability', async () => {
     const fetchGuide = vi.fn();
     mount({ supported: false, fetchGuide });

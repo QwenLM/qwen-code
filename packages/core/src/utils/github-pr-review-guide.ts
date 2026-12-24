@@ -181,12 +181,28 @@ function stripDisallowedControlChars(
   return out;
 }
 
+function replaceInlineSeparators(value: string): string {
+  let out = '';
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    const isBreakOrSeparator =
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x1c && code <= 0x1f) ||
+      code === 0x85;
+    out += isBreakOrSeparator ? ' ' : char;
+  }
+  return out;
+}
+
 function cleanInlineText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
-  // Convert line breaks to spaces before stripping control characters so
-  // multi-line model text does not glue adjacent words together.
+  // Convert line breaks and separator controls to spaces before stripping
+  // control characters so inline text never glues adjacent words together.
   const collapsed = stripDisallowedControlChars(
-    value.replace(/[\r\n\v\f]/g, ' '),
+    replaceInlineSeparators(value),
     false,
   )
     .replace(/\s+/g, ' ')

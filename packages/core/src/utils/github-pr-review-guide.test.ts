@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildPrReviewGuidePrompt,
   classifyMechanicalPrFile,
@@ -18,10 +18,17 @@ import {
 } from './github-pr-review-guide.js';
 import {
   buildPrReviewGuideInputFromGitHub,
+  fetchGitHubPullRequestFilesWithPatches,
   parseGitHubPullRequestFilesPage,
   parseGitHubPullRequestFilesPageWithHead,
   parseGitHubPullRequestMetaResponse,
 } from './github-pr-review-guide-fetch.js';
+import { runGhRaw } from './github-prs.js';
+
+vi.mock('./github-prs.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./github-prs.js')>();
+  return { ...actual, runGhRaw: vi.fn() };
+});
 
 const HEAD_SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const BASE_SHA = '0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e';
@@ -497,6 +504,44 @@ describe('normalizePrReviewGuide', () => {
     expect(verticalTabAndFormFeed!.stops[0]!.summary).toBe('S B');
     expect(verticalTabAndFormFeed!.stops[0]!.files[0]!.note).toBe('Note A B');
     expect(verticalTabAndFormFeed!.stops[0]!.changes).toEqual(['C D']);
+
+    const separatorControls = normalizePrReviewGuide(
+      JSON.stringify({
+        summary: 'A\u001cB\u001dC\u001eD\u001fE\u0085F',
+        stops: [
+          {
+            id: 's',
+            title: 'T\u001cA',
+            summary: 'S\u0085B',
+            files: [
+              {
+                path: 'packages/core/src/schema.ts',
+                note: 'N\u001fA',
+              },
+            ],
+            changes: ['C\u001cD'],
+          },
+        ],
+        mechanicalFiles: [],
+      }),
+      makeInput([
+        {
+          path: 'packages/core/src/schema.ts',
+          status: 'added',
+          additions: 1,
+          deletions: 0,
+        },
+      ]),
+    );
+    expect(separatorControls).not.toBeNull();
+    expect(separatorControls!.summary).toBe('A B C D E F');
+    expect(separatorControls!.stops[0]!.title).toBe('T A');
+    expect(separatorControls!.stops[0]!.summary).toBe('S B');
+    expect(separatorControls!.stops[0]!.files[0]!.note).toBe('N A');
+    expect(separatorControls!.stops[0]!.changes).toEqual(['C D']);
+    expect(
+      buildPrReviewGuidePrompt(makeInput([], { title: 'T\u0085A' })),
+    ).toContain('PR: #42 — T A');
   });
 
   it('returns null for unparseable or structurally empty model output', () => {
@@ -632,5 +677,58 @@ describe('github-pr-review-guide-fetch parsers', () => {
     );
     expect(noBlobUrls).toMatchObject({ hasInconsistentHeadSha: false });
     expect(noBlobUrls!.observedHeadSha).toBeUndefined();
+  });
+
+  it('flags cross-page divergent blob commit SHAs across paginated file responses', async () => {
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const page1 = JSON.stringify(
+      Array.from({ length: 100 }, (_, index) => ({
+        filename: `p1-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        blob_url: `https://github.com/acme/demo/blob/${shaA}/p1-${index}.ts`,
+      })),
+    );
+    const page2 = JSON.stringify([
+      {
+        filename: 'p2-0.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        blob_url: `https://github.com/acme/demo/blob/${shaB}/p2-0.ts`,
+      },
+    ]);
+    const mocked = vi.mocked(runGhRaw);
+    mocked.mockReset();
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page1,
+      stderr: '',
+    } as never);
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page2,
+      stderr: '',
+    } as never);
+
+    const result = await fetchGitHubPullRequestFilesWithPatches(
+      {
+        host: 'github.com',
+        hostname: 'github.com',
+        hasPort: false,
+        owner: 'acme',
+        repo: 'demo',
+        number: 7,
+      },
+      process.cwd(),
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('expected ok result');
+    expect(result.files).toHaveLength(101);
+    expect(result.hasInconsistentHeadSha).toBe(true);
+    expect(result.observedHeadSha).toBeUndefined();
+    expect(mocked).toHaveBeenCalledTimes(2);
   });
 });

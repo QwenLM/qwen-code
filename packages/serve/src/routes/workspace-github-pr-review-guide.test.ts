@@ -851,7 +851,9 @@ describe('workspace-github-pr-review-guide routes', () => {
       runtimes: [primary],
       fetchFiles: async () => {
         primary.generationGuard!.close();
-        return makeFiles();
+        // Match the observed blob commit so the post-fetch generationGuard
+        // re-check is reached before any blob-less head confirm block.
+        return { ...makeFiles(), observedHeadSha: HEAD_SHA_1 };
       },
     });
 
@@ -859,6 +861,32 @@ describe('workspace-github-pr-review-guide routes', () => {
       .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
       .send({});
     expect(res.status).toBe(503);
+    expect(generateFn).not.toHaveBeenCalled();
+  });
+
+  it('stops generation before the model when file rows report inconsistent blob commits', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const fetchMeta = vi.fn(async () => makeMeta());
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchMeta,
+      fetchFiles: async () => ({
+        ...makeFiles(),
+        hasInconsistentHeadSha: true,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('review_guide_head_mismatch');
+    expect(fetchMeta).toHaveBeenCalledTimes(1);
     expect(generateFn).not.toHaveBeenCalled();
   });
 
