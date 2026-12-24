@@ -149,21 +149,27 @@ public final class SshConnectionManager implements SshConnections {
             if (upload) {
                 command.set(command.size() - 1, command.getLast() + " --workspace-file-upload");
             }
-            exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
+            try {
+                exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
+            } catch (RuntimeException failure) {
+                // The request left this process; the remote side may already
+                // have executed it. Callers must not treat this as not sent.
+                throw outcomeUnknown(failure);
+            }
         } finally {
             bootstraps.readLock().unlock();
         }
         if (exchange.exitCode() != 0 || exchange.stdout().length > RECORD_LIMIT) {
-            throw unavailable(null);
+            throw outcomeUnknown(null);
         }
         Map<String, Object> envelope;
         try {
             envelope = JsonCodec.parseObject(exchange.stdout(), "SSH bootstrap response");
         } catch (RuntimeException failure) {
-            throw protocol();
+            throw outcomeUnknown(failure);
         }
         if (!Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
-            throw protocol();
+            throw outcomeUnknown(null);
         }
         if (Boolean.TRUE.equals(envelope.get("ok")) && envelope.size() == 3
                 && envelope.get("result") instanceof Map<?, ?> result) {
@@ -171,12 +177,13 @@ public final class SshConnectionManager implements SshConnections {
         }
         if (Boolean.FALSE.equals(envelope.get("ok")) && envelope.size() == 3
                 && envelope.get("error") instanceof Map<?, ?> error
-                && error.get("code") instanceof String code && code.matches("ssh_runtime_[a-z_]{1,80}")
+                && error.get("code") instanceof String code
+                && code.matches("(ssh_runtime|worktree)_[a-z0-9_]{1,80}")
                 && error.get("retryable") instanceof Boolean retryable) {
             throw new RuntimeBrokerException(retryable ? 503 : 409, code,
                     "Remote Runtime operation could not be completed.", retryable);
         }
-        throw protocol();
+        throw outcomeUnknown(null);
     }
 
     public void register(RuntimeLease lease, SshRuntimeNode node) {
@@ -735,6 +742,14 @@ public final class SshConnectionManager implements SshConnections {
 
     private static RuntimeBrokerException protocol() {
         return new RuntimeBrokerException(502, "ssh_runtime_protocol_invalid", "SSH bootstrap response is invalid.", false);
+    }
+
+    // A request that was handed to ssh may still run on the remote node even
+    // when its answer is lost or malformed. This is distinct from a failure
+    // before dispatch, where the remote side definitely never saw it.
+    private static RuntimeBrokerException outcomeUnknown(Throwable failure) {
+        return new RuntimeBrokerException(503, "ssh_runtime_outcome_unknown",
+                "The SSH request was sent but its outcome is unknown.", true, failure);
     }
 
     private static RuntimeBrokerException conflict() {
