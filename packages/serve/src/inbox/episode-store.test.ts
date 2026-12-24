@@ -583,4 +583,52 @@ describe('episode-store', () => {
     expect(reloaded.size()).toBe(store.size());
     expect(reloaded.list({ limit: 1 }).items).toHaveLength(1);
   });
+
+  it('rejects a single oversized episode without rewriting the store', () => {
+    const dir = makeTempDir('episodes-single-oversized-');
+    const file = join(dir, 'episodes.json');
+    const nowMs = 1_800_000_000_000;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      maxEpisodes: 10_000,
+      retentionDays: 365,
+    };
+    const store = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const base = store.append(baseEpisode({ recordedAt: nowMs }));
+    expect(base.added).toBe(true);
+    const sizeBefore = lstatSync(file).size;
+    const policyIds = Array.from({ length: 34_000 }, (_, i) =>
+      `p${String(i).padStart(8, '0')}`.padEnd(512, 'a'),
+    );
+
+    expect(() =>
+      store.append(
+        baseEpisode({
+          correlationKey: 'k-oversized',
+          policyIds,
+          recordedAt: nowMs + 1,
+        }),
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        status: 503,
+        message: 'Inbox episode store is too large',
+      }),
+    );
+    expect(store.size()).toBe(1);
+    expect(lstatSync(file).size).toBe(sizeBefore);
+    const reloaded = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    expect(reloaded.list().items).toEqual([base.episode]);
+  });
 });
