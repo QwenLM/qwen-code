@@ -512,6 +512,8 @@ describe('web-shell i18n catalog', () => {
         'sessionsOverview.empty',
         'sessionsOverview.noData',
         'changeOverview.emptyUncommitted',
+        'changes.scopeTurn',
+        'changes.unifiedDescription',
       ]) {
         const text = getTranslator(language)(key);
         expect(text).not.toBe(key);
