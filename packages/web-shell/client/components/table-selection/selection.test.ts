@@ -220,6 +220,40 @@ describe('table selection snapshot', () => {
       null,
     )!;
     expect(moved.dataRevision).not.toBe(boundary.dataRevision);
+    const splitCells = (cells: [string, string]) => {
+      const visibleRows = [row(...cells)];
+      return markdownSelection(
+        {
+          rows: visibleRows,
+          columnCount: 2,
+          headers: row('City', 'Sales').cells,
+        },
+        visibleRows,
+        [0, 1],
+        null,
+        'keep',
+        {},
+        null,
+      )!.dataRevision;
+    };
+    expect(splitCells(['ab', 'c'])).not.toBe(splitCells(['a', 'bc']));
+    const splitHeaders = (headers: [string, string]) => {
+      const visibleRows = [row('East', '8')];
+      return markdownSelection(
+        {
+          rows: visibleRows,
+          columnCount: 2,
+          headers: row(...headers).cells,
+        },
+        visibleRows,
+        [0, 1],
+        null,
+        'keep',
+        {},
+        null,
+      )!.dataRevision;
+    };
+    expect(splitHeaders(['ab', 'c'])).not.toBe(splitHeaders(['a', 'bc']));
     const visible = row('East', '8');
     const hidden = row('Hidden', '1');
     const inserted = row('Inserted', '2');
