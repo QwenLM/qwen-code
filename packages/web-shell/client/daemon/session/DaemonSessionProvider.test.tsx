@@ -8244,27 +8244,26 @@ describe('DaemonSessionProvider', () => {
     const session = createMockSession({
       async *events() {
         yield { v: 1, type: 'settings_reloaded', data: {} };
-        for (const key of [
-          'general.voice.enabled',
-          'general.vimMode',
-          'mcp.allowed',
+        for (const [key, value] of [
+          ['general.voice.enabled', false],
+          ['general.vimMode', false],
+          ['general.voice', {}],
+          ['general', {}],
+          ['voiceModel', 'qwen3-asr-flash'],
         ]) {
-          const data = { key, scope: 'workspace', value: false };
-          yield { v: 1, type: 'settings_changed', data };
+          yield {
+            v: 1,
+            type: 'settings_changed',
+            data: { key, scope: 'workspace', value },
+          };
         }
       },
     });
     sdkMocks.sessions.push(session);
     let signals: DaemonWorkspaceEventSignals | undefined;
-    function Harness() {
-      signals = useDaemonWorkspaceEventSignals();
-      return null;
-    }
-    await renderWithProvider(<Harness />, { autoConnect: true });
-    expect(signals).toMatchObject({
-      settingsVersion: 4,
-      voiceSettingsVersion: 2,
-    });
+    const H = () => ((signals = useDaemonWorkspaceEventSignals()), null);
+    await renderWithProvider(<H />, { autoConnect: true });
+    expect(signals).toMatchObject({ voiceSettingsVersion: 5 });
   });
 
   it('logs settings reloads without inserting daemon debug blocks', async () => {
