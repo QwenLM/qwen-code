@@ -53,6 +53,7 @@ type ModelTurn =
     };
 
 interface ModelRequest {
+  readonly stream?: boolean;
   readonly tools?: Array<{ function?: { name?: string } }>;
   readonly messages?: Array<{ role?: string; content?: unknown }>;
 }
@@ -112,9 +113,8 @@ export function useManagedRuntimeWorker() {
         return;
       }
       const body = JSON.parse(Buffer.concat(chunks).toString()) as ModelRequest;
-      // Side queries, such as the session title, declare no tools and do not
-      // take the conversation's scripted turns.
-      const conversation = body.tools !== undefined;
+      // 非流式的后台提取也会声明结构化输出工具，不能消耗主会话预设的回复。
+      const conversation = body.stream === true && body.tools !== undefined;
       if (conversation) modelRequests.push(body);
       const turn = (conversation ? turns.shift() : undefined) ?? {
         text: 'DONE',

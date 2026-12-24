@@ -16,6 +16,7 @@ describe('classify-web-shell-smoke', () => {
       'packages/web-shell/client/App.tsx',
       'packages/web-templates/src/index.ts',
       'packages/acp-bridge/src/index.ts',
+      'packages/acp-protocol/src/child/methods.ts',
       'packages/sdk-typescript/src/client.ts',
       'packages/channels/github/src/index.ts',
       'packages/serve/src/support/runtime/workspace-remember-errors.ts',
