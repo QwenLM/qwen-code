@@ -57,7 +57,9 @@ describe('createServeApp', () => {
       expect(capabilities.body.features).not.toContain(
         'agent_collaboration_v1',
       );
-      expect(app.locals['stopSessionAgentOrchestrators']).toBeUndefined();
+      expect(typeof app.locals['stopSessionAgentOrchestrators']).toBe(
+        'function',
+      );
 
       const primary = capabilities.body.workspaces.find(
         (workspace: { primary?: boolean }) => workspace.primary,
