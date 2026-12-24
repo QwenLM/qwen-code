@@ -1088,6 +1088,7 @@ export async function runNonInteractive(
       modPrompt?: ModQueuedPrompt;
       todoWorkChainId?: string;
       monitorId?: string;
+      cancelSignal?: AbortSignal;
       workflowHandle?: WorkflowRunHandle;
       sdkNotification?: {
         task_id: string;
@@ -3023,7 +3024,10 @@ export async function runNonInteractive(
             }
             const batch = localQueue
               .splice(start, end - start)
-              .filter((item) => !isCancelledMonitorEvent(item));
+              .filter(
+                (item) =>
+                  !isCancelledMonitorEvent(item) && !item.cancelSignal?.aborted,
+              );
 
             if (batch.length === 0) return;
 
@@ -3209,11 +3213,15 @@ export async function runNonInteractive(
                 );
               });
             await new Promise<void>((resolve, reject) => {
+              const stopScheduler = () => {
+                scheduler.setJobCancelledListener?.(null);
+                scheduler.stop();
+              };
               // Resolve on SIGINT/SIGTERM too — recurring cron jobs never
               // drop scheduler.sessionSize to 0 on their own, so without
               // this the hold-back loop below is unreachable after an abort.
               const onAbort = () => {
-                scheduler.stop();
+                stopScheduler();
                 resolve();
               };
               if (abortController.signal.aborted) {
@@ -3227,7 +3235,7 @@ export async function runNonInteractive(
               const checkCronDone = () => {
                 if (loopDetected) {
                   abortController.signal.removeEventListener('abort', onAbort);
-                  scheduler.stop();
+                  stopScheduler();
                   resolve();
                   return;
                 }
@@ -3237,7 +3245,7 @@ export async function runNonInteractive(
                 // scheduler so no further jobs enqueue.
                 if (structuredSubmission !== undefined) {
                   abortController.signal.removeEventListener('abort', onAbort);
-                  scheduler.stop();
+                  stopScheduler();
                   resolve();
                   return;
                 }
@@ -3252,7 +3260,7 @@ export async function runNonInteractive(
                   !drainPromise
                 ) {
                   abortController.signal.removeEventListener('abort', onAbort);
-                  scheduler.stop();
+                  stopScheduler();
                   resolve();
                 }
               };
@@ -3263,7 +3271,7 @@ export async function runNonInteractive(
               // checkCronDone would never fire — hanging the run.
               const onDrainError = (err: unknown) => {
                 abortController.signal.removeEventListener('abort', onAbort);
-                scheduler.stop();
+                stopScheduler();
                 reject(err);
               };
 
@@ -3271,6 +3279,14 @@ export async function runNonInteractive(
               // above would re-check after the final fire of a one-shot or
               // an expiring recurring job; the scheduler reports it here.
               scheduler.setGateSkippedListener(checkCronDone);
+              scheduler.setJobCancelledListener?.(() => {
+                for (let i = localQueue.length - 1; i >= 0; i--) {
+                  if (localQueue[i]!.cancelSignal?.aborted) {
+                    localQueue.splice(i, 1);
+                  }
+                }
+                checkCronDone();
+              });
               scheduler.start((job: CronJob) => {
                 // A bare loop sentinel can't expand in a headless run, so the
                 // tick is skipped. skipHeadlessLoopSentinel also deletes a
@@ -3281,12 +3297,17 @@ export async function runNonInteractive(
                   checkCronDone();
                   return;
                 }
+                if (job.cancelSignal?.aborted) {
+                  checkCronDone();
+                  return;
+                }
                 const label = job.prompt.slice(0, 40);
                 localQueue.push({
                   displayText: `${job.cronExpr === '@wakeup' ? 'Loop' : 'Cron'}: ${label}`,
                   modelText: job.prompt,
                   sendMessageType: SendMessageType.Cron,
                   todoWorkChainId: job.todoWorkChainId,
+                  cancelSignal: job.cancelSignal,
                 });
                 drainLocalQueue().then(checkCronDone, onDrainError);
               });
