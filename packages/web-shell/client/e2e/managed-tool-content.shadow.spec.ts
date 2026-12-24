@@ -290,7 +290,21 @@ for (const expanded of [false, true]) {
         : page.locator('textarea[data-web-shell-composer-editor]');
       await expect(editor).toBeVisible();
       await editor.click();
-      await page.keyboard.type('abc');
+      if (process.platform === 'darwin' && !chromium) {
+        // macOS Playwright WebKit groups separate typing edits into one undo
+        // step; seed the draft without typing so undo isolates the paste.
+        await editor.evaluate((element) => {
+          const textarea = element as HTMLTextAreaElement;
+          const descriptor = Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          );
+          descriptor?.set?.call(textarea, 'abc');
+          textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      } else {
+        await page.keyboard.type('abc');
+      }
       await editor.evaluate((element) => {
         (element as HTMLTextAreaElement).setSelectionRange(1, 1);
       });
