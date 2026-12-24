@@ -114,6 +114,111 @@ describe('daemon update restart', () => {
     expect(env.QWEN_CODE_MANAGED_NPM_PIN).toBe('old');
   });
 
+  it('strips one-shot managed-local flags and moves --managed-db-password to env', async () => {
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    execve.mockReturnValue(undefined as never);
+    const restart = createDaemonUpdateRestarter({
+      argv: [
+        'serve',
+        '--managed',
+        '--managed-only',
+        '--managed-data-dir',
+        '/var/lib/qwen-managed',
+        '--reset-local-storage',
+        '--no-reset-local-storage',
+        '--reset-local-storage=true',
+        '--reset-local-storage',
+        'false',
+        '--managed-db-url',
+        'jdbc:mysql://127.0.0.1:3306/qwen',
+        '--managed-db-username',
+        'qwen',
+        '--managed-db-password',
+        'cli-db-secret',
+        '--managed-db-password=inline-secret',
+        '--port',
+        '0',
+      ],
+      env: {
+        QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: '/etc/mysql.pw',
+        CUSTOM_DB_ENV: 'kept-secret',
+      },
+      token: 'managed-token',
+      managedLocalDbPassword: 'cli-db-secret',
+      getPort: () => 4175,
+      close: async () => {},
+    });
+    expect(restart).toBeTypeOf('function');
+    await restart!(launcher);
+    expect(execve).toHaveBeenCalledWith(
+      process.execPath,
+      [
+        process.execPath,
+        ...process.execArgv,
+        launcher,
+        'serve',
+        '--managed',
+        '--managed-only',
+        '--managed-data-dir',
+        '/var/lib/qwen-managed',
+        '--managed-db-url',
+        'jdbc:mysql://127.0.0.1:3306/qwen',
+        '--managed-db-username',
+        'qwen',
+        '--port',
+        '4175',
+      ],
+      {
+        CUSTOM_DB_ENV: 'kept-secret',
+        QWEN_SERVER_TOKEN: 'managed-token',
+        QWEN_MANAGED_LOCAL_DB_PASSWORD: 'cli-db-secret',
+      },
+    );
+  });
+
+  it('propagates processStartedAt as a PID-bound env marker and drops stale markers when omitted', async () => {
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    execve.mockReturnValue(undefined as never);
+
+    const restartWithStart = createDaemonUpdateRestarter({
+      argv: ['serve', '--managed', '--port', '0'],
+      env: {
+        QWEN_SERVE_PROCESS_STARTED_AT: '9999:2026-01-01T00:00:00.000Z',
+      },
+      processStartedAt: '2026-12-23T01:00:00.000Z',
+      getPort: () => 4176,
+      close: async () => {},
+    });
+    await restartWithStart!(launcher);
+    const [, , envWithStart] = execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(envWithStart['QWEN_SERVE_PROCESS_STARTED_AT']).toBe(
+      `${process.pid}:2026-12-23T01:00:00.000Z`,
+    );
+
+    execve.mockClear();
+    const restartWithoutStart = createDaemonUpdateRestarter({
+      argv: ['serve', '--port', '0'],
+      env: {
+        QWEN_SERVE_PROCESS_STARTED_AT: '9999:2026-01-01T00:00:00.000Z',
+      },
+      getPort: () => 4177,
+      close: async () => {},
+    });
+    await restartWithoutStart!(launcher);
+    const [, , envWithoutStart] = execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(envWithoutStart['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+  });
+
   it.skipIf(process.platform === 'win32')(
     'executes the standalone shim and preserves trusted tokenless mode',
     async () => {
