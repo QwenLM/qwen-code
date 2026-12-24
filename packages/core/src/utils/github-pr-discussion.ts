@@ -274,6 +274,24 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
               }
             }
           }
+          latestComments: comments(last: 5) {
+            nodes {
+              id
+              author { login }
+              authorAssociation
+              createdAt
+              updatedAt
+              body
+              diffHunk
+              url
+              pullRequestReview { state }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors { totalCount }
+              }
+            }
+          }
         }
       }
     }
@@ -789,6 +807,56 @@ function parseReviewComments(raw: unknown): {
   };
 }
 
+function isPendingReviewThreadCommentNode(rawNode: unknown): boolean {
+  if (!isRecord(rawNode)) return false;
+  const reviewRef = isRecord(rawNode['pullRequestReview'])
+    ? rawNode['pullRequestReview']
+    : undefined;
+  return (
+    typeof reviewRef?.['state'] === 'string' &&
+    reviewRef['state'].toUpperCase() === 'PENDING'
+  );
+}
+
+function parseReviewThreadComment(
+  rawNode: unknown,
+): GitHubPullRequestReviewThreadComment | undefined {
+  if (!isRecord(rawNode)) return undefined;
+  if (isPendingReviewThreadCommentNode(rawNode)) return undefined;
+  const commentId = normalizeNodeId(rawNode['id']);
+  const createdAt = normalizeIsoTimestamp(rawNode['createdAt']);
+  if (!commentId || !createdAt) return undefined;
+  const authorRecord = isRecord(rawNode['author'])
+    ? rawNode['author']
+    : undefined;
+  const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
+  const authorAssociation = normalizeAssociation(rawNode['authorAssociation']);
+  const updatedAt = normalizeIsoTimestamp(rawNode['updatedAt']);
+  const { text: body, truncated: bodyTruncated } = sanitizeBoundedMarkdown(
+    rawNode['body'],
+    GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
+  );
+  const { text: diffHunk } = sanitizeBoundedMarkdown(
+    rawNode['diffHunk'],
+    GITHUB_PR_DISCUSSION_DIFF_HUNK_MAX,
+  );
+  const url = normalizeSafeHttpUrl(rawNode['url']);
+  const reactionGroups = parseReactionGroups(rawNode['reactionGroups']);
+
+  return {
+    id: commentId,
+    author,
+    ...(authorAssociation ? { authorAssociation } : {}),
+    createdAt,
+    ...(updatedAt ? { updatedAt } : {}),
+    body,
+    ...(bodyTruncated ? { bodyTruncated: true } : {}),
+    ...(diffHunk.length > 0 ? { diffHunk } : {}),
+    ...(url ? { url } : {}),
+    ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
+  };
+}
+
 function parseReviewThreads(raw: unknown): {
   threads: GitHubPullRequestReviewThread[];
   truncated?: boolean;
@@ -817,58 +885,34 @@ function parseReviewThreads(raw: unknown): {
 
       let sawPendingOnly = rawCommentNodes.length > 0;
       const comments: GitHubPullRequestReviewThreadComment[] = [];
+      const seenCommentIds = new Set<string>();
       for (const commentNode of rawCommentNodes) {
         if (!isRecord(commentNode)) continue;
-        const reviewRef = isRecord(commentNode['pullRequestReview'])
-          ? commentNode['pullRequestReview']
-          : undefined;
-        if (
-          typeof reviewRef?.['state'] === 'string' &&
-          reviewRef['state'].toUpperCase() === 'PENDING'
-        ) {
-          continue;
-        }
+        if (isPendingReviewThreadCommentNode(commentNode)) continue;
         sawPendingOnly = false;
-        const commentId = normalizeNodeId(commentNode['id']);
-        const createdAt = normalizeIsoTimestamp(commentNode['createdAt']);
-        if (!commentId || !createdAt) continue;
-        const authorRecord = isRecord(commentNode['author'])
-          ? commentNode['author']
-          : undefined;
-        const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
-        const authorAssociation = normalizeAssociation(
-          commentNode['authorAssociation'],
-        );
-        const updatedAt = normalizeIsoTimestamp(commentNode['updatedAt']);
-        const { text: body, truncated: bodyTruncated } =
-          sanitizeBoundedMarkdown(
-            commentNode['body'],
-            GITHUB_PR_DISCUSSION_COMMENT_BODY_MAX,
-          );
-        const { text: diffHunk } = sanitizeBoundedMarkdown(
-          commentNode['diffHunk'],
-          GITHUB_PR_DISCUSSION_DIFF_HUNK_MAX,
-        );
-        const url = normalizeSafeHttpUrl(commentNode['url']);
-        const reactionGroups = parseReactionGroups(
-          commentNode['reactionGroups'],
-        );
-
-        comments.push({
-          id: commentId,
-          author,
-          ...(authorAssociation ? { authorAssociation } : {}),
-          createdAt,
-          ...(updatedAt ? { updatedAt } : {}),
-          body,
-          ...(bodyTruncated ? { bodyTruncated: true } : {}),
-          ...(diffHunk.length > 0 ? { diffHunk } : {}),
-          ...(url ? { url } : {}),
-          ...(reactionGroups.length > 0 ? { reactionGroups } : {}),
-        });
+        const parsed = parseReviewThreadComment(commentNode);
+        if (!parsed || seenCommentIds.has(parsed.id)) continue;
+        seenCommentIds.add(parsed.id);
+        comments.push(parsed);
       }
 
       if (sawPendingOnly) continue;
+
+      // When a thread has more comments than the first page holds, append the
+      // newest replies so long threads keep their opening context plus what
+      // people are actually discussing now.
+      const latestConn = isRecord(node['latestComments'])
+        ? node['latestComments']
+        : undefined;
+      const rawLatestCommentNodes = Array.isArray(latestConn?.['nodes'])
+        ? (latestConn['nodes'] as unknown[])
+        : [];
+      for (const commentNode of rawLatestCommentNodes) {
+        const parsed = parseReviewThreadComment(commentNode);
+        if (!parsed || seenCommentIds.has(parsed.id)) continue;
+        seenCommentIds.add(parsed.id);
+        comments.push(parsed);
+      }
 
       const path = normalizePath(node['path']);
       const line = positiveSafeInteger(node['line']);

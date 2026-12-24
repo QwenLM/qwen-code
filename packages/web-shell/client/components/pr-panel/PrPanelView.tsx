@@ -105,7 +105,9 @@ import type {
   PrReviewThreadReplyResult,
   PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
+import type { PrPanelDraftStore } from './pr-panel-drafts';
 import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
+import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
 
 export type PrPanelSection = 'summary' | 'changes';
@@ -164,6 +166,8 @@ export interface PrPanelViewProps {
   ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
+  draftKey?: string;
+  draftStore?: PrPanelDraftStore | null;
 }
 
 interface PendingViewedMutation {
@@ -433,6 +437,8 @@ export function PrPanelView({
   toggleReaction,
   fileDiffSupported,
   fetchFileDiff,
+  draftKey,
+  draftStore,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -1218,6 +1224,7 @@ export function PrPanelView({
     handleReplyToReviewThread,
     handleSetReviewThreadResolution,
     handleToggleReaction,
+    pendingReactionSubjectIds,
   } = usePrDiscussionActions({
     aliveRef,
     activePrKeyRef,
@@ -1274,6 +1281,13 @@ export function PrPanelView({
 
   const decision = decisionResponse?.decision;
   const effectivePrUrl = decision?.url || prUrl;
+  const discussionIdentityKey = useMemo(() => {
+    const parsed = parseGitHubPrUrl(effectivePrUrl);
+    const repoKey = parsed
+      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
+      : (repo ?? '').toLowerCase();
+    return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
+  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
     decision?.title || discussion?.title || initialTitle || `#${prNumber}`;
@@ -2232,6 +2246,10 @@ export function PrPanelView({
           <PrDiscussionTimeline
             prNumber={prNumber}
             prUrl={effectivePrUrl}
+            identityKey={discussionIdentityKey}
+            draftKey={draftKey}
+            draftStore={draftStore}
+            pendingReactionSubjects={pendingReactionSubjectIds}
             now={effectiveNow}
             discussion={discussion}
             discussionLoading={discussionLoading}

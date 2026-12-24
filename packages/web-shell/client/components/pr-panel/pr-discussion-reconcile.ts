@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, type MutableRefObject } from 'react';
+import { useCallback, useRef, useState, type MutableRefObject } from 'react';
 import type {
   PrDiscussionData,
   PrReactionContent,
@@ -298,6 +298,11 @@ export function usePrDiscussionActions({
     ],
   );
 
+  const [pendingReactionSubjectIds, setPendingReactionSubjectIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const pendingReactionSubjectsRef = useRef<Set<string>>(new Set());
+
   const handleToggleReaction = useCallback(
     async (
       subjectId: string,
@@ -305,28 +310,40 @@ export function usePrDiscussionActions({
       action: 'add' | 'remove',
     ) => {
       if (!toggleReaction) return;
+      if (pendingReactionSubjectsRef.current.has(subjectId)) return;
       const prKey = activePrKeyRef.current;
-      const result = await toggleReaction(subjectId, content, action);
-      if (!aliveRef.current || activePrKeyRef.current !== prKey) return;
-      const updatedAtSeq = ++discussionEventSeqRef.current;
-      const ledger = discussionActionLedgerRef.current;
-      ledger.reactions = [
-        ...ledger.reactions.filter((e) => e.subjectId !== result.subjectId),
-        {
-          subjectId: result.subjectId,
-          reactionGroups: result.reactionGroups,
-          updatedAtSeq,
-        },
-      ];
-      const prev = discussionRef.current;
-      if (prev) {
-        const next = applyReactionGroupsToDiscussion(
-          prev,
-          result.subjectId,
-          result.reactionGroups,
-        );
-        discussionRef.current = next;
-        setDiscussion(next);
+      pendingReactionSubjectsRef.current.add(subjectId);
+      setPendingReactionSubjectIds(new Set(pendingReactionSubjectsRef.current));
+      try {
+        const result = await toggleReaction(subjectId, content, action);
+        if (!aliveRef.current || activePrKeyRef.current !== prKey) return;
+        const updatedAtSeq = ++discussionEventSeqRef.current;
+        const ledger = discussionActionLedgerRef.current;
+        ledger.reactions = [
+          ...ledger.reactions.filter((e) => e.subjectId !== result.subjectId),
+          {
+            subjectId: result.subjectId,
+            reactionGroups: result.reactionGroups,
+            updatedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReactionGroupsToDiscussion(
+            prev,
+            result.subjectId,
+            result.reactionGroups,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+      } finally {
+        pendingReactionSubjectsRef.current.delete(subjectId);
+        if (aliveRef.current) {
+          setPendingReactionSubjectIds(
+            new Set(pendingReactionSubjectsRef.current),
+          );
+        }
       }
     },
     [
@@ -344,5 +361,6 @@ export function usePrDiscussionActions({
     handleReplyToReviewThread,
     handleSetReviewThreadResolution,
     handleToggleReaction,
+    pendingReactionSubjectIds,
   };
 }

@@ -37,6 +37,7 @@ import type {
 } from './pr-discussion-types';
 import { usePrChatInserter } from './pr-link';
 import type { PrPanelTabData, PrTabState } from './pr-tab-persistence';
+import { usePrPanelDraftStore } from './pr-panel-drafts';
 import { usePrPanelTabMetaUpdater } from './use-pr-panel-integration';
 
 export function PrPanelTabIcon({
@@ -62,6 +63,7 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
   const { client, capabilities } = useWorkspace();
   const insertChatText = usePrChatInserter();
   const updateTabMeta = usePrPanelTabMetaUpdater();
+  const draftStore = usePrPanelDraftStore();
 
   const discussionSupported =
     capabilities?.features?.includes(
@@ -244,6 +246,8 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
       toggleReaction={discussionActionsSupported ? toggleReaction : undefined}
       fileDiffSupported={fileDiffSupported}
       fetchFileDiff={fileDiffSupported ? fetchFileDiff : undefined}
+      draftKey={tab.id}
+      draftStore={draftStore}
     />
   );
 }

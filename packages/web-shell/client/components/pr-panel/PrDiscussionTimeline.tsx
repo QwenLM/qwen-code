@@ -32,6 +32,7 @@ import { timeAgo } from '../../utils/timeAgo';
 import { Markdown } from '../messages/Markdown';
 import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
 import { PrReactionBar } from './PrReactionBar';
+import type { PrPanelDraftState, PrPanelDraftStore } from './pr-panel-drafts';
 import type {
   PrDiscussionAddToChatPayload,
   PrDiscussionComment,
@@ -39,11 +40,17 @@ import type {
   PrReactionContent,
   PrReviewThread,
 } from './pr-discussion-types.js';
+import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrDiscussionTimeline.module.css';
 
 export interface PrDiscussionTimelineProps {
   prNumber: number;
   prUrl: string;
+  /** Stable PR identity (workspace + repo + number); falls back to normalized prUrl. */
+  identityKey?: string;
+  draftKey?: string;
+  draftStore?: PrPanelDraftStore | null;
+  pendingReactionSubjects?: ReadonlySet<string>;
   now: number;
   discussion?: PrDiscussionData | null;
   discussionLoading?: boolean;
@@ -158,6 +165,10 @@ function reviewStateMeta(
 export function PrDiscussionTimeline({
   prNumber,
   prUrl,
+  identityKey,
+  draftKey,
+  draftStore,
+  pendingReactionSubjects,
   now,
   discussion,
   discussionLoading = false,
@@ -199,13 +210,19 @@ export function PrDiscussionTimeline({
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(
     () => new Set(),
   );
-  const [commentDraft, setCommentDraft] = useState('');
+  const readStoredDraft = () =>
+    draftKey && draftStore ? draftStore.get(draftKey) : undefined;
+  const [commentDraft, setCommentDraft] = useState(
+    () => readStoredDraft()?.commentDraft ?? '',
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [openReplyThreads, setOpenReplyThreads] = useState<Set<string>>(
-    () => new Set(),
+    () => new Set(readStoredDraft()?.openReplyThreads ?? []),
   );
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>(
+    () => ({ ...(readStoredDraft()?.replyDrafts ?? {}) }),
+  );
   const [replyErrors, setReplyErrors] = useState<Record<string, string>>({});
   const [submittingReplyThreads, setSubmittingReplyThreads] = useState<
     Set<string>
@@ -224,6 +241,39 @@ export function PrDiscussionTimeline({
   const aliveRef = useRef(true);
   const highlightedElRef = useRef<HTMLElement | null>(null);
   const lastScrolledTargetRef = useRef<string | null>(null);
+  const commentDraftRef = useRef(commentDraft);
+  commentDraftRef.current = commentDraft;
+  const replyDraftsRef = useRef(replyDrafts);
+  replyDraftsRef.current = replyDrafts;
+  const openReplyThreadsRef = useRef(openReplyThreads);
+  openReplyThreadsRef.current = openReplyThreads;
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const draftStoreRef = useRef(draftStore);
+  draftStoreRef.current = draftStore;
+
+  const persistDrafts = useCallback((patch: Partial<PrPanelDraftState>) => {
+    const key = draftKeyRef.current;
+    const store = draftStoreRef.current;
+    if (!key || !store) return;
+    store.set(key, {
+      commentDraft: patch.commentDraft ?? commentDraftRef.current,
+      replyDrafts: patch.replyDrafts ?? replyDraftsRef.current,
+      openReplyThreads:
+        patch.openReplyThreads ?? Array.from(openReplyThreadsRef.current),
+    });
+  }, []);
+
+  // Identity ignores URL casing normalisation so a decision response that
+  // canonicalises owner/repo case never clears an in-progress draft.
+  const prIdentityKey = useMemo(() => {
+    if (identityKey) return identityKey;
+    const parsed = parseGitHubPrUrl(prUrl);
+    if (parsed) {
+      return `${parsed.host}/${parsed.owner}/${parsed.repo}#${parsed.number}`.toLowerCase();
+    }
+    return `pr#${prNumber}:${prUrl.trim().toLowerCase()}`;
+  }, [identityKey, prNumber, prUrl]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -238,10 +288,12 @@ export function PrDiscussionTimeline({
     setExpandedBodies(new Set());
     setExpandedThreads(new Set());
     setExpandedDiffs(new Set());
-    setCommentDraft('');
+    const stored =
+      draftKey && draftStore ? draftStore.get(draftKey) : undefined;
+    setCommentDraft(stored?.commentDraft ?? '');
     setSubmitError(null);
-    setOpenReplyThreads(new Set());
-    setReplyDrafts({});
+    setOpenReplyThreads(new Set(stored?.openReplyThreads ?? []));
+    setReplyDrafts({ ...(stored?.replyDrafts ?? {}) });
     setReplyErrors({});
     submittingReplyRef.current.clear();
     setSubmittingReplyThreads(new Set());
@@ -249,7 +301,7 @@ export function PrDiscussionTimeline({
     setResolvingThreads(new Set());
     setThreadResolutionErrors({});
     lastScrolledTargetRef.current = null;
-  }, [prNumber, prUrl]);
+  }, [prIdentityKey, draftKey, draftStore]);
 
   const effectiveAuthor = discussion?.author ?? fallbackAuthor ?? '';
   const effectiveBody = discussion ? discussion.body : (fallbackBody ?? '');
@@ -356,6 +408,20 @@ export function PrDiscussionTimeline({
     [],
   );
 
+  const toggleReplyThread = useCallback(
+    (threadId: string) => {
+      const next = new Set(openReplyThreadsRef.current);
+      if (next.has(threadId)) {
+        next.delete(threadId);
+      } else {
+        next.add(threadId);
+      }
+      setOpenReplyThreads(next);
+      persistDrafts({ openReplyThreads: Array.from(next) });
+    },
+    [persistDrafts],
+  );
+
   const handleSubmitComment = useCallback(async () => {
     if (!onSubmitComment || submittingRef.current) return;
     const trimmed = commentDraft.trim();
@@ -367,6 +433,7 @@ export function PrDiscussionTimeline({
       await onSubmitComment(trimmed);
       if (aliveRef.current) {
         setCommentDraft('');
+        persistDrafts({ commentDraft: '' });
       }
     } catch (err) {
       if (aliveRef.current) {
@@ -381,7 +448,7 @@ export function PrDiscussionTimeline({
         setSubmitting(false);
       }
     }
-  }, [commentDraft, onSubmitComment, t]);
+  }, [commentDraft, onSubmitComment, persistDrafts, t]);
 
   const handleComposerKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -411,16 +478,15 @@ export function PrDiscussionTimeline({
       try {
         await onReplyToThread(threadId, trimmed);
         if (aliveRef.current && prGenRef.current === gen) {
-          setReplyDrafts((prev) => {
-            const next = { ...prev };
-            delete next[threadId];
-            return next;
-          });
-          setOpenReplyThreads((prev) => {
-            if (!prev.has(threadId)) return prev;
-            const next = new Set(prev);
-            next.delete(threadId);
-            return next;
+          const nextReplyDrafts = { ...replyDraftsRef.current };
+          delete nextReplyDrafts[threadId];
+          const nextOpenThreads = new Set(openReplyThreadsRef.current);
+          nextOpenThreads.delete(threadId);
+          setReplyDrafts(nextReplyDrafts);
+          setOpenReplyThreads(nextOpenThreads);
+          persistDrafts({
+            replyDrafts: nextReplyDrafts,
+            openReplyThreads: Array.from(nextOpenThreads),
           });
         }
       } catch (err) {
@@ -439,7 +505,7 @@ export function PrDiscussionTimeline({
         }
       }
     },
-    [onReplyToThread, replyDrafts, t],
+    [onReplyToThread, persistDrafts, replyDrafts, t],
   );
 
   const handleSetThreadResolution = useCallback(
@@ -484,6 +550,10 @@ export function PrDiscussionTimeline({
     !discussion &&
     !discussionLoading &&
     (Boolean(fallbackBody) || (fallbackComments?.length ?? 0) > 0);
+
+  // Reaction mutations reconcile against the full discussion payload; while
+  // only fallback excerpts are available the reaction bars stay read-only.
+  const reactionActionsEnabled = canReact && Boolean(discussion);
 
   const showFilterBar =
     effectiveComments.length > 0 || reviewThreads.length > 0;
@@ -660,7 +730,12 @@ export function PrDiscussionTimeline({
               <PrReactionBar
                 subjectId={discussion?.id}
                 reactionGroups={discussion?.reactionGroups}
-                canReact={canReact}
+                canReact={reactionActionsEnabled}
+                busy={
+                  discussion?.id
+                    ? pendingReactionSubjects?.has(discussion.id)
+                    : false
+                }
                 onToggleReaction={onToggleReaction}
               />
               {(onAddToChat || bodyCollapsible || isSafeHttpUrl(prUrl)) && (
@@ -717,9 +792,22 @@ export function PrDiscussionTimeline({
               )}
             </article>
           ) : (
-            <p className={styles.noticeText}>
-              {t('prPanel.discussion.noDescription')}
-            </p>
+            <>
+              <p className={styles.noticeText}>
+                {t('prPanel.discussion.noDescription')}
+              </p>
+              <PrReactionBar
+                subjectId={discussion?.id}
+                reactionGroups={discussion?.reactionGroups}
+                canReact={reactionActionsEnabled}
+                busy={
+                  discussion?.id
+                    ? pendingReactionSubjects?.has(discussion.id)
+                    : false
+                }
+                onToggleReaction={onToggleReaction}
+              />
+            </>
           )}
         </>
       )}
@@ -812,7 +900,8 @@ export function PrDiscussionTimeline({
                 <PrReactionBar
                   subjectId={comment.id}
                   reactionGroups={comment.reactionGroups}
-                  canReact={canReact}
+                  canReact={reactionActionsEnabled}
+                  busy={pendingReactionSubjects?.has(comment.id) ?? false}
                   onToggleReaction={onToggleReaction}
                 />
               )}
@@ -1088,7 +1177,10 @@ export function PrDiscussionTimeline({
                         <PrReactionBar
                           subjectId={comment.id}
                           reactionGroups={comment.reactionGroups}
-                          canReact={canReact}
+                          canReact={reactionActionsEnabled}
+                          busy={
+                            pendingReactionSubjects?.has(comment.id) ?? false
+                          }
                           onToggleReaction={onToggleReaction}
                         />
                         {(onAddToChat || collapsible || safeUrl) && (
@@ -1186,10 +1278,12 @@ export function PrDiscussionTimeline({
                         value={replyDrafts[thread.id] ?? ''}
                         onChange={(event) => {
                           const value = event.target.value;
-                          setReplyDrafts((prev) => ({
-                            ...prev,
+                          const nextReplyDrafts = {
+                            ...replyDraftsRef.current,
                             [thread.id]: value,
-                          }));
+                          };
+                          setReplyDrafts(nextReplyDrafts);
+                          persistDrafts({ replyDrafts: nextReplyDrafts });
                           if (replyErrors[thread.id]) {
                             setReplyErrors((prev) => {
                               const next = { ...prev };
@@ -1239,9 +1333,7 @@ export function PrDiscussionTimeline({
                             className={styles.footerBtn}
                             disabled={submittingReplyThreads.has(thread.id)}
                             data-testid={`pr-review-thread-reply-cancel-${thread.id}`}
-                            onClick={() =>
-                              toggleInSet(setOpenReplyThreads, thread.id)
-                            }
+                            onClick={() => toggleReplyThread(thread.id)}
                           >
                             <span>
                               {t('prPanel.discussion.thread.replyCancel')}
@@ -1277,9 +1369,7 @@ export function PrDiscussionTimeline({
                         type="button"
                         className={styles.footerBtn}
                         data-testid={`pr-review-thread-reply-open-${thread.id}`}
-                        onClick={() =>
-                          toggleInSet(setOpenReplyThreads, thread.id)
-                        }
+                        onClick={() => toggleReplyThread(thread.id)}
                       >
                         <ReplyIcon size={13} aria-hidden="true" />
                         <span>{t('prPanel.discussion.thread.reply')}</span>
@@ -1321,7 +1411,9 @@ export function PrDiscussionTimeline({
             className={styles.composerTextarea}
             value={commentDraft}
             onChange={(event) => {
-              setCommentDraft(event.target.value);
+              const value = event.target.value;
+              setCommentDraft(value);
+              persistDrafts({ commentDraft: value });
               if (submitError) setSubmitError(null);
             }}
             onKeyDown={handleComposerKeyDown}

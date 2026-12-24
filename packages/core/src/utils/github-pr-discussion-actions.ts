@@ -41,6 +41,11 @@ export interface ReplyToGitHubPullRequestReviewThreadOptions {
   body: string;
   env?: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
+  /**
+   * Re-checked after the ownership lookup and immediately before the
+   * mutation so a runtime generation closed mid-request cannot still write.
+   */
+  assertGenerationOpen?: () => void;
 }
 
 export type ReplyToGitHubPullRequestReviewThreadResult =
@@ -61,6 +66,7 @@ export interface SetGitHubPullRequestReviewThreadResolutionOptions {
   resolved: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
+  assertGenerationOpen?: () => void;
 }
 
 export interface GitHubPullRequestReviewThreadResolution {
@@ -87,6 +93,7 @@ export interface SetGitHubPullRequestReactionOptions {
   action: GitHubPrReactionAction;
   env?: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
+  assertGenerationOpen?: () => void;
 }
 
 export type SetGitHubPullRequestReactionResult =
@@ -545,6 +552,7 @@ export async function replyToGitHubPullRequestReviewThread(
     options.signal,
   );
   if (ownerCheck.kind === 'error') return ownerCheck;
+  options.assertGenerationOpen?.();
 
   const res = await runDiscussionGraphql(
     target,
@@ -649,6 +657,7 @@ export async function setGitHubPullRequestReviewThreadResolution(
     options.signal,
   );
   if (ownerCheck.kind === 'error') return ownerCheck;
+  options.assertGenerationOpen?.();
 
   const mutation = options.resolved
     ? RESOLVE_REVIEW_THREAD_MUTATION
@@ -752,6 +761,7 @@ export async function setGitHubPullRequestReaction(
     options.signal,
   );
   if (ownerCheck.kind === 'error') return ownerCheck;
+  options.assertGenerationOpen?.();
 
   const mutation =
     options.action === 'add' ? ADD_REACTION_MUTATION : REMOVE_REACTION_MUTATION;

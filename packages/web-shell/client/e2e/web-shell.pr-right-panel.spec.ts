@@ -206,6 +206,26 @@ async function setupPrPanelScenario(
               },
             ],
           },
+          {
+            id: 'rt-3',
+            isResolved: true,
+            isOutdated: false,
+            viewerCanReply: false,
+            viewerCanResolve: false,
+            viewerCanUnresolve: false,
+            path: 'packages/core/src/utils/github-pr-decision.ts',
+            line: 91,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-3',
+                author: 'maintainer-d',
+                createdAt: '2026-12-19T11:15:00Z',
+                body: 'Resolved thread that cannot be reopened.',
+                url: `${PR_URL}#discussion_r904`,
+              },
+            ],
+          },
         ],
       }),
     );
@@ -665,6 +685,11 @@ test('supports inline review-thread reply, resolve/unresolve, and emoji reaction
   await expect(panel.getByTestId('pr-review-thread-resolve-rt-2')).toHaveCount(
     0,
   );
+  // rt-3 is resolved with viewerCanUnresolve=false: Unresolve must be absent.
+  await expect(panel.getByTestId('pr-review-thread-rt-3')).toBeVisible();
+  await expect(
+    panel.getByTestId('pr-review-thread-unresolve-rt-3'),
+  ).toHaveCount(0);
 
   // Reply inline to review thread rt-1.
   await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
@@ -697,21 +722,47 @@ test('supports inline review-thread reply, resolve/unresolve, and emoji reaction
     { resolved: false },
   ]);
 
-  // Resize to a 390px mobile viewport: with the reaction picker and the inline
-  // reply form open the page must stay at 0px horizontal overflow.
+  // Leave an unsubmitted inline reply draft open before the layout switch.
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  const replyInput = panel.getByTestId('pr-review-thread-reply-input-rt-1');
+  await expect(replyInput).toBeVisible();
+  await replyInput.fill('draft across layout switch');
+
+  // Resize to a 390px mobile viewport: the desktop dock is replaced by the
+  // mobile drawer, and the draft must survive that remount.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel).toBeVisible();
-  await panel.getByTestId('pr-reaction-add-ic-501').click();
-  await expect(panel.getByTestId('pr-reaction-picker-ic-501')).toBeVisible();
-  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
-  await expect(
-    panel.getByTestId('pr-review-thread-reply-input-rt-1'),
-  ).toBeVisible();
+  const replyAfterResize = panel.getByTestId(
+    'pr-review-thread-reply-input-rt-1',
+  );
+  await expect(replyAfterResize).toBeVisible();
+  await expect(replyAfterResize).toHaveValue('draft across layout switch');
+  // With the reply form open the page stays at 0px horizontal overflow.
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     ),
   ).toBeLessThanOrEqual(1);
+
+  // Open the reaction picker and assert 0px overflow while it is open.
+  await panel.getByTestId('pr-reaction-add-ic-501').click();
+  const picker = panel.getByTestId('pr-reaction-picker-ic-501');
+  await expect(picker).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+
+  // Escape inside the reaction picker closes only the picker: the drawer stays
+  // open, focus returns to the trigger, and the inline reply draft survives.
+  await panel.getByTestId('pr-reaction-option-ic-501-HEART').focus();
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('pr-reaction-add-ic-501')).toBeFocused();
+  await expect(replyAfterResize).toBeVisible();
+  await expect(replyAfterResize).toHaveValue('draft across layout switch');
 });
 
 test('degrades S4 inline discussion actions cleanly on older daemons without issuing action requests', async ({

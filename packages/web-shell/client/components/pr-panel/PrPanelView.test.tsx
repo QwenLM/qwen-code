@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { PrPanelView, type PrPanelViewProps } from './PrPanelView';
+import { createPrPanelDraftStore } from './pr-panel-drafts';
 import type {
   PrCreateCommentResult,
   PrDiscussionResponse,
@@ -267,6 +268,70 @@ describe('PrPanelView', () => {
     expect(byId('pr-discussion-comment-IC_POSTED')?.textContent).toContain(
       'Ship it!',
     );
+  });
+
+  it('keeps the discussion comment draft when decision canonicalises URL casing', async () => {
+    let resolveDecision!: (
+      value: ReturnType<typeof makeSampleDecisionResponse>,
+    ) => void;
+    workspaceJsonRequest.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDecision = resolve;
+      }),
+    );
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    mount({
+      prUrl: 'https://github.com/org/repo/pull/108',
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'draft survives canonical URL casing'));
+
+    await act(async () => {
+      resolveDecision(
+        makeSampleDecisionResponse(
+          {},
+          { url: 'https://github.com/Org/Repo/pull/108' },
+        ),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('draft survives canonical URL casing');
+  });
+
+  it('forwards draftKey/draftStore to the discussion timeline across remounts', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftKey: 'pr:org/repo#108',
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'persisted draft'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('persisted draft');
   });
 
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {

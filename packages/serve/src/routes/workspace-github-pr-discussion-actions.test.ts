@@ -333,4 +333,72 @@ describe('workspace-github-pr-discussion-actions routes', () => {
     expect(setReviewThreadResolution).not.toHaveBeenCalled();
     expect(setReaction).not.toHaveBeenCalled();
   });
+
+  it('returns 503 when the runtime generation closes during ownership verification before a reply mutation', async () => {
+    const closingReply = vi.fn(
+      async (
+        _url: string,
+        _cwd: string,
+        opts: { assertGenerationOpen?: () => void },
+      ) => {
+        secondary.generationGuard?.close();
+        opts.assertGenerationOpen?.();
+        throw new Error('unreachable');
+      },
+    );
+    const { app } = buildApp({ replyToReviewThread: closingReply });
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(secondary.workspaceId)}/github/prs/42/review-threads/PRRT_1/replies`,
+      )
+      .send({ body: 'Fixed!' });
+    expect(res.status).toBe(503);
+    expect(closingReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 503 when the runtime generation closes during ownership verification before a resolution mutation', async () => {
+    const closingResolution = vi.fn(
+      async (
+        _url: string,
+        _cwd: string,
+        opts: { assertGenerationOpen?: () => void },
+      ) => {
+        secondary.generationGuard?.close();
+        opts.assertGenerationOpen?.();
+        throw new Error('unreachable');
+      },
+    );
+    const { app } = buildApp({
+      setReviewThreadResolution: closingResolution,
+    });
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(secondary.workspaceId)}/github/prs/42/review-threads/PRRT_1/resolution`,
+      )
+      .send({ resolved: true });
+    expect(res.status).toBe(503);
+    expect(closingResolution).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 503 when the runtime generation closes during ownership verification before a reaction mutation', async () => {
+    const closingReaction = vi.fn(
+      async (
+        _url: string,
+        _cwd: string,
+        opts: { assertGenerationOpen?: () => void },
+      ) => {
+        secondary.generationGuard?.close();
+        opts.assertGenerationOpen?.();
+        throw new Error('unreachable');
+      },
+    );
+    const { app } = buildApp({ setReaction: closingReaction });
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(secondary.workspaceId)}/github/prs/42/reactions`,
+      )
+      .send({ subjectId: 'IC_1', content: 'THUMBS_UP', action: 'add' });
+    expect(res.status).toBe(503);
+    expect(closingReaction).toHaveBeenCalledTimes(1);
+  });
 });

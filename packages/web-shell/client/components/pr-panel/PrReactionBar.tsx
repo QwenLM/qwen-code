@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { SmilePlusIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useOverlayLayer } from '../overlays/overlay-stack';
 import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
 import {
   PR_REACTION_CONTENTS,
@@ -30,6 +31,8 @@ export interface PrReactionBarProps {
   subjectId?: string;
   reactionGroups?: readonly PrReactionGroup[];
   canReact?: boolean;
+  /** Panel-level pending state, so a remounted bar still shows as busy. */
+  busy?: boolean;
   onToggleReaction?: (
     subjectId: string,
     content: PrReactionContent,
@@ -41,6 +44,7 @@ export function PrReactionBar({
   subjectId,
   reactionGroups,
   canReact = false,
+  busy = false,
   onToggleReaction,
 }: PrReactionBarProps) {
   const { t } = useI18n();
@@ -51,6 +55,7 @@ export function PrReactionBar({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const pendingRef = useRef<Set<PrReactionContent>>(new Set());
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const aliveRef = useRef(true);
 
   useEffect(() => {
@@ -78,18 +83,24 @@ export function PrReactionBar({
         setPickerOpen(false);
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setPickerOpen(false);
-      }
-    };
     document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [pickerOpen]);
+
+  // Register the open picker as the top popup escape layer so Escape closes
+  // only the picker (returning focus to its trigger) instead of dismissing the
+  // containing drawer and discarding the reply draft.
+  useOverlayLayer({
+    band: 'popup',
+    active: pickerOpen,
+    preserveImeEscape: true,
+    onEscape: () => {
+      setPickerOpen(false);
+      triggerRef.current?.focus();
+    },
+  });
 
   const groups = reactionGroups ?? [];
   const interactive = Boolean(canReact && onToggleReaction && subjectId);
@@ -103,7 +114,7 @@ export function PrReactionBar({
   }
 
   const handleToggle = async (content: PrReactionContent) => {
-    if (!interactive || !subjectId || !onToggleReaction) return;
+    if (!interactive || !subjectId || !onToggleReaction || busy) return;
     // Serialize toggles on the same subject so out-of-order responses cannot
     // overwrite each other's authoritative server reactionGroups snapshot.
     if (pendingRef.current.size > 0) return;
@@ -129,7 +140,7 @@ export function PrReactionBar({
     }
   };
 
-  const anyPending = pendingContents.size > 0;
+  const anyPending = pendingContents.size > 0 || busy;
   const testSubject = subjectId ?? 'readonly';
 
   return (
@@ -141,7 +152,7 @@ export function PrReactionBar({
       <div className={styles.row}>
         {groups.map((group) => {
           const emoji = REACTION_EMOJI[group.content];
-          const busy = pendingContents.has(group.content);
+          const contentBusy = pendingContents.has(group.content);
           if (!interactive) {
             return (
               <span
@@ -169,7 +180,7 @@ export function PrReactionBar({
                 count: group.count,
               })}
               disabled={anyPending}
-              aria-busy={busy || undefined}
+              aria-busy={contentBusy || busy || undefined}
               data-testid={`pr-reaction-pill-${testSubject}-${group.content}`}
               onClick={() => void handleToggle(group.content)}
             >
@@ -181,9 +192,11 @@ export function PrReactionBar({
 
         {interactive && (
           <button
+            ref={triggerRef}
             type="button"
             className={styles.addBtn}
             disabled={anyPending}
+            aria-busy={busy || undefined}
             aria-expanded={pickerOpen}
             aria-label={t('prPanel.discussion.reaction.addAria')}
             title={t('prPanel.discussion.reaction.addAria')}

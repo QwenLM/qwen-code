@@ -37,11 +37,13 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
     - `POST /workspaces/:workspace/github/prs/:number/reactions` — 对 PR、评论、评审或线程评论增删 GitHub 8 种标准表情回应（`action: 'add' | 'remove'`），返回服务端权威 `reactionGroups` 并失效 discussion 缓存。
   - 所有 S4 写操作执行前均做 GraphQL `node(id)` 归属校验，若目标节点不属于当前 PR 或仓库则 fail-closed 返回 `not_found`，绝不跨 PR 篡改 GitHub 状态。
   - 前端提供紧凑表情回应条与按需展开的 8 表情选择器（`PrReactionBar`）、默认折叠的行内回复表单（点击回复后展开以保持界面紧凑），以及受 capability 与 `viewerCan*` 权限位共同控制的 `标记已解决`/`重新打开` 按钮；通过单调序号对账防止并发刷新覆盖刚落地的操作，旧版守护进程缺能力时隐藏交互按钮且零 404 请求。
+  - 超过首屏数量的长线程额外查询 `latestComments: comments(last: 5)`；解析器在首屏评论之后追加未见的最新回复，使新发回复在刷新后仍然可见并保留开头上下文。
+  - 每条 S4 写路由在归属校验完成后、真正发起 mutation 前会再次检查捕获的运行时 generation（请求期间 generation 关闭则返回 503）。前端输入区把底部评论、行内回复与展开的回复表单草稿保存在标签页级内存存储中，桌面停靠与移动抽屉重挂载后仍保留；表情开关在面板层按 PR 与 `subjectId` 串行（子组件重挂载后仍显示忙碌态），表情选择器注册为 `popup` 浮层使 Esc 只关闭选择器并把焦点还给触发按钮，降级评论保持只读，空正文也仍渲染表情回应栏。
 
 ## 架构与关键决策
 
 1. **共享对话层的零 daemon 隔离**：
-   - `pr-link.ts`、`pr-tab-persistence.ts`、`pr-add-to-chat.ts`、`pr-file-diff-types.ts`、`PrPanelFileDiff.tsx`、`pr-discussion-reconcile.ts`、`PrReactionBar.tsx` 不依赖 `@qwen-code/sdk/daemon` 或 `daemon-react-sdk`，确保 `managed-host` 与只读 transcript 产物零 daemon 泄漏。
+   - `pr-link.ts`、`pr-tab-persistence.ts`、`pr-add-to-chat.ts`、`pr-panel-drafts.ts`、`pr-file-diff-types.ts`、`PrPanelFileDiff.tsx`、`pr-discussion-reconcile.ts`、`PrReactionBar.tsx` 不依赖 `@qwen-code/sdk/daemon` 或 `daemon-react-sdk`，确保 `managed-host` 与只读 transcript 产物零 daemon 泄漏。
    - `pr-panel-messages.ts` 完整覆盖 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`），配套 `pr-panel-messages.transcript-stub.ts` 并在 `vite.lib.config.ts` 中注册替换。
 2. **文件体积棘轮约束**：
    - `App.tsx` 与 `ArtifactPanel.tsx` 均超过 5,000 行硬上限（净增必须 `<= +30` 行），`packages/core/src/utils/github-prs.ts` 亦接近 5,000 行。全部宿主接线、状态同步、分区组件、S3 diff 拉取与渲染以及 S4 讨论写操作/状态对账/表情栏均放在独立兄弟模块（`packages/core/src/utils/github-pr-file-diff.ts`、`packages/core/src/utils/github-pr-discussion-actions.ts`、`packages/serve/src/routes/workspace-github-pr-file-diff.ts`、`packages/serve/src/routes/workspace-github-pr-discussion-actions.ts`、`packages/sdk-typescript/src/daemon/workspace-pr-file-diff*.ts`、`packages/web-shell/client/components/pr-panel/PrPanelFileDiff.tsx`、`PrReactionBar.tsx`、`pr-discussion-reconcile.ts`），宿主净增极小且新增生产文件全部远低于 2,000 行。

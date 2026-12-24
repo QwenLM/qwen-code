@@ -6,21 +6,32 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  overlayStack,
+} from '../overlays/overlay-stack';
 import {
   PrDiscussionTimeline,
   type PrDiscussionTimelineProps,
 } from './PrDiscussionTimeline';
+import { createPrPanelDraftStore } from './pr-panel-drafts';
 import {
   applyReactionGroupsToDiscussion,
   applyReviewThreadReplyToDiscussion,
   applyReviewThreadResolutionToDiscussion,
   createEmptyDiscussionActionLedger,
   reconcileDiscussionActions,
+  usePrDiscussionActions,
 } from './pr-discussion-reconcile';
-import type { PrDiscussionData } from './pr-discussion-types';
+import type {
+  PrDiscussionData,
+  PrReactionContent,
+  PrReactionMutationResult,
+} from './pr-discussion-types';
 import {
   SAMPLE_NOW_SECONDS,
   SAMPLE_PR_URL,
@@ -37,9 +48,11 @@ const ago = (sec: number) =>
   new Date((SAMPLE_NOW_SECONDS - sec) * 1000).toISOString();
 
 function mountTimeline(props: Partial<PrDiscussionTimelineProps> = {}) {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const rt = createRoot(el);
+  container = el;
+  root = rt;
   const fullProps: PrDiscussionTimelineProps = {
     prNumber: 42,
     prUrl: SAMPLE_PR_URL,
@@ -47,24 +60,83 @@ function mountTimeline(props: Partial<PrDiscussionTimelineProps> = {}) {
     ...props,
   };
   act(() => {
-    root!.render(
+    rt.render(
       <I18nProvider language="en">
         <PrDiscussionTimeline {...fullProps} />
       </I18nProvider>,
     );
   });
   return {
-    container: container!,
+    container: el,
     rerender(next: Partial<PrDiscussionTimelineProps>) {
       act(() => {
-        root!.render(
+        rt.render(
           <I18nProvider language="en">
             <PrDiscussionTimeline {...fullProps} {...next} />
           </I18nProvider>,
         );
       });
     },
+    unmount() {
+      act(() => rt.unmount());
+      el.remove();
+      if (root === rt) root = null;
+      if (container === el) container = null;
+    },
   };
+}
+
+function ReactionActionHookProbe({
+  toggleReaction,
+}: {
+  toggleReaction: (
+    subjectId: string,
+    content: PrReactionContent,
+    action: 'add' | 'remove',
+  ) => Promise<PrReactionMutationResult>;
+}) {
+  const aliveRef = useRef(true);
+  const activePrKeyRef = useRef('ws\u0000repo#108');
+  const discussionEventSeqRef = useRef(0);
+  const discussionActionLedgerRef = useRef(createEmptyDiscussionActionLedger());
+  const discussionRef = useRef<PrDiscussionData | null>(null);
+  const fetchDiscussionRef = useRef<unknown>(null);
+  const { handleToggleReaction, pendingReactionSubjectIds } =
+    usePrDiscussionActions({
+      aliveRef,
+      activePrKeyRef,
+      discussionEventSeqRef,
+      discussionActionLedgerRef,
+      discussionRef,
+      fetchDiscussionRef,
+      setDiscussion: () => {},
+      loadDiscussion: async () => {},
+      loadDecision: async () => {},
+      toggleReaction,
+    });
+  return (
+    <>
+      <span data-testid="hook-pending">
+        {Array.from(pendingReactionSubjectIds).join(',')}
+      </span>
+      <button
+        data-testid="hook-heart"
+        onClick={() => {
+          void handleToggleReaction('IC_1', 'HEART', 'add');
+        }}
+      >
+        heart
+      </button>
+      <button
+        data-testid="hook-rocket"
+        onClick={() => {
+          void handleToggleReaction('IC_1', 'ROCKET', 'add');
+        }}
+      >
+        rocket
+      </button>
+    </>
+  );
 }
 
 afterEach(() => {
@@ -76,6 +148,7 @@ afterEach(() => {
     container.remove();
     container = null;
   }
+  overlayStack.clear();
 });
 
 describe('pr-discussion-reconcile', () => {
@@ -448,6 +521,24 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
           },
         ],
       },
+      {
+        id: 'PRRT_4',
+        isResolved: true,
+        isOutdated: false,
+        viewerCanReply: false,
+        viewerCanResolve: false,
+        viewerCanUnresolve: false,
+        path: 'src/resolved-no-perm.ts',
+        line: 33,
+        comments: [
+          {
+            id: 'PRRC_4',
+            author: 'reviewer',
+            createdAt: ago(350),
+            body: 'Resolved without permission to reopen.',
+          },
+        ],
+      },
     ];
 
     const { container: rootEl } = mountTimeline({
@@ -486,6 +577,10 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     expect(
       rootEl.querySelector('[data-testid="pr-review-thread-resolve-PRRT_3"]'),
     ).toBeNull();
+    // PRRT_4 is resolved with viewerCanUnresolve=false: no Unresolve button.
+    expect(
+      rootEl.querySelector('[data-testid="pr-review-thread-unresolve-PRRT_4"]'),
+    ).toBeNull();
   });
 
   it('serializes concurrent reaction toggles on the same subject to prevent out-of-order overwrites', async () => {
@@ -517,5 +612,244 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     });
     expect(pill.disabled).toBe(false);
     expect(addBtn.disabled).toBe(false);
+  });
+
+  it('keeps comment and inline reply drafts when the PR URL only changes casing, and resets for a different repo', () => {
+    const { container: rootEl, rerender } = mountTimeline({
+      discussion: sampleDiscussion(),
+      prUrl: 'https://github.com/Org/Repo/pull/108',
+      canComment: true,
+      onSubmitComment: vi.fn(async () => {}),
+      canReplyToThreads: true,
+      onReplyToThread: vi.fn(async () => {}),
+    });
+    const composer = rootEl.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-discussion-composer-input"]',
+    )!;
+    act(() => setControlValue(composer, 'bottom draft'));
+    const openReply = rootEl.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-review-thread-reply-open-PRRT_1"]',
+    )!;
+    act(() => openReply.click());
+    const replyInput = rootEl.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-review-thread-reply-input-PRRT_1"]',
+    )!;
+    act(() => setControlValue(replyInput, 'reply draft'));
+
+    // Canonicalised owner/repo casing for the same PR must not reset drafts.
+    rerender({ prUrl: 'https://github.com/org/repo/pull/108' });
+    expect(
+      rootEl.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-discussion-composer-input"]',
+      )?.value,
+    ).toBe('bottom draft');
+    expect(
+      rootEl.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-review-thread-reply-input-PRRT_1"]',
+      )?.value,
+    ).toBe('reply draft');
+
+    // A different repo with the same PR number is a different PR.
+    rerender({ prUrl: 'https://github.com/other/repo/pull/108' });
+    expect(
+      rootEl.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-discussion-composer-input"]',
+      )?.value,
+    ).toBe('');
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-input-PRRT_1"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('closes only the reaction picker on Escape and returns focus to its trigger', () => {
+    const { container: rootEl } = mountTimeline({
+      discussion: sampleDiscussion(),
+      canReact: true,
+      onToggleReaction: vi.fn(async () => {}),
+    });
+    const addBtn = rootEl.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-reaction-add-IC_1"]',
+    )!;
+    act(() => addBtn.click());
+    expect(
+      rootEl.querySelector('[data-testid="pr-reaction-picker-IC_1"]'),
+    ).not.toBeNull();
+    expect(hasOpenOverlay('popup')).toBe(true);
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    let handled = false;
+    act(() => {
+      handled = dispatchOverlayEscape(event);
+    });
+    expect(handled).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(
+      rootEl.querySelector('[data-testid="pr-reaction-picker-IC_1"]'),
+    ).toBeNull();
+    expect(document.activeElement).toBe(addBtn);
+  });
+
+  it('serializes reaction requests per subject at the panel level', async () => {
+    let resolveFirst: (() => void) | undefined;
+    const toggleReaction = vi.fn(
+      () =>
+        new Promise<PrReactionMutationResult>((resolve) => {
+          resolveFirst = () =>
+            resolve({
+              v: 1,
+              workspaceCwd: '/repo',
+              prNumber: 108,
+              subjectId: 'IC_1',
+              content: 'HEART',
+              viewerHasReacted: true,
+              reactionGroups: [
+                { content: 'HEART', count: 1, viewerHasReacted: true },
+              ],
+            });
+        }),
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const probeRoot = createRoot(host);
+    try {
+      act(() => {
+        probeRoot.render(
+          <ReactionActionHookProbe toggleReaction={toggleReaction} />,
+        );
+      });
+      const heart = host.querySelector<HTMLButtonElement>(
+        '[data-testid="hook-heart"]',
+      )!;
+      const rocket = host.querySelector<HTMLButtonElement>(
+        '[data-testid="hook-rocket"]',
+      )!;
+      act(() => heart.click());
+      expect(toggleReaction).toHaveBeenCalledTimes(1);
+      expect(
+        host.querySelector('[data-testid="hook-pending"]')?.textContent,
+      ).toBe('IC_1');
+      act(() => rocket.click());
+      expect(toggleReaction).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFirst?.();
+        await Promise.resolve();
+      });
+      expect(
+        host.querySelector('[data-testid="hook-pending"]')?.textContent,
+      ).toBe('');
+      act(() => rocket.click());
+      expect(toggleReaction).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => probeRoot.unmount());
+      host.remove();
+    }
+  });
+
+  it('renders a remounted reaction bar as busy from panel-level pending state', () => {
+    const { container: rootEl } = mountTimeline({
+      discussion: sampleDiscussion(),
+      canReact: true,
+      onToggleReaction: vi.fn(async () => {}),
+      pendingReactionSubjects: new Set(['IC_1']),
+    });
+    const pill = rootEl.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-reaction-pill-IC_1-THUMBS_UP"]',
+    )!;
+    const add = rootEl.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-reaction-add-IC_1"]',
+    )!;
+    expect(pill.disabled).toBe(true);
+    expect(add.disabled).toBe(true);
+  });
+
+  it('keeps fallback comments read-only while the full discussion is unavailable', () => {
+    const { container: rootEl } = mountTimeline({
+      discussion: null,
+      fallbackBody: 'Fallback body',
+      fallbackAuthor: 'alice',
+      fallbackComments: [
+        {
+          id: 'IC_FALLBACK',
+          kind: 'issue_comment',
+          author: 'bob',
+          createdAt: ago(120),
+          bodyExcerpt: 'Fallback comment.',
+        },
+      ],
+      canReact: true,
+      onToggleReaction: vi.fn(async () => {}),
+    });
+    expect(
+      rootEl.querySelector('[data-testid="pr-discussion-comment-IC_FALLBACK"]'),
+    ).not.toBeNull();
+    expect(
+      rootEl.querySelector('[data-testid^="pr-reaction-add-"]'),
+    ).toBeNull();
+  });
+
+  it('restores bottom comment, open reply form, and reply draft after a layout-switch remount', () => {
+    const store = createPrPanelDraftStore();
+    const props = {
+      discussion: sampleDiscussion(),
+      canComment: true,
+      onSubmitComment: vi.fn(async () => {}),
+      canReplyToThreads: true,
+      onReplyToThread: vi.fn(async () => {}),
+      draftKey: 'pr:org/repo#42',
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    const composer = first.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-discussion-composer-input"]',
+    )!;
+    act(() => setControlValue(composer, 'bottom draft'));
+    const openReply = first.container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-review-thread-reply-open-PRRT_1"]',
+    )!;
+    act(() => openReply.click());
+    const replyInput = first.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-review-thread-reply-input-PRRT_1"]',
+    )!;
+    act(() => setControlValue(replyInput, 'reply draft'));
+    first.unmount();
+
+    const second = mountTimeline(props);
+    expect(
+      second.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-discussion-composer-input"]',
+      )?.value,
+    ).toBe('bottom draft');
+    expect(
+      second.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="pr-review-thread-reply-input-PRRT_1"]',
+      )?.value,
+    ).toBe('reply draft');
+  });
+
+  it('shows PR body reactions even when the description is empty', () => {
+    const { container: rootEl } = mountTimeline({
+      discussion: makeSampleDiscussion({
+        id: 'PR_42',
+        body: '',
+        reactionGroups: [
+          { content: 'ROCKET', count: 1, viewerHasReacted: false },
+        ],
+      }),
+      canReact: true,
+      onToggleReaction: vi.fn(async () => {}),
+    });
+    expect(
+      rootEl.querySelector('[data-testid="pr-reaction-pill-PR_42-ROCKET"]'),
+    ).not.toBeNull();
+    expect(
+      rootEl.querySelector('[data-testid="pr-reaction-add-PR_42"]'),
+    ).not.toBeNull();
   });
 });

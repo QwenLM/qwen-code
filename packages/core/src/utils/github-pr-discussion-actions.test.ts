@@ -567,4 +567,89 @@ describe('github-pr-discussion S4 parsing & mutations', () => {
     );
     expect(missingResolved).toMatchObject({ kind: 'error', reason: 'failed' });
   });
+
+  it('re-checks the workspace generation after ownership lookup before each mutation', async () => {
+    const ownerThread = JSON.stringify({
+      data: {
+        node: {
+          __typename: 'PullRequestReviewThread',
+          id: 'PRRT_1',
+          comments: {
+            nodes: [
+              {
+                pullRequest: {
+                  number: 42,
+                  repository: { nameWithOwner: 'QwenLM/qwen-code' },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    const ownerComment = JSON.stringify({
+      data: {
+        node: {
+          __typename: 'IssueComment',
+          pullRequest: {
+            number: 42,
+            repository: { nameWithOwner: 'QwenLM/qwen-code' },
+          },
+        },
+      },
+    });
+    const closedError = () =>
+      Object.assign(new Error('runtime generation closed'), {
+        code: 'workspace_generation_closed',
+      });
+
+    mockExecOnce({ stdout: ownerThread });
+    const beforeReply = vi.mocked(execFile).mock.calls.length;
+    const assertReply = vi.fn(() => {
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeReply + 1);
+      throw closedError();
+    });
+    await expect(
+      replyToGitHubPullRequestReviewThread(PR_URL, tmpDir, {
+        threadId: 'PRRT_1',
+        body: 'Fixed',
+        assertGenerationOpen: assertReply,
+      }),
+    ).rejects.toThrow('runtime generation closed');
+    expect(assertReply).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeReply + 1);
+
+    mockExecOnce({ stdout: ownerThread });
+    const beforeResolve = vi.mocked(execFile).mock.calls.length;
+    const assertResolve = vi.fn(() => {
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeResolve + 1);
+      throw closedError();
+    });
+    await expect(
+      setGitHubPullRequestReviewThreadResolution(PR_URL, tmpDir, {
+        threadId: 'PRRT_1',
+        resolved: true,
+        assertGenerationOpen: assertResolve,
+      }),
+    ).rejects.toThrow('runtime generation closed');
+    expect(assertResolve).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeResolve + 1);
+
+    mockExecOnce({ stdout: ownerComment });
+    const beforeReact = vi.mocked(execFile).mock.calls.length;
+    const assertReact = vi.fn(() => {
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeReact + 1);
+      throw closedError();
+    });
+    await expect(
+      setGitHubPullRequestReaction(PR_URL, tmpDir, {
+        subjectId: 'IC_1',
+        content: 'THUMBS_UP',
+        action: 'add',
+        assertGenerationOpen: assertReact,
+      }),
+    ).rejects.toThrow('runtime generation closed');
+    expect(assertReact).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(beforeReact + 1);
+  });
 });

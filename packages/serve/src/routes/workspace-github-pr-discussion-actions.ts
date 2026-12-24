@@ -418,6 +418,7 @@ export function registerWorkspaceGitHubPrDiscussionActionsRoutes(
           body: bodyCheck.body,
           env: ctx.env,
           signal: abortScope.signal,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         });
         if (outcome.kind === 'ok') {
           deps.cache?.invalidate(runtime.workspaceCwd, prNumber);
@@ -505,6 +506,7 @@ export function registerWorkspaceGitHubPrDiscussionActionsRoutes(
           resolved: resolvedFlag,
           env: ctx.env,
           signal: abortScope.signal,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         });
         if (outcome.kind === 'ok') {
           deps.cache?.invalidate(runtime.workspaceCwd, prNumber);
@@ -605,6 +607,7 @@ export function registerWorkspaceGitHubPrDiscussionActionsRoutes(
           action,
           env: ctx.env,
           signal: abortScope.signal,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         });
         if (outcome.kind === 'ok') {
           deps.cache?.invalidate(runtime.workspaceCwd, prNumber);
