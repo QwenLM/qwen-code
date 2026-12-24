@@ -174,12 +174,12 @@ POSIX Node、Bun 先认证 canonical key；为读取 Bun 环境用户名行为�
 
 保留真实 Node 写/Bun 读原反例与 crypto/身份诊断。回归以独立已认证密文覆盖 OAuth、多服务 secret、两运行时 canonical/legacy 读取、空 `USER`、失败不写和 canonical 原子更新。源码测试不能代替新的真实运行时、cold scoped-reader、最终产物或平台验收；每个受支持 POSIX 平台仍须验证 OS 工具及其失败合同。
 
-## Linux x64 AOT 服务线程池
+## Linux AOT 服务线程池
 
 冷启动列出会话时，最多可并发暂存并同步 16 份最近活动时间文件。
 [分页实测](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
-显示，等待 4 个文件系统工作线程可能占据后续分页的大部分时间。
-已安装的 Linux x64 AOT 服务默认使用 16 个线程。显式设置的
+显示，在 Linux x64 与 Linux arm64 上，等待 4 个文件系统工作线程都会占据后续分页的大部分时间。
+已安装的 Linux x64 与 Linux arm64 AOT 服务默认使用 16 个线程。显式设置的
 `UV_THREADPOOL_SIZE` 始终优先，包括空值。设为 `8` 可以牺牲部分吞吐量以降低
 内存峰值，设为 `4` 可以恢复此前的默认配置。
 

@@ -11,6 +11,7 @@
 // it is listed here.
 export const workspacePackageNames = new Set([
   '@qwen-code/acp-bridge',
+  '@qwen-code/acp-protocol',
   '@qwen-code/audio-capture',
   '@qwen-code/browser-use',
   '@qwen-code/channel-aone',

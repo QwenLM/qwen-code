@@ -278,6 +278,8 @@ export interface DaemonSessionGoalStagesResponse {
   stages: DaemonSessionGoalStage[];
 }
 
+export type * from './session-team-types.js';
+
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
 }
@@ -4441,6 +4443,29 @@ export interface DaemonUsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;
+}
+
+export type DaemonUsageDashboardProgressStage =
+  | 'history'
+  | 'ledgers'
+  | 'discovering'
+  | 'scanning'
+  | 'aggregating';
+
+export interface DaemonUsageDashboardProgress {
+  stage: DaemonUsageDashboardProgressStage;
+  scannedFiles?: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+  completedRoots?: number;
+  totalRoots?: number;
+  elapsedMs?: number;
+}
+
+export interface DaemonUsageDashboardProgressResponse {
+  active: boolean;
+  progress?: DaemonUsageDashboardProgress;
 }
 
 /** Returned from `POST /session/:id/model`. ACP currently allows an opaque body. */

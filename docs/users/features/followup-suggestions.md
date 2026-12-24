@@ -81,7 +81,6 @@ The interactive CLI additionally requires:
 The daemon additionally requires:
 
 - The turn ended cleanly, meaning its stop reason is `end_turn` — a cancelled, refused, or truncated turn gets no suggestion
-- Automatic turns are not being held by the todo stop guard, and no queued prompt is waiting to run
 - The most recent entry in the conversation history is a model response
 - A channel did not send the turn: a channel's turn, including one it delivers to a session bound to a pull request, gets none
 

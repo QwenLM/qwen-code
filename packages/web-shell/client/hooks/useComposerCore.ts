@@ -207,7 +207,10 @@ import {
 } from './composer-draft-session';
 import {
   createPastedTextFile,
+  detectTablePaste,
+  isPastedTable,
   shouldFoldPastedText,
+  type TablePaste,
 } from '../utils/largePaste';
 import { ensureTooltipStyles } from './composer-tooltip-styles';
 import { useComposerShellModeInput } from './useComposerShellModeInput';
@@ -226,6 +229,18 @@ interface ComposerDraftAssignment {
 
 function markComposerDraftEdited(key: string | undefined): void {
   if (key) composerDraftEdits.set(key, (composerDraftEdits.get(key) ?? 0) + 1);
+}
+
+function nameNewFiles(
+  existing: readonly PromptFile[],
+  incoming: readonly PromptFile[],
+) {
+  const taken = new Set(existing.map((file) => file.name));
+  return incoming.map((file) => {
+    const name = dedupeAttachmentName(sanitizeAttachmentName(file.name), taken);
+    taken.add(name);
+    return { ...file, name };
+  });
 }
 
 /**
@@ -833,6 +848,7 @@ export interface EditorHandle extends WebShellComposerApi {
   focus(): void;
   getText(): string;
   getTextBeforeCaret?(): string;
+  replaceTextRange?(from: number, to: number, text: string): void;
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
@@ -1112,6 +1128,8 @@ export interface UseComposerCoreOptions {
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
+  textAttachmentsEnabled?: boolean;
+  onTablePaste?: (paste: TablePaste) => void;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   persistFileReferences?: boolean;
@@ -1628,6 +1646,8 @@ export function useComposerCore(
     shellModeEnabled = true,
     oneShotShellMode = false,
     attachmentsEnabled = true,
+    textAttachmentsEnabled = attachmentsEnabled,
+    onTablePaste,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
     persistFileReferences = false,
@@ -1883,6 +1903,8 @@ export function useComposerCore(
   fileDragEnabledRef.current = fileDragEnabled;
   const attachmentsEnabledRef = useRef(attachmentsEnabled);
   attachmentsEnabledRef.current = attachmentsEnabled;
+  const textAttachmentsEnabledRef = useRef(textAttachmentsEnabled);
+  textAttachmentsEnabledRef.current = textAttachmentsEnabled;
   const workspaceUploadBusyRef = useRef(workspaceUploadBusy);
   workspaceUploadBusyRef.current = workspaceUploadBusy;
   const commandsRef = useRef(commands);
@@ -2599,26 +2621,22 @@ export function useComposerCore(
               );
             setPastedImages(next);
           }
-          if (fileResult.accepted.length > 0) {
-            const taken = new Set(
-              pastedFilesRef.current.map((file) => file.name),
+          const files = textAttachmentsEnabledRef.current
+            ? fileResult.accepted
+            : [];
+          if (files.length !== fileResult.accepted.length) {
+            emitImageIngestionNotice(
+              'warning',
+              tRef.current('managed.acp.attachments.fileUnsupported'),
             );
-            const named = fileResult.accepted.map((file) => {
-              const name = dedupeAttachmentName(
-                sanitizeAttachmentName(file.name),
-                taken,
-              );
-              taken.add(name);
-              return { ...file, name };
-            });
+          }
+          if (files.length > 0) {
+            const named = nameNewFiles(pastedFilesRef.current, files);
             const next = [...pastedFilesRef.current, ...named];
             pastedFilesRef.current = next;
             setPastedFiles(next);
           }
-          if (
-            imageResult.accepted.length > 0 ||
-            fileResult.accepted.length > 0
-          ) {
+          if (imageResult.accepted.length > 0 || files.length > 0) {
             syncDraftAttachments(draftIdentityRef.current.storageKey);
           }
           const rejected = [
@@ -2693,21 +2711,20 @@ export function useComposerCore(
     if (mobileTextareaRef.current === target) return true;
     return viewRef.current?.dom.contains(target) ?? false;
   }, []);
-  /**
-   * Folds an oversized paste into an attachment card. Returns whether the
-   * caller should stop the browser's own insertion: a short paste stays inline,
-   * and a disabled composer, a shell command, or a host with attachments turned
-   * off has no card to fold into, so each leaves today's behavior alone.
-   */
-  const foldPastedTextIntoCard = useCallback(
-    (text: string, textarea = mobileTextareaRef.current): boolean => {
+  const handleTextPaste = useCallback(
+    (
+      text: string,
+      clipboard: DataTransfer,
+      textarea = mobileTextareaRef.current,
+    ): boolean => {
       // The exemptions are checked before the measurement: sizing a paste costs a
       // full UTF-8 encode, which a multi-megabyte paste in shell mode should not
       // pay for something that is about to be discarded.
       if (
         disabledRef.current ||
         shellModeRef.current ||
-        !attachmentsEnabledRef.current
+        !attachmentsEnabledRef.current ||
+        !textAttachmentsEnabled
       ) {
         return false;
       }
@@ -2729,6 +2746,20 @@ export function useComposerCore(
       ) {
         return false;
       }
+      if (
+        onTablePaste &&
+        !autoTriggerRef.current &&
+        !dialogOpen &&
+        (view?.state.selection.ranges.length ?? 1) === 1 &&
+        text.includes('\t') &&
+        !hasFileTransferPayload(clipboard)
+      ) {
+        const table = detectTablePaste(text, draft, caret);
+        if (table) {
+          onTablePaste(table);
+          return true;
+        }
+      }
       if (!shouldFoldPastedText(text)) return false;
       const taken = new Set(pastedFilesRef.current.map((file) => file.name));
       const next = [
@@ -2740,7 +2771,7 @@ export function useComposerCore(
       syncDraftAttachments(draftIdentityRef.current.storageKey);
       return true;
     },
-    [syncDraftAttachments],
+    [dialogOpen, onTablePaste, syncDraftAttachments, textAttachmentsEnabled],
   );
   const imageTransferHandlers = useMemo<ComposerImageTransferHandlers>(
     () => ({
@@ -2780,8 +2811,9 @@ export function useComposerCore(
           // only a paste aimed at the editor may be folded.
           if (
             isEditorPaste &&
-            foldPastedTextIntoCard(
+            handleTextPaste(
               pastedText,
+              event.clipboardData,
               event.target instanceof HTMLTextAreaElement
                 ? event.target
                 : undefined,
@@ -2856,7 +2888,7 @@ export function useComposerCore(
       clearImageDragState,
       enqueueExtractedTransfer,
       enqueueImageTransfer,
-      foldPastedTextIntoCard,
+      handleTextPaste,
       isTouchComposer,
       pastedInEditor,
       shellInput,
@@ -3055,6 +3087,7 @@ export function useComposerCore(
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
           // textarea backend.
+          clearRestoredComposerTags();
           setMobileText(text);
         }
         return;
@@ -3062,6 +3095,7 @@ export function useComposerCore(
       restoreHistoryEntry(view, text);
     },
     [
+      clearRestoredComposerTags,
       isTouchComposer,
       restoreHistoryEntry,
       restoreDeferredDraftReferences,
@@ -5997,38 +6031,40 @@ export function useComposerCore(
     viewRef.current?.focus();
   }, [isTouchComposer]);
 
-  const insertText = useCallback(
-    (text: string, options?: WebShellComposerTextOptions) => {
+  const applyTextEdit = useCallback(
+    (
+      text: string,
+      options?: WebShellComposerTextOptions,
+      range?: { from: number; to: number },
+    ) => {
       if (isTouchComposer) {
         const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
-        if (text) {
+        if (text || range) {
           historyBrowseActiveRef.current = false;
           dismissedMobileSlashVersionRef.current = null;
           let nextText: string;
           let caret: number;
-          if (options?.mode === 'replace') {
+          if (!range && options?.mode === 'replace') {
             nextText = text;
             caret = text.length;
             setMobileText(nextText);
           } else {
             const current = mobileTextRef.current;
-            const position = options?.position ?? 'cursor';
-            const start =
-              position === 'start'
+            const pos = options?.position ?? 'cursor';
+            const rawStart = range
+              ? range.from
+              : pos === 'start'
                 ? 0
-                : position === 'end'
+                : pos === 'end'
                   ? current.length
-                  : el
-                    ? el.selectionStart
-                    : current.length;
-            const end =
-              position === 'start'
-                ? 0
-                : position === 'end'
-                  ? current.length
-                  : el
-                    ? el.selectionEnd
-                    : current.length;
+                  : (el?.selectionStart ?? current.length);
+            const rawEnd = range
+              ? range.to
+              : pos === 'cursor'
+                ? (el?.selectionEnd ?? current.length)
+                : rawStart;
+            const start = Math.max(0, Math.min(rawStart, current.length));
+            const end = Math.max(start, Math.min(rawEnd, current.length));
             caret = start + text.length;
             nextText = current.slice(0, start) + text + current.slice(end);
             setMobileText(nextText);
@@ -6058,15 +6094,18 @@ export function useComposerCore(
         return;
       }
       const view = viewRef.current;
-      if (!view || !text) {
+      if (!view || (!text && !range)) {
         view?.focus();
         return;
       }
-      if (options?.mode === 'replace') {
+      if (range || options?.mode === 'replace') {
+        const docLen = view.state.doc.length;
+        const from = range ? Math.max(0, Math.min(range.from, docLen)) : 0;
+        const to = range ? Math.max(from, Math.min(range.to, docLen)) : docLen;
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
-          effects: clearInlineTagsEffect.of(),
-          selection: { anchor: text.length },
+          changes: { from, to, insert: text },
+          ...(range ? {} : { effects: clearInlineTagsEffect.of() }),
+          selection: { anchor: from + text.length },
           scrollIntoView: true,
         });
         view.focus();
@@ -6155,6 +6194,16 @@ export function useComposerCore(
       setMobileText,
       setSlashMenu,
     ],
+  );
+  const insertText = useCallback(
+    (text: string, options?: WebShellComposerTextOptions) =>
+      applyTextEdit(text, options),
+    [applyTextEdit],
+  );
+  const replaceTextRange = useCallback(
+    (from: number, to: number, text: string) =>
+      applyTextEdit(text, undefined, { from, to }),
+    [applyTextEdit],
   );
 
   // Touch editing-row keys. The direction keys stay live without a
@@ -6973,7 +7022,8 @@ export function useComposerCore(
 
   const submitSearchMatch = useCallback(
     (match: string) => {
-      if (submitGuardsBlock()) return;
+      if (submitGuardsBlock() || pastedFilesRef.current.some(isPastedTable))
+        return;
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       closeSearch(false);
@@ -7242,15 +7292,12 @@ export function useComposerCore(
   );
   const restoreFiles = useCallback(
     (files: readonly PromptFile[]) => {
-      const taken = new Set(pastedFilesRef.current.map((file) => file.name));
-      const named = files.map((file) => {
-        const name = dedupeAttachmentName(
-          sanitizeAttachmentName(file.name),
-          taken,
-        );
-        taken.add(name);
-        return { ...file, name };
-      });
+      const named = nameNewFiles(pastedFilesRef.current, files);
+      if (historyBrowseActiveRef.current && named.some(isPastedTable)) {
+        historyBrowseActiveRef.current = false;
+        publishDraftContentRef.current();
+        scheduleDraftSaveRef.current();
+      }
       const next = [...pastedFilesRef.current, ...named];
       pastedFilesRef.current = next;
       setPastedFiles(next);
@@ -7356,6 +7403,7 @@ export function useComposerCore(
       focus,
       getText,
       getTextBeforeCaret,
+      replaceTextRange,
       hasAttachments,
       hasInput,
       getContinuationInput: () => {
@@ -7403,6 +7451,7 @@ export function useComposerCore(
     focus,
     getText,
     getTextBeforeCaret,
+    replaceTextRange,
     hasAttachments,
     hasInput,
     insertText,
