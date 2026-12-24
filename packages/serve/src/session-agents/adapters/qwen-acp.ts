@@ -59,6 +59,7 @@ import type {
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '../../support/runtime/agent-session-source.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 /** Idle time after which a hidden agent session is closed. */
 export const QWEN_AGENT_SESSION_IDLE_CLOSE_MS = 10 * 60_000;
@@ -556,7 +557,7 @@ export function createQwenAcpAdapter(
                 sessionId,
                 {
                   sessionId,
-                  _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+                  _meta: { [META_KEYS.followupSuggestionCount]: 0 },
                   prompt: [
                     {
                       type: 'text',
