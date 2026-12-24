@@ -178,6 +178,8 @@ async function hasConsistentRestrictedTranscriptSource(
     if (Buffer.byteLength(raw, 'utf8') > MAX_RESTRICTED_TRANSCRIPT_BYTES) {
       return false;
     }
+    // Keep this cold-reconcile transcript contract aligned with the worker's
+    // restore validator in packages/cli/src/acp-integration/restricted-worker.ts.
     const lines = raw.split('\n');
     if (lines.pop() !== '') return false;
     let sawSource = false;

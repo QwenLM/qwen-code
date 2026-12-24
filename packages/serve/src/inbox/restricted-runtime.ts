@@ -319,6 +319,17 @@ function modelDigest(model: RestrictedInheritedModel | undefined): string {
     .digest('hex');
 }
 
+export function restrictedModelFingerprint(
+  settings: Settings,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  try {
+    return modelDigest(resolveInboxRestrictedModel(settings, env));
+  } catch {
+    return 'none';
+  }
+}
+
 export interface InboxRestrictedRuntimeDeps {
   registry: WorkspaceRegistry;
   stateDir: string;
@@ -783,9 +794,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     hasThread: (sessionId: string) => live.has(sessionId),
     modelFingerprint(): string {
       try {
-        return modelDigest(
-          resolveInboxRestrictedModel(readUserSettings(), readEnv()),
-        );
+        return restrictedModelFingerprint(readUserSettings(), readEnv());
       } catch {
         return 'none';
       }

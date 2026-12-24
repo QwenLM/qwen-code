@@ -131,7 +131,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           trusted(rt.workspaceId) &&
           registry.getByWorkspaceId(rt.workspaceId) === rt,
       );
-  const models = () => (boot ? [...boot.routes] : inboxRoutes(deps.config()));
+  const routesFor = (config: InboxModelConfig) =>
+    boot ? [...boot.routes] : inboxRoutes(config);
+  const models = () => routesFor(deps.config());
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -139,7 +141,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     void runtime.reconcileAuthorization().catch(() => undefined);
   };
   const service = createInboxAgentSettingsService(() => {
-    const routes = models();
+    const config = boot ? undefined : deps.config();
+    const routes = config ? routesFor(config) : [...boot!.routes];
     const active = workspaces();
     return {
       workspaceIds: active.map((r) => r.workspaceId),
@@ -149,7 +152,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           JSON.stringify([
             routes,
             active.map((r) => [r.workspaceId, r.generationGuard?.id]),
-            restrictedRuntime?.modelFingerprint() ?? 'none',
+            config?.restrictedModelFingerprint ??
+              (boot ? 'none' : restrictedRuntime?.modelFingerprint()) ??
+              'none',
           ]),
         )
         .digest('hex'),
@@ -321,8 +326,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   let dirty = false;
   async function reconcile() {
     const authorization = restrictedRuntime?.reconcileAuthorization();
-    if (authorization) await authorization.catch(() => undefined);
     const { mode, revision } = execution.settings();
+    if (authorization) await authorization.catch(() => undefined);
     if (mode === 'off' || closing()) return;
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),

@@ -243,6 +243,36 @@ describe('restart reconciliation and default daemon-agent integration', () => {
         }),
     );
     await reject(lateParent);
+
+    const oversized = await admitted();
+    const line = recordLine(oversized);
+    await writeFile(
+      oversized.transcript,
+      line.repeat(Math.ceil((4 * 1024 * 1024) / Buffer.byteLength(line))),
+    );
+    await reject(oversized);
+
+    const garbage = await admitted();
+    await writeFile(
+      garbage.transcript,
+      (await readFile(garbage.transcript, 'utf8')) + 'not-json\n',
+    );
+    await reject(garbage);
+
+    const nonObject = await admitted();
+    await writeFile(
+      nonObject.transcript,
+      (await readFile(nonObject.transcript, 'utf8')) + '[]\n',
+    );
+    await reject(nonObject);
+
+    const noNewline = await admitted();
+    await writeFile(
+      noNewline.transcript,
+      (await readFile(noNewline.transcript, 'utf8')) +
+        recordLine(noNewline).trimEnd(),
+    );
+    await reject(noNewline);
   });
 
   it('holds dangling in_flight claim, foreign owner, ambiguous owner, or tampered cold transcript conservatively in awaiting_user', async () => {

@@ -171,7 +171,10 @@ import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
-import { createRestrictedModelSettingsReader } from './inbox/restricted-runtime.js';
+import {
+  createRestrictedModelSettingsReader,
+  restrictedModelFingerprint,
+} from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
@@ -3276,13 +3279,15 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const { modelProviders, providerProtocol, fastModel } =
-          loadLiveSettings();
+        const live = loadLiveSettings();
+        const { modelProviders, providerProtocol, fastModel } = live;
+        const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
           modelProviders,
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
-          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+          env,
+          restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
     };

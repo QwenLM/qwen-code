@@ -190,6 +190,13 @@ async function connectRestrictedThreadImpl(
       throw new RestrictedNotDeliveredError(error);
     }
     let home: string | undefined;
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      slot.release();
+      if (home) rmSync(home, { recursive: true, force: true });
+    };
     try {
       const { model, apiKey, baseUrl, contextWindowSize } =
         options.inheritedModel(runtime);
@@ -225,8 +232,7 @@ async function connectRestrictedThreadImpl(
           if (finished) return;
           finished = true;
           closed = true;
-          slot.release();
-          if (home) rmSync(home, { recursive: true, force: true });
+          cleanup();
           if (error) rejectSpawn(error);
           resolve();
         };
@@ -347,8 +353,7 @@ async function connectRestrictedThreadImpl(
       };
     } catch (error) {
       await stop();
-      slot.release();
-      if (home) rmSync(home, { recursive: true, force: true });
+      cleanup();
       throw error;
     }
   } finally {

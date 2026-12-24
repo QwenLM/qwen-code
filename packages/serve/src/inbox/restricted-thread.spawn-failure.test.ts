@@ -30,12 +30,13 @@ describe('connectRestrictedThread pre-spawn failures', () => {
     const f = await createRuntimeFixture({
       connectImpl: connectRestrictedThread,
     });
+    const release = vi.fn();
     Object.assign(f.rt.bridge, {
       getSessionSummary: vi.fn(() => {
         throw new SessionNotFoundError('missing');
       }),
       reservePrivateSession: vi.fn(() => ({
-        release: vi.fn(),
+        release,
         publish: vi.fn(),
       })),
     });
@@ -68,5 +69,6 @@ describe('connectRestrictedThread pre-spawn failures', () => {
       false,
     );
     expect(await f.admission.lookup(f.workspaceId, op.key)).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
   });
 });
