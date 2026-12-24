@@ -167,7 +167,7 @@ export class McpTransportPool {
       entryOptions: options.entryOptions ?? defaultPoolEntryOptions,
       budget: options.budget,
     };
-    options.budget?.users.add((name) => this.hasNameSibling(name));
+    options.budget?.users.add({ has: (name) => this.hasNameSibling(name) });
   }
 
   /**

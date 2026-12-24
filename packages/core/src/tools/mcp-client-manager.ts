@@ -614,9 +614,8 @@ export class McpClientManager {
    * session, where a newer server may already use the same name.
    */
   private readonly poolAttempts = new Map<string, AbortController>();
-  private readonly usesSdkServer = (name: string) => this.clients.has(name);
-  /** The workspace budget, once an SDK server of this session uses it. */
-  private sdkBudget?: WorkspaceMcpBudget;
+  /** Runtime SDK servers that use a workspace slot; the pool has the others. */
+  private readonly sdkSlots = new Set<string>();
   /** Set by `stop()`; the next discovery pass clears it. */
   private poolStopped = false;
   private bundledLazyRegistered = false;
@@ -702,6 +701,14 @@ export class McpClientManager {
   private tryReserveSlot(
     serverName: string,
   ): 'reserved' | 'already_held' | 'refused' {
+    const budget = this.pool?.getBudget();
+    const runtimeServer = this.cliConfig.getRuntimeMcpServers?.()[serverName];
+    if (budget && runtimeServer && isSdkMcpServerConfig(runtimeServer)) {
+      const reservation = budget.tryReserve(serverName);
+      if (reservation === 'refused') budget.recordRefusal(serverName, 'sdk');
+      else this.useSdkSlot(budget, serverName);
+      return reservation;
+    }
     if (this.reservedSlots.has(serverName)) return 'already_held';
     if (this.clientBudget === undefined || this.budgetMode === 'off') {
       return 'reserved';
@@ -735,9 +742,15 @@ export class McpClientManager {
    * `Set.delete`'s return); idempotent on already-released names.
    */
   private releaseSlotName(name: string): boolean {
+    this.pool?.getBudget()?.releaseUnused(name);
     const had = this.reservedSlots.delete(name);
     if (had) this.evaluateBudgetState();
     return had;
+  }
+
+  private useSdkSlot(budget: WorkspaceMcpBudget, name: string): void {
+    this.sdkSlots.add(name);
+    budget.users.add(this.sdkSlots);
   }
 
   /**
@@ -1624,7 +1637,8 @@ export class McpClientManager {
     // "should restore health checks after failed server
     // rediscovery").
     const weReservedSlot =
-      reservation === 'reserved' && this.reservedSlots.has(serverName);
+      reservation === 'reserved' &&
+      (this.reservedSlots.has(serverName) || this.sdkSlots.has(serverName));
     // mark this name in
     // `freshReservations` so the `runWithDiscoveryTimeout` timeout
     // handler can distinguish fresh-reservation timeouts (release
@@ -1756,6 +1770,7 @@ export class McpClientManager {
         } catch {
           // best-effort transport cleanup
         }
+        this.sdkSlots.delete(serverName);
         this.releaseSlotName(serverName);
         this.clients.delete(serverName);
         this.connectedConfigKeys.delete(serverName);
@@ -2252,11 +2267,10 @@ export class McpClientManager {
 
     await Promise.all(disconnectionPromises);
     this.clients.clear();
-    if (this.sdkBudget?.users.delete(this.usesSdkServer)) {
-      for (const name of Object.keys(this.cliConfig.getRuntimeMcpServers())) {
-        this.sdkBudget.releaseUnused(name);
-      }
-    }
+    const sdkNames = [...this.sdkSlots];
+    this.sdkSlots.clear();
+    this.pool?.getBudget()?.users.delete(this.sdkSlots);
+    for (const name of sdkNames) this.releaseSlotName(name);
     this.connectedConfigKeys.clear();
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();
@@ -2284,6 +2298,7 @@ export class McpClientManager {
    */
   async disconnectServer(serverName: string): Promise<void> {
     this.cancelPoolAttempts(serverName);
+    this.sdkSlots.delete(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
@@ -3073,6 +3088,7 @@ export class McpClientManager {
    * Removes a server and its tools
    */
   private async removeServer(serverName: string): Promise<void> {
+    this.sdkSlots.delete(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
       this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
@@ -3248,7 +3264,8 @@ export class McpClientManager {
       // adding to the set. The `.has` guard ensures we only treat it
       // as a real reservation when the slot was actually taken.
       weReservedSlot =
-        reservation === 'reserved' && this.reservedSlots.has(serverName);
+        reservation === 'reserved' &&
+        (this.reservedSlots.has(serverName) || this.sdkSlots.has(serverName));
 
       // a server
       // that was refused at discovery time stays in
@@ -3394,6 +3411,7 @@ export class McpClientManager {
           } catch {
             // best-effort transport cleanup
           }
+          this.sdkSlots.delete(serverName);
           this.releaseSlotName(serverName);
           this.clients.delete(serverName);
           this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3653,6 +3671,9 @@ export class McpClientManager {
       }
     }
 
+    if (budget && !pool) this.useSdkSlot(budget, name);
+    else this.sdkSlots.delete(name);
+
     // An attempt for another target must not finish after this one.
     const overlay = this.cliConfig.getRuntimeMcpServers?.()[name];
     if (!overlay || connectionIdOf(name, overlay) !== newConnId) {
@@ -3718,8 +3739,6 @@ export class McpClientManager {
           sdkCallback,
         );
         this.clients.set(name, client);
-        this.sdkBudget = budget;
-        budget?.users.add(this.usesSdkServer);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
         await client.discover(this.cliConfig);
@@ -3755,7 +3774,8 @@ export class McpClientManager {
       }
       // Spawn failed — roll back Config overlay + budget reservation
       this.cliConfig.removeRuntimeMcpServer(name);
-      if (!budget && this.budgetMode !== 'off') this.releaseSlotName(name);
+      this.sdkSlots.delete(name);
+      this.releaseSlotName(name);
       // Clean up any partial state (including tools/prompts/resources from a
       // partial discover) so a failed runtime add leaves nothing behind.
       this.purgeServerRegistries(name);
@@ -3770,7 +3790,6 @@ export class McpClientManager {
         }
       }
       this.clients.delete(name);
-      budget?.releaseUnused(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3820,6 +3839,7 @@ export class McpClientManager {
     }
 
     this.cancelPoolAttempts(name);
+    this.sdkSlots.delete(name);
 
     // Detect whether this was shadowing a settings-layer entry
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
@@ -3863,12 +3883,7 @@ export class McpClientManager {
     this.dropRefusalEntry(name);
 
     // Release budget slot
-    const budget = this.pool?.getBudget();
-    if (budget) {
-      budget.releaseUnused(name);
-    } else if (this.budgetMode !== 'off') {
-      this.releaseSlotName(name);
-    }
+    this.releaseSlotName(name);
 
     return {
       name,

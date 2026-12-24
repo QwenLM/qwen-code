@@ -419,9 +419,99 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       await b.add(sdk);
       await a.remove();
       expect(budget.getReservedSlots()).toEqual(['srv']);
-      await b.registry.disableMcpServer('srv');
       await b.manager.stop();
       expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('releases the slot on disable and needs a free one on enable', async () => {
+      const [a, b] = [openSession('a'), openSession('b')];
+      const enable = () => {
+        b.config.setExcludedMcpServers([]);
+        return b.registry.discoverToolsForServer('srv');
+      };
+      await a.add(sdk);
+      await b.add(sdk);
+      await a.remove();
+      await b.registry.disableMcpServer('srv');
+      expect(budget.getReservedSlots()).toEqual([]);
+
+      budget.tryReserve('one');
+      budget.tryReserve('two');
+      await enable();
+      expect(b.hasTool()).toBe(false);
+      expect(budget.getRefusedServerNames()).toEqual(['srv']);
+      budget.release('one');
+      await enable();
+      expect(b.hasTool()).toBe(true);
+      expect(budget.getReservedSlots()).toEqual(['two', 'srv']);
+    });
+
+    it('releases the slot when a connect fails', async () => {
+      const session = openSession();
+      const error = new Error('server is down');
+      connect.mockRejectedValueOnce(error);
+      await expect(session.add(sdk)).rejects.toThrow();
+      expect(budget.getReservedSlots()).toEqual([]);
+
+      await session.add(sdk);
+      await session.registry.disableMcpServer('srv');
+      session.config.setExcludedMcpServers([]);
+      connect.mockRejectedValueOnce(error);
+      await session.registry.discoverToolsForServer('srv');
+      expect(budget.getReservedSlots()).toEqual([]);
+
+      connect.mockRejectedValueOnce(error);
+      await expect(
+        session.manager.readResource('srv', 'test://resource'),
+      ).rejects.toThrow('server is down');
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('leaves the slot to the stdio server that replaced it', async () => {
+      const session = openSession();
+      await session.add(sdk);
+      await session.add(stdio('new'));
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await pool.drainAll();
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('releases the slot when discovery finds the server excluded', async () => {
+      const { config, manager } = openSession();
+      await manager.addRuntimeMcpServer('channel_loop', sdk, 'client', {
+        firstParty: true,
+      });
+      expect(budget.getReservedSlots()).toEqual(['channel_loop']);
+      config.setExcludedMcpServers(['channel_loop']);
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('keeps the slot when it is removed and added in the same tick', async () => {
+      const session = openSession();
+      await session.add(sdk);
+      const removed = session.remove();
+      await session.add(sdk);
+      await removed;
+      expect(session.hasTool()).toBe(true);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+    });
+
+    it('does not keep the slot for a resource read of another server', async () => {
+      const a = openSession('a');
+      const b = openSession('b', { srv: stdio('settings') });
+      await b.manager.addRuntimeMcpServer('previous', sdk, 'client');
+      await b.manager.removeRuntimeMcpServer('previous', 'client');
+      await a.add(sdk);
+      connect.mockClear();
+      const finish = holdNextConnect();
+      const read = b.manager.readResource('srv', 'test://resource');
+      read.catch(() => undefined);
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+      await a.remove();
+      expect(budget.getReservedSlots()).toEqual([]);
+      finish(new Error('server is down'));
+      await expect(read).rejects.toThrow('server is down');
     });
 
     it('releases the slot when a pending server of another session fails last', async () => {
@@ -430,6 +520,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       const finish = holdNextConnect();
       const pending = b.add(stdio('other'));
       pending.catch(() => undefined);
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
       await a.remove();
       expect(budget.getReservedSlots()).toEqual(['srv']);
       finish(new Error('server is down'));

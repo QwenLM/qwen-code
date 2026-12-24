@@ -66,10 +66,10 @@ export class WorkspaceMcpBudget {
   private readonly reservedSlots = new Set<string>();
 
   /**
-   * Each tells whether it still uses a server name: the pool, and every
-   * session that has SDK servers, which live outside the pool.
+   * Each has the server names it uses: the pool, and every session with
+   * runtime SDK servers, which live outside the pool.
    */
-  readonly users = new Set<(serverName: string) => boolean>();
+  readonly users = new Set<Pick<ReadonlySet<string>, 'has'>>();
 
   /**
    * Server names refused during the most recent
@@ -184,7 +184,7 @@ export class WorkspaceMcpBudget {
 
   /** Releases the slot of a server name, unless something still uses it. */
   releaseUnused(serverName: string): void {
-    for (const uses of this.users) if (uses(serverName)) return;
+    for (const user of this.users) if (user.has(serverName)) return;
     this.release(serverName);
   }
 
