@@ -57,6 +57,7 @@ import {
   setArtifactLibraryRetainedRecordsHookForTest,
   type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
+import { collectSessionArtifactSnapshotsForDeletion } from './session-artifact-deletion-scan.js';
 import type {
   PrefetchedPromptTimeIdentity,
   PromptTimeScanLimits,
@@ -5126,46 +5127,6 @@ export class SessionService {
     }
   }
 
-  private async collectSessionArtifactSnapshots(
-    filePath: string,
-    sessionId: string,
-  ): Promise<PersistedSessionArtifact[]> {
-    const artifacts = new Map<string, PersistedSessionArtifact>();
-    const stream = fs.createReadStream(filePath);
-    const lines = readline.createInterface({
-      input: stream,
-      crlfDelay: Infinity,
-    });
-    try {
-      for await (const line of lines) {
-        for (const record of jsonl.parseLineTolerant<ChatRecord>(
-          line,
-          filePath,
-        )) {
-          if (
-            record.sessionId !== sessionId ||
-            !isSessionArtifactRecord(record)
-          )
-            continue;
-          for (const artifact of rebuildSessionArtifactSnapshot(
-            [record],
-            sessionId,
-          )?.artifacts ?? []) {
-            const id = getWebPreviewSnapshotId(artifact);
-            if (id) artifacts.set(id, artifact);
-          }
-        }
-      }
-    } catch {
-      // Unreadable history must not prevent deleting the session. Keep files
-      // whose ownership cannot be established instead of scanning other projects.
-    } finally {
-      lines.close();
-      stream.destroy();
-    }
-    return [...artifacts.values()];
-  }
-
   private async removeSessionTranscripts(
     sessionId: string,
     options: RemoveSessionOptions = {},
@@ -5268,9 +5229,10 @@ export class SessionService {
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
         artifactSnapshots.push(
-          ...(await this.collectSessionArtifactSnapshots(
+          ...(await collectSessionArtifactSnapshotsForDeletion(
             identity.filePath,
             sessionId,
+            this.storage.getRuntimeBaseDir(),
           )),
         );
         const prepared = await this.prepareUsageSalvageBestEffort(
