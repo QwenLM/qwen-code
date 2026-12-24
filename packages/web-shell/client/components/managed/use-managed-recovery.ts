@@ -77,6 +77,18 @@ export function useManagedRecovery(
     [key],
   );
 
+  const publishHeld = useCallback(
+    (next?: ManagedSessionRecovery) => {
+      if (next === currentValue.current) return;
+      currentValue.current = next;
+      setSnapshot((current) => ({
+        ...(current.key === key ? current : { key }),
+        value: next,
+      }));
+    },
+    [key],
+  );
+
   const accept = useCallback(
     (
       incoming?: ManagedSessionRecovery,
@@ -102,7 +114,15 @@ export function useManagedRecovery(
       // 同一轮次连续两次读到缺失才接受，避免一次读就收回发送能力造成闪烁
       return count > 1
         ? { value: incoming, held: false }
-        : { value: current, held: true };
+        : {
+            // Keep the trusted send verdict but adopt the latest operation
+            // availability so a withdrawn action cannot be submitted on held
+            // evidence.
+            value: current
+              ? { ...current, actions: incoming.actions }
+              : current,
+            held: true,
+          };
     },
     [],
   );
@@ -118,12 +138,13 @@ export function useManagedRecovery(
     const decision = accept(summary.recovery);
     if (decision.held) {
       setPending(true);
+      publishHeld(decision.value);
       return;
     }
     setPending(false);
     trustedCanSend.current = summary.capabilities.canSend;
     publish(decision.value);
-  }, [accept, publish, summary]);
+  }, [accept, publish, publishHeld, summary]);
 
   const read = useCallback(async () => {
     const api = provider.recovery;
@@ -139,8 +160,10 @@ export function useManagedRecovery(
         await refreshRef.current();
         return;
       }
-      if (accept(next).held) {
+      const decision = accept(next);
+      if (decision.held) {
         setPending(true);
+        publishHeld(decision.value);
         return;
       }
       setPending(false);
@@ -157,7 +180,7 @@ export function useManagedRecovery(
           error: String(error),
         }));
     }
-  }, [accept, publish, provider, clientId, sessionId, key]);
+  }, [accept, publish, publishHeld, provider, clientId, sessionId, key]);
 
   useEffect(() => {
     if (!interactive || !provider.recovery || !pollRecovery) return;
@@ -204,6 +227,7 @@ export function useManagedRecovery(
     const api = provider.recovery;
     const abort = lifetime.current;
     if (!sessionId || !abort || abort.signal.aborted) return;
+    const startingTurnId = summaryRef.current?.activeTurnId;
     const refreshedSummary = await Promise.resolve(refreshRef.current()).catch(
       () => undefined,
     );
@@ -214,12 +238,18 @@ export function useManagedRecovery(
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
-      const expectedTurnId = refreshedSummary
-        ? refreshedSummary.activeTurnId
-        : summaryRef.current?.activeTurnId;
+      const latestTurnId = summaryRef.current?.activeTurnId;
+      const expectedTurnId =
+        latestTurnId !== startingTurnId
+          ? latestTurnId
+          : refreshedSummary
+            ? refreshedSummary.activeTurnId
+            : latestTurnId;
       if (next.turnId !== expectedTurnId) return;
-      if (accept(next).held) {
+      const decision = accept(next);
+      if (decision.held) {
         setPending(true);
+        publishHeld(decision.value);
         return;
       }
       setPending(false);
@@ -234,7 +264,7 @@ export function useManagedRecovery(
     } catch {
       // Preserve any freshly loaded summary verdict when the follow-up query fails.
     }
-  }, [accept, publish, provider, clientId, sessionId]);
+  }, [accept, publish, publishHeld, provider, clientId, sessionId]);
 
   const summaryVerdict = summary?.recovery;
   const valueDiffersFromSummary =

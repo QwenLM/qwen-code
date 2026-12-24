@@ -1,0 +1,305 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import type {
+  ManagedExternalReattachResult,
+  ManagedSessionRecovery,
+} from './managed-agent-provider';
+import { ManagedExternalReattachBanner } from './ManagedExternalReattachBanner';
+import {
+  EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS,
+  type ConfirmExternalReattachRequest,
+} from './ConfirmExternalReattachDialog';
+
+function makeRecovery(
+  overrides: Partial<ManagedSessionRecovery> = {},
+): ManagedSessionRecovery {
+  return {
+    state: 'operator_required',
+    reasonCode: 'recovery_blocked',
+    turnId: 't1',
+    nextTurnAllowed: false,
+    actions: {
+      recheck: false,
+      cancel: false,
+      continueInNewSession: true,
+      confirmReattach: true,
+    },
+    ...overrides,
+  };
+}
+
+describe('ManagedExternalReattachBanner resilience', () => {
+  let host: HTMLDivElement;
+  let portalContainer: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    portalContainer = document.createElement('div');
+    document.body.appendChild(host);
+    document.body.appendChild(portalContainer);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    portalContainer.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function renderBanner(props: {
+    recovery?: ManagedSessionRecovery;
+    onConfirmReattach?: (
+      request: ConfirmExternalReattachRequest,
+    ) => Promise<ManagedExternalReattachResult>;
+    onRefreshRecovery?: () => Promise<void>;
+    onFocusFallback?: () => void;
+  }) {
+    const onRefreshRecovery =
+      props.onRefreshRecovery ??
+      vi.fn<() => Promise<void>>().mockResolvedValue();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalContainer}>
+            <ManagedExternalReattachBanner
+              sessionId="sess-1"
+              recovery={props.recovery}
+              interactive={true}
+              onConfirmReattach={props.onConfirmReattach}
+              onRefreshRecovery={onRefreshRecovery}
+              onFocusFallback={props.onFocusFallback}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    return { onRefreshRecovery };
+  }
+
+  it('invalidates the stale action after success and focuses the success close button', async () => {
+    const onConfirmReattach = vi.fn().mockResolvedValue({
+      operationId: 'op-success',
+      sessionId: 'sess-1',
+      workspaceId: 'ws-1',
+      clearedBindingIds: ['b-1'],
+      state: 'reattached',
+      replayed: false,
+    });
+    const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    const staleRecovery = makeRecovery();
+    await renderBanner({
+      recovery: staleRecovery,
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-banner]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-trigger]'),
+    ).toBeNull();
+    const successClose = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-external-reattach-success] button',
+    )!;
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(successClose);
+    });
+
+    // Refresh still failing keeps the same stale recovery object; the entry stays hidden.
+    await renderBanner({
+      recovery: staleRecovery,
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-banner]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-trigger]'),
+    ).toBeNull();
+
+    // A fresh server response explicitly offering the action enables it again.
+    await renderBanner({
+      recovery: makeRecovery({
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: true,
+        },
+      }),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-banner]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-trigger]'),
+    ).not.toBeNull();
+  });
+
+  it('falls back to session focus when the trigger is gone and Escape closes the dialog', async () => {
+    const onConfirmReattach = vi.fn();
+    const onFocusFallback = vi.fn();
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onFocusFallback,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await renderBanner({
+      recovery: makeRecovery({
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+      onFocusFallback,
+    });
+    const dialog = portalContainer.querySelector<HTMLElement>(
+      '[data-web-shell-external-reattach-dialog]',
+    )!;
+    expect(dialog).not.toBeNull();
+    await act(async () => {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).toBeNull();
+    await vi.waitFor(() => {
+      expect(onFocusFallback).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('restores close and retry after a hung confirmation times out while preserving the idempotency key', async () => {
+    vi.useFakeTimers();
+    const calls: ConfirmExternalReattachRequest[] = [];
+    const onConfirmReattach = vi.fn(
+      (request: ConfirmExternalReattachRequest) => {
+        calls.push(request);
+        return new Promise<ManagedExternalReattachResult>(() => undefined);
+      },
+    );
+    const onRefreshRecovery = vi.fn<() => Promise<void>>().mockResolvedValue();
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    const confirmBtn = () =>
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )!;
+    await act(async () => {
+      confirmBtn().click();
+    });
+    expect(confirmBtn().disabled).toBe(true);
+
+    const dialog = portalContainer.querySelector<HTMLElement>(
+      '[data-web-shell-external-reattach-dialog]',
+    )!;
+    await act(async () => {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).not.toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS);
+    });
+    expect(calls[0]?.signal?.aborted).toBe(true);
+    expect(confirmBtn().disabled).toBe(false);
+    expect(confirmBtn().textContent).toContain('Retry confirmation');
+    expect(
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]')
+        ?.textContent,
+    ).toContain('not acknowledged in time');
+
+    await act(async () => {
+      confirmBtn().click();
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.idempotencyKey).toBe(calls[0]?.idempotencyKey);
+
+    await act(async () => {
+      vi.advanceTimersByTime(EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS);
+    });
+    expect(confirmBtn().disabled).toBe(false);
+    await act(async () => {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).toBeNull();
+  });
+});

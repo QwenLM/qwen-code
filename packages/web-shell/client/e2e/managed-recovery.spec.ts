@@ -11,6 +11,7 @@ async function installRecovery(
     state?: 'ready' | 'operator_required';
     language?: 'en' | 'zh-CN';
     theme?: 'light' | 'dark';
+    reattach?: boolean;
   } = {},
 ) {
   const errors: string[] = [];
@@ -70,6 +71,22 @@ async function installRecovery(
       actions: { recheck: false, cancel: false, continueInNewSession: false },
     };
     if (options.state === 'ready') summary.activeTurn!.status = 'completed';
+  }
+  if (options.reattach) {
+    summary.activeTurn!.status = 'completed';
+    summary.capabilities.canSend = true;
+    summary.recovery = {
+      state: 'operator_required',
+      reasonCode: 'recovery_blocked',
+      turnId: 't2',
+      nextTurnAllowed: false,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: true,
+        confirmReattach: true,
+      },
+    };
   }
   const operation = {
     operationId: 'cancel-original',
@@ -271,6 +288,29 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
     .fill('Verify effects before continuing');
   await expect(send).toBeEnabled();
   expect(scenario.writes).toEqual([]);
+  expect(scenario.errors).toEqual([]);
+});
+
+test('reattach banner keeps the composer send button reachable on short viewports @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const scenario = await installRecovery(page, false, { reattach: true });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toBeVisible();
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Message with the recovery banner visible');
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  await expect(submit).toBeEnabled();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await submit.click({ trial: true });
+  await expect(trigger).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect(trigger).toBeVisible();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await submit.click({ trial: true });
   expect(scenario.errors).toEqual([]);
 });
 

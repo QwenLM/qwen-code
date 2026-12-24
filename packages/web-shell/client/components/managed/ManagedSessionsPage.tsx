@@ -1168,6 +1168,12 @@ function ManagedSessionsContent({
   const composerRef = useRef<EditorHandle | null>(null);
   const [composerShellMode, setComposerShellMode] = useState(false);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
+  const focusAfterExternalReattach = useCallback(() => {
+    const composer = composerContainerRef.current?.querySelector<HTMLElement>(
+      '[contenteditable="true"], textarea:not([disabled])',
+    );
+    (composer ?? pageRef.current)?.focus();
+  }, []);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -4099,7 +4105,8 @@ function ManagedSessionsContent({
                       interactive={interactive}
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
-                      className={`${shellStyles.footer} pb-2`}
+                      onFocusFallback={focusAfterExternalReattach}
+                      className={`${shellStyles.footer} pb-2 max-sm:pb-0 [@media(max-height:520px)]:pb-0`}
                     />
                     <div className={home ? shellStyles.footer : undefined}>
                       <ManagedSessionProgress

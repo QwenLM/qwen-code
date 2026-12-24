@@ -254,3 +254,20 @@
   flex: 0 0 auto;
   min-height: 0;
 }
+
+/* The external-reattach banner shares the compact composer footer; keep the
+   transcript seed small enough that the send control and recovery trigger stay
+   inside the visible viewport on narrow and short screens. */
+@media (max-width: 640px) {
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .chatTranscript {
+    min-height: 48px;
+  }
+}
+
+@media (max-height: 520px) {
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .chatTranscript {
+    min-height: 40px;
+  }
+}

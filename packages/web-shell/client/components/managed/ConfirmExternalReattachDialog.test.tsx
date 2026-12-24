@@ -73,6 +73,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       request: ConfirmExternalReattachRequest,
     ) => Promise<ManagedExternalReattachResult>;
     onRefreshRecovery?: () => Promise<void>;
+    onFocusFallback?: () => void;
   }) {
     const onRefreshRecovery =
       props.onRefreshRecovery ??
@@ -87,6 +88,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
               interactive={props.interactive ?? true}
               onConfirmReattach={props.onConfirmReattach}
               onRefreshRecovery={onRefreshRecovery}
+              onFocusFallback={props.onFocusFallback}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -190,7 +192,9 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
         '[data-web-shell-external-reattach-dialog]',
       ),
     ).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
   });
 
   it('validates reason length and control characters and trims blank reason before submitting', async () => {

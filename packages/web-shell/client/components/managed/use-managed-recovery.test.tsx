@@ -336,4 +336,82 @@ describe('useManagedRecovery', () => {
     expect(current.value?.turnId).toBe('t1');
     expect(current.value?.state).toBe('ready');
   });
+
+  it('updates confirmReattach availability while holding a confirmed verdict', async () => {
+    const readyWithReattach: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
+    summary.recovery = readyWithReattach;
+    summary.capabilities = { canSend: true, canCancel: false };
+    vi.mocked(provider.recovery!.query).mockReturnValue(
+      new Promise<never>(() => undefined),
+    );
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+
+    summary = {
+      ...summary,
+      capabilities: { canSend: false, canCancel: false },
+      recovery: { ...miss },
+    };
+    await render();
+
+    expect(current.value?.state).toBe('ready');
+    expect(current.canSend).toBe(true);
+    expect(current.value?.actions.confirmReattach).toBeUndefined();
+  });
+
+  it('ignores a stale refresh result after the summary moves to another Turn', async () => {
+    summary.recovery = ready;
+    summary.capabilities = { canSend: true, canCancel: false };
+    let resolveQuery!: (value: ManagedSessionRecovery) => void;
+    vi.mocked(provider.recovery!.query).mockReturnValue(
+      new Promise<ManagedSessionRecovery>((resolve) => {
+        resolveQuery = resolve;
+      }),
+    );
+    const t1Summary = summary;
+    refresh.mockResolvedValueOnce(t1Summary);
+    await render();
+
+    let pendingRefresh!: Promise<void>;
+    await act(async () => {
+      pendingRefresh = current.refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+
+    summary = {
+      ...summary,
+      activeTurnId: 't2',
+      recovery: undefined,
+    };
+    await render();
+    expect(current.value).toBeUndefined();
+
+    await act(async () => {
+      resolveQuery({
+        ...ready,
+        turnId: 't1',
+        state: 'recovering',
+        nextTurnAllowed: false,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+          confirmReattach: true,
+        },
+      });
+      await pendingRefresh;
+    });
+
+    expect(current.value).toBeUndefined();
+  });
 });

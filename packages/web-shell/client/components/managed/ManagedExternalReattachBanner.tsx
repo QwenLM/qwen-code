@@ -21,6 +21,7 @@ export interface ManagedExternalReattachBannerProps {
     request: ConfirmExternalReattachRequest,
   ) => Promise<ManagedExternalReattachResult>;
   readonly onRefreshRecovery: () => Promise<void>;
+  readonly onFocusFallback?: () => void;
   readonly className?: string;
 }
 
@@ -35,6 +36,7 @@ export function ManagedExternalReattachBanner({
   interactive,
   onConfirmReattach,
   onRefreshRecovery,
+  onFocusFallback,
   className,
 }: ManagedExternalReattachBannerProps) {
   const recoveryText = useManagedRecoveryText();
@@ -42,7 +44,11 @@ export function ManagedExternalReattachBanner({
   const [successNotice, setSuccessNotice] = useState<
     SuccessNoticeState | undefined
   >();
+  const [confirmedRecovery, setConfirmedRecovery] = useState<
+    { sessionId: string; recovery?: ManagedSessionRecovery } | undefined
+  >();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const successCloseRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setDialogSessionId((current) =>
@@ -54,9 +60,14 @@ export function ManagedExternalReattachBanner({
   }, [sessionId]);
 
   const dialogOpen = Boolean(sessionId && dialogSessionId === sessionId);
+  const actionSuppressed =
+    confirmedRecovery !== undefined &&
+    confirmedRecovery.sessionId === sessionId &&
+    confirmedRecovery.recovery === recovery;
   const canConfirmReattach = Boolean(
     sessionId &&
       onConfirmReattach &&
+      !actionSuppressed &&
       recovery?.actions?.confirmReattach === true,
   );
   const visibleSuccess =
@@ -75,22 +86,37 @@ export function ManagedExternalReattachBanner({
     (result: ManagedExternalReattachResult) => {
       setDialogSessionId(undefined);
       setSuccessNotice({ sessionId: result.sessionId, state: result.state });
+      setConfirmedRecovery({ sessionId: result.sessionId, recovery });
       void onRefreshRecovery();
     },
-    [onRefreshRecovery],
+    [onRefreshRecovery, recovery],
   );
 
   const handleConflictRefresh = useCallback(() => {
     void onRefreshRecovery();
   }, [onRefreshRecovery]);
 
-  const handleCloseAutoFocus = useCallback((event: Event) => {
-    const trigger = triggerRef.current;
-    if (trigger?.isConnected) {
-      event.preventDefault();
-      trigger.focus();
-    }
-  }, []);
+  const handleCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const trigger = triggerRef.current;
+      if (trigger?.isConnected) {
+        event.preventDefault();
+        trigger.focus();
+        return;
+      }
+      const successClose = successCloseRef.current;
+      if (successClose?.isConnected) {
+        event.preventDefault();
+        successClose.focus();
+        return;
+      }
+      if (onFocusFallback) {
+        event.preventDefault();
+        onFocusFallback();
+      }
+    },
+    [onFocusFallback],
+  );
 
   if (!canConfirmReattach && !dialogOpen && !visibleSuccess) {
     return null;
@@ -98,7 +124,10 @@ export function ManagedExternalReattachBanner({
 
   return (
     <div
-      className={cn('flex flex-col gap-2', className)}
+      className={cn(
+        'flex flex-col gap-2 max-sm:gap-0 [@media(max-height:520px)]:gap-0',
+        className,
+      )}
       data-web-shell-external-reattach-container
     >
       {visibleSuccess && (
@@ -117,6 +146,7 @@ export function ManagedExternalReattachBanner({
           </AlertDescription>
           <AlertAction>
             <Button
+              ref={successCloseRef}
               type="button"
               variant="ghost"
               size="icon-xs"
@@ -138,9 +168,9 @@ export function ManagedExternalReattachBanner({
             'managed.recovery.externalReattach.bannerTitle',
           )}
           data-web-shell-external-reattach-banner
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] bg-[var(--warning-bg)] px-3 py-2 text-sm text-foreground"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] bg-[var(--warning-bg)] px-3 py-2 text-sm text-foreground max-sm:gap-1 max-sm:py-1 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:py-1"
         >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2 [@media(max-height:520px)]:hidden">
             <RotateCcwIcon
               className="mt-0.5 size-4 shrink-0 text-[var(--warning-color)]"
               aria-hidden="true"
@@ -149,7 +179,7 @@ export function ManagedExternalReattachBanner({
               <p className="font-medium leading-snug text-foreground">
                 {recoveryText('managed.recovery.externalReattach.bannerTitle')}
               </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-xs leading-relaxed text-muted-foreground max-sm:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
                   'managed.recovery.externalReattach.bannerDescription',
                 )}

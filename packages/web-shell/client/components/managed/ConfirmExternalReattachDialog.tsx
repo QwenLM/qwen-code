@@ -50,6 +50,15 @@ interface PendingIdempotencyState {
   readonly key: string;
 }
 
+export const EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS = 30_000;
+
+const CONFIRM_TIMEOUT_ERROR: ExternalReattachErrorInfo = {
+  messageKey: 'managed.recovery.externalReattach.error.unconfirmed',
+  retryable: true,
+  shouldRefreshRecovery: false,
+  clearIdempotencyKey: false,
+};
+
 export function ConfirmExternalReattachDialog({
   open,
   sessionId,
@@ -74,7 +83,14 @@ export function ConfirmExternalReattachDialog({
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingKeyRef = useRef<PendingIdempotencyState | undefined>(undefined);
+  const clearConfirmTimeout = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -82,12 +98,14 @@ export function ConfirmExternalReattachDialog({
       mountedRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
+      clearConfirmTimeout();
     };
-  }, []);
+  }, [clearConfirmTimeout]);
 
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    clearConfirmTimeout();
     submittingRef.current = false;
     pendingKeyRef.current = undefined;
     setSubmitting(false);
@@ -96,22 +114,24 @@ export function ConfirmExternalReattachDialog({
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      clearConfirmTimeout();
       submittingRef.current = false;
       pendingKeyRef.current = undefined;
     };
-  }, [sessionId]);
+  }, [clearConfirmTimeout, sessionId]);
 
   useEffect(() => {
     if (!open) {
       abortRef.current?.abort();
       abortRef.current = null;
+      clearConfirmTimeout();
       submittingRef.current = false;
       pendingKeyRef.current = undefined;
       setSubmitting(false);
       setReason('');
       setSubmitError(undefined);
     }
-  }, [open]);
+  }, [clearConfirmTimeout, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -205,6 +225,16 @@ export function ConfirmExternalReattachDialog({
     submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(undefined);
+    const timeoutId = setTimeout(() => {
+      if (timeoutRef.current === timeoutId) timeoutRef.current = null;
+      if (!mountedRef.current || abort.signal.aborted) return;
+      abort.abort();
+      if (abortRef.current === abort) abortRef.current = null;
+      submittingRef.current = false;
+      setSubmitting(false);
+      setSubmitError(CONFIRM_TIMEOUT_ERROR);
+    }, EXTERNAL_REATTACH_CONFIRM_TIMEOUT_MS);
+    timeoutRef.current = timeoutId;
 
     try {
       const result = await onConfirm({
@@ -213,12 +243,20 @@ export function ConfirmExternalReattachDialog({
         requestId: managedRequestId(),
         signal: abort.signal,
       });
+      if (timeoutRef.current === timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutRef.current = null;
+      }
       if (!mountedRef.current || abort.signal.aborted) return;
       pendingKeyRef.current = undefined;
       submittingRef.current = false;
       setSubmitting(false);
       onConfirmed(result);
     } catch (error) {
+      if (timeoutRef.current === timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutRef.current = null;
+      }
       if (!mountedRef.current || abort.signal.aborted) return;
       const classified = classifyExternalReattachError(error);
       if (classified.clearIdempotencyKey) {
@@ -231,6 +269,10 @@ export function ConfirmExternalReattachDialog({
         onConflictRefresh?.();
       }
     } finally {
+      if (timeoutRef.current === timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutRef.current = null;
+      }
       if (abortRef.current === abort) {
         abortRef.current = null;
       }
