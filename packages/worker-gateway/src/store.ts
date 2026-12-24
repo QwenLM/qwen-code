@@ -389,7 +389,7 @@ export class SqliteGatewayStore implements GatewayStore {
   #closed = false;
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
+    if (dbPath !== ':memory:' && !dbPath.startsWith('file:')) {
       fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     }
     this.#db = new DatabaseSync(dbPath);
