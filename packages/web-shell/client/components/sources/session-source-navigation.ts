@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
-import { openRemoteSession, openSessionLink } from '../messages/session-link';
+import type { useOpenRemoteSession } from '../../hooks/use-open-remote-session';
 
 export type SessionLocator = Extract<
   SessionSource['locator'],
@@ -19,6 +19,8 @@ export const SessionSourceNavigation = createContext<
 export function sessionSourceNavigation(
   parentSessionId: string | undefined,
   owner: { isCurrent(): boolean },
+  openLocal: (sessionId: string, workspaceCwd: string) => void,
+  openRemote: ReturnType<typeof useOpenRemoteSession>,
   lockedWorkspaceCwd?: string,
   getHostOpener?: HostSessionSourceOpener,
 ) {
@@ -42,19 +44,10 @@ export function sessionSourceNavigation(
     }
     return () => {
       if (!owner.isCurrent()) return;
-      const { sessionId } = locator;
       if (locator.scope === 'local') {
-        openSessionLink(
-          `${sessionId}?${new URLSearchParams({ workspace: locator.workspaceCwd })}`,
-        );
+        openLocal(locator.sessionId, locator.workspaceCwd);
       } else {
-        const { daemonLink, workspaceId, workspaceGeneration } = locator;
-        openRemoteSession({
-          sessionId,
-          daemonLink,
-          workspaceId,
-          workspaceGeneration,
-        });
+        openRemote(locator, false, { isCurrent: () => owner.isCurrent() });
       }
     };
   };

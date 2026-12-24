@@ -5484,21 +5484,6 @@ export function App({
     [artifactsProvider, connection.sessionId],
   );
   const sourcesState = useSessionSources();
-  const resolveSessionSource = useMemo(
-    () =>
-      sessionSourceNavigation(
-        connection.sessionId,
-        sourcesState.owner,
-        lockedWorkspaceCwd,
-        getSessionSourceOpener,
-      ),
-    [
-      connection.sessionId,
-      sourcesState.owner,
-      lockedWorkspaceCwd,
-      getSessionSourceOpener,
-    ],
-  );
   const refreshSources = sourcesState.refresh;
   const [sourceRegistrationRetries, setSourceRegistrationRetries] = useState<
     Array<() => Promise<void>>
@@ -20650,6 +20635,25 @@ export function App({
       resumeChatBottomFollow,
       reportError,
       showChat,
+    ],
+  );
+  const resolveSessionSource = useMemo(
+    () =>
+      sessionSourceNavigation(
+        connection.sessionId,
+        sourcesState.owner,
+        handleOpenSessionFromOverview,
+        openRemoteSession,
+        lockedWorkspaceCwd,
+        getSessionSourceOpener,
+      ),
+    [
+      connection.sessionId,
+      sourcesState.owner,
+      handleOpenSessionFromOverview,
+      openRemoteSession,
+      lockedWorkspaceCwd,
+      getSessionSourceOpener,
     ],
   );
   const handleOpenManagedSessionFromOverview = useCallback(

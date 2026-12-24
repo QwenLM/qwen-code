@@ -102,6 +102,8 @@ describe('delegated sessions in Sources', () => {
     document.body.append(container);
     root = createRoot(container);
     const onOpen = vi.fn();
+    const openLocal = vi.fn();
+    const openRemote = vi.fn();
     act(() =>
       root!.render(
         <I18nProvider language="en">
@@ -109,6 +111,8 @@ describe('delegated sessions in Sources', () => {
             value={sessionSourceNavigation(
               'parent',
               state.owner,
+              openLocal,
+              openRemote,
               locked,
               resolve,
             )}
@@ -124,29 +128,29 @@ describe('delegated sessions in Sources', () => {
           `button[aria-label^="${name}"]`,
         ),
       onOpen,
+      openLocal,
+      openRemote,
       state,
     };
   }
 
-  it('opens local and linked sessions through their respective events and leaves external entries inactive', () => {
-    const { button, onOpen, state } = render();
-    const events: unknown[] = [];
-    const receive = (e: Event) => events.push((e as CustomEvent).detail);
-    window.addEventListener('qwen:open-session', receive, { once: true });
-    window.addEventListener('qwen:open-remote-session', receive, {
-      once: true,
-    });
-    button('Open session local')!.click();
-    button('Open session remote')!.click();
-    expect(events).toEqual([
-      { sessionId: 'child', workspaceCwd: '/a & b', source: 'session-link' },
-      {
-        sessionId: 'other',
-        daemonLink: 'build',
-        workspaceId: 'ws',
-        workspaceGeneration: 'gen',
-      },
-    ]);
+  it('opens sources only in the originating shell and leaves external entries inactive', () => {
+    const { button, onOpen, state, openLocal, openRemote } = render();
+    const otherShell = vi.fn();
+    window.addEventListener('qwen:open-session', otherShell);
+    window.addEventListener('qwen:open-remote-session', otherShell);
+    try {
+      button('Open session local')!.click();
+      button('Open session remote')!.click();
+      expect(openLocal).toHaveBeenCalledExactlyOnceWith('child', '/a & b');
+      expect(openRemote).toHaveBeenCalledExactlyOnceWith(remote, false, {
+        isCurrent: expect.any(Function),
+      });
+      expect(otherShell).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('qwen:open-session', otherShell);
+      window.removeEventListener('qwen:open-remote-session', otherShell);
+    }
     expect(button('Open session external')).toBeNull();
     expect(container!.textContent).toContain('Display only');
     expect(container!.innerHTML).not.toContain('host-ref');
