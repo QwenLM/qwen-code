@@ -596,14 +596,13 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
           content: [{ type: 'text', text: 'm2' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     // Spliced out, so the next batch's drain is empty.
     expect(
       await handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
         sessionId: session.sessionId,
       }),
-    ).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    ).toEqual({ messages: [], items: [] });
 
     release?.();
     await prompt;
@@ -706,7 +705,6 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         },
         { messageId: 'media-2', displayText: '', content: [image] },
       ],
-      hasQueuedPrompt: false,
     });
 
     release?.();
