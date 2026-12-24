@@ -1648,9 +1648,12 @@ export class HostedWorkspaceBroker {
             : undefined,
           typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
         );
+        // The Broker recovers a Runtime binding before it forwards a request to
+        // the Worker, so one refused for another recovery started nothing.
         const contended =
           response.status === 503 &&
-          parsed['code'] === 'tenant_guard_contended' &&
+          (parsed['code'] === 'tenant_guard_contended' ||
+            parsed['code'] === 'runtime_reconcile_in_progress') &&
           parsed['retryable'] === true;
         if (
           contended &&
