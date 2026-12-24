@@ -210,8 +210,10 @@ function isNewerSnapshot(
   candidate: DaemonSessionArtifact,
   current: DaemonSessionArtifact,
 ): boolean {
-  const candidateMs = Date.parse(candidate.updatedAt || candidate.createdAt);
-  const currentMs = Date.parse(current.updatedAt || current.createdAt);
+  // `updatedAt` moves on a reference-only re-record, so version order must come
+  // from the immutable `createdAt`.
+  const candidateMs = Date.parse(candidate.createdAt);
+  const currentMs = Date.parse(current.createdAt);
   if (Number.isFinite(candidateMs) && Number.isFinite(currentMs)) {
     return candidateMs >= currentMs;
   }
