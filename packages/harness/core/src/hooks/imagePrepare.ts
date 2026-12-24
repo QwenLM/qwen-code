@@ -20,10 +20,12 @@ export interface ImagePrepareInput {
   failureMode?: 'keep' | 'throw';
 }
 
-/** Host request; model metadata is resolved before dispatching the event. */
-export interface ImagePrepareRequest extends Omit<ImagePrepareInput, 'imageModel'> {
-  modelKey?: string;
-}
+/** Host request; callers can supply ownership from an existing model selection. */
+export type ImagePrepareRequest = Omit<ImagePrepareInput, 'imageModel'> &
+  (
+    | { imageModel: ImagePrepareInput['imageModel']; modelKey?: never }
+    | { imageModel?: never; modelKey?: string }
+  );
 
 export interface ImagePreparationContext {
   config?: Config;

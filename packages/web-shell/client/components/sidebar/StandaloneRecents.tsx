@@ -753,6 +753,9 @@ export function StandaloneRecents({
               ? sidebarStyles.projectsHeader
               : `${workspaceStyles.headerRow} group`
           }
+          data-has-actions={
+            archiveState === 'active' && onNewSession ? 'true' : undefined
+          }
         >
           <button
             type="button"

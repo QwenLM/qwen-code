@@ -942,7 +942,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
 // on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
 // with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_183_547;
+// Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
+// measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
+// CSS bytes). Keep the existing 713 / 1,713 margins.
+// Merging main f6af194a4619 (#21619 aux model control plane, #22007 turn
+// header tooltip, plus earlier #21783/#21939/#21860) onto the 3e38189d6985 row
+// measures 2,197,587 injected JS bytes on Node 26.12.1 (component CSS
+// 2,031,580). Re-track with the same 713 / 1,713 margins.
+// Chat noise modes (MessageList noise projection with transcript-stubbed filter
+// hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
+// Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_182_267;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
