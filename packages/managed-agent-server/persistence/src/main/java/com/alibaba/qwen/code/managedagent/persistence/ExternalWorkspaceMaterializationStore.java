@@ -121,6 +121,8 @@ public final class ExternalWorkspaceMaterializationStore {
             long revision = registration.registrationRevision();
             if (registration.ephemeral() && !tenant.equals(registration.ephemeralTenantId())
                     || !registeredAliasId.equals(registration.tenantWorkspaceId())
+                    || (registration.privateOwnerActorId() != null
+                            && !registration.privateOwnerActorId().equals(ownerActorId))
                     || !physical.equals(storageRow.get("physical_id"))
                     || !(storageRow.get("registration_revision") instanceof Number rowRevision
                             && rowRevision.longValue() == revision)

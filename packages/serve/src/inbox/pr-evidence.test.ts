@@ -33,6 +33,7 @@ import { startDaemonInboxAgent } from './daemon-agent.js';
 import type { InboxAgentExecutor } from './executor.js';
 import * as github from './pr-evidence-github.js';
 import * as admission from './restricted-admission.js';
+import { createInboxRestrictedTurns } from './restricted-turn.js';
 
 const it = test.skipIf(process.platform === 'win32');
 const head = 'a'.repeat(40);
@@ -607,7 +608,53 @@ it('requires the exact completed turn before another read, then validates thread
     ready.decision!.id,
     sessionId,
   );
-  const receipt = { id: 'r', turnId: 'actual-turn', sessionId };
+  const turns = createInboxRestrictedTurns(deps.registry, ws);
+  const row = await turns.run(
+    {
+      workspaceId,
+      sessionId,
+      key,
+      caseId: c.id,
+      decisionId: ready.decision!.id,
+      action: 'dispatch_playbook',
+    },
+    'test',
+    rt,
+    {
+      extMethod: async (_, params) => {
+        const promptId = params['promptId'];
+        const turnId = 'actual-turn';
+        const path =
+          createWorkspaceRuntimeSessionService(rt).getSessionTranscriptPath(
+            sessionId,
+          );
+        await writeFile(
+          path,
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: null,
+            version: '0.30.9',
+            sessionId,
+            cwd: ws,
+            timestamp: new Date().toISOString(),
+            type: 'system',
+            subtype: 'turn_result',
+            promptId: turnId,
+            systemPayload: {
+              promptId,
+              state: 'completed',
+              stopReason: 'end_turn',
+              endedAt: Date.now(),
+            },
+          }) + '\n',
+          { flag: 'a' },
+        );
+        return { sessionId, promptId, terminal: 'completed', turnId };
+      },
+    },
+    () => {},
+  );
+  const receipt = { id: row.receiptId, turnId: 'actual-turn', sessionId };
   const running = store.acknowledge(c.id, key, receipt);
   expect(e.result(workspaceId, receipt)).toBeUndefined();
   const ledger = runWithWorkspaceRuntimeStorage(rt, () =>
@@ -616,31 +663,26 @@ it('requires the exact completed turn before another read, then validates thread
   const terminal = (
     turnId: string | undefined,
     terminal: string,
-    promptId = 'prompt',
+    promptId: string = row.promptId,
   ) =>
     writeFile(
       ledger,
       JSON.stringify({ v: 1, promptId, turnId, terminal, at: Date.now() }) +
         '\n',
     );
-  await terminal(receipt.turnId, 'completed');
+  const originalLedger = await readFile(ledger);
   expect(await e.refresh(running)).toBe(false);
   expect(e.result(workspaceId, receipt)).toBeUndefined();
-  const proof = {
-    workspaceId,
-    key,
-    receiptId: receipt.id,
-    sessionId,
-    turnId: receipt.turnId,
-    promptId: 'prompt',
-    terminal: 'completed' as const,
-  };
-  const completedTurn = vi.fn((_workspaceId: string, _key: string) => proof);
+  const proof = turns.completedTurn(workspaceId, key)!;
+  const completedTurn = vi.fn(turns.completedTurn);
   const verified = { ...deps, completedTurn };
   const reader = createInboxPrEvidence(verified);
   for (const field of [
     'workspaceId',
     'key',
+    'caseId',
+    'decisionId',
+    'action',
     'receiptId',
     'sessionId',
     'turnId',
@@ -667,7 +709,7 @@ it('requires the exact completed turn before another read, then validates thread
     ledger,
     JSON.stringify({
       v: 1,
-      promptId: 'prompt',
+      promptId: row.promptId,
       state: 'in_flight',
       at: Date.now(),
     }) + '\n',
@@ -677,7 +719,9 @@ it('requires the exact completed turn before another read, then validates thread
   expect(
     (await readFile(join(ws, 'calls'), 'utf8')).match(/query=/g),
   ).toHaveLength(2);
-  await terminal(receipt.turnId, 'completed');
+  await writeFile(ledger, Buffer.concat([originalLedger, originalLedger]));
+  expect(await reader.refresh(running)).toBe(false);
+  await writeFile(ledger, originalLedger);
   remote.check.conclusion = remote.rollup.state = 'SUCCESS';
   remote.pr.mergeStateStatus = 'CLEAN';
   remote.pr.reviewDecision = 'APPROVED';
@@ -703,9 +747,8 @@ it('requires the exact completed turn before another read, then validates thread
   expect(reader.snapshot(running)).toEqual(reader.result(workspaceId, receipt));
   const second = createInboxPrEvidence(verified);
   expect(await second.refresh(running)).toBe(true);
-  proof.promptId = 'other';
+  completedTurn.mockReturnValueOnce({ ...proof, promptId: 'other' });
   expect(reader.result(workspaceId, receipt)).toBeUndefined();
-  proof.promptId = 'prompt';
   expect(second.result(workspaceId, receipt)).toBeDefined();
   await terminal(receipt.turnId, 'cancelled');
   expect(second.result(workspaceId, receipt)).toBeUndefined();
