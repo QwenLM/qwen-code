@@ -7,10 +7,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
+import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { isNodeError } from '../utils/errors.js';
 import { gitEnv, runGit } from '../utils/git-branches.js';
 import {
@@ -335,39 +337,68 @@ export async function initializeLazyCheckout(
   await fs.writeFile(pending, base, { flag: 'wx', mode: 0o600 });
 }
 
+async function checkoutIdentity(cwd: string, pending: string) {
+  const [worktree, admin] = await Promise.all(
+    [cwd, path.dirname(pending)].map((dir) => fs.lstat(dir, { bigint: true })),
+  );
+  return `${worktree.dev}:${worktree.ino}:${admin.dev}:${admin.ino}`;
+}
+
 async function verifyLazyIndex(cwd: string, pending: string, listing: string) {
-  const base = await readFirstLineNoFollow(pending);
-  if (!base) throw new Error('Missing lazy worktree metadata');
+  const marker = await readFirstLineNoFollow(pending);
+  if (!marker) throw new Error('Missing lazy worktree metadata');
+  const [base, phase] = marker.split(' ');
   await verifyCheckout(cwd, pending, base);
+  const identity = await checkoutIdentity(cwd, pending);
+  if (
+    marker !== base &&
+    marker !== `${base} checkout ${identity}` &&
+    marker !== `${base} index ${identity}`
+  ) {
+    throw new Error('Lazy worktree recovery identity changed');
+  }
   await runGit(cwd, ['diff-index', '--quiet', '--cached', base, '--']);
   const files: string[] = [];
   const initial = new Set<string>();
+  // update-index commits all flags together. A mixed index is never ours.
+  const cleared =
+    phase === 'index' && !listing.startsWith('S ') && !listing.includes('\0S ');
   for (const entry of listing.split('\0')) {
     if (!entry) continue;
     const name = entry.slice(2);
+    const startup = startupFile(name);
     if (
       name.includes('\uFFFD') ||
-      !entry.startsWith(startupFile(name) ? 'H ' : 'S ')
+      !entry.startsWith(startup || cleared ? 'H ' : 'S ')
     )
       throw new Error('Lazy worktree index changed');
-    if (entry.startsWith('S ')) files.push(name);
-    else initial.add(name);
+    if (startup) initial.add(name);
+    else files.push(name);
   }
   if (!files.length) throw new Error('Missing lazy worktree index');
-  return { base, files, initial };
+  return { base, files, initial, phase, cleared, identity };
 }
 
 async function checkStartupFiles(
   cwd: string,
   initial: Set<string>,
   files: string[],
+  retry: boolean,
 ) {
   const dirs = new Set(['.']);
-  for (const name of initial) {
-    for (let dir = path.dirname(name); !dirs.has(dir); dir = path.dirname(dir))
+  const tracked = retry ? new Set([...initial, ...files]) : initial;
+  const startupDirs = new Set(['.']);
+  for (const name of tracked) {
+    for (
+      let dir = path.dirname(name);
+      !dirs.has(dir);
+      dir = path.dirname(dir)
+    ) {
       dirs.add(dir);
+      if (initial.has(name)) startupDirs.add(dir);
+    }
   }
-  // Only descend through directories that Git created for startup inputs.
+  // Descend only through real directories that can contain expected files.
   const present = new Set<string>();
   const pending = ['.'];
   while (pending.length) {
@@ -379,11 +410,25 @@ async function checkStartupFiles(
       if (entry.isDirectory() && dirs.has(name)) pending.push(name);
       else if (
         dirs.has(name) ||
+        (!startupDirs.has(dir) && !tracked.has(name)) ||
+        (tracked.has(name) && !entry.isFile()) ||
         (entry.name === '.gitattributes' && !initial.has(name))
       )
         throw new Error('Lazy checkout startup directory changed');
       else present.add(name);
     }
+  }
+  if (retry) {
+    await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
+    for (const name of initial) {
+      if (!present.has(name))
+        throw new Error('Missing lazy worktree startup file');
+    }
+    await verifyExistingFiles(
+      cwd,
+      [...tracked].filter((name) => present.has(name)),
+    );
+    return files.filter((name) => !present.has(name));
   }
   for (const file of files) {
     let candidate = file;
@@ -393,6 +438,65 @@ async function checkStartupFiles(
       throw new Error('Lazy checkout conflicts with existing worktree files');
   }
   await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
+  return files;
+}
+
+async function fileDigest(file: string) {
+  const handle = await fs.open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false }))
+      hash.update(chunk);
+    return hash.digest('hex');
+  } finally {
+    await handle.close();
+  }
+}
+
+// A clean Git diff can hide a line-ending change. Compare actual checkout bytes
+// in bounded batches and never use the user's directory as the scratch prefix.
+async function verifyExistingFiles(cwd: string, names: string[]) {
+  for (let i = 0; i < names.length; i += 256) {
+    const batch = names.slice(i, i + 256);
+    const scratch = await fs.mkdtemp(
+      path.join(path.dirname(pendingPath(cwd)!), 'qwen-verify-'),
+    );
+    try {
+      await gitPaths(
+        cwd,
+        [
+          'checkout-index',
+          `--prefix=${scratch}/`,
+          '--ignore-skip-worktree-bits',
+        ],
+        batch,
+      );
+      for (const name of batch) {
+        const current = path.join(cwd, name);
+        const expected = path.join(scratch, name);
+        const [a, b] = await Promise.all([
+          fs.lstat(current),
+          fs.lstat(expected),
+        ]);
+        if (
+          !a.isFile() ||
+          a.nlink !== 1 ||
+          a.mode !== b.mode ||
+          a.size !== b.size ||
+          (await fileDigest(current)) !== (await fileDigest(expected))
+        ) {
+          throw new Error(
+            'Lazy checkout conflicts with existing worktree files',
+          );
+        }
+      }
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  }
 }
 
 export async function matchesLazyIndex(cwd: string, listing: string) {
@@ -412,19 +516,47 @@ export async function materializeLazyWorktree(cwd: string) {
   });
   try {
     if (!(await exists(pending))) return;
-    const { base, files, initial } = await verifyLazyIndex(
-      cwd,
-      pending,
-      await runGit(cwd, ['ls-files', '-v', '-z']),
-    );
-    await checkStartupFiles(cwd, initial, files);
-    await gitPaths(
-      cwd,
-      ['checkout-index', '--ignore-skip-worktree-bits'],
-      files,
-    );
-    await gitPaths(cwd, ['update-index', '--no-skip-worktree'], files);
-    await verifyCheckout(cwd, pending, base);
+    const inspect = async () =>
+      verifyLazyIndex(
+        cwd,
+        pending,
+        await runGit(cwd, ['ls-files', '-v', '-z']),
+      );
+    const { base, files, initial, phase, cleared, identity } = await inspect();
+    const recheck = async (expectedPhase: string, expectedCleared: boolean) => {
+      const checked = await inspect();
+      if (
+        checked.base !== base ||
+        checked.phase !== expectedPhase ||
+        checked.identity !== identity ||
+        checked.cleared !== expectedCleared
+      )
+        throw new Error('Lazy worktree changed during recovery');
+    };
+    const missing = await checkStartupFiles(cwd, initial, files, !!phase);
+    if (phase) await recheck(phase, cleared);
+    const mark = (next: 'checkout' | 'index') =>
+      atomicWriteFile(pending, `${base} ${next} ${identity}`, {
+        noFollow: true,
+      });
+    if (phase !== 'index') {
+      if (!phase) await mark('checkout');
+      if (missing.length)
+        await gitPaths(
+          cwd,
+          ['checkout-index', '--ignore-skip-worktree-bits'],
+          missing,
+        );
+      await mark('index');
+    } else if (missing.length) {
+      throw new Error('Lazy checkout files missing after checkout');
+    }
+    if (!cleared)
+      await gitPaths(cwd, ['update-index', '--no-skip-worktree'], files);
+    await recheck('index', true);
+    if (phase) await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
+    else if (await runGit(cwd, ['ls-files', '--deleted', '-z']))
+      throw new Error('Lazy checkout files missing after checkout');
     await fs.unlink(pending);
   } finally {
     await release();

@@ -36,6 +36,12 @@ For a new session, look for `lazy-worktree: git=` in `<runtime>/debug/daemon/dae
 
 Keep this scheduling declaration through settings and edits. It does not change the v1 disable key, event timing, trust, approvals or registration. A command declaring `false` must tolerate missing files and the isolated cwd becoming populated later. It cannot require a repository script. Validate with a real `SessionStart` marker before Q&A, mixed dependencies, and a first tool after the source branch advances.
 
+## S16.4: interrupted first checkout
+
+Inside the existing lock, a bare commit in `qwen-lazy` still requires the original collision check. Atomically record the commit, directory identity and checkout phase only after that check passes. Record the index phase before clearing skip bits. Git replaces the index atomically, so only this last phase may accept an entirely cleared index. Reject mixed flags, drift, missing startup files or missing files after checkout completion. Remove the marker only on success.
+
+On retry, walk real directories without following links. Compare existing tracked files against Git's checked-out bytes and modes in private scratch space, including line-ending conversion. Only write absent deferred paths to the worktree, never force replacement. Recheck the index and worktree before removing the marker. The lock serializes cooperating callers, not external Git or editor writes. Concurrent callers share the same lock. Test both failure windows, concurrent retry, edits, links and conflicts. The normal path does not rebuild or hash a second checkout.
+
 ## Validation and limits
 
-Use private Git and an isolated daemon. Compare file counts and bytes before and after text-only Q&A, then verify first read, reuse, clean main workspace and pinned content after main advances. Test conflicts, concurrent demand, restart and eager fallback. Scope is session operations, not a virtual filesystem for external programs. A crash during checkout may need manual recovery. No new UI controls.
+Use private Git and an isolated daemon. Compare file counts and bytes before and after text-only Q&A, then verify first read, reuse, clean main workspace and pinned content after main advances. Test conflicts, concurrent demand, restart and eager fallback. Scope is session operations, not a virtual filesystem for external programs. A partial file, a stale Git index lock, unknown pre-upgrade progress or a changed file requires manual inspection. Recovery uses temporary space for up to 256 existing files per batch, not a second persistent checkout. No new UI controls.

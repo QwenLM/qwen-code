@@ -55,6 +55,185 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(result.success).toBe(true);
     return result.worktree!.path;
   }
+  async function interrupt(
+    stage: 'partial' | 'checkout' | 'index' | 'committed',
+  ) {
+    await fs.writeFile(
+      path.join(root, '.gitattributes'),
+      'src/a text eol=crlf\n',
+    );
+    await fs.writeFile(path.join(root, 'src/a'), 'original\n');
+    await fs.chmod(path.join(root, 'src/a'), 0o755);
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'attributes');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    const admin = git(cwd, 'rev-parse', '--absolute-git-dir');
+    const bin = path.join(admin, 'bin');
+    await fs.mkdir(bin);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    await fs.writeFile(
+      path.join(bin, 'git'),
+      `#!/bin/sh
+case "$*" in
+  *'checkout-index --ignore-skip-worktree-bits'*)
+    case ${stage} in
+      partial) cat >/dev/null; "${real}" checkout-index --ignore-skip-worktree-bits src/a && exit 71;;
+      checkout) "${real}" "$@" && exit 71;;
+    esac;;
+  *'update-index --no-skip-worktree'*)
+    case ${stage} in
+      index) exit 71;;
+      committed) "${real}" "$@" && exit 71;;
+    esac;;
+esac
+exec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env['PATH'];
+    vi.stubEnv('PATH', `${bin}:${originalPath}`);
+    try {
+      await expect(materializeLazyWorktree(cwd)).rejects.toMatchObject({
+        code: 71,
+      });
+    } finally {
+      vi.stubEnv('PATH', originalPath);
+    }
+    expect(await isLazyWorktree(cwd)).toBe(true);
+    expect(git(cwd, 'ls-files', '-v', 'src/a')).toBe(
+      stage === 'committed' ? 'H src/a' : 'S src/a',
+    );
+    return cwd;
+  }
+
+  it.each(['partial', 'checkout', 'index', 'committed'] as const)(
+    'resumes %s without rewriting existing files',
+    async (stage) => {
+      const cwd = await interrupt(stage);
+      const file = path.join(cwd, 'src/a');
+      const before = await fs.stat(file, { bigint: true });
+      expect(await fs.readFile(file, 'utf8')).toBe('original\r\n');
+      expect((await fs.readdir(cwd)).includes('space\nand newline')).toBe(
+        stage !== 'partial',
+      );
+      await fs.writeFile(path.join(root, 'src/a'), 'moved');
+      git(root, 'commit', '-qam', 'advance');
+      await Promise.all([
+        materializeLazyWorktree(cwd),
+        materializeLazyWorktree(cwd),
+      ]);
+      expect(await fs.stat(file, { bigint: true })).toMatchObject({
+        ino: before.ino,
+        ctimeNs: before.ctimeNs,
+        mode: before.mode,
+      });
+      expect(
+        await fs.readFile(path.join(cwd, 'space\nand newline'), 'utf8'),
+      ).toBe('other');
+      expect(git(cwd, 'rev-parse', 'HEAD')).toBe(base);
+      expect(git(cwd, 'ls-files', '-v')).not.toMatch(/^S /m);
+      expect(git(cwd, 'status', '--porcelain')).toBe('');
+      expect(
+        (await fs.readdir(git(cwd, 'rev-parse', '--absolute-git-dir'))).filter(
+          (name) => /^qwen-(lazy|verify)/.test(name),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    'edit',
+    'mode',
+    'eol',
+    'symlink',
+    'hardlink',
+    'startup',
+    'extra',
+    'unexpected sibling',
+    'head',
+    'index',
+    'flag',
+    'directory',
+  ])('blocks retry after %s drift', async (kind) => {
+    const cwd = await interrupt('partial');
+    const a = path.join(cwd, 'src/a');
+    const missing = path.join(cwd, 'space\nand newline');
+    if (kind === 'edit') await fs.writeFile(a, 'user edit');
+    if (kind === 'mode') {
+      git(root, 'config', 'core.fileMode', 'false');
+      await fs.chmod(a, 0o644);
+    }
+    if (kind === 'eol') await fs.writeFile(a, 'original\n');
+    if (kind === 'symlink') {
+      await fs.rename(path.join(cwd, 'src'), path.join(root, 'saved'));
+      await fs.symlink(path.join(root, 'saved'), path.join(cwd, 'src'));
+    }
+    if (kind === 'hardlink') await fs.link(a, path.join(root, 'saved'));
+    if (kind === 'startup')
+      await fs.writeFile(path.join(cwd, 'AGENTS.md'), 'changed');
+    if (kind === 'extra') await fs.writeFile(missing, 'user file');
+    if (kind === 'unexpected sibling')
+      await fs.writeFile(path.join(cwd, 'src/other'), 'not tracked');
+    if (kind === 'head') {
+      git(root, 'commit', '--allow-empty', '-qm', 'advance');
+      git(cwd, 'update-ref', 'HEAD', git(root, 'rev-parse', 'HEAD'));
+    }
+    if (kind === 'index') git(cwd, 'update-index', '--force-remove', 'src/a');
+    if (kind === 'flag')
+      git(cwd, 'update-index', '--no-skip-worktree', 'src/a');
+    if (kind === 'directory') {
+      await fs.rename(cwd, `${cwd}-old`);
+      await fs.cp(`${cwd}-old`, cwd, { recursive: true });
+    }
+    const original = await fs.readFile(a);
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
+    expect(await fs.readFile(a)).toEqual(original);
+    expect(await isLazyWorktree(cwd)).toBe(true);
+    if (kind === 'extra')
+      expect(await fs.readFile(missing, 'utf8')).toBe('user file');
+    else expect(await fs.readdir(cwd)).not.toContain('space\nand newline');
+  });
+
+  it.each(['staged', 'deleted'])(
+    'does not finalize when a file is %s during recovery',
+    async (kind) => {
+      const cwd = await interrupt('partial');
+      const bin = path.join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'bin');
+      const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      await fs.writeFile(
+        path.join(bin, 'git'),
+        `#!/bin/sh
+case "$*" in
+  *'update-index --no-skip-worktree'*)
+    "${real}" "$@" || exit 1
+    ${kind === 'staged' ? 'echo edit > src/a && "' + real + '" add src/a' : 'rm src/a'}
+    exit $?;;
+esac
+exec "${real}" "$@"\n`,
+      );
+      vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+      await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
+      expect(await isLazyWorktree(cwd)).toBe(true);
+      if (kind === 'staged') expect(git(cwd, 'show', ':src/a')).toBe('edit');
+      else expect(await fs.readdir(path.join(cwd, 'src'))).toEqual([]);
+    },
+  );
+
+  it('does not repair a user deletion after the index committed', async () => {
+    const cwd = await interrupt('committed');
+    await fs.unlink(path.join(cwd, 'src/a'));
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
+    expect(await fs.readdir(path.join(cwd, 'src'))).toEqual([]);
+  });
+
+  it('still refuses an identical file before the first successful preflight', async () => {
+    const cwd = await create();
+    await fs.mkdir(path.join(cwd, 'src'));
+    await fs.writeFile(path.join(cwd, 'src/a'), 'original');
+    for (let i = 0; i < 2; i++)
+      await expect(materializeLazyWorktree(cwd)).rejects.toThrow(/conflicts/);
+  });
+
   it('checks out before running a newly registered command that needs files', async () => {
     const cwd = await create();
     const runner = new HookRunner();
