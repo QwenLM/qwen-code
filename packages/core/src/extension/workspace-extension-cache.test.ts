@@ -527,6 +527,68 @@ describe('workspace extension cache review regressions', () => {
     expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
   });
 
+  it('invalidates when a nested MCP release symlink retargets', async () => {
+    const pluginRoot = writePortablePlugin('mcp-link', 'v1');
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v1'), { recursive: true });
+    fs.mkdirSync(path.join(releases, 'v2'), { recursive: true });
+    fs.writeFileSync(path.join(releases, 'v1', 'run'), '#!/bin/sh\n');
+    fs.writeFileSync(path.join(releases, 'v2', 'run'), '#!/bin/sh\n');
+    fs.symlinkSync('v1', path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: {
+            type: 'stdio',
+            command: './releases/current/run',
+            cwd: './releases/current',
+          },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync('v2', path.join(releases, 'current'), 'dir');
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('invalidates when a declared portable hook symlink is removed', async () => {
+    const pluginRoot = writePortablePlugin('hook-link', 'v1');
+    fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, 'bin', 'real'),
+      '#!/bin/sh\nexit 0\n',
+      {
+        mode: 0o755,
+      },
+    );
+    fs.symlinkSync('real', path.join(pluginRoot, 'bin', 'current'));
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './bin/current', args: ['v1'] }] },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(firstHook(cold)).toBeDefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(pluginRoot, 'bin', 'current'));
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+    const fresh = manager();
+    await fresh.refreshCache();
+    expect(firstHook(fresh)).toBeUndefined();
+  });
+
   it('does not throw while stamping non-string workflow entries', async () => {
     const extDir = path.join(qwenHome, 'extensions', 'bad-workflows');
     fs.mkdirSync(extDir, { recursive: true });

@@ -318,6 +318,9 @@ export function collectExtensionSubresourceStamps(
       if (!watchPortableHookExecutables(root, stamps)) {
         return null;
       }
+      if (!watchPortableMcpPaths(root, stamps)) {
+        return null;
+      }
       continue;
     }
     for (const subDir of [
@@ -424,7 +427,72 @@ function watchPortableHookExecutables(
           continue;
         }
         if (!path.isAbsolute(normalized)) continue;
+        if (candidate.startsWith('./') && !candidate.includes('\\')) {
+          if (!addWatchedPath(path.resolve(root, candidate.slice(2)), stamps)) {
+            return false;
+          }
+        }
         if (!addWatchedPath(normalized, stamps)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function watchPortableMcpPaths(
+  root: string,
+  stamps: Map<string, string>,
+): boolean {
+  const mcpPath = path.join(root, 'mcp.json');
+  const { text, decline } = readRegularContainedText(mcpPath, root);
+  if (decline) return false;
+  if (text === undefined) return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    return true;
+  }
+  if (!parsed || typeof parsed !== 'object') return true;
+  const servers = (parsed as { mcpServers?: unknown }).mcpServers;
+  if (!servers || typeof servers !== 'object') return true;
+  const rootResolved = path.resolve(root);
+  const addDeclaredPath = (target: string): boolean => {
+    const resolved = path.resolve(target);
+    const rel = path.relative(rootResolved, resolved);
+    if (
+      rel === '..' ||
+      rel.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(rel)
+    ) {
+      return true;
+    }
+    return addWatchedPath(resolved, stamps);
+  };
+  for (const server of Object.values(servers)) {
+    if (!server || typeof server !== 'object') continue;
+    const { command, cwd } = server as { command?: unknown; cwd?: unknown };
+    if (
+      typeof command === 'string' &&
+      command.startsWith('./') &&
+      !command.includes('\\')
+    ) {
+      if (!addDeclaredPath(path.resolve(root, command.slice(2)))) {
+        return false;
+      }
+    }
+    if (typeof cwd === 'string' && !cwd.includes('${PLUGIN_DATA}')) {
+      const expanded = cwd.replaceAll('${PLUGIN_ROOT}', root);
+      let target: string | undefined;
+      if (expanded === './') {
+        target = root;
+      } else if (expanded.startsWith('./')) {
+        target = path.resolve(root, expanded.slice(2));
+      } else if (path.isAbsolute(expanded)) {
+        target = expanded;
+      }
+      if (target !== undefined && !addDeclaredPath(target)) {
+        return false;
       }
     }
   }
