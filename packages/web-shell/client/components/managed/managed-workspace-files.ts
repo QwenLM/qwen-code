@@ -23,6 +23,58 @@ const READ_TOO_LARGE = new Set([
   'workspace_file_too_large',
 ]);
 
+interface PendingManagedSave {
+  uploadId: string;
+  scopeRevision: string;
+  expectedHash: string;
+  hash: string;
+  text: string;
+  bytes: number;
+}
+
+const MAX_PENDING_SAVES = 16;
+const pendingSaves = new Map<string, PendingManagedSave>();
+
+function pendingScopePrefix(
+  sessionId: string,
+  clientId: string,
+  draftKey: string,
+) {
+  return `${JSON.stringify([sessionId, clientId, draftKey])}\0`;
+}
+
+function getPendingSave(key: string) {
+  const value = pendingSaves.get(key);
+  if (value) {
+    pendingSaves.delete(key);
+    pendingSaves.set(key, value);
+  }
+  return value;
+}
+
+function setPendingSave(key: string, value: PendingManagedSave) {
+  pendingSaves.delete(key);
+  pendingSaves.set(key, value);
+  while (pendingSaves.size > MAX_PENDING_SAVES) {
+    const oldest = pendingSaves.keys().next().value;
+    if (oldest === undefined) break;
+    pendingSaves.delete(oldest);
+  }
+}
+
+function clearPendingScope(prefix: string) {
+  for (const key of pendingSaves.keys()) {
+    if (key.startsWith(prefix)) pendingSaves.delete(key);
+  }
+}
+
+function prunePendingScope(prefix: string, scopeRevision: string) {
+  for (const [key, pending] of pendingSaves) {
+    if (key.startsWith(prefix) && pending.scopeRevision !== scopeRevision)
+      pendingSaves.delete(key);
+  }
+}
+
 function errorStatus(error: unknown) {
   if (!error || typeof error !== 'object' || !('status' in error))
     return undefined;
@@ -49,11 +101,10 @@ export function createManagedWorkspaceFiles(
   let fullRead = false;
   let editable = false;
   let latestQuery = 0;
-  // A retry of an unconfirmed save polls its receipt, even after a draft edit.
-  const pending = new Map<
-    string,
-    { uploadId: string; expectedHash: string; hash: string }
-  >();
+  // A retry of an unconfirmed save polls its receipt, even after a draft edit
+  // or a responsive-layout remount of this panel.
+  const pendingPrefix = pendingScopePrefix(sessionId, clientId, draftKey);
+  const pendingKey = (path: string) => `${pendingPrefix}${path}`;
   const actions = {
     async listDirectory(
       path: string,
@@ -93,7 +144,7 @@ export function createManagedWorkspaceFiles(
             error.code === 'workspace_file_scope_changed';
           if (!scopeChanged) throw error;
           revision = undefined;
-          pending.clear();
+          clearPendingScope(pendingPrefix);
           result = await api.query(
             { sessionId, directory, query: '' },
             { clientId, signal: combined },
@@ -112,6 +163,7 @@ export function createManagedWorkspaceFiles(
         )
           throw new Error();
         revision = result.scopeRevision;
+        prunePendingScope(pendingPrefix, revision);
         if (request === latestQuery) {
           fullRead = result.maxEditBytes === MAX_EDIT_BYTES;
           editable = fullRead && typeof api.save === 'function';
@@ -201,13 +253,26 @@ export function createManagedWorkspaceFiles(
         text.includes('\0')
       )
         throw new Error(message('save'));
+      const saveApi = api.save;
+      const queryUpload = api.queryUpload;
       const hash = bytesToHex(sha256(bytes));
-      const previous = pending.get(path);
+      const key = pendingKey(path);
+      const previous = getPendingSave(key);
       const uploadId = previous?.uploadId ?? randomUUID();
       let result;
       if (!previous) {
+        if (typeof queryUpload === 'function') {
+          setPendingSave(key, {
+            uploadId,
+            scopeRevision: snapshot.scopeRevision,
+            expectedHash: snapshot.hash,
+            hash,
+            text,
+            bytes: bytes.length,
+          });
+        }
         try {
-          result = await api.save(
+          result = await saveApi(
             {
               sessionId,
               path,
@@ -222,26 +287,31 @@ export function createManagedWorkspaceFiles(
           signal.throwIfAborted();
           const status = errorStatus(error);
           const code = errorCode(error);
-          if (status === 409 && code && SAVE_CONFLICTS.has(code))
+          if (status === 409 && code && SAVE_CONFLICTS.has(code)) {
+            pendingSaves.delete(key);
             throw new WorkspaceFileConflict();
-          if (status !== undefined && status < 500)
+          }
+          if (status !== undefined && status < 500) {
+            pendingSaves.delete(key);
             throw new Error(message('save'));
-          if (typeof api.queryUpload !== 'function')
+          }
+          if (typeof queryUpload !== 'function') {
+            pendingSaves.delete(key);
             throw new Error(message('save'));
-          pending.set(path, { uploadId, expectedHash: snapshot.hash, hash });
+          }
         }
       }
       if (!result) {
         let status;
-        if (typeof api.queryUpload === 'function') {
+        if (typeof queryUpload === 'function') {
           try {
-            status = await api.queryUpload(uploadId, options);
+            status = await queryUpload(uploadId, options);
           } catch (error) {
             signal.throwIfAborted();
             const statusCode = errorStatus(error);
             const code = errorCode(error);
             if (statusCode === 409 && code && SAVE_CONFLICTS.has(code)) {
-              pending.delete(path);
+              pendingSaves.delete(key);
               throw new WorkspaceFileConflict();
             }
             if (
@@ -249,7 +319,7 @@ export function createManagedWorkspaceFiles(
               statusCode === 404 ||
               statusCode === 409
             ) {
-              pending.delete(path);
+              pendingSaves.delete(key);
             }
           }
         }
@@ -263,7 +333,7 @@ export function createManagedWorkspaceFiles(
           status.state === 'pending'
         )
           throw new Error(message('save'));
-        pending.delete(path);
+        pendingSaves.delete(key);
         if (previous && previous.expectedHash !== snapshot.hash)
           throw new Error(message('save'));
         if (
@@ -273,6 +343,13 @@ export function createManagedWorkspaceFiles(
         )
           throw new WorkspaceFileConflict();
         if (status.state !== 'completed') throw new Error(message('save'));
+        if (previous && previous.hash !== hash) {
+          if (status.sizeBytes !== previous.bytes)
+            throw new Error(message('save'));
+          return {
+            superseded: { hash: previous.hash, text: previous.text },
+          };
+        }
         result = status;
       }
       signal.throwIfAborted();
@@ -282,8 +359,11 @@ export function createManagedWorkspaceFiles(
         result.path !== path ||
         result.sizeBytes !== bytes.length ||
         result.sha256 !== hash
-      )
+      ) {
+        pendingSaves.delete(key);
         throw new Error(message('save'));
+      }
+      pendingSaves.delete(key);
       return { hash: result.sha256 };
     },
   };

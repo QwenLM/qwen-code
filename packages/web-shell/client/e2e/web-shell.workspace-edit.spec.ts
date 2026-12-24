@@ -8,7 +8,12 @@ const file = { name: 'settings.json', path: 'settings.json', kind: 'file' };
 const original = '{"theme":"system"}';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
-async function mockFileHost(page: Page, width: number, theme: string) {
+async function mockFileHost(
+  page: Page,
+  width: number,
+  theme: string,
+  options: { pendingFirstSave?: boolean } = {},
+) {
   await page.setViewportSize({ width, height: 844 });
   await mockManagedRightPanelRoutes(page);
   const summary = {
@@ -40,6 +45,16 @@ async function mockFileHost(page: Page, width: number, theme: string) {
   );
   let saved = original;
   const saves: string[] = [];
+  const saveBodies: Array<{
+    uploadId: string;
+    expectedSha256: string;
+    text: string;
+  }> = [];
+  const uploadQueries: string[] = [];
+  let pendingUpload:
+    | { uploadId: string; text: string; committed: boolean }
+    | undefined;
+  let usedPendingSave = false;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
@@ -53,6 +68,40 @@ async function mockFileHost(page: Page, width: number, theme: string) {
   await page.route('**/web-shell/v1/workspaces/files/**', (route) => {
     const request = route.request();
     const body = request.postDataJSON();
+    if (request.url().endsWith('/uploads/query')) {
+      const upload = pendingUpload;
+      if (!upload || upload.uploadId !== body.uploadId) {
+        return route.fulfill({
+          status: 404,
+          json: { error: { code: 'not_found' } },
+        });
+      }
+      uploadQueries.push(body.uploadId);
+      if (!upload.committed) {
+        upload.committed = true;
+        saved = upload.text;
+        return route.fulfill({
+          json: {
+            scopeRevision,
+            path: file.path,
+            uploadId: upload.uploadId,
+            sizeBytes: Buffer.byteLength(upload.text),
+            sha256: hash(upload.text),
+            state: 'pending',
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          scopeRevision,
+          path: file.path,
+          uploadId: upload.uploadId,
+          sizeBytes: Buffer.byteLength(upload.text),
+          sha256: hash(upload.text),
+          state: 'completed',
+        },
+      });
+    }
     expect(body.sessionId).toBe(sessionId);
     expect(body).not.toHaveProperty('workspaceId');
     expect(body).not.toHaveProperty('cwdRelative');
@@ -91,7 +140,22 @@ async function mockFileHost(page: Page, width: number, theme: string) {
       });
     }
     expect(request.url()).toMatch(/\/files\/save$/);
+    if (options.pendingFirstSave && !usedPendingSave) {
+      usedPendingSave = true;
+      pendingUpload = {
+        uploadId: body.uploadId,
+        text: body.text,
+        committed: false,
+      };
+      saves.push(body.expectedSha256);
+      saveBodies.push(body);
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'workspace_upload_pending' } },
+      });
+    }
     saves.push(body.expectedSha256);
+    saveBodies.push(body);
     if (body.expectedSha256 !== hash(saved)) {
       return route.fulfill({
         status: 409,
@@ -120,6 +184,8 @@ async function mockFileHost(page: Page, width: number, theme: string) {
   return {
     browser,
     saves,
+    saveBodies,
+    uploadQueries,
     errors,
     getSaved: () => saved,
     setSaved: (value: string) => {
@@ -165,6 +231,90 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`files-${width}.png`) });
   });
 }
+
+test('keeps a pending Managed save id and confirms it across a layout breakpoint @smoke', async ({
+  page,
+}) => {
+  const host = await mockFileHost(page, 1440, 'light', {
+    pendingFirstSave: true,
+  });
+  const { browser } = host;
+  await browser.getByRole('treeitem', { name: file.name }).click();
+  await browser.getByRole('button', { name: /Edit/ }).click();
+  const dialog = () =>
+    page
+      .getByRole('dialog')
+      .filter({ has: page.locator('.cm-content') })
+      .last();
+  const editor = dialog().locator('.cm-content');
+  await expect(editor).toHaveText(original);
+  const draftA = '{"theme":"light"}';
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(draftA);
+  await dialog().getByRole('button', { name: 'Save' }).click();
+  await expect(dialog().getByRole('alert')).toBeVisible();
+  expect(host.saveBodies).toHaveLength(1);
+  expect(host.uploadQueries).toEqual([host.saveBodies[0].uploadId]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog().locator('.cm-content')).toHaveText(draftA);
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await expect(dialog().locator('.cm-content')).toHaveText(draftA);
+  const save = dialog().getByRole('button', { name: 'Save' });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(host.saveBodies).toHaveLength(1);
+  expect(host.uploadQueries).toEqual(
+    Array(2).fill(host.saveBodies[0].uploadId),
+  );
+  expect(host.saves).toEqual([hash(original)]);
+  expect(host.getSaved()).toBe(draftA);
+  expect(host.errors).toEqual([]);
+});
+
+test('advances the baseline after confirming an older draft before saving continued edits @smoke', async ({
+  page,
+}) => {
+  const host = await mockFileHost(page, 1440, 'light', {
+    pendingFirstSave: true,
+  });
+  const { browser } = host;
+  await browser.getByRole('treeitem', { name: file.name }).click();
+  await browser.getByRole('button', { name: /Edit/ }).click();
+  const dialog = () =>
+    page
+      .getByRole('dialog')
+      .filter({ has: page.locator('.cm-content') })
+      .last();
+  const editor = dialog().locator('.cm-content');
+  await expect(editor).toHaveText(original);
+  const draftA = '{"theme":"light"}';
+  const draftB = '{"theme":"dark"}';
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(draftA);
+  await dialog().getByRole('button', { name: 'Save' }).click();
+  await expect(dialog().getByRole('alert')).toBeVisible();
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText(draftB);
+  const save = dialog().getByRole('button', { name: 'Save' });
+  await save.click();
+  await expect.poll(() => host.uploadQueries.length).toBe(2);
+  await expect(editor).toHaveText(draftB);
+  await expect(save).toBeEnabled();
+  await expect(dialog().getByRole('alert')).toContainText(
+    'Could not confirm the save',
+  );
+  expect(host.saveBodies).toHaveLength(1);
+  expect(host.getSaved()).toBe(draftA);
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(host.saveBodies).toHaveLength(2);
+  expect(host.saveBodies[1].expectedSha256).toBe(hash(draftA));
+  expect(host.saveBodies[1].text).toBe(draftB);
+  expect(host.saveBodies[1].uploadId).not.toBe(host.saveBodies[0].uploadId);
+  expect(host.getSaved()).toBe(draftB);
+  expect(host.errors).toEqual([]);
+});
 
 test('keeps a Managed draft across the narrow layout breakpoint @smoke', async ({
   page,

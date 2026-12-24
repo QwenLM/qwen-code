@@ -272,15 +272,28 @@ export function WorkspaceFileEditor({
     setSaveError(undefined);
     editor.dispatch({ annotations: isolateHistory.of('full') });
     try {
-      const { hash } = await edit.save(path, baseline.snapshot, text);
+      const result = await edit.save(path, baseline.snapshot, text);
       if (controller.signal.aborted) return;
-      if (!hash.trim()) throw new Error();
-      setBaseline({
-        ...baseline,
-        doc,
-        snapshot: { ...baseline.snapshot, text, hash },
-      });
-      setPhase('ready');
+      if ('superseded' in result) {
+        const confirmed = decode({
+          ...baseline.snapshot,
+          text: result.superseded.text,
+          hash: result.superseded.hash,
+        });
+        if (typeof confirmed === 'string') throw new Error();
+        setBaseline(confirmed);
+        setSaveError('saveFailed');
+        setPhase('ready');
+      } else {
+        const { hash } = result;
+        if (!hash.trim()) throw new Error();
+        setBaseline({
+          ...baseline,
+          doc,
+          snapshot: { ...baseline.snapshot, text, hash },
+        });
+        setPhase('ready');
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof WorkspaceFileConflict) {

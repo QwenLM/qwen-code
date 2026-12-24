@@ -37,8 +37,11 @@ const receipt = (uploadId: string, value: string) => ({
 const pending = { status: 503, code: 'workspace_upload_pending' };
 const mismatch = { status: 409, code: 'ssh_runtime_file_hash_mismatch' };
 
+let nextDraftKey = 0;
+
 function setup() {
   const lifetime = new AbortController();
+  const draftKey = `managed:test:${++nextDraftKey}`;
   const api = {
     query: vi.fn().mockResolvedValue(page),
     read: vi.fn().mockResolvedValue(file),
@@ -57,8 +60,9 @@ function setup() {
     lifetime.signal,
     setEditable,
     (kind) => `${kind} failed`,
+    draftKey,
   );
-  return { lifetime, api, actions, preview, edit, setEditable };
+  return { lifetime, draftKey, api, actions, preview, edit, setEditable };
 }
 
 describe('Managed workspace file adapter', () => {
@@ -394,6 +398,80 @@ describe('Managed workspace file adapter', () => {
     });
   });
 
+  it('retains a pending upload across a remounted panel instance and confirms it by the original id', async () => {
+    const { api, actions, edit, draftKey, lifetime } = setup();
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce(pending);
+    api.queryUpload.mockImplementationOnce(async (id) => ({
+      ...receipt(id, 'draft A'),
+      state: 'pending',
+    }));
+    await expect(edit.save(path, snapshot, 'draft A')).rejects.toThrow(
+      'save failed',
+    );
+    expect(api.queryUpload).toHaveBeenCalledTimes(1);
+    const uploadId = api.save.mock.calls[0][0].uploadId;
+    lifetime.abort();
+    const remounted = createManagedWorkspaceFiles(
+      api,
+      'session',
+      'client',
+      new AbortController().signal,
+      vi.fn(),
+      (kind) => `${kind} failed`,
+      draftKey,
+    );
+    await remounted.actions.listDirectory('.');
+    api.queryUpload.mockImplementationOnce(async (id) => ({
+      ...receipt(id, 'draft A'),
+      state: 'completed',
+    }));
+    await expect(
+      remounted.edit.save(path, snapshot, 'draft A'),
+    ).resolves.toEqual({ hash: hash('draft A') });
+    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(api.queryUpload.mock.calls).toEqual(
+      Array(2).fill([
+        uploadId,
+        { clientId: 'client', signal: expect.any(AbortSignal) },
+      ]),
+    );
+    expect(remounted.edit.draftKey).toBe(draftKey);
+  });
+
+  it('advances the baseline when a receipt confirms an earlier draft while newer edits stay unsaved', async () => {
+    const { api, actions, edit } = setup();
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce(pending);
+    api.queryUpload
+      .mockImplementationOnce(async (id) => ({
+        ...receipt(id, 'draft A'),
+        state: 'pending',
+      }))
+      .mockImplementationOnce(async (id) => ({
+        ...receipt(id, 'draft A'),
+        state: 'completed',
+      }));
+    await expect(edit.save(path, snapshot, 'draft A')).rejects.toThrow(
+      'save failed',
+    );
+    await expect(edit.save(path, snapshot, 'draft B')).resolves.toEqual({
+      superseded: { hash: hash('draft A'), text: 'draft A' },
+    });
+    expect(api.save).toHaveBeenCalledTimes(1);
+    const afterA = { ...snapshot, text: 'draft A', hash: hash('draft A') };
+    await expect(edit.save(path, afterA, 'draft B')).resolves.toEqual({
+      hash: hash('draft B'),
+    });
+    expect(api.save).toHaveBeenCalledTimes(2);
+    const [first, second] = api.save.mock.calls;
+    expect(second[0]).toMatchObject({
+      expectedSha256: hash('draft A'),
+      text: 'draft B',
+    });
+    expect(second[0].uploadId).not.toBe(first[0].uploadId);
+  });
+
   it('reconciles a first save whose response was lost without replaying a new upload id', async () => {
     const { api, actions, edit, lifetime } = setup();
     await actions.listDirectory('.');
@@ -468,9 +546,9 @@ describe('Managed workspace file adapter', () => {
     await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
       'save failed',
     );
-    await expect(edit.save(path, snapshot, 'changed')).rejects.toThrow(
-      'save failed',
-    );
+    await expect(edit.save(path, snapshot, 'changed')).resolves.toEqual({
+      superseded: { hash: hash('draft'), text: 'draft' },
+    });
     expect(api.save).toHaveBeenCalledTimes(2);
   });
 

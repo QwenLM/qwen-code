@@ -411,6 +411,31 @@ describe('WorkspaceFileEditor', () => {
     );
   });
 
+  it('advances the baseline to a confirmed earlier draft while keeping newer edits unsaved', async () => {
+    save
+      .mockResolvedValueOnce({
+        superseded: { hash: 'h-draft-a', text: 'draft A' },
+      })
+      .mockResolvedValueOnce({ hash: 'h-draft-b' });
+    await render();
+    change('draft B');
+    await click('Save');
+    expect(editor().state.doc.toString()).toBe('draft B');
+    expect(button('Save').disabled).toBe(false);
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not confirm the save',
+    );
+    expect(save).toHaveBeenLastCalledWith(path, original, 'draft B');
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      { ...original, text: 'draft A', hash: 'h-draft-a' },
+      'draft B',
+    );
+    expect(button('Save').disabled).toBe(true);
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('restores a conflict state with its draft and baseline across a layout unmount', async () => {
     const provider = { ...edit, draftKey: 'editor-layout-conflict' };
     save.mockRejectedValueOnce(new WorkspaceFileConflict());

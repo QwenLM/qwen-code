@@ -6,13 +6,17 @@ export interface WorkspaceFileSnapshot {
   scopeRevision?: string;
 }
 
+export type WorkspaceFileSaveResult =
+  | { hash: string }
+  | { superseded: { hash: string; text: string } };
+
 export interface WorkspaceFileEdit {
   read(path: string, signal: AbortSignal): Promise<WorkspaceFileSnapshot>;
   save(
     path: string,
     snapshot: WorkspaceFileSnapshot,
     text: string,
-  ): Promise<{ hash: string }>;
+  ): Promise<WorkspaceFileSaveResult>;
   draftKey?: string;
 }
 
