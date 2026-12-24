@@ -252,13 +252,24 @@ export async function writeCachedPrReviewGuide(
     boundedGuides[sha] = entry;
   }
 
+  // Choose the newest generatedAt as latestHeadSha so an out-of-order write
+  // from an older-head generation finishing late cannot regress the pointer.
+  let latestHeadSha = guide.headSha;
+  let latestGeneratedAt = guide.generatedAt;
+  for (const [sha, entry] of Object.entries(boundedGuides)) {
+    if (entry.generatedAt > latestGeneratedAt) {
+      latestGeneratedAt = entry.generatedAt;
+      latestHeadSha = sha;
+    }
+  }
+
   const record: PersistedPrReviewGuideRecord = {
     v: 1,
     workspaceId: norm.workspaceId,
     host: norm.host,
     repo: norm.repo,
     prNumber: norm.prNumber,
-    latestHeadSha: guide.headSha,
+    latestHeadSha,
     updatedAt: (options?.now ?? Date.now)(),
     guides: boundedGuides,
   };

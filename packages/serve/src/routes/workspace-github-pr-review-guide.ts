@@ -564,11 +564,18 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
             try {
               runtime.generationGuard?.assertOpen();
               const target = parseGitHubPullRequestTarget(meta.url);
-              if (!target) {
+              if (
+                !target ||
+                canonicalGhRepoHost(target.host) !== meta.host ||
+                target.owner.toLowerCase() !== meta.owner.toLowerCase() ||
+                target.repo.toLowerCase() !== meta.repo.toLowerCase() ||
+                target.number !== meta.number
+              ) {
                 return {
                   kind: 'github_error',
                   reason: 'invalid_url',
-                  message: 'Resolved pull request URL is invalid.',
+                  message:
+                    'Resolved pull request URL does not match PR metadata.',
                 };
               }
               const filesResult = await fetchFiles(target, cwd, {

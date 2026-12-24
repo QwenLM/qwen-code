@@ -350,7 +350,7 @@ const GUIDE_PROMPT_INSTRUCTIONS = [
   '      "questions": ["Optional sharp review question (0-4 items)"]',
   '    }',
   '  ],',
-  '  "mechanicalFiles": [{ "path": "exact/path/from/list", "reason": "lockfile|snapshot|generated|rename_only|mechanical" }]',
+  '  "mechanicalFiles": [{ "path": "exact/path/from/list", "reason": "lockfile|snapshot|generated|rename_only" }]',
   '}',
   '',
   'Rules:',
@@ -771,6 +771,9 @@ export function normalizePrReviewGuide(
         }
         const authFile = resolveAuthoritativeFile(candidatePath);
         if (!authFile || seenPaths.has(authFile.path)) continue;
+        // Deterministic mechanical files never belong in the main tour; leave
+        // them unseen so the mechanical loop / coverage fallback folds them.
+        if (classifyMechanicalPrFile(authFile)) continue;
         seenPaths.add(authFile.path);
         stopFiles.push(toFileRef(authFile, note));
       }
@@ -822,24 +825,22 @@ export function normalizePrReviewGuide(
   const mechanicalFiles: PrReviewGuideMechanicalFile[] = [];
   if (Array.isArray(parsed['mechanicalFiles'])) {
     for (const entry of parsed['mechanicalFiles']) {
-      let candidatePath: unknown;
-      let modelReason: unknown;
-      if (typeof entry === 'string') {
-        candidatePath = entry;
-      } else if (isPlainObject(entry)) {
-        candidatePath = entry['path'] ?? entry['filename'];
-        modelReason = entry['reason'];
-      }
+      const candidatePath =
+        typeof entry === 'string'
+          ? entry
+          : isPlainObject(entry)
+            ? (entry['path'] ?? entry['filename'])
+            : undefined;
       const authFile = resolveAuthoritativeFile(candidatePath);
       if (!authFile || seenPaths.has(authFile.path)) continue;
-      seenPaths.add(authFile.path);
+      // Only deterministic mechanical classes may be folded out of the main
+      // tour; a model claiming a regular source file is "mechanical" must not
+      // hide it under the collapsed section (it falls through to the trailing
+      // coverage stop below instead).
       const deterministicReason = classifyMechanicalPrFile(authFile);
-      const reason =
-        deterministicReason ??
-        (typeof modelReason === 'string' && modelReason.trim()
-          ? modelReason
-          : 'mechanical');
-      mechanicalFiles.push(toMechanicalFile(authFile, reason));
+      if (!deterministicReason) continue;
+      seenPaths.add(authFile.path);
+      mechanicalFiles.push(toMechanicalFile(authFile, deterministicReason));
     }
   }
 

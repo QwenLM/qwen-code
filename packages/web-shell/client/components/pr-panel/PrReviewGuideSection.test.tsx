@@ -123,6 +123,29 @@ function mount(
   });
 }
 
+function rerender(
+  props: Partial<PrReviewGuideSectionProps> = {},
+  language: 'en' | 'zh-CN' = 'en',
+) {
+  act(() => {
+    root.render(
+      <I18nProvider language={language}>
+        <PrReviewGuideSection
+          workspaceCwd="/repo"
+          prNumber={108}
+          prUrl="https://github.com/org/repo/pull/108"
+          repo="org/repo"
+          currentHeadSha={HEAD_SHA_1}
+          supported={true}
+          onOpenFileDiff={vi.fn()}
+          onAddToChatText={vi.fn()}
+          {...props}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
 
@@ -287,6 +310,86 @@ describe('PrReviewGuideSection', () => {
     expect(fetchGuide).toHaveBeenCalledTimes(1);
     expect(generateGuide).toHaveBeenCalledTimes(2);
     expect(byId('pr-guide-active-stop')).not.toBeNull();
+  });
+
+  it('does not show a stale banner immediately after generating for a newer headSha than the decision prop', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'empty',
+      stale: false,
+      cached: false,
+      inFlight: false,
+      currentHeadSha: HEAD_SHA_1,
+      guide: null,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const generateGuide = vi.fn().mockResolvedValue({
+      ...SAMPLE_GUIDE_RESPONSE,
+      currentHeadSha: HEAD_SHA_2,
+      guide: {
+        ...SAMPLE_GUIDE_RESPONSE.guide!,
+        headSha: HEAD_SHA_2,
+      },
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+
+    mount({ fetchGuide, generateGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+    await act(async () => byId('pr-guide-generate-btn')!.click());
+    await flush();
+
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+  });
+
+  it('shows a stale banner when the parent headSha prop advances past the cached guide', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
+    mount({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_2 });
+    await flush();
+
+    const banner = byId('pr-guide-stale-banner');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('1111111');
+    expect(banner?.textContent).toContain('2222222');
+  });
+
+  it('retries the cache read instead of generating when a refresh fails with a guide already shown', async () => {
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValueOnce(SAMPLE_GUIDE_RESPONSE)
+      .mockRejectedValueOnce(new Error('Cache read failed'))
+      .mockResolvedValueOnce(SAMPLE_GUIDE_RESPONSE);
+    const generateGuide = vi.fn();
+
+    mount({
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_1,
+      refreshSeq: 0,
+    });
+    await flush();
+
+    rerender({
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_1,
+      refreshSeq: 1,
+    });
+    await flush();
+
+    expect(byId('pr-guide-error')?.textContent).toContain('Cache read failed');
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
+
+    await act(async () => byId('pr-guide-retry-btn')!.click());
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(3);
+    expect(generateGuide).not.toHaveBeenCalled();
+    expect(byId('pr-guide-error')).toBeNull();
   });
 
   it('localizes the deterministic fallback stop title and summary in non-English locales', async () => {

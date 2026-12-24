@@ -116,12 +116,16 @@ export function PrReviewGuideSection({
   const [activeStopIndex, setActiveStopIndex] = useState(0);
   const [stopListOpen, setStopListOpen] = useState(false);
   const [mechanicalOpen, setMechanicalOpen] = useState(false);
+  const [propHeadOverride, setPropHeadOverride] = useState<string | null>(null);
 
   const genRef = useRef(0);
   const aliveRef = useRef(true);
   const identityRef = useRef('');
   const readAbortRef = useRef<AbortController | null>(null);
   const postAbortRef = useRef<AbortController | null>(null);
+  const responseRef = useRef(response);
+  responseRef.current = response;
+  const prevPropHeadRef = useRef(currentHeadSha);
   const headShaRef = useRef(currentHeadSha);
   headShaRef.current = currentHeadSha;
   const clientRef = useRef(client);
@@ -175,6 +179,7 @@ export function PrReviewGuideSection({
         return;
       }
       setResponse(res);
+      setPropHeadOverride(null);
       setActiveStopIndex(0);
       setStopListOpen(false);
     } catch (err) {
@@ -230,6 +235,7 @@ export function PrReviewGuideSection({
           return;
         }
         setResponse(res);
+        setPropHeadOverride(null);
         setActiveStopIndex(0);
         setStopListOpen(false);
       } catch (err) {
@@ -262,6 +268,7 @@ export function PrReviewGuideSection({
       postAbortRef.current?.abort();
       setGenerating(false);
       setResponse(null);
+      setPropHeadOverride(null);
       setError(null);
       setActiveStopIndex(0);
       setStopListOpen(false);
@@ -272,15 +279,33 @@ export function PrReviewGuideSection({
     }
   }, [loadCachedGuide, prNumber, refreshSeq, repo, supported, workspaceCwd]);
 
+  // If the parent supplies a newer PR head (e.g. after a PR metadata refresh or
+  // branch update) while the displayed response lags behind, mark the guide
+  // stale against the new head without discarding an already newer server
+  // response (such as right after a POST that fetched the latest commit).
+  useEffect(() => {
+    const prev = prevPropHeadRef.current;
+    prevPropHeadRef.current = currentHeadSha;
+    if (prev === currentHeadSha) return;
+    const serverHead = responseRef.current?.currentHeadSha;
+    if (prev !== undefined && currentHeadSha && serverHead) {
+      setPropHeadOverride(
+        currentHeadSha !== serverHead ? currentHeadSha : null,
+      );
+    } else {
+      setPropHeadOverride(null);
+    }
+  }, [currentHeadSha]);
+
   const guide = response?.guide ?? null;
-  const effectiveHeadSha = currentHeadSha || response?.currentHeadSha;
-  const isStale = Boolean(
-    guide &&
-      (response?.stale === true ||
-        (effectiveHeadSha &&
-          guide.headSha &&
-          effectiveHeadSha !== guide.headSha)),
+  const staleByServer = response?.stale === true;
+  const staleByPropOverride = Boolean(
+    guide && propHeadOverride && guide.headSha !== propHeadOverride,
   );
+  const isStale = Boolean(guide && (staleByServer || staleByPropOverride));
+  const effectiveHeadSha = staleByPropOverride
+    ? propHeadOverride
+    : (response?.currentHeadSha ?? propHeadOverride ?? currentHeadSha);
   const stops = guide?.stops ?? [];
   const safeStopIndex =
     stops.length > 0 ? Math.min(activeStopIndex, stops.length - 1) : 0;
@@ -456,7 +481,13 @@ export function PrReviewGuideSection({
                 className={styles.secondaryBtn}
                 disabled={generating}
                 data-testid="pr-guide-retry-btn"
-                onClick={() => void handleGenerate(true)}
+                onClick={() => {
+                  if (errorSource === 'generate') {
+                    void handleGenerate(lastGenerateForce);
+                  } else {
+                    void loadCachedGuide();
+                  }
+                }}
               >
                 {t('prPanel.guide.retry')}
               </button>

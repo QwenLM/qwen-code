@@ -337,6 +337,93 @@ describe('normalizePrReviewGuide', () => {
     expect(covered.size).toBe(manyFiles.length);
   });
 
+  it('rejects model-claimed mechanical entries that are not deterministically mechanical', () => {
+    const files: PrReviewGuideInputFile[] = [
+      {
+        path: 'packages/core/src/schema.ts',
+        status: 'added',
+        additions: 20,
+        deletions: 0,
+      },
+      {
+        path: 'packages/core/src/secret.ts',
+        status: 'modified',
+        additions: 50,
+        deletions: 2,
+      },
+    ];
+    const guide = normalizePrReviewGuide(
+      {
+        summary: 'Guide',
+        stops: [
+          {
+            id: 'core',
+            title: 'Core schema',
+            summary: 'Covers schema',
+            files: ['packages/core/src/schema.ts'],
+          },
+        ],
+        mechanicalFiles: [
+          { path: 'packages/core/src/secret.ts', reason: 'mechanical' },
+        ],
+      },
+      makeInput(files),
+    );
+    expect(guide).not.toBeNull();
+    expect(guide!.mechanicalFiles).toEqual([]);
+    expect(guide!.stops.at(-1)).toMatchObject({
+      id: 'other-changes',
+      title: 'Other changed files',
+    });
+    expect(guide!.stops.at(-1)!.files.map((f) => f.path)).toEqual([
+      'packages/core/src/secret.ts',
+    ]);
+  });
+
+  it('moves deterministic mechanical files model placed inside stops into mechanicalFiles', () => {
+    const guide = normalizePrReviewGuide(
+      {
+        summary: 'Guide',
+        stops: [
+          {
+            id: 'core',
+            title: 'Core schema',
+            summary: 'Covers schema',
+            files: ['pnpm-lock.yaml', 'packages/core/src/schema.ts'],
+          },
+        ],
+      },
+      makeInput([
+        {
+          path: 'packages/core/src/schema.ts',
+          status: 'added',
+          additions: 10,
+          deletions: 0,
+        },
+        {
+          path: 'pnpm-lock.yaml',
+          status: 'modified',
+          additions: 100,
+          deletions: 50,
+        },
+      ]),
+    );
+    expect(guide).not.toBeNull();
+    expect(guide!.stops).toHaveLength(1);
+    expect(guide!.stops[0]!.files.map((f) => f.path)).toEqual([
+      'packages/core/src/schema.ts',
+    ]);
+    expect(guide!.mechanicalFiles).toEqual([
+      {
+        path: 'pnpm-lock.yaml',
+        status: 'modified',
+        additions: 100,
+        deletions: 50,
+        reason: 'lockfile',
+      },
+    ]);
+  });
+
   it('returns null for unparseable or structurally empty model output', () => {
     expect(
       normalizePrReviewGuide('not valid json', makeInput(sampleFiles)),
