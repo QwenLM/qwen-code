@@ -32,7 +32,10 @@ import {
   runWithToolCallSource,
 } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
-import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getErrorMessage,
+  isAbortError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import {
@@ -415,6 +418,10 @@ import {
   type BridgeModRowAnswer,
   type ServeSessionContextStatus,
 } from '@qwen-code/acp-bridge/status';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -560,6 +567,7 @@ import {
   applyReasoningSelection,
   clearReasoningRequestOverrides,
   getConfiguredModelReasoning,
+  restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
   isReasoningSelectionSupported,
   parseReasoningSelection,
@@ -604,6 +612,7 @@ import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js
 import { deriveLedgerTurnKey } from './ledger-turn-key.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
+import * as toolCeiling from './tool-ceiling.js';
 import { ToolCallPreparationTracker } from './tool-call-preparation-tracker.js';
 import { PlanEmitter } from './emitters/PlanEmitter.js';
 import {
@@ -1393,11 +1402,13 @@ function getStructuredMidTurnDisplayText(
 
 function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
   if (!isRecord(response)) return [];
+  // Mid-turn input joins an already running loop and cannot narrow it.
+  if (toolCeiling.hasToolCeiling(response['_meta'])) return [];
 
   if (Array.isArray(response['items'])) {
     return capMidTurnDrainItems(response['items'], 'item(s)').flatMap(
       (item): DrainedMidTurnMessage[] => {
-        if (!isRecord(item)) {
+        if (!isRecord(item) || toolCeiling.hasToolCeiling(item['_meta'])) {
           return [];
         }
         const content = getValidMidTurnContentBlocks(
@@ -1567,6 +1578,7 @@ interface ChannelTaskResponseCapture {
 }
 
 interface AgentResponseCapture {
+  restricted?: toolCeiling.RestrictedTurnCapture;
   turnId?: string;
   asyncUserQuestions?: boolean;
   channelTask?: ChannelTaskResponseCapture;
@@ -4113,7 +4125,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification('qwen/notify/session/model-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -5374,24 +5386,16 @@ export class Session implements SessionContext {
     admissionCancellation?: AbortSignal,
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
+    restricted?: toolCeiling.RestrictedTurnCapture,
   ): Promise<PromptResponse> {
-    if (invocationContext?.sessionId === this.sessionId) {
-      // `/clear` rotates Config's internal id while the daemon keeps this
-      // transport id. Rebind that trusted context before tools and hooks run.
-      invocationContext = {
-        ...invocationContext,
-        sessionId: this.config.getSessionId(),
-      };
-    }
-    if (
-      invocationContext !== undefined &&
-      invocationContext.sessionId !== this.config.getSessionId()
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'Invocation context session does not match the active session',
-      );
-    }
+    ({ params, invocationContext } = toolCeiling.prepareSessionPrompt(
+      params,
+      this.config,
+      this.sessionId,
+      invocationContext,
+      modelPrompt === undefined && !scheduledGoalTurn,
+      restricted,
+    ));
     this.#assertExpectedApprovalMode(params);
     const managedSessionBlock = this.config.getManagedSessionBlock?.();
     if (managedSessionBlock) {
@@ -5408,7 +5412,15 @@ export class Session implements SessionContext {
         return { stopReason: 'end_turn' };
       }
     }
+    if (restricted) {
+      invocationContext = toolCeiling.restrictedInvocation(
+        this.config,
+        params.sessionId,
+        restricted,
+      );
+    }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
+    const promptAbort: { controller?: AbortController } = {};
     const controller = new AbortController();
     const channelTask =
       params._meta?.[CHANNEL_PROMPT_META_KEY] === true &&
@@ -5449,7 +5461,16 @@ export class Session implements SessionContext {
         scheduledGoalTurn,
         turnRecording,
         channelTask,
+        restricted,
+        promptAbort,
       );
+      if (
+        restricted &&
+        (admissionCancellation?.aborted ||
+          turnRecording?.abortController?.signal.aborted)
+      ) {
+        result = { stopReason: 'cancelled' };
+      }
       if (channelTask && result.stopReason === 'end_turn') {
         result = await this.#waitForChannelTaskResult(channelTask, result);
       }
@@ -5466,7 +5487,8 @@ export class Session implements SessionContext {
           ? managedOutcomeUnknownError(caught)
           : caught;
       recordAdmissionCancellation();
-      const pendingSend = turnRecording?.abortController;
+      const pendingSend =
+        turnRecording?.abortController ?? promptAbort.controller;
       const abortReason =
         pendingSend?.signal.aborted === true
           ? pendingSend.signal.reason
@@ -5490,8 +5512,7 @@ export class Session implements SessionContext {
           (this.#isUserPromptCancellation(admissionCancellation) ||
             admissionCancellation.reason === SESSION_DISPOSE_ABORT_REASON)) ||
           isControlledPromptAbortReason(abortReason) ||
-          (abortReason === NEW_PROMPT_ABORT_REASON &&
-            this.#isAbortError(error)));
+          (abortReason === NEW_PROMPT_ABORT_REASON && isAbortError(error)));
       if (controlledAbort) {
         const result = { stopReason: 'cancelled' as const };
         await this.#settleTurnRecording('cancelled', turnRecording, result);
@@ -5601,6 +5622,8 @@ export class Session implements SessionContext {
     scheduledGoalTurn: AcpGoalTurn | undefined,
     turnRecording: InFlightTurnRecording | null,
     channelTask?: ChannelTaskResponseCapture,
+    restricted?: toolCeiling.RestrictedTurnCapture,
+    abortCapture?: { controller?: AbortController },
   ): Promise<PromptResponse> {
     this.assertHistoryContextAvailable();
     if (this.closing) {
@@ -5643,6 +5666,9 @@ export class Session implements SessionContext {
     }
     if (admissionCancellation?.aborted) {
       return { stopReason: 'cancelled' };
+    }
+    if (toolCeiling.hasToolCeiling(params._meta)) {
+      toolCeiling.assertNoActiveGoal(this.config);
     }
     let goalTurn = scheduledGoalTurn;
     let reservedGoalRuntime: GoalRuntime | undefined;
@@ -5693,6 +5719,7 @@ export class Session implements SessionContext {
       this.activeGoalTurn?.controller.abort(NEW_PROMPT_ABORT_REASON);
     const pendingSend = goalTurn?.controller ?? new AbortController();
     if (turnRecording) turnRecording.abortController = pendingSend;
+    if (abortCapture) abortCapture.controller = pendingSend;
     const recordCancellation = () => {
       if (
         turnRecording &&
@@ -5859,6 +5886,7 @@ export class Session implements SessionContext {
     this.duplicateProviderToolCallResponseIds.clear();
     const channelDelivery = parsePromptChannelDelivery(params);
     const responseCapture: AgentResponseCapture = {
+      restricted,
       ...(channelTask ? { channelTask } : {}),
       ...(channelDelivery ? { channelDelivery: { finalText: '' } } : {}),
       ...(turnRecording ? { turnResult: turnRecording.finalAnswer } : {}),
@@ -6004,7 +6032,10 @@ export class Session implements SessionContext {
       this.#maybeEmitFollowupSuggestion(
         completedResult,
         pendingSend.signal,
-        channelPromptTurn || scheduledGoalTurn !== undefined,
+        !!restricted ||
+          toolCeiling.hasToolCeiling(params._meta) ||
+          channelPromptTurn ||
+          scheduledGoalTurn !== undefined,
         invocationContext?.promptId,
         followupCount === 0 ||
           followupCount === 1 ||
@@ -6403,7 +6434,7 @@ export class Session implements SessionContext {
           );
           if (ac.signal.aborted) return report('aborted');
           await this.client.extNotification(
-            'qwen/notify/session/prompt-suggestion',
+            CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
         } else {
@@ -6724,6 +6755,17 @@ export class Session implements SessionContext {
                 promptText,
               ),
             );
+
+            if (toolCeiling.hasToolCeiling(params._meta)) {
+              return await toolCeiling.runToolFreePrompt(
+                this.config,
+                promptText,
+                promptId,
+                pendingSend.signal,
+                (text) => this.emitModelText(text, {}),
+                responseCapture,
+              );
+            }
 
             // Retry: strip orphaned user entries so the model sees a clean
             // history (no dangling user message from the failed attempt).
@@ -9448,19 +9490,6 @@ export class Session implements SessionContext {
     this.lastPromptTokenCountRouteKey = routeKey;
   }
 
-  #isAbortError(error: unknown): boolean {
-    return (
-      (error instanceof Error && error.name === 'AbortError') ||
-      (typeof DOMException !== 'undefined' &&
-        error instanceof DOMException &&
-        error.name === 'AbortError') ||
-      (typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        (error as { name?: unknown }).name === 'AbortError')
-    );
-  }
-
   #formatError(error: unknown): string {
     if (error instanceof Error) {
       const parts = [error.message];
@@ -10956,7 +10985,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/recency', {
+          .extNotification(CHILD_NOTIFICATIONS.recency, {
             v: 1,
             sessionId,
             timestamp,
@@ -10968,7 +10997,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/last-user-prompt', {
+          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
             v: 1,
             sessionId,
             timestamp: timestamp ?? null,
@@ -11012,7 +11041,7 @@ export class Session implements SessionContext {
               // Best-effort, matching the vendor notification below.
             });
           void this.client
-            .extNotification('qwen/notify/session/title-update', {
+            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
               v: 1,
               sessionId,
               title: customTitle,
@@ -11034,7 +11063,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
         void this.client
-          .extNotification('qwen/notify/session/pr-binding', {
+          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
             v: 1,
             sessionId,
             pr: { number: pr.number, url: pr.url },
@@ -11053,10 +11082,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionGoalChangedCallback((sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/goal-changed', {
-            v: 1,
-            sessionId,
-          })
+          .extNotification(CHILD_NOTIFICATIONS.goalChanged, { v: 1, sessionId })
           .catch(() => {
             // Best-effort: a dropped notification only delays the marker
             // until the client's next catalog refresh.
@@ -11066,14 +11092,11 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(
-            'qwen/notify/session/recording-degraded',
-            {
-              v: 1,
-              sessionId: event.sessionId,
-              reason: 'write_failed',
-            },
-          ),
+          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+            v: 1,
+            sessionId: event.sessionId,
+            reason: 'write_failed',
+          }),
       );
     }
   }
@@ -11878,7 +11901,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod('_qwencode/start_turn', {
+                this.client.extMethod(START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -12207,7 +12230,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12228,7 +12251,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/start_turn', {
+      await this.client.extNotification(START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12246,7 +12269,7 @@ export class Session implements SessionContext {
     subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
@@ -12518,7 +12541,7 @@ export class Session implements SessionContext {
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
     void this.client
-      .extNotification('qwen/notify/session/mode-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: approvalMode,
@@ -12722,7 +12745,7 @@ export class Session implements SessionContext {
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId: currentAcpModelId,
@@ -12842,7 +12865,7 @@ export class Session implements SessionContext {
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -12980,6 +13003,14 @@ export class Session implements SessionContext {
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
+    if (
+      restoreFixedReasoningSelection(
+        this.config,
+        this.settings,
+        this.sessionReasoningSelection,
+      )
+    )
+      return;
     const requestModel = getRequestModel(generation ?? {}, modelId);
     const thinkingMandatory =
       requestModel === (generation?.model ?? modelId) &&
@@ -13092,7 +13123,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification('qwen/notify/session/mode-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -18575,7 +18606,7 @@ export class Session implements SessionContext {
 
   #sendTerminalSequence(terminalSequence: string): void {
     void this.client
-      .extNotification('qwen/notify/session/terminal-sequence', {
+      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
         v: 1,
         sessionId: this.sessionId,
         terminalSequence,

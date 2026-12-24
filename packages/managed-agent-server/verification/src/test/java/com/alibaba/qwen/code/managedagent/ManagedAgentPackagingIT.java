@@ -57,7 +57,6 @@ class ManagedAgentPackagingIT {
             "jettison-",
             "gson-",
             "opentracing-",
-            "qwen-managed-agent-runtime-external-",
             "qwen-managed-agent-runtime-ssh-",
             "qwen-managed-agent-runtime-static-");
 
@@ -157,6 +156,7 @@ class ManagedAgentPackagingIT {
             for (String requiredPrefix : List.of(
                     "qwen-managed-agent-server-" + version + ".jar",
                     "qwen-managed-agent-runtime-local-" + version + ".jar",
+                    "qwen-managed-agent-runtime-external-" + version + ".jar",
                     "qwen-managed-agent-adapters-" + version + ".jar",
                     "h2-",
                     "mysql-connector-j-",
@@ -172,6 +172,11 @@ class ManagedAgentPackagingIT {
                 assertThat(localLibs).as("required local lib %s", requiredPrefix)
                         .anyMatch(name -> name.startsWith(requiredPrefix));
             }
+            assertThat(runtimeProviderRegistration(local,
+                    "qwen-managed-agent-runtime-external-" + version + ".jar"))
+                    .as("external-workspace companion provider registration in local artifact")
+                    .isEqualTo(
+                            "com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalRuntimeProviderFactory");
             for (String forbiddenPrefix : CLOUD_ONLY_LIB_PREFIXES) {
                 assertThat(localLibs).as("forbidden cloud lib %s", forbiddenPrefix)
                         .noneMatch(name -> name.startsWith(forbiddenPrefix));
@@ -236,6 +241,7 @@ class ManagedAgentPackagingIT {
         try (var libStream = Files.list(extractedLib)) {
             List<String> extractedNames = libStream.map(path -> path.getFileName().toString()).toList();
             assertThat(extractedNames).contains("qwen-managed-agent-runtime-local-" + version + ".jar");
+            assertThat(extractedNames).contains("qwen-managed-agent-runtime-external-" + version + ".jar");
             for (String forbiddenPrefix : CLOUD_ONLY_LIB_PREFIXES) {
                 assertThat(extractedNames).noneMatch(name -> name.startsWith(forbiddenPrefix));
             }
@@ -556,6 +562,22 @@ class ManagedAgentPackagingIT {
                 .map(name -> name.substring("BOOT-INF/lib/".length()))
                 .forEach(libs::add);
         return libs;
+    }
+
+    private static String runtimeProviderRegistration(ZipFile executable, String nestedJarName)
+            throws IOException {
+        var entry = executable.getEntry("BOOT-INF/lib/" + nestedJarName);
+        assertThat(entry).as("embedded runtime provider jar %s", nestedJarName).isNotNull();
+        try (var nested = new JarInputStream(executable.getInputStream(entry))) {
+            java.util.jar.JarEntry resource;
+            while ((resource = nested.getNextJarEntry()) != null) {
+                if (resource.getName().equals(
+                        "META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory")) {
+                    return new String(nested.readAllBytes(), StandardCharsets.UTF_8).trim();
+                }
+            }
+        }
+        return null;
     }
 
     private static int freeLoopbackPort() throws IOException {

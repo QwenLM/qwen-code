@@ -15,7 +15,7 @@ import type {
 
 /** The payload fields that every Turn reads from events of earlier Turns. */
 const OUTLINE_FIELDS = {
-  'input.accepted': ['inputId', 'turnId', 'source'],
+  'input.accepted': ['inputId', 'turnId', 'source', 'notBefore'],
   'turn.settled': ['turnId', 'outcome', 'stopReason'],
   'message.committed': ['messageId', 'role', 'contentRef'],
   'context.compacted': ['summaryRef'],

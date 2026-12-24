@@ -30,8 +30,8 @@ Options:
                    v0.30.8-preview.0. Required unless --archive or --rollback.
   --target TARGET  linux-x64 | linux-arm64 | darwin-arm64. Defaults to, and
                    must match, the current platform: the preview is activated
-                   and smoke-tested here. Public preview targets Linux x64 and
-                   arm64 (glibc); macOS arm64 is for local qualification.
+                   and smoke-tested here. Opt-in previews cover Linux x64,
+                   Linux arm64 (glibc), and signed/notarized macOS arm64.
                    Windows remains on Node.js.
   --dir DIR        Install directory. Defaults to ~/.qwen-aot-preview.
   --archive FILE   Install a local archive instead of downloading one.

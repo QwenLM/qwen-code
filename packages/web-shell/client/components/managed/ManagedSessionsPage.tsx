@@ -1149,6 +1149,7 @@ function ManagedSessionsContent({
   // clicked any other element inside that pane.
   const discardParked = useRef<HTMLElement | null>(null);
   const composerRef = useRef<EditorHandle | null>(null);
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
@@ -2271,7 +2272,13 @@ function ManagedSessionsContent({
       await runUserShellCommand(
         submittedText.slice(1),
         commit,
-        Boolean(images?.length || files?.length),
+        Boolean(
+          images?.length ||
+            files?.length ||
+            metadata?.inputAnnotations?.some(
+              ({ reference }) => reference.kind === 'table-selection',
+            ),
+        ),
       );
       return;
     }
@@ -4078,6 +4085,25 @@ function ManagedSessionsContent({
                     </div>
                   </>
                 }
+                tableComposer={
+                  sessionId && currentSummary
+                    ? {
+                        scope: JSON.stringify([
+                          provider.storageKey,
+                          sessionWorkspaceId,
+                          sessionId,
+                        ]),
+                        editor: composerRef,
+                        enabled:
+                          !composerDisabled &&
+                          !composerShellMode &&
+                          !detail.loading &&
+                          currentSummary.capabilities.canSend === true &&
+                          (!workspaceId || workspaceId === sessionWorkspaceId),
+                        isCurrent: () => selection.current === sessionId,
+                      }
+                    : undefined
+                }
                 composerVisible={composerVisible}
                 composerContainerRef={composerContainerRef}
                 composerClassName={`${shellStyles.footer} flex flex-col gap-2`}
@@ -4183,6 +4209,7 @@ function ManagedSessionsContent({
                     currentSummary?.capabilities.userShell === true &&
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
+                  onShellModeChange: setComposerShellMode,
                   composerInput:
                     pending && pending.sessionId === sessionId
                       ? { text: pending.text }

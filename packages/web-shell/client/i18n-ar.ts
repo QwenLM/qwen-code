@@ -53,6 +53,8 @@ import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-me
 import { SCHEDULED_TASK_WEBHOOK_MESSAGES_AR } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
+import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -112,6 +114,8 @@ export const AR: Messages = {
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  ...GOAL_STAGES_MESSAGES_AR,
+  ...TEAM_PANEL_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
