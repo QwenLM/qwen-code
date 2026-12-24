@@ -106,15 +106,28 @@ function setup(
     enabled?: boolean;
     trusted?: boolean;
     caps?: SseAdmissionCaps;
+    local?: boolean;
+    worktree?: string;
   } = {},
 ) {
   const runtime = {
     workspaceId: 'ws',
     workspaceCwd: '/work/ws',
     trusted: options.trusted ?? true,
-    bridge: {},
+    env: { effectiveEnv: {} },
+    bridge: {
+      getSessionSummary: () => ({
+        workspaceCwd: '/work/ws',
+        worktree: options.worktree ? { path: options.worktree } : undefined,
+      }),
+      getSessionCurrentCwd: () => options.worktree ?? '/work/ws',
+    },
   } as unknown as WorkspaceRuntime;
-  const registry = { list: () => [runtime] } as unknown as WorkspaceRegistry;
+  const registry = {
+    list: () => [runtime],
+    resolveLiveSessionOwner: (id: string) =>
+      id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+  } as unknown as WorkspaceRegistry;
   const enabled = () => options.enabled ?? true;
   const mutate: () => RequestHandler = () => (_req, _res, next) => next();
   const app = express();
@@ -129,12 +142,97 @@ function setup(
     isAgentCollaborationEnabledFor: enabled,
     daemonLoopbackBaseUrl: () => 'http://127.0.0.1:4170/',
     sseAdmissionCaps: options.caps,
+    allowLocalCodex: options.local,
+    trustedLoopbackMode: options.local,
   });
   apps.push(app);
   return app;
 }
 
 describe('session agent routes', () => {
+  it('probes and dispatches only installed Codex for an owned live session', async () => {
+    const app = setup({ local: true, enabled: false });
+    const input = { text: '@codex hi', clientMessageId: 'abc' };
+    const probe = vi
+      .spyOn(
+        await import('../session-agents/program-probe.js'),
+        'probeAgentPrograms',
+      )
+      .mockResolvedValue([]);
+    try {
+      expect((await request(app).get(`${BASE}/codex`)).body).toEqual({
+        available: false,
+      });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(409);
+      expect(orchestrator.mention).not.toHaveBeenCalled();
+      probe.mockResolvedValue([{ program: 'codex', available: true }]);
+      expect(
+        (
+          await request(app)
+            .post(`${BASE.slice(0, -1)}a/codex`)
+            .send(input)
+        ).status,
+      ).toBe(403);
+      orchestrator.mention.mockResolvedValueOnce({ recordId: 'one', runs: [] });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(202);
+      expect(orchestrator.mention).toHaveBeenCalledExactlyOnceWith(SESSION, {
+        ...input,
+        builtinCodex: true,
+      });
+    } finally {
+      probe.mockRestore();
+    }
+  });
+  it('keeps other roles inaccessible on the local-only surface', async () => {
+    const app = setup({ enabled: false, local: true });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    orchestrator.snapshot.mockResolvedValueOnce([
+      codex,
+      { type: 'run', author: { agentId: 'ag_other' } },
+    ]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      codex,
+    ]);
+    for (const path of [
+      'mentions',
+      'runs/r1/retry',
+      'runs/r1/cancel',
+      'runs/r1/permission/p',
+    ])
+      expect((await request(app).post(`${BASE}/${path}`)).status).toBe(404);
+    expect(
+      (await request(setup({ local: false })).post(`${BASE}/codex`)).status,
+    ).toBe(404);
+    expect(
+      (
+        await request(setup({ local: true, trusted: false })).post(
+          `${BASE}/codex`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(setup({ local: true, worktree: process.cwd() })).post(
+          `${BASE}/codex`,
+        )
+      ).status,
+    ).toBe(409);
+    vi.stubEnv('QWEN_CODE_SAFE_MODE', '1');
+    try {
+      expect((await request(app).post(`${BASE}/codex`)).status).toBe(403);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(orchestrator.mention).not.toHaveBeenCalled();
+  });
   it('returns the run snapshot', async () => {
     orchestrator.snapshot.mockResolvedValue([{ type: 'run', runId: 'r1' }]);
     const res = await request(setup()).get(`${BASE}/runs`);

@@ -374,6 +374,47 @@ export function useAgentChatEntry({
     listAgents().catch(() => {});
     void listSquads();
   }, [listAgents, listSquads]);
+  const codexProvider = useMemo<WebShellAtProvider[]>(() => {
+    if (!sessionApi?.codexAvailable || !sessionId || !cwd) return [];
+    return [
+      {
+        id: 'builtin-codex',
+        label: 'Codex',
+        claimsTypedQuery: (query) => query.toLowerCase() === 'codex',
+        search: async ({ query }) => {
+          if (!'codex'.includes(query.toLowerCase())) return [];
+          const available = await sessionApi
+            .codexAvailable?.(sessionId)
+            .catch(() => undefined);
+          if (!available) return [];
+          const scope = t('collab.codex.scope');
+          return [
+            {
+              id: 'builtin:codex',
+              label: '@codex',
+              description: available.available
+                ? scope
+                : t('collab.codex.unavailable'),
+              ...(!available.available
+                ? {
+                    onSelect: () =>
+                      onErrorRef.current(t('collab.codex.unavailable')),
+                  }
+                : {}),
+              insertText: '@codex ',
+              composerTag: {
+                id: 'builtin:codex',
+                label: '@codex',
+                value: scope,
+                metadata: { sessionId, cwd },
+                serialized: '@codex',
+              },
+            },
+          ];
+        },
+      },
+    ];
+  }, [sessionApi, sessionId, cwd, t]);
   const providers = useMemo<WebShellAtProvider[]>(
     () =>
       api
@@ -453,13 +494,40 @@ export function useAgentChatEntry({
   // text in the same session reuses its clientMessageId, so the daemon
   // replays the record instead of writing and running it twice.
   const unsettledMention = useRef<
-    { sessionId: string; text: string; clientMessageId: string } | undefined
+    | {
+        sessionId: string;
+        text: string;
+        clientMessageId: string;
+        codex: boolean;
+      }
+    | undefined
   >(undefined);
   const submit = useCallback<Submit>(
     (text, images, files, commit, metadata) => {
       const tokens = mentionTokens(text);
-      if (!api || !sessionApi || !cwd || tokens.length === 0)
+      const chip = metadata?.codexTags?.find(
+        (tag) => tag.id === 'builtin:codex',
+      );
+      if (!chip && (!api || !sessionApi || !cwd || tokens.length === 0))
         return onSubmit(text, images, files, commit, metadata);
+      const selected = chip?.metadata as
+        | { sessionId?: string; cwd?: string }
+        | undefined;
+      if (
+        !sessionApi ||
+        !cwd ||
+        (chip &&
+          (!sessionApi.mentionCodex ||
+            !sessionId ||
+            selected?.sessionId !== sessionId ||
+            selected.cwd !== cwd ||
+            metadata?.codexTags?.length !== 1 ||
+            metadata.shellMode ||
+            !/^@codex\s+\S/.test(text)))
+      ) {
+        onErrorRef.current(t('collab.codex.invalid'));
+        return false;
+      }
       if (busy.current) return false;
       busy.current = true;
       setPending(true);
@@ -469,13 +537,16 @@ export function useAgentChatEntry({
         try {
           // No roster (collaboration off here, or the daemon unreachable)
           // means no agent can be addressed: send it as an ordinary message.
-          const [agents, squads] = await Promise.all([
-            listAgents().catch((): WorkspaceAgentSummaryView[] => []),
-            listSquads(),
-          ]);
+          const [agents, squads] = chip
+            ? [[], []]
+            : await Promise.all([
+                listAgents().catch((): WorkspaceAgentSummaryView[] => []),
+                listSquads(),
+              ]);
           if (activeApi.current !== api || submission.current !== submissionId)
             return;
           if (
+            !chip &&
             resolveMentionedAgents(tokens, agents).length === 0 &&
             resolveMentionedSquads(tokens, squads).length === 0
           ) {
@@ -554,20 +625,35 @@ export function useAgentChatEntry({
             ).length;
           const retry = unsettledMention.current;
           const clientMessageId =
-            retry?.sessionId === targetSessionId && retry.text === text
+            retry?.sessionId === targetSessionId &&
+            retry.text === text &&
+            retry.codex === Boolean(chip)
               ? retry.clientMessageId
               : newClientMessageId();
           unsettledMention.current = {
+            codex: Boolean(chip),
             sessionId: targetSessionId,
             text,
             clientMessageId,
           };
           // The daemon records the @-mention and streams it back as a user
           // message, live and on replay alike, so there is no local echo...
-          const result = await routes.mention(targetSessionId, {
-            text,
-            clientMessageId,
-          });
+          if (
+            chip &&
+            (otherWorkspace ||
+              targetSessionId !== sessionId ||
+              metadata?.isCurrentDraft?.() === false)
+          )
+            throw new Error(t('collab.codex.invalid'));
+          const result = chip
+            ? await sessionApi.mentionCodex!(targetSessionId, {
+                text,
+                clientMessageId,
+              })
+            : await routes.mention(targetSessionId, {
+                text,
+                clientMessageId,
+              });
           unsettledMention.current = undefined;
           onMentionAccepted?.(targetSessionId);
           commit?.();
@@ -607,6 +693,7 @@ export function useAgentChatEntry({
     [
       api,
       sessionApi,
+      sessionId,
       cwd,
       baseUrl,
       token,
@@ -618,8 +705,12 @@ export function useAgentChatEntry({
       t,
     ],
   );
+  const allProviders = useMemo(
+    () => (codexProvider.length ? [...codexProvider, ...providers] : providers),
+    [codexProvider, providers],
+  );
   return {
-    providers,
+    providers: allProviders,
     submit,
     pending,
     pendingMentions: visiblePendingMentions,

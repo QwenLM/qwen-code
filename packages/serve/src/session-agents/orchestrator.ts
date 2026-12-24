@@ -54,6 +54,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
+  BUILTIN_CODEX,
+  codexPrompt as parseCodexPrompt,
+  originalCodexPrompt,
+  runBuiltinCodex,
+} from './builtin-codex.js';
+import {
   isAgentAddressable,
   maxConcurrentRunsFor,
   readWorkspaceAgents,
@@ -313,6 +319,7 @@ export interface SessionAgentOrchestratorOptions {
   tokenBudget?: () => number;
   /** Configured `worktree.root` setting (or fail-closed sentinel) for this workspace. */
   getWorktreeRoot?: () => string | undefined;
+  codexCwd?: (sessionId: string) => string;
   /** Test seams. */
   readAgents?: (workspaceCwd: string) => Promise<WorkspaceAgent[]>;
   readSquads?: (workspaceCwd: string) => Promise<SessionSquad[]>;
@@ -363,6 +370,7 @@ interface PendingPermission {
 }
 
 interface LiveRun {
+  codexPrompt?: string;
   sessionId: string;
   run: SessionAgentRun;
   author: SessionAgentAuthor;
@@ -782,6 +790,7 @@ export async function resolveTurnPersona(
 export class SessionAgentOrchestrator {
   readonly workspaceCwd: string;
   readonly bridge: SessionAgentBridge;
+  private readonly codexCwd: SessionAgentOrchestratorOptions['codexCwd'];
   private readonly hub: SessionAgentEventHub;
   private readonly chainLimit: () => number;
   private readonly tokenBudget: () => number;
@@ -839,6 +848,7 @@ export class SessionAgentOrchestrator {
   private stoppedError = SESSION_AGENT_RESTARTED_ERROR;
 
   constructor(options: SessionAgentOrchestratorOptions) {
+    this.codexCwd = options.codexCwd;
     this.workspaceCwd = options.workspaceCwd;
     this.bridge = options.bridge;
     this.hub = options.hub ?? getSessionAgentEventHub(options.workspaceCwd);
@@ -895,7 +905,7 @@ export class SessionAgentOrchestrator {
    */
   async mention(
     sessionId: string,
-    input: { text: unknown; clientMessageId: unknown },
+    input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
   ): Promise<SessionAgentMentionResult> {
     this.assertRunning();
     if (!isValidSessionAgentsSessionId(sessionId)) {
@@ -923,9 +933,23 @@ export class SessionAgentOrchestrator {
         'clientMessageId must be 1-128 characters of [A-Za-z0-9_.:-].',
       );
     }
-    const roster = await this.readAgents(this.workspaceCwd);
-    const squads = await this.loadSquads();
-    const targets = resolveMentionTargetsWithSquads(text, roster, squads);
+    const builtin = input.builtinCodex;
+    const prompt = builtin ? parseCodexPrompt(text) : undefined;
+    if (builtin && (!this.codexCwd || !prompt))
+      throw new SessionAgentError(
+        400,
+        'invalid_codex_request',
+        'Select @codex and enter a request.',
+      );
+    const roster = builtin
+      ? [BUILTIN_CODEX]
+      : await this.readAgents(this.workspaceCwd);
+    const squads = builtin ? [] : await this.loadSquads();
+    const targets = resolveMentionTargetsWithSquads(
+      builtin ? '@codex' : text,
+      roster,
+      squads,
+    );
     // A squad target runs its leader (resolution already checked it can).
     const squadLeaders = targets.squads.flatMap((squad) => {
       const leader = roster.find((agent) => agent.id === squad.leaderAgentId);
@@ -964,7 +988,10 @@ export class SessionAgentOrchestrator {
       );
     }
     const state = await this.session(sessionId);
-    const recordKey = `mention:${clientMessageId}`;
+    if (builtin) this.codexCwd!(sessionId);
+    const recordKey = builtin
+      ? `codex:${clientMessageId}`
+      : `mention:${clientMessageId}`;
     let record: SessionExternalRecordResponse;
     try {
       record = await this.appendRecord(sessionId, {
@@ -1014,7 +1041,7 @@ export class SessionAgentOrchestrator {
       });
     }
     // A person posted: the agents' shared token budget starts over.
-    delete state.file.chainTokens;
+    if (!builtin) delete state.file.chainTokens;
     const depth = nextChainDepth({ kind: 'human' });
     const runs: SessionAgentRunSummary[] = [];
     const addRun = (summary: SessionAgentRunSummary) => {
@@ -1028,7 +1055,9 @@ export class SessionAgentOrchestrator {
       addRun(this.enqueue(state, leader, triggerId, depth, squad.id));
     }
     for (const agent of targets.agents) {
-      addRun(this.enqueue(state, agent, triggerId, depth));
+      const summary = this.enqueue(state, agent, triggerId, depth);
+      if (prompt) this.live.get(summary.runId)!.codexPrompt = prompt;
+      addRun(summary);
     }
     // The runs are already queued in memory and the record is written, so a
     // failed save is logged (by persist) rather than reported as a refusal;
@@ -1117,7 +1146,16 @@ export class SessionAgentOrchestrator {
         'Only a failed or offline run can be retried.',
       );
     }
-    const roster = await this.readAgents(this.workspaceCwd);
+    const builtin = run.agentId === BUILTIN_CODEX.id;
+    if (builtin !== runId.startsWith('sr_codex_'))
+      throw new SessionAgentError(
+        409,
+        'agent_unavailable',
+        'Run identity mismatch.',
+      );
+    const roster = builtin
+      ? [BUILTIN_CODEX]
+      : await this.readAgents(this.workspaceCwd);
     const agent = roster.find((candidate) => candidate.id === run.agentId);
     if (!agent || !isAgentAddressable(agent)) {
       throw new SessionAgentError(
@@ -1135,6 +1173,20 @@ export class SessionAgentOrchestrator {
             candidate.leaderAgentId === agent.id,
         )
       : undefined;
+    let codexPrompt: string | undefined;
+    if (builtin) {
+      codexPrompt = originalCodexPrompt(
+        await this.loadRecords(sessionId),
+        run.triggerRecordIds,
+      );
+      if (!this.codexCwd || !codexPrompt)
+        throw new SessionAgentError(
+          409,
+          'run_not_retryable',
+          'Original Codex request unavailable.',
+        );
+      this.codexCwd(sessionId);
+    }
     // After the roster and squad reads, which another retry call may have
     // raced.
     if (state.file.runs.some((candidate) => candidate.retryOf === runId)) {
@@ -1175,6 +1227,7 @@ export class SessionAgentOrchestrator {
         'This run has no trigger to answer.',
       );
     }
+    if (codexPrompt) this.live.get(retried.id)!.codexPrompt = codexPrompt;
     retried.retryOf ??= runId;
     if (run.recorded === false) delete run.recorded;
     // The wakes a member's pending record owed: the new run answers for it.
@@ -1195,17 +1248,27 @@ export class SessionAgentOrchestrator {
   }
 
   /** "Stop all agents" for one chat session. Returns the runs it stopped. */
-  async stopAll(sessionId: string): Promise<string[]> {
+  async stopAll(
+    sessionId: string,
+    scope: 'all' | 'codex' | 'roster' = 'all',
+  ): Promise<string[]> {
     // A member reply still being recorded no longer wakes its leader.
     let droppedWakes = false;
     for (const settled of this.settled.values()) {
-      if (settled.sessionId === sessionId && settled.wakes) {
+      if (
+        scope !== 'codex' &&
+        settled.sessionId === sessionId &&
+        settled.wakes
+      ) {
         delete settled.wakes;
         droppedWakes = true;
       }
     }
     const runs = [...this.live.values()].filter(
-      (live) => live.sessionId === sessionId,
+      (live) =>
+        live.sessionId === sessionId &&
+        (scope === 'all' ||
+          (live.run.agentId === BUILTIN_CODEX.id) === (scope === 'codex')),
     );
     if (runs.length === 0) {
       if (droppedWakes) {
@@ -2103,7 +2166,11 @@ export class SessionAgentOrchestrator {
       recordId,
       chainDepth,
       now: this.now(),
-      newRunId: () => `sr_${randomUUID()}`,
+      separateTurn: agent.id === BUILTIN_CODEX.id,
+      newRunId: () =>
+        agent.id === BUILTIN_CODEX.id
+          ? `sr_codex_${randomUUID()}`
+          : `sr_${randomUUID()}`,
       ...(squad ? { squadId: squad } : {}),
     });
     let live = this.live.get(outcome.run.id);
@@ -2180,8 +2247,53 @@ export class SessionAgentOrchestrator {
     live.frame.activityAt = this.now();
     this.publish(live);
 
-    let outcome: FinishOutcome;
+    let outcome = await this.executeLocal(state, live, controller);
+    if (live.abortReason === 'stalled') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: SESSION_AGENT_STALLED_ERROR,
+      };
+    } else if (live.abortReason === 'cancelled') {
+      outcome = { ...outcome, status: 'cancelled' };
+      delete outcome.error;
+    } else if (live.abortReason === 'shutdown') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: this.stoppedError,
+      };
+    }
+    await live.sendChain;
+    await this.finishRun(state, live, outcome);
+  }
+
+  private async executeLocal(
+    state: SessionState,
+    live: LiveRun,
+    controller: AbortController,
+  ): Promise<FinishOutcome> {
+    const { run } = live;
     try {
+      if (run.agentId === BUILTIN_CODEX.id) {
+        await this.persist(state);
+        if (controller.signal.aborted) throw new Error('cancelled');
+        if (!this.codexCwd || !live.codexPrompt)
+          throw new Error('Original Codex request unavailable.');
+        const cwd = this.codexCwd(state.sessionId);
+        const adapter = this.adapterFor('codex', {
+          workspaceCwd: this.workspaceCwd,
+          bridge: this.bridge,
+          agentId: run.agentId,
+        });
+        return await runBuiltinCodex(adapter, {
+          cwd,
+          prompt: live.codexPrompt,
+          signal: controller.signal,
+          onEvent: (event) => this.applyEvent(state, live, event),
+          awaitPermission: (prompt) => this.awaitPermission(live, prompt),
+        });
+      }
       const roster = await this.readAgents(this.workspaceCwd);
       const agent = roster.find((candidate) => candidate.id === run.agentId);
       if (!agent || !isAgentAddressable(agent)) {
@@ -2297,43 +2409,14 @@ export class SessionAgentOrchestrator {
         onEvent: (event) => this.applyEvent(state, live, event),
         awaitPermission: (prompt) => this.awaitPermission(live, prompt),
       });
-      outcome = {
-        status: result.status,
-        outputText: result.outputText,
-        ...(result.error ? { error: result.error } : {}),
-        ...(result.nativeSessionId
-          ? { nativeSessionId: result.nativeSessionId }
-          : {}),
-        ...(result.totalTokens !== undefined
-          ? { totalTokens: result.totalTokens }
-          : {}),
-        ...(result.resumeRejected ? { resumeRejected: true } : {}),
-      };
+      return result;
     } catch (error) {
-      outcome = {
+      return {
         status: controller.signal.aborted ? 'cancelled' : 'failed',
         outputText: live.frame.outputText ?? '',
         error: getErrorMessage(error),
       };
     }
-    if (live.abortReason === 'stalled') {
-      outcome = {
-        ...outcome,
-        status: 'failed',
-        error: SESSION_AGENT_STALLED_ERROR,
-      };
-    } else if (live.abortReason === 'cancelled') {
-      outcome = { ...outcome, status: 'cancelled' };
-      delete outcome.error;
-    } else if (live.abortReason === 'shutdown') {
-      outcome = {
-        ...outcome,
-        status: 'failed',
-        error: this.stoppedError,
-      };
-    }
-    await live.sendChain;
-    await this.finishRun(state, live, outcome);
   }
 
   private awaitPermission(
@@ -2694,7 +2777,12 @@ export class SessionAgentOrchestrator {
     /** Squads the reply addressed: each starts (or joins) an engagement. */
     let squadFollowUps: SquadTarget[] = [];
     let error = outcome.error;
-    if (outcome.status === 'completed' && displayText.trim() && !this.stopped) {
+    if (
+      run.agentId !== BUILTIN_CODEX.id &&
+      outcome.status === 'completed' &&
+      displayText.trim() &&
+      !this.stopped
+    ) {
       try {
         const roster = await this.readAgents(this.workspaceCwd);
         const targets = resolveMentionTargetsWithSquads(
@@ -2907,7 +2995,8 @@ export class SessionAgentOrchestrator {
     else if (watch || retryable) run.recorded = false;
     else delete run.recorded;
     if (totalTokens !== undefined) run.totalTokens = totalTokens;
-    state.file.chainTokens = (state.file.chainTokens ?? 0) + chargedTokens;
+    if (run.agentId !== BUILTIN_CODEX.id)
+      state.file.chainTokens = (state.file.chainTokens ?? 0) + chargedTokens;
     // Kept on a remote run cancelled here, so a restarted daemon can still
     // answer its Host `cancelled` (see adopt).
     if (!(outcome.status === 'cancelled' && live.remote)) delete run.lease;

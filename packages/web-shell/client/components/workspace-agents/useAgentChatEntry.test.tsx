@@ -112,6 +112,88 @@ afterEach(() => {
   createThreadsHttpApi.mockReset();
 });
 
+describe('built-in Codex', () => {
+  it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
+    const onSubmit = vi.fn(),
+      onError = vi.fn(),
+      mentionCodex = vi.fn();
+    mount({
+      enabled: false,
+      sessionId: 'chat',
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: false }),
+        mentionCodex,
+      },
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: '',
+      signal: new AbortController().signal,
+    });
+    item!.onSelect?.();
+    expect(onError).toHaveBeenCalledWith('collab.codex.unavailable');
+    const tag = item!.composerTag!;
+    for (const codexTags of [
+      [tag, tag],
+      [{ ...tag, metadata: { sessionId: 'other', cwd: '/repo' } }],
+    ]) {
+      expect(
+        latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+          codexTags,
+        }),
+      ).toBe(false);
+    }
+    await settle();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(mentionCodex).not.toHaveBeenCalled();
+  });
+  it('requires a selected chip, retries the same post and returns to Qwen', async () => {
+    const api = sessionApi();
+    const mentionCodex = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ runs: [] });
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    mount({
+      enabled: false,
+      api: {
+        ...api,
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const metadata = { codexTags: [item!.composerTag!] };
+    latestEntry.submit('@codex hi');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const commit = vi.fn();
+    for (let i = 0; i < 2; i++) {
+      act(() => {
+        latestEntry.submit('@codex hi', undefined, undefined, commit, metadata);
+      });
+      await settle();
+    }
+    expect(onError).toHaveBeenCalledWith('offline');
+    expect(mentionCodex).toHaveBeenCalledTimes(2);
+    expect(mentionCodex.mock.calls[0]).toEqual(mentionCodex.mock.calls[1]);
+    expect(api.mention).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledTimes(1);
+    latestEntry.submit('next');
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('mention parsing', () => {
   it('follows core: no word character before @, no path after', () => {
     expect(

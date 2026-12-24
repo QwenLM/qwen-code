@@ -1026,6 +1026,7 @@ export interface ComposerSubmitMetadata {
   continuationCommand?: { text: string; referenceId: string };
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
+  codexTags?: readonly WebShellComposerTag[];
 }
 
 export function resolveComposerSubmission(
@@ -4557,6 +4558,10 @@ export function useComposerCore(
         scheduleTouchKeyboardDismiss();
       }
     };
+    const selectedTags = [
+      ...tags,
+      ...normalizedInlineTags.map(({ tag }) => tag),
+    ];
     const accepted = onSubmitRef.current(
       promptText,
       images.length > 0 ? [...images] : undefined,
@@ -4567,6 +4572,9 @@ export function useComposerCore(
         ...(isShellMode ? { shellMode: true } : {}),
         ...(continuationCommand ? { continuationCommand } : {}),
         ...(tags.length > 0 ? { draftTags: tags } : {}),
+        ...(selectedTags.some((tag) => tag.id === 'builtin:codex')
+          ? { codexTags: selectedTags }
+          : {}),
         draftText: text,
         isCurrentDraft,
         retainDraftDuringSessionCreation,

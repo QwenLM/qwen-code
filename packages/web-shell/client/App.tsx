@@ -26633,7 +26633,7 @@ export function App({
   // the session's workspace.
   const sessionAgentsApi = useMemo(
     () =>
-      collaborationAvailable && legacyWorkspaceContextCwd
+      !managedMode && legacyWorkspaceContextCwd
         ? createSessionAgentsHttpApi(
             workspace.baseUrl,
             workspace.token,
@@ -26642,7 +26642,7 @@ export function App({
           )
         : undefined,
     [
-      collaborationAvailable,
+      managedMode,
       legacyWorkspaceContextCwd,
       workspace.baseUrl,
       workspace.token,
@@ -26691,8 +26691,32 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
+  const [codexStream, setCodexStream] = useState<{
+    api: typeof sessionAgentsApi;
+    id: string;
+  }>();
+  useEffect(() => {
+    const id = connection.sessionId;
+    if (!sessionAgentsApi || !id || collaborationAvailable) return;
+    let current = true;
+    void sessionAgentsApi
+      .listRuns(id)
+      .then(({ frames }) => {
+        if (current && frames?.length)
+          setCodexStream({ api: sessionAgentsApi, id });
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [connection.sessionId, sessionAgentsApi, collaborationAvailable]);
   const sessionAgentRuns = useSessionAgentRuns({
-    api: sessionAgentsApi,
+    api:
+      collaborationAvailable ||
+      (codexStream?.api === sessionAgentsApi &&
+        codexStream?.id === connection.sessionId)
+        ? sessionAgentsApi
+        : undefined,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
   });
@@ -26812,7 +26836,7 @@ export function App({
   const recordedMentionTextsKey = useSyncExternalStore(
     subscribeStore,
     () =>
-      collaborationAvailable
+      sessionAgentsApi
         ? mentionTextsKeySelector(store.getSnapshot().blocks)
         : '[]',
     () => '[]',
@@ -26824,10 +26848,12 @@ export function App({
   const handleAgentMentionAccepted = useCallback(
     (sessionId: string) => {
       if (connectionRef.current.sessionId !== sessionId) return;
+      if (!collaborationAvailable)
+        setCodexStream({ api: sessionAgentsApi, id: sessionId });
       clearFollowup();
       dismissAutoRecap();
     },
-    [clearFollowup, dismissAutoRecap],
+    [clearFollowup, dismissAutoRecap, collaborationAvailable, sessionAgentsApi],
   );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
@@ -26860,12 +26886,13 @@ export function App({
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
       if (
-        !collaborationAvailable ||
-        metadata?.shellMode === true ||
-        command?.text.startsWith('!') ||
-        (/^\/send(?:\s|$)/i.test(text) &&
-          (sendCommandAvailable ||
-            getSendWorkspace(text.slice('/send'.length)) === null))
+        !metadata?.codexTags &&
+        (!collaborationAvailable ||
+          metadata?.shellMode === true ||
+          command?.text.startsWith('!') ||
+          (/^\/send(?:\s|$)/i.test(text) &&
+            (sendCommandAvailable ||
+              getSendWorkspace(text.slice('/send'.length)) === null)))
       ) {
         return handleEditorSubmit(...args);
       }
@@ -26901,7 +26928,7 @@ export function App({
     interactionBlocked ||
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
-    (collaborationAvailable && agentChatEntry.pending);
+    agentChatEntry.pending;
   const recoveryModels = buildRecoveryModels(
     !tailDisabled &&
       !modelActionBusy &&
@@ -27025,7 +27052,7 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
+    agentChatEntry.pending ||
     composerInputDisabled ||
     isStartingNewSessionSuggestion ||
     interactionBlocked ||
@@ -27084,10 +27111,10 @@ export function App({
   });
   const composerAtProviders = useMemo(
     () =>
-      collaborationAvailable
+      agentChatEntry.providers.length
         ? [...(atProviders ?? []), ...agentChatEntry.providers]
         : atProviders,
-    [atProviders, collaborationAvailable, agentChatEntry.providers],
+    [atProviders, agentChatEntry.providers],
   );
   const visibleComposerToolbarActions = useMemo<
     readonly ComposerToolbarAction[]
