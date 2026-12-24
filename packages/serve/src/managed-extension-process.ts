@@ -437,6 +437,17 @@ export class ManagedExtensionProcessOwners {
     return pending;
   }
 
+  /** Stops the owners an earlier worker left behind, never one started here. */
+  async stopRecovered(): Promise<boolean> {
+    await this.recovering;
+    const receipts = await Promise.all(
+      [...this.owners.values()]
+        .filter((owner) => owner.child === undefined)
+        .map((owner) => this.stop(owner.ownerId)),
+    );
+    return receipts.every((receipt) => receipt.state === 'stopped');
+  }
+
   async stopAll(): Promise<readonly ManagedExtensionProcessReceipt[]> {
     await this.recovering;
     return Promise.all([...this.owners.keys()].map((id) => this.stop(id)));

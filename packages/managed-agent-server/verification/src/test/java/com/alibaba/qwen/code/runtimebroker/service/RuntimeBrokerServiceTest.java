@@ -8818,6 +8818,12 @@ class RuntimeBrokerServiceTest {
         }
 
         @Override
+        public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected,
+                String evidenceId, Instant time) {
+            return delegate.abandonFenced(expected, evidenceId, time);
+        }
+
+        @Override
         public List<ToolExecutionRecord> findUnsettled(RuntimeSessionRecord session,
                 String afterExecutionCallId, int limit) {
             return delegate.findUnsettled(session, afterExecutionCallId, limit);
