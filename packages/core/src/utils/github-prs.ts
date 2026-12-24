@@ -25,6 +25,7 @@ import type {
   SessionPrCommentActivity,
   SessionPrMergeStateStatus,
   SessionPrState,
+  SessionPrUnresolvedReviewThreadAuthor,
   SessionPrVerification,
 } from '../services/session-pr-service.js';
 import {
@@ -37,6 +38,10 @@ import {
   type HeadPullRequestsSnapshot,
   type PullRequestHeadMatch,
 } from './github-prs-head.js';
+import {
+  extractOpinionatedReviewLogins,
+  summarizeUnresolvedReviewThreads,
+} from './github-prs-review-attribution.js';
 
 export {
   matchesPrHeadSpec,
@@ -4035,9 +4040,10 @@ export async function fetchGitHubPullRequestFiles(
 // (including sandboxed verification comments), `reviews(last: 20)` with
 // `comments(last: 10)` covers recent submitted reviews and inline comments,
 // `reviewThreads(last: 100)` with each thread's first comment review state
-// counts unresolved submitted inline threads, and
-// `latestOpinionatedReviews(last: 20)` reads active approver logins (~455 max
-// GraphQL nodes instead of 10,100). Raw comment bodies are processed in memory
+// and author counts unresolved submitted inline threads, and
+// `latestOpinionatedReviews(last: 20)` reads active approving and
+// changes-requested reviewer logins (~555 max GraphQL nodes instead of
+// 10,100). Raw comment bodies are processed in memory
 // only — never returned verbatim — to derive a bounded sanitized `excerpt` for
 // the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
@@ -4064,7 +4070,10 @@ const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
         nodes {
           isResolved
           comments(first: 1) {
-            nodes { pullRequestReview { state } }
+            nodes {
+              author { login }
+              pullRequestReview { state }
+            }
           }
         }
       }`;
@@ -4100,8 +4109,12 @@ export interface GitHubPullRequestCommentActivity {
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
+  /** Unresolved submitted inline review threads grouped by initiating author (count descending, then login). */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
   /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
   approvedBy?: string[];
+  /** Active changes-requested reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
+  changesRequestedBy?: string[];
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -4223,6 +4236,9 @@ function parseGhPrCommentActivityRecord(
   let unresolvedReviewThreads: number | undefined;
   let unresolvedReviewThreadsTruncated: true | undefined;
   let reviewThreadsHasPreviousPage: true | undefined;
+  let unresolvedReviewThreadAuthors:
+    | SessionPrUnresolvedReviewThreadAuthor[]
+    | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&
@@ -4230,27 +4246,9 @@ function parseGhPrCommentActivityRecord(
   ) {
     const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
     if (Array.isArray(rawThreads)) {
-      let count = 0;
-      for (const thread of rawThreads) {
-        if (thread === null || typeof thread !== 'object') continue;
-        const threadRecord = thread as Record<string, unknown>;
-        if (threadRecord['isResolved'] !== false) continue;
-        const firstComment = commentNodes(threadRecord['comments'])[0];
-        if (firstComment !== null && typeof firstComment === 'object') {
-          const reviewNode = (firstComment as Record<string, unknown>)[
-            'pullRequestReview'
-          ];
-          if (
-            reviewNode !== null &&
-            typeof reviewNode === 'object' &&
-            (reviewNode as Record<string, unknown>)['state'] === 'PENDING'
-          ) {
-            continue;
-          }
-        }
-        count += 1;
-      }
-      unresolvedReviewThreads = count;
+      const summary = summarizeUnresolvedReviewThreads(rawThreads);
+      unresolvedReviewThreads = summary.unresolvedReviewThreads;
+      unresolvedReviewThreadAuthors = summary.unresolvedReviewThreadAuthors;
       const pageInfo = (threadsContainer as Record<string, unknown>)[
         'pageInfo'
       ];
@@ -4267,6 +4265,7 @@ function parseGhPrCommentActivityRecord(
 
   const latestOpinionatedContainer = record['latestOpinionatedReviews'];
   let approvedBy: string[] | undefined;
+  let changesRequestedBy: string[] | undefined;
   if (
     latestOpinionatedContainer !== null &&
     typeof latestOpinionatedContainer === 'object' &&
@@ -4276,48 +4275,11 @@ function parseGhPrCommentActivityRecord(
       latestOpinionatedContainer as Record<string, unknown>
     )['nodes'];
     if (Array.isArray(rawOpinionated)) {
-      const byLoginKey = new Map<
-        string,
-        { login: string; submittedAtMs: number }
-      >();
-      for (const review of rawOpinionated) {
-        if (review === null || typeof review !== 'object') continue;
-        const reviewRecord = review as Record<string, unknown>;
-        if (reviewRecord['state'] !== 'APPROVED') continue;
-        const authorNode = reviewRecord['author'];
-        const rawLogin =
-          authorNode !== null && typeof authorNode === 'object'
-            ? (authorNode as Record<string, unknown>)['login']
-            : undefined;
-        if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
-          continue;
-        }
-        const login = sanitizeBoundedText(rawLogin, 100);
-        if (login.length === 0) {
-          continue;
-        }
-        const loginKey = login.toLowerCase();
-        const rawSubmittedAt = reviewRecord['submittedAt'];
-        const parsedMs =
-          typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
-            ? Date.parse(rawSubmittedAt)
-            : Number.NaN;
-        const submittedAtMs = Number.isFinite(parsedMs)
-          ? parsedMs
-          : Number.NEGATIVE_INFINITY;
-        const existing = byLoginKey.get(loginKey);
-        if (!existing || submittedAtMs >= existing.submittedAtMs) {
-          byLoginKey.set(loginKey, { login, submittedAtMs });
-        }
-      }
-      approvedBy = [...byLoginKey.entries()]
-        .sort(([leftKey, left], [rightKey, right]) => {
-          if (left.submittedAtMs !== right.submittedAtMs) {
-            return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
-          }
-          return leftKey.localeCompare(rightKey);
-        })
-        .map(([, entry]) => entry.login);
+      approvedBy = extractOpinionatedReviewLogins(rawOpinionated, 'APPROVED');
+      changesRequestedBy = extractOpinionatedReviewLogins(
+        rawOpinionated,
+        'CHANGES_REQUESTED',
+      );
     }
   }
 
@@ -4343,7 +4305,11 @@ function parseGhPrCommentActivityRecord(
     ...(reviewThreadsHasPreviousPage
       ? { reviewThreadsHasPreviousPage: true }
       : {}),
+    ...(unresolvedReviewThreadAuthors !== undefined
+      ? { unresolvedReviewThreadAuthors }
+      : {}),
     ...(approvedBy !== undefined ? { approvedBy } : {}),
+    ...(changesRequestedBy !== undefined ? { changesRequestedBy } : {}),
   };
 }
 

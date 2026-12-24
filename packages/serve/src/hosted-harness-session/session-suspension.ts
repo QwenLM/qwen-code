@@ -188,8 +188,7 @@ export function createHostedSessionSuspension({
         if (!release.proof) {
           const projected = await session.managed.sink.project();
           const pending = pendingSessionInputs(
-            session.managed.authority.eventsInSequenceRange(
-              1,
+            session.managed.authority.eventOutline(
               session.managed.authority.committedSequence,
             ),
           );
@@ -614,8 +613,7 @@ export function createHostedSessionSuspension({
           actionPark = current;
         }
         const pending = pendingSessionInputs(
-          session.managed.authority.eventsInSequenceRange(
-            1,
+          session.managed.authority.eventOutline(
             session.managed.authority.committedSequence,
           ),
         );

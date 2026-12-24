@@ -41,6 +41,7 @@ import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import { createInboxRestrictedTurns } from './restricted-turn.js';
 
 type Receipt = Parameters<InboxExecutionDeps['result']>[1];
 export interface InboxAgentAdapters
@@ -213,7 +214,17 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   }
   let invalidate: (() => void) | undefined;
   if (!deps.adapters) {
-    const evidence = createInboxPrEvidence({ registry, inbox, store, service });
+    const { completedTurn } = createInboxRestrictedTurns(
+      registry,
+      dirname(auditFilePath),
+    );
+    const evidence = createInboxPrEvidence({
+      registry,
+      inbox,
+      store,
+      service,
+      completedTurn,
+    });
     invalidate = evidence.invalidate;
     adapters = {
       resolvePr: evidence.source,
