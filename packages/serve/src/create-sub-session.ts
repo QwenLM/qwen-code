@@ -3030,10 +3030,10 @@ export function createSubSessionLauncher(
         promptAdmission = new Promise<void>((resolve) => {
           markPromptAdmitted = resolve;
         });
-        // A queued follow-up can still lose approval, or dispatch after
-        // the caller's first-turn wait has timed out.
-        if (reusing && info.completion === 'first-turn') {
-          onPromptDispatched = () => registerSource(sessionId);
+        // Admission can precede a failed write. Fresh guarded launches
+        // already wait for dispatch and register below.
+        if (info.completion === 'first-turn') {
+          onPromptDispatched ??= () => registerSource(sessionId);
         }
         const onPromptAdmitted = () => {
           if (promptAdmitted) return;

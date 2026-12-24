@@ -79,6 +79,44 @@ describe('sub-session sources', () => {
     }
   });
 
+  it.each(['before', 'after'] as const)(
+    'records a default local first turn only if written (failure %s write confirmation)',
+    async (failure) => {
+      const fake = makeFakeBridge({ blockAfterEvents: true });
+      vi.spyOn(fake.bridge, 'sendPrompt').mockImplementationOnce(
+        async (_sessionId, _request, _signal, context) => {
+          context?.onPromptAdmitted?.();
+          context?.onPromptWriteStarted?.();
+          if (failure === 'before') throw new Error('ACP write failed');
+          context?.onPromptDispatched?.();
+          throw new Error('Turn failed');
+        },
+      );
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+      });
+      try {
+        await expect(
+          launcher.launch({
+            callerSessionId: 'caller',
+            completion: 'first-turn',
+            prompt: 'review',
+          }),
+        ).rejects.toThrow(
+          failure === 'before' ? 'ACP write failed' : 'Turn failed',
+        );
+        if (failure === 'before') {
+          expect(fake.registerSessionSource).not.toHaveBeenCalled();
+        } else {
+          expectLocalSource(fake, WS, 'sub-1');
+        }
+      } finally {
+        await launcher.stop();
+      }
+    },
+  );
+
   it('registers a fresh first turn after dispatch and before the reply', async () => {
     let dispatch!: () => void;
     const promise = new Promise<void>((resolve) => {
