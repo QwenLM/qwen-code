@@ -23,6 +23,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
+import type { GoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   addSessionBookmark,
@@ -522,6 +523,84 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it('preserves a paused Goal and lets the session move after it is cleared', async () => {
+    const { move, source, transcript, targetHistory, traffic } =
+      await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const original = await readFile(transcript, 'utf8');
+    const paused: GoalStateRecordPayloadV2 = {
+      v: 2,
+      cause: 'pause',
+      snapshot: {
+        v: 2,
+        activity: 'idle',
+        goal: {
+          goalId: 'goal-1',
+          revision: 2,
+          objective: 'Finish the report',
+          status: 'paused',
+          evidenceCursor: { recordId: 'assistant' },
+          turnCount: 1,
+          activeTimeMs: 1_000,
+          tokensUsed: 100,
+          createdAt: 100,
+          updatedAt: 200,
+        },
+      },
+    };
+    const record = {
+      type: 'system',
+      subtype: 'goal_state',
+      sessionId,
+      cwd: source.workspaceCwd,
+      timestamp: '2026-12-21T01:00:01.000Z',
+      uuid: 'paused-goal',
+      parentUuid: 'assistant',
+      systemPayload: paused,
+    };
+    const withPausedGoal = original + JSON.stringify(record) + '\n';
+    await writeFile(transcript, withPausedGoal);
+    expect(await service.readPersistedSessionGoal(sessionId)).toMatchObject({
+      goal: { status: 'paused' },
+    });
+
+    expect((await move().expect(409)).body.code).toBe(
+      'session_goal_unsupported',
+    );
+    expect(traffic.uploads).toBe(0);
+    expect(await readFile(transcript, 'utf8')).toBe(withPausedGoal);
+    await expect(readFile(targetHistory)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    const cleared: GoalStateRecordPayloadV2 = {
+      v: 2,
+      cause: 'clear',
+      snapshot: {
+        v: 2,
+        goal: null,
+        activity: 'idle',
+        clearedGoal: { goalId: 'goal-1', revision: 3, updatedAt: 300 },
+      },
+    };
+    await writeFile(
+      transcript,
+      withPausedGoal +
+        JSON.stringify({
+          ...record,
+          timestamp: '2026-12-21T01:00:02.000Z',
+          uuid: 'cleared-goal',
+          parentUuid: 'paused-goal',
+          systemPayload: cleared,
+        }) +
+        '\n',
+    );
+    expect(await service.readPersistedSessionGoal(sessionId)).toMatchObject({
+      goal: null,
+    });
+    expect((await move().expect(200)).body.status).toBe('completed');
+  });
+
   it('restores the source when the target is deleted after the last confirmation before cleanup', async () => {
     const { deps, move, targetHistory, checkSource } = await setupMove(false);
     const run = deps.archiveCoordinator.runExclusiveMany.bind(

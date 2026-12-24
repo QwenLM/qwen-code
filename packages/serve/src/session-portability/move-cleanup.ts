@@ -106,14 +106,25 @@ export async function assertMovable(
   id: string,
   path: string,
 ) {
+  const service = createWorkspaceRuntimeSessionService(ctx.runtime);
   check(
-    (await hasCompletedReply(
-      path,
-      id,
-      createWorkspaceRuntimeSessionService(ctx.runtime),
-    )) && canMoveIdleSession(ctx.runtime.workspaceCwd, path, id),
+    (await hasCompletedReply(path, id, service)) &&
+      canMoveIdleSession(ctx.runtime.workspaceCwd, path, id),
     'session_busy',
     'Wait until the session has finished its last turn.',
+    409,
+  );
+  const snapshot = await service.readPersistedSessionGoal(id);
+  check(
+    snapshot && snapshot !== 'conflict',
+    'source_changed',
+    'Could not verify the source session Goal.',
+    409,
+  );
+  check(
+    !snapshot.goal || snapshot.goal.status === 'complete',
+    'session_goal_unsupported',
+    'Finish or clear the Goal before moving this session.',
     409,
   );
 }
@@ -487,6 +498,11 @@ export async function finishMove(
       record.status = 'target_changed';
     else if (error instanceof PortabilityError && error.status >= 500)
       return { ...record, status: 'awaiting_confirmation' as const };
+    else if (
+      error instanceof PortabilityError &&
+      error.code === 'session_goal_unsupported'
+    )
+      throw error;
     else return record;
     await save();
   }

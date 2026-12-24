@@ -4620,6 +4620,8 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 
 Both move modes carry saved turn bookmarks. History-only moves retain every source file. With files selected the destination must restore every eligible file. The sender can release its reference to a verified managed webpage snapshot. Shared snapshots remain available to other sessions. Workspace files stay on disk because registration does not prove exclusive ownership.
 
+The sender rejects moves with an unfinished Goal (`409 session_goal_unsupported`). Finish or clear the Goal before moving the session.
+
 The sender parks the original transcript during its final destination check. If the check fails, the sender restores the original transcript. After a sender restart, repeating the move reconciles the parked transcript. A replacement session with the same ID keeps its data.
 
 The sender keeps the verified upload ZIP in its runtime directory under `session-portability/`. Find the operation's JSON journal by `item.operationId` and use the file with the same basename and the `.recovery.zip` extension. To recover the copy, pass that ZIP to `POST /workspaces/:workspace/session-imports` or the SDK `importSessions` method with `idPolicy: "preserve"` and the desired `includeArtifacts` setting. The target workspace must have the original session ID available.
