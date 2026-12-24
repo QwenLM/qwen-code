@@ -43,6 +43,7 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
+import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -227,6 +228,7 @@ import type {
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionStatsStatus,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonStatusReport,
   DaemonStatusHealthReport,
@@ -1809,6 +1811,7 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
+  readonly inboxLearning = makeInboxLearning(this.jsonRequest.bind(this));
   getInboxAgentSettings(signal?: AbortSignal) {
     return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }
@@ -1956,6 +1959,20 @@ export class DaemonClient {
       throw new Error('Daemon did not return the requested usage date');
     }
     return result;
+  }
+
+  /** Poll in-flight usage-dashboard loading progress (`GET /usage/dashboard/progress`). */
+  async usageDashboardProgress(
+    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<DaemonUsageDashboardProgressResponse> {
+    return await this.jsonRequest<DaemonUsageDashboardProgressResponse>(
+      '/usage/dashboard/progress',
+      'GET /usage/dashboard/progress',
+      {
+        timeoutMs: opts.timeoutMs ?? 5_000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
   }
 
   async workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {

@@ -86,14 +86,12 @@ let lastSessionMock:
       getRewindCutPoint: ReturnType<typeof vi.fn>;
       getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
       clearActiveTodoPlanRevision: ReturnType<typeof vi.fn>;
-      clearTodoStopGuardTrust: ReturnType<typeof vi.fn>;
       getDefaultReasoningConfig: ReturnType<typeof vi.fn>;
       getRecoveryStatusForClient: ReturnType<typeof vi.fn>;
       reloadReasoningSelection: ReturnType<typeof vi.fn>;
       persistReasoningSelection: ReturnType<typeof vi.fn>;
       setSessionReasoningSelection: ReturnType<typeof vi.fn>;
       getSessionReasoningSelection: ReturnType<typeof vi.fn>;
-      hardSuspendTodoStopGuard: ReturnType<typeof vi.fn>;
       beginClose: ReturnType<typeof vi.fn>;
       beginCloseIfAvailable: ReturnType<typeof vi.fn>;
       releaseAutomaticWorkAfterCwdRestore: ReturnType<typeof vi.fn>;
@@ -117,7 +115,6 @@ let lastSessionMock:
       dispose: ReturnType<typeof vi.fn>;
       prompt: ReturnType<typeof vi.fn>;
       sendMidTurnInputNow: ReturnType<typeof vi.fn>;
-      releaseTodoStopGuardQueuedPromptWait: ReturnType<typeof vi.fn>;
       refreshWorkflowHistory: ReturnType<typeof vi.fn>;
       deleteWorkflowHistory: ReturnType<typeof vi.fn>;
       noteExternalWorkflowDeletion: ReturnType<typeof vi.fn>;
@@ -700,7 +697,6 @@ async function setupSessionMocks(sessionId: string) {
         getRewindCutPoint: vi.fn().mockReturnValue(0),
         getRewindDaemonPromptId: vi.fn(),
         clearActiveTodoPlanRevision: vi.fn(),
-        clearTodoStopGuardTrust: vi.fn(),
         getDefaultReasoningConfig: vi.fn(() =>
           getDefaultReasoningConfig(createdConfig, _settings),
         ),
@@ -708,9 +704,7 @@ async function setupSessionMocks(sessionId: string) {
         persistReasoningSelection: vi.fn(),
         setSessionReasoningSelection: vi.fn(),
         getSessionReasoningSelection: vi.fn(),
-        hardSuspendTodoStopGuard: vi.fn(),
         sendMidTurnInputNow: vi.fn(),
-        releaseTodoStopGuardQueuedPromptWait: vi.fn().mockReturnValue(true),
         isIdle: vi.fn().mockReturnValue(true),
         isTurnIdle: vi.fn().mockReturnValue(true),
         getCreatedAt: vi.fn().mockReturnValue(1_700_000_000_000),
