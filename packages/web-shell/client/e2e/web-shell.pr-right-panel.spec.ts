@@ -44,11 +44,15 @@ async function setupPrPanelScenario(
   options: {
     includeFileDiffCapability?: boolean;
     includeDiscussionActionsCapability?: boolean;
+    holdReplyPosts?: boolean;
+    holdCommentPosts?: boolean;
   } = {},
 ) {
   const includeFileDiffCapability = options.includeFileDiffCapability ?? true;
   const includeDiscussionActionsCapability =
     options.includeDiscussionActionsCapability ?? true;
+  const replyGates: Array<() => void> = [];
+  const commentGates: Array<() => void> = [];
   await page.setViewportSize(viewport);
   const sessionId = 'pr-right-panel-e2e';
   const workspaceCwd = '/tmp/pr-right-panel';
@@ -238,6 +242,11 @@ async function setupPrPanelScenario(
         url: route.request().url(),
         body: payload,
       });
+      if (options.holdReplyPosts) {
+        await new Promise<void>((resolve) => {
+          replyGates.push(resolve);
+        });
+      }
       await fulfillJson(
         route,
         {
@@ -308,6 +317,11 @@ async function setupPrPanelScenario(
   await page.route('**/github/prs/21419/comments*', async (route) => {
     const payload = route.request().postDataJSON() as Record<string, unknown>;
     hits.commentsPost.push({ url: route.request().url(), body: payload });
+    if (options.holdCommentPosts) {
+      await new Promise<void>((resolve) => {
+        commentGates.push(resolve);
+      });
+    }
     await fulfillJson(
       route,
       {
@@ -370,7 +384,12 @@ async function setupPrPanelScenario(
   );
   await expect(page.getByText('结论：未发现阻塞问题。').first()).toBeVisible();
   await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 3 }));
-  return { daemon, hits };
+  return {
+    daemon,
+    hits,
+    releaseReply: () => replyGates.shift()?.(),
+    releaseComment: () => commentGates.shift()?.(),
+  };
 }
 
 const openPrFromChat = (page: Page) =>
@@ -799,4 +818,76 @@ test('degrades S4 inline discussion actions cleanly on older daemons without iss
     hits.threadResolutionPost.length,
     hits.reactionsPost.length,
   ]).toEqual([0, 0, 0]);
+});
+
+test('keeps pending submission state across layout switches and prevents duplicate POSTs', async ({
+  page,
+}, testInfo) => {
+  const { hits, releaseReply, releaseComment } = await setupPrPanelScenario(
+    page,
+    String(testInfo.project.use.baseURL),
+    { width: 1440, height: 900 },
+    '',
+    { holdReplyPosts: true, holdCommentPosts: true },
+  );
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+
+  // Reply: send at 1440, switch to the 390 drawer while the POST is in flight.
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  await panel
+    .getByTestId('pr-review-thread-reply-input-rt-1')
+    .fill('pending reply across layout switch');
+  await panel.getByTestId('pr-review-thread-reply-submit-rt-1').click();
+  await expect.poll(() => hits.threadRepliesPost.length).toBe(1);
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-submit-rt-1'),
+  ).toBeDisabled();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-input-rt-1'),
+  ).toBeDisabled();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toBeVisible();
+  const replyInput = panel.getByTestId('pr-review-thread-reply-input-rt-1');
+  await expect(replyInput).toBeVisible();
+  await expect(replyInput).toHaveValue('pending reply across layout switch');
+  await expect(replyInput).toBeDisabled();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-submit-rt-1'),
+  ).toBeDisabled();
+  expect(hits.threadRepliesPost).toHaveLength(1);
+
+  releaseReply();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-form-rt-1'),
+  ).toHaveCount(0);
+  await expect(panel).toContainText('pending reply across layout switch');
+  expect(hits.threadRepliesPost).toHaveLength(1);
+
+  // Bottom comment: send at 390, switch back to 1440 while the POST is in flight.
+  const composer = panel.getByTestId('pr-discussion-composer-input');
+  await composer.fill('pending comment across layout switch');
+  await panel.getByTestId('pr-discussion-composer-submit').click();
+  await expect.poll(() => hits.commentsPost.length).toBe(1);
+  await expect(composer).toBeDisabled();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(panel).toBeVisible();
+  const composerAfter = panel.getByTestId('pr-discussion-composer-input');
+  await expect(composerAfter).toBeVisible();
+  await expect(composerAfter).toHaveValue(
+    'pending comment across layout switch',
+  );
+  await expect(composerAfter).toBeDisabled();
+  await expect(
+    panel.getByTestId('pr-discussion-composer-submit'),
+  ).toBeDisabled();
+
+  releaseComment();
+  await expect(composerAfter).toHaveValue('');
+  await expect(composerAfter).toBeEnabled();
+  await expect(panel).toContainText('pending comment across layout switch');
+  expect(hits.commentsPost).toHaveLength(1);
 });

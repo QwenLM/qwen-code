@@ -8,25 +8,64 @@ import { createContext, useContext } from 'react';
 
 export interface PrPanelDraftState {
   commentDraft: string;
-  replyDrafts: Record<string, string>;
-  openReplyThreads: string[];
+  replyDrafts: Readonly<Record<string, string>>;
+  openReplyThreads: readonly string[];
+  /** Submitted comment body while its POST is in flight. */
+  pendingComment?: string;
+  /** Submitted reply bodies keyed by thread id while their POSTs are in flight. */
+  pendingReplies?: Readonly<Record<string, string>>;
 }
 
+export const EMPTY_PR_PANEL_DRAFT_STATE: PrPanelDraftState = Object.freeze({
+  commentDraft: '',
+  replyDrafts: Object.freeze({}),
+  openReplyThreads: Object.freeze([]),
+  pendingReplies: Object.freeze({}),
+});
+
 export interface PrPanelDraftStore {
-  get(key: string): PrPanelDraftState | undefined;
-  set(key: string, state: PrPanelDraftState): void;
+  get(key: string): PrPanelDraftState;
+  update(
+    key: string,
+    updater: (current: PrPanelDraftState) => PrPanelDraftState,
+  ): void;
   clear(key: string): void;
+  subscribe(key: string, listener: () => void): () => void;
 }
 
 export function createPrPanelDraftStore(): PrPanelDraftStore {
   const entries = new Map<string, PrPanelDraftState>();
+  const listeners = new Map<string, Set<() => void>>();
+  const notify = (key: string) => {
+    const set = listeners.get(key);
+    if (!set) return;
+    for (const listener of [...set]) listener();
+  };
   return {
-    get: (key) => entries.get(key),
-    set: (key, state) => {
-      entries.set(key, state);
+    get: (key) => entries.get(key) ?? EMPTY_PR_PANEL_DRAFT_STATE,
+    update: (key, updater) => {
+      const current = entries.get(key) ?? EMPTY_PR_PANEL_DRAFT_STATE;
+      const next = updater(current);
+      if (next === current) return;
+      entries.set(key, next);
+      notify(key);
     },
     clear: (key) => {
-      entries.delete(key);
+      if (entries.delete(key)) notify(key);
+    },
+    subscribe: (key, listener) => {
+      let set = listeners.get(key);
+      if (!set) {
+        set = new Set();
+        listeners.set(key, set);
+      }
+      set.add(listener);
+      return () => {
+        const current = listeners.get(key);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) listeners.delete(key);
+      };
     },
   };
 }

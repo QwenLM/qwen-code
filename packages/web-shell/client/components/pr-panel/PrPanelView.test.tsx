@@ -307,7 +307,7 @@ describe('PrPanelView', () => {
     ).toBe('draft survives canonical URL casing');
   });
 
-  it('forwards draftKey/draftStore to the discussion timeline across remounts', async () => {
+  it('forwards draftStore keyed by stable PR identity across remounts', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
       .fn()
@@ -317,7 +317,6 @@ describe('PrPanelView', () => {
       discussionSupported: true,
       fetchDiscussion,
       createComment: vi.fn(),
-      draftKey: 'pr:org/repo#108',
       draftStore,
     };
     mount(props);
@@ -332,6 +331,32 @@ describe('PrPanelView', () => {
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('persisted draft');
+  });
+
+  it('keeps drafts isolated between workspaces for the same PR number', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftStore,
+    };
+    mount({ ...props, workspaceCwd: '/repo-a' });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'draft from workspace A'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...props, workspaceCwd: '/repo-b' });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
   });
 
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {

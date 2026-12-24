@@ -86,6 +86,15 @@ function mountTimeline(props: Partial<PrDiscussionTimelineProps> = {}) {
   };
 }
 
+function byTestIdIn<T extends HTMLElement = HTMLElement>(
+  rootEl: HTMLElement,
+  testId: string,
+): T {
+  const el = rootEl.querySelector<T>(`[data-testid="${testId}"]`);
+  if (!el) throw new Error(`Missing element with data-testid="${testId}"`);
+  return el;
+}
+
 function ReactionActionHookProbe({
   toggleReaction,
 }: {
@@ -851,5 +860,270 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     expect(
       rootEl.querySelector('[data-testid="pr-reaction-add-PR_42"]'),
     ).not.toBeNull();
+  });
+
+  it('keeps a pending comment submission across a layout-switch remount and prevents duplicate submits', async () => {
+    const store = createPrPanelDraftStore();
+    let resolveSubmit!: () => void;
+    const onSubmitComment = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#42';
+    const props = {
+      discussion: sampleDiscussion(),
+      canComment: true,
+      onSubmitComment,
+      draftKey,
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    const composer = first.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="pr-discussion-composer-input"]',
+    )!;
+    act(() => setControlValue(composer, 'pending bottom draft'));
+    act(() =>
+      byTestIdIn(first.container, 'pr-discussion-composer-submit').click(),
+    );
+    expect(onSubmitComment).toHaveBeenCalledTimes(1);
+    expect(onSubmitComment).toHaveBeenCalledWith('pending bottom draft');
+    expect(store.get(draftKey).pendingComment).toBe('pending bottom draft');
+    first.unmount();
+
+    const second = mountTimeline(props);
+    const composerAfter = byTestIdIn<HTMLTextAreaElement>(
+      second.container,
+      'pr-discussion-composer-input',
+    );
+    const submitAfter = byTestIdIn<HTMLButtonElement>(
+      second.container,
+      'pr-discussion-composer-submit',
+    );
+    expect(composerAfter.value).toBe('pending bottom draft');
+    expect(composerAfter.disabled).toBe(true);
+    expect(submitAfter.disabled).toBe(true);
+
+    // Programmatic form submit while pending must not start a second POST.
+    const form = byTestIdIn<HTMLFormElement>(
+      second.container,
+      'pr-discussion-composer',
+    );
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onSubmitComment).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSubmit();
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).pendingComment).toBeUndefined();
+    expect(store.get(draftKey).commentDraft).toBe('');
+    expect(
+      byTestIdIn<HTMLTextAreaElement>(
+        second.container,
+        'pr-discussion-composer-input',
+      ).value,
+    ).toBe('');
+  });
+
+  it('keeps a pending inline reply across a layout-switch remount and clears it on success', async () => {
+    const store = createPrPanelDraftStore();
+    let resolveSubmit!: () => void;
+    const onReplyToThread = vi.fn(
+      (_threadId: string, _body: string) =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#43';
+    const props = {
+      discussion: sampleDiscussion(),
+      canReplyToThreads: true,
+      onReplyToThread,
+      draftKey,
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    act(() =>
+      byTestIdIn(first.container, 'pr-review-thread-reply-open-PRRT_1').click(),
+    );
+    act(() =>
+      setControlValue(
+        byTestIdIn<HTMLTextAreaElement>(
+          first.container,
+          'pr-review-thread-reply-input-PRRT_1',
+        ),
+        'pending reply draft',
+      ),
+    );
+    act(() =>
+      byTestIdIn(
+        first.container,
+        'pr-review-thread-reply-submit-PRRT_1',
+      ).click(),
+    );
+    expect(onReplyToThread).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    const second = mountTimeline(props);
+    const inputAfter = byTestIdIn<HTMLTextAreaElement>(
+      second.container,
+      'pr-review-thread-reply-input-PRRT_1',
+    );
+    const submitAfter = byTestIdIn<HTMLButtonElement>(
+      second.container,
+      'pr-review-thread-reply-submit-PRRT_1',
+    );
+    expect(inputAfter.value).toBe('pending reply draft');
+    expect(inputAfter.disabled).toBe(true);
+    expect(submitAfter.disabled).toBe(true);
+
+    const form = byTestIdIn<HTMLFormElement>(
+      second.container,
+      'pr-review-thread-reply-form-PRRT_1',
+    );
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onReplyToThread).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSubmit();
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).pendingReplies).toEqual({});
+    expect(store.get(draftKey).replyDrafts).toEqual({});
+    expect(store.get(draftKey).openReplyThreads).toEqual([]);
+    expect(
+      second.container.querySelector(
+        '[data-testid="pr-review-thread-reply-form-PRRT_1"]',
+      ),
+    ).toBeNull();
+    expect(
+      second.container.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_1"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('clears both thread drafts when two replies complete in the same batch', async () => {
+    const store = createPrPanelDraftStore();
+    const resolvers: Array<() => void> = [];
+    const onReplyToThread = vi.fn(
+      (_threadId: string, _body: string) =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const fixture = sampleDiscussion();
+    fixture.reviewThreads = fixture.reviewThreads.map((thread) =>
+      thread.id === 'PRRT_2'
+        ? { ...thread, isResolved: false, viewerCanReply: true }
+        : thread,
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#44';
+    const { container: rootEl } = mountTimeline({
+      discussion: fixture,
+      canReplyToThreads: true,
+      onReplyToThread,
+      draftKey,
+      draftStore: store,
+    });
+    for (const threadId of ['PRRT_1', 'PRRT_2']) {
+      act(() =>
+        byTestIdIn(rootEl, `pr-review-thread-reply-open-${threadId}`).click(),
+      );
+      act(() =>
+        setControlValue(
+          byTestIdIn<HTMLTextAreaElement>(
+            rootEl,
+            `pr-review-thread-reply-input-${threadId}`,
+          ),
+          `draft for ${threadId}`,
+        ),
+      );
+    }
+    act(() => {
+      byTestIdIn(rootEl, 'pr-review-thread-reply-submit-PRRT_1').click();
+      byTestIdIn(rootEl, 'pr-review-thread-reply-submit-PRRT_2').click();
+    });
+    expect(onReplyToThread).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolvers[0]?.();
+      resolvers[1]?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).replyDrafts).toEqual({});
+    expect(store.get(draftKey).openReplyThreads).toEqual([]);
+    expect(store.get(draftKey).pendingReplies).toEqual({});
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-form-PRRT_1"]',
+      ),
+    ).toBeNull();
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-form-PRRT_2"]',
+      ),
+    ).toBeNull();
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_1"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_2"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('isolates drafts by the stable PR identity key', () => {
+    const store = createPrPanelDraftStore();
+    const baseProps = {
+      discussion: sampleDiscussion(),
+      canComment: true,
+      onSubmitComment: vi.fn(async () => {}),
+      draftStore: store,
+    };
+    const keyA = 'ws-a\u0000github.com/org/repo#42';
+    const keyB = 'ws-b\u0000github.com/org/repo#42';
+    const first = mountTimeline({ ...baseProps, draftKey: keyA });
+    act(() =>
+      setControlValue(
+        byTestIdIn<HTMLTextAreaElement>(
+          first.container,
+          'pr-discussion-composer-input',
+        ),
+        'workspace A draft',
+      ),
+    );
+    first.unmount();
+
+    const other = mountTimeline({ ...baseProps, draftKey: keyB });
+    expect(
+      byTestIdIn<HTMLTextAreaElement>(
+        other.container,
+        'pr-discussion-composer-input',
+      ).value,
+    ).toBe('');
+    other.unmount();
+
+    const again = mountTimeline({ ...baseProps, draftKey: keyA });
+    expect(
+      byTestIdIn<HTMLTextAreaElement>(
+        again.container,
+        'pr-discussion-composer-input',
+      ).value,
+    ).toBe('workspace A draft');
   });
 });

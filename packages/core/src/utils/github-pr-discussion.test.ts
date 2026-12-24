@@ -420,62 +420,85 @@ describe('github-pr-discussion', () => {
     );
   });
 
-  it('merges latestComments into truncated review threads so newest replies survive refresh', () => {
-    const firstPage = Array.from({ length: 20 }, (_, i) => ({
-      id: `PRRC_${i + 1}`,
-      author: { login: 'alice' },
-      createdAt: `2026-12-17T10:${String(i).padStart(2, '0')}:00Z`,
-      body: `comment ${i + 1}`,
-    }));
-    const latest = Array.from({ length: 5 }, (_, i) => ({
-      id: `PRRC_${i + 17}`,
-      author: { login: 'bob' },
-      createdAt: `2026-12-17T10:${String(i + 16).padStart(2, '0')}:00Z`,
-      body: `latest ${i + 17}`,
-    }));
-    const raw = JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            number: 42,
-            url: PR_URL,
-            title: 'Threaded PR',
-            body: 'Body',
-            author: { login: 'octocat' },
-            comments: {
-              totalCount: 0,
-              pageInfo: { hasPreviousPage: false },
-              nodes: [],
-            },
-            reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-            reviewThreads: {
-              pageInfo: { hasPreviousPage: false },
-              nodes: [
-                {
-                  id: 'PRRT_LONG',
-                  isResolved: false,
-                  isOutdated: false,
-                  comments: {
-                    pageInfo: { hasNextPage: true },
-                    nodes: firstPage,
+  it.each([
+    { total: 21, expectTruncated: false, expectCount: 21 },
+    { total: 25, expectTruncated: false, expectCount: 25 },
+    { total: 26, expectTruncated: true, expectCount: 25 },
+  ])(
+    'merges latestComments into long review threads ($total comments) and reports truncation only when a gap remains',
+    ({ total, expectTruncated, expectCount }) => {
+      const firstPage = Array.from({ length: 20 }, (_, i) => ({
+        id: `PRRC_${i + 1}`,
+        author: { login: 'alice' },
+        createdAt: `2026-12-17T10:${String(i).padStart(2, '0')}:00Z`,
+        body: `comment ${i + 1}`,
+      }));
+      const latest = Array.from({ length: 5 }, (_, i) => {
+        const commentNumber = total - 4 + i;
+        return {
+          id: `PRRC_${commentNumber}`,
+          author: { login: 'bob' },
+          createdAt: `2026-12-17T10:${String(commentNumber + 1).padStart(2, '0')}:00Z`,
+          body: `latest ${commentNumber}`,
+        };
+      });
+      const raw = JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 42,
+              url: PR_URL,
+              title: 'Threaded PR',
+              body: 'Body',
+              author: { login: 'octocat' },
+              comments: {
+                totalCount: 0,
+                pageInfo: { hasPreviousPage: false },
+                nodes: [],
+              },
+              reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+              reviewThreads: {
+                pageInfo: { hasPreviousPage: false },
+                nodes: [
+                  {
+                    id: 'PRRT_LONG',
+                    isResolved: false,
+                    isOutdated: false,
+                    comments: {
+                      totalCount: total,
+                      pageInfo: { hasNextPage: true },
+                      nodes: firstPage,
+                    },
+                    latestComments: { nodes: latest },
                   },
-                  latestComments: { nodes: latest },
-                },
-              ],
+                ],
+              },
             },
           },
         },
-      },
-    });
-    const res = parseGitHubPullRequestDiscussionGraphQl(raw, PR_URL);
+      });
+      const res = parseGitHubPullRequestDiscussionGraphQl(raw, PR_URL);
+      expect(res.kind).toBe('ok');
+      if (res.kind !== 'ok') return;
+      const thread = res.discussion.reviewThreads[0]!;
+      expect(Boolean(thread.commentsTruncated)).toBe(expectTruncated);
+      expect(thread.comments).toHaveLength(expectCount);
+      expect(thread.comments.at(-1)?.id).toBe(`PRRC_${total}`);
+      if (expectTruncated) {
+        expect(thread.comments.some((c) => c.id === 'PRRC_21')).toBe(false);
+      }
+    },
+  );
+
+  it('requests latestComments and thread totalCount in the discussion GraphQL query', async () => {
+    mockExecOnce({ stdout: discussionPayload() });
+    const res = await fetchGitHubPullRequestDiscussion(PR_URL, gitDir);
     expect(res.kind).toBe('ok');
-    if (res.kind !== 'ok') return;
-    const thread = res.discussion.reviewThreads[0]!;
-    expect(thread.commentsTruncated).toBe(true);
-    expect(thread.comments.map((c) => c.id)).toEqual(
-      Array.from({ length: 21 }, (_, i) => `PRRC_${i + 1}`),
-    );
-    expect(thread.comments.at(-1)?.body).toBe('latest 21');
+    const queryArg =
+      lastExecCall().args.find((a) => a.startsWith('query=')) ?? '';
+    expect(queryArg).toContain('comments(first: 20)');
+    expect(queryArg).toContain('totalCount');
+    expect(queryArg).toContain('latestComments: comments(last: 5)');
   });
 
   it.each([

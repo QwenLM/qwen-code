@@ -166,7 +166,6 @@ export interface PrPanelViewProps {
   ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
-  draftKey?: string;
   draftStore?: PrPanelDraftStore | null;
 }
 
@@ -437,7 +436,6 @@ export function PrPanelView({
   toggleReaction,
   fileDiffSupported,
   fetchFileDiff,
-  draftKey,
   draftStore,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
@@ -2247,7 +2245,6 @@ export function PrPanelView({
             prNumber={prNumber}
             prUrl={effectivePrUrl}
             identityKey={discussionIdentityKey}
-            draftKey={draftKey}
             draftStore={draftStore}
             pendingReactionSubjects={pendingReactionSubjectIds}
             now={effectiveNow}

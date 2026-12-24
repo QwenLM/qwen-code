@@ -246,7 +246,6 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
       toggleReaction={discussionActionsSupported ? toggleReaction : undefined}
       fileDiffSupported={fileDiffSupported}
       fetchFileDiff={fileDiffSupported ? fetchFileDiff : undefined}
-      draftKey={tab.id}
       draftStore={draftStore}
     />
   );

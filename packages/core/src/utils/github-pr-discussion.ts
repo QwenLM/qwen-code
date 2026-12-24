@@ -256,6 +256,7 @@ const DISCUSSION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number
           originalLine
           diffSide
           comments(first: 20) {
+            totalCount
             pageInfo { hasNextPage }
             nodes {
               id
@@ -881,7 +882,9 @@ function parseReviewThreads(raw: unknown): {
       const commentsPageInfo = isRecord(commentsConn?.['pageInfo'])
         ? commentsConn!['pageInfo']
         : undefined;
-      const commentsTruncated = commentsPageInfo?.['hasNextPage'] === true;
+      const commentsTotalCount = nonNegativeSafeInteger(
+        commentsConn?.['totalCount'],
+      );
 
       let sawPendingOnly = rawCommentNodes.length > 0;
       const comments: GitHubPullRequestReviewThreadComment[] = [];
@@ -913,6 +916,13 @@ function parseReviewThreads(raw: unknown): {
         seenCommentIds.add(parsed.id);
         comments.push(parsed);
       }
+
+      // The first page alone is not enough to decide whether anything is still
+      // missing: merging latestComments can fill the tail (e.g. 21-25 replies).
+      const commentsTruncated =
+        commentsTotalCount !== undefined
+          ? comments.length < commentsTotalCount
+          : commentsPageInfo?.['hasNextPage'] === true;
 
       const path = normalizePath(node['path']);
       const line = positiveSafeInteger(node['line']);
