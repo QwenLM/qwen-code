@@ -18,6 +18,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -51,6 +52,7 @@ public class SessionMessageRelay {
     private static final int SCAN_LIMIT = 50;
     private static final int MAX_ATTEMPTS =
             SessionMessageRelayStore.MAX_ATTEMPTS;
+    /** A claim's life between renewals; a running step renews it every third of it. */
     private static final long LEASE_MS = 30_000;
     /** The gap for a wait on the other side — an attach, a busy parent. */
     private static final long HEARTBEAT_MS = 5_000;
@@ -68,6 +70,7 @@ public class SessionMessageRelay {
     private final ObjectMapper mapper;
     private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
+    private final long renewMillis;
     private final String owner = "message-relay-" + UUID.randomUUID();
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner(owner, "message-relay-renewal");
@@ -78,19 +81,20 @@ public class SessionMessageRelay {
             @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
             @Qualifier("messageRelayExecutor") ThreadPoolTaskExecutor pool) {
         this(store, records, harness, mapper, pool.getThreadPoolExecutor(),
-                System::currentTimeMillis);
+                System::currentTimeMillis, LEASE_MS / 3);
     }
 
     SessionMessageRelay(SessionMessageRelayStore store,
             ChildResultRelayStore records, HarnessConnector harness,
             ObjectMapper mapper, ThreadPoolExecutor executor,
-            Supplier<Long> clock) {
+            Supplier<Long> clock, long renewMillis) {
         this.store = store;
         this.records = records;
         this.harness = harness;
         this.mapper = mapper;
         this.executor = executor;
         this.clock = clock;
+        this.renewMillis = renewMillis;
     }
 
     @PreDestroy
@@ -148,6 +152,18 @@ public class SessionMessageRelay {
         if (row == null) {
             return;
         }
+        // One step can outlast the claim: a Session load alone takes minutes.
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS),
+                renewMillis, () -> store.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("session message relay claim renewal failed"
+                        + " tenant={} sender={} message={}", row.tenantId(),
+                        row.senderSessionId(), row.messageId(), error));
+        try (renewal) {
+            step(pending, row, now);
+        }
+    }
+
+    private void step(PendingMessage pending, MessageRow row, long now) {
         // The page is a snapshot: another worker can have advanced the
         // entry since, so the delivery and the body it decides by are the
         // ones committed now.

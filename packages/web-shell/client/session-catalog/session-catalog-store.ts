@@ -335,6 +335,8 @@ export class SessionCatalogStore {
    */
   private readonly knownDisplayNamesByWorkspace = new Map<string, string>();
   private readonly knownDisplayNamesBySessionId = new Map<string, string>();
+  private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
+  private readonly deletedSessionIds = new Map<string, true>();
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -438,11 +440,7 @@ export class SessionCatalogStore {
     return this.getOrCreateEntry(query).snapshot;
   }
 
-  private rememberBounded(
-    map: Map<string, string>,
-    key: string,
-    value: string,
-  ): void {
+  private rememberBounded<T>(map: Map<string, T>, key: string, value: T): void {
     map.delete(key);
     map.set(key, value);
     while (map.size > MAX_KNOWN_SESSION_DISPLAY_NAMES) {
@@ -572,6 +570,7 @@ export class SessionCatalogStore {
           : candidate.updatedAt >= best.updatedAt));
     for (const candidate of this.peekIndexFor().get(sessionId) ?? []) {
       const { entry, summary } = candidate;
+      if (this.isSessionDeleted(sessionId, entry.query.workspaceCwd)) continue;
       const ranked: Ranked = {
         summary,
         // The entry remains the source of truth for ranking mutations: its
@@ -591,6 +590,48 @@ export class SessionCatalogStore {
       }
     }
     return (preferred ?? fallback)?.summary;
+  }
+
+  markSessionsDeleted(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    let changed = false;
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (workspaceCwd) {
+        const key = `${workspaceCwd}\0${sessionId}`;
+        if (!this.deletedSessionIdsByWorkspace.has(key)) {
+          this.rememberBounded(this.deletedSessionIdsByWorkspace, key, true);
+          changed = true;
+        }
+        this.knownDisplayNamesByWorkspace.delete(key);
+      } else {
+        if (!this.deletedSessionIds.has(sessionId)) {
+          this.rememberBounded(this.deletedSessionIds, sessionId, true);
+          changed = true;
+        }
+        this.knownDisplayNamesBySessionId.delete(sessionId);
+      }
+    }
+    if (!changed) return;
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) {
+      listener();
+    }
+  }
+
+  isSessionDeleted(sessionId: string, workspaceCwd?: string): boolean {
+    if (!sessionId) return false;
+    if (this.deletedSessionIds.has(sessionId)) return true;
+    if (
+      workspaceCwd &&
+      this.deletedSessionIdsByWorkspace.has(`${workspaceCwd}\0${sessionId}`)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   getCatalogRevision(): number {
@@ -674,7 +715,17 @@ export class SessionCatalogStore {
         best = candidate;
       }
     }
-    return best?.sessions ?? [];
+    const sessions = best?.sessions ?? [];
+    if (
+      sessions.length === 0 ||
+      (this.deletedSessionIds.size === 0 &&
+        this.deletedSessionIdsByWorkspace.size === 0)
+    ) {
+      return sessions;
+    }
+    return sessions.filter(
+      (session) => !this.isSessionDeleted(session.sessionId, workspaceCwd),
+    );
   }
 
   subscribeWorkspacePages(
@@ -2016,6 +2067,8 @@ export class SessionCatalogStore {
     this.catalogPageListeners.clear();
     this.knownDisplayNamesByWorkspace.clear();
     this.knownDisplayNamesBySessionId.clear();
+    this.deletedSessionIdsByWorkspace.clear();
+    this.deletedSessionIds.clear();
     this.entries.clear();
     this.peekIndex = null;
     this.queue.length = 0;
@@ -2889,5 +2942,27 @@ export function peekSessionCatalogWorkspaceSessions(
   return getSessionCatalogStore(client).peekWorkspaceSessions(
     workspaceCwd,
     sessionId,
+  );
+}
+
+/** Records permanently deleted sessions so orphan child views drop stale parent links immediately. */
+export function markSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markSessionsDeleted(sessionIds, workspaceCwd);
+}
+
+export function isSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd?: string,
+): boolean {
+  if (!sessionId) return false;
+  return getSessionCatalogStore(client).isSessionDeleted(
+    sessionId,
+    workspaceCwd,
   );
 }

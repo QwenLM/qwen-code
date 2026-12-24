@@ -46,7 +46,7 @@ import {
 import { registerHostedTakeoverRoutes } from './hosted-harness-session/takeover-routes.js';
 import { registerHostedCancellationRoutes } from './hosted-harness-session/turn-cancellation.js';
 import { registerHostedPromptRoute } from './hosted-harness-session/turn.js';
-import { pendingSessionInputs } from './hosted-wake-intake.js';
+import { unconsumedInputs } from './hosted-wake-intake.js';
 import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 
@@ -350,9 +350,8 @@ export function registerHostedHarnessSessionRoutes(
             pendingInputs: [...sessions.values()].reduce(
               (sum, session) =>
                 sum +
-                pendingSessionInputs(
-                  session.managed.authority.eventsInSequenceRange(
-                    1,
+                unconsumedInputs(
+                  session.managed.authority.eventOutline(
                     session.managed.authority.committedSequence,
                   ),
                 ).length,
