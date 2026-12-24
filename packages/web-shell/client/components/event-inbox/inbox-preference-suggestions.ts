@@ -637,6 +637,15 @@ export function derivePreferenceSuggestions(
     return [];
   }
 
+  const learning = settings.learning;
+  if (learning?.enabled === false) return [];
+  const minApprovals =
+    learning?.enabled === true &&
+    Number.isSafeInteger(learning.minPatternSupport) &&
+    learning.minPatternSupport > 0
+      ? learning.minPatternSupport
+      : MIN_PREFERENCE_APPROVALS;
+
   const policies = Array.isArray(settings.policies) ? settings.policies : [];
   const source =
     state ?? syncPreferenceStoreCache(preferenceStorageKey(daemonOrigin));
@@ -690,7 +699,7 @@ export function derivePreferenceSuggestions(
 
   const suggestions: InboxPreferenceSuggestion[] = [];
   for (const candidate of aggregates.values()) {
-    if (candidate.approvalCount < MIN_PREFERENCE_APPROVALS) continue;
+    if (candidate.approvalCount < minApprovals) continue;
     if (isPatternCoveredByEnabledPolicy(policies, candidate)) continue;
     suggestions.push(candidate);
   }

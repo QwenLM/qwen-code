@@ -705,10 +705,14 @@ export function InboxScheduler({
       },
     ) => {
       setStaleDetail(true);
+      const preferenceTrackingEnabled =
+        view !== undefined && view.settings.learning?.enabled !== false;
       void run(
         async (signal) => {
           const trackedApproval =
-            approval && isEligiblePreferenceApproval(approval.proposal)
+            approval &&
+            preferenceTrackingEnabled &&
+            isEligiblePreferenceApproval(approval.proposal)
               ? approval
               : undefined;
           const snapshotPromise = trackedApproval

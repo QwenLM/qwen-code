@@ -44,6 +44,15 @@ const CLIENT = {
   workspaceIds: ['alpha'],
   modelServiceIds: ['model1'],
 };
+const LEARNING = {
+  maxEpisodes: 2000,
+  retentionDays: 90,
+  minPatternSupport: 5,
+  minAgreementRate: 0.8,
+};
+const TURN_ERRORED_SNAPSHOT = [
+  { id: 'ev-1', version: 'v1', kind: 'turn_errored', workspaceId: 'alpha' },
+];
 
 function makeSettings(
   overrides: Partial<DaemonInboxAgentSettings> = {},
@@ -129,8 +138,8 @@ function storedEvents() {
   ).events;
 }
 
-function seedApprovals() {
-  for (let i = 0; i < 3; i += 1) {
+function seedApprovals(count = 3, offset = 0) {
+  for (let i = offset; i < offset + count; i += 1) {
     recordPreferenceApproval({
       workspaceId: 'alpha',
       caseId: `seed-${i}`,
@@ -876,6 +885,48 @@ describe('InboxScheduler preference suggestions', () => {
     } finally {
       window.history.replaceState(null, '', originalHref);
     }
+  });
+
+  it('skips preference snapshot and writes when behavior learning is disabled', async () => {
+    const client = makeClient();
+    client.getInboxAgentSettings.mockResolvedValue({
+      ...makeView(),
+      settings: makeSettings({ learning: { ...LEARNING, enabled: false } }),
+    });
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse(TURN_ERRORED_SNAPSHOT),
+    );
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    expect(client.decideInboxCase).toHaveBeenCalledTimes(1);
+    expect(client.requestRest).not.toHaveBeenCalled();
+    expect(storedEvents()).toEqual([]);
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+    act(() => seedApprovals());
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+  });
+
+  it('honors configured minPatternSupport when behavior learning is enabled', async () => {
+    const client = makeClient();
+    client.getInboxAgentSettings.mockResolvedValue({
+      ...makeView(),
+      settings: makeSettings({ learning: { ...LEARNING, enabled: true } }),
+    });
+    client.requestRest.mockResolvedValueOnce(
+      inboxSnapshotResponse(TURN_ERRORED_SNAPSHOT),
+    );
+    renderScheduler({ client, cases: [makeCase()] });
+
+    await approveCase(client);
+
+    await waitFor(() => expect(storedEvents()).toHaveLength(1));
+    act(() => seedApprovals(2));
+    expect(screen.queryByTestId('inbox-preference-suggestion-bar')).toBeNull();
+    act(() => seedApprovals(2, 2));
+    const bar = await screen.findByTestId('inbox-preference-suggestion-bar');
+    expect(bar.textContent).toContain('Approved 5×');
   });
 
   it('scopes embedded-shell signals to the workspace provider baseUrl without a daemon target provider', async () => {
