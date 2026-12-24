@@ -30,6 +30,10 @@ import {
   hasAuthoritativeLegacyCoverage,
   isUsageCoveredSync,
 } from './usage-coverage-index.js';
+import {
+  buildUsageDashboard,
+  loadUsageDashboardSources,
+} from './usage-dashboard-service.js';
 
 function forceGc(): void {
   try {
@@ -78,11 +82,13 @@ function writeTranscript(
     extraLines?: string[];
     leadingLines?: string[];
     requestId?: string;
+    events?: Array<{ tokens: number; requestId?: string }>;
   },
 ): void {
   const startIso = options.startIso ?? '2026-07-01T00:00:00.000Z';
   const endIso = options.endIso ?? '2026-07-01T00:00:10.000Z';
   const tokens = options.tokens ?? 1_000;
+  const events = options.events ?? [{ tokens, requestId: options.requestId }];
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const lines: string[] = [
     ...(options.leadingLines ?? []),
@@ -97,29 +103,31 @@ function writeTranscript(
       message: { role: 'user', parts: [{ text: 'hi' }] },
     }),
     ...(options.extraLines ?? []),
-    JSON.stringify({
-      uuid: `u-tel-${options.sessionId}`,
-      parentUuid: `u-hdr-${options.sessionId}`,
-      sessionId: options.sessionId,
-      cwd: options.cwd,
-      timestamp: endIso,
-      type: 'system',
-      subtype: 'ui_telemetry',
-      systemPayload: {
-        uiEvent: {
-          'event.name': 'qwen-code.api_response',
-          'event.timestamp': endIso,
-          model: 'qwen-max',
-          duration_ms: 100,
-          input_token_count: Math.floor(tokens / 2),
-          output_token_count: tokens - Math.floor(tokens / 2),
-          cached_content_token_count: 0,
-          thoughts_token_count: 0,
-          total_token_count: tokens,
-          ...(options.requestId ? { execution_id: options.requestId } : {}),
+    ...events.map((event, index) =>
+      JSON.stringify({
+        uuid: `u-tel-${options.sessionId}-${index}`,
+        parentUuid: `u-hdr-${options.sessionId}`,
+        sessionId: options.sessionId,
+        cwd: options.cwd,
+        timestamp: endIso,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': endIso,
+            model: 'qwen-max',
+            duration_ms: 100,
+            input_token_count: Math.floor(event.tokens / 2),
+            output_token_count: event.tokens - Math.floor(event.tokens / 2),
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: event.tokens,
+            ...(event.requestId ? { execution_id: event.requestId } : {}),
+          },
         },
-      },
-    }),
+      }),
+    ),
   ];
   fs.writeFileSync(filePath, lines.join('\n') + '\n');
 }
@@ -1718,6 +1726,312 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       { ...disjointRun, requestExecutionIds: ['request-X'] },
     ]);
     expect(sumTokens(overlapping)).toBe(5_000);
+
+    const supersetRebuild = {
+      ...makeUsageRecord({
+        sessionId: 'sess-disjoint',
+        project,
+        transcriptRebuild: true,
+        requestExecutionIds: ['request-X', 'request-Y'],
+        models: {
+          'qwen-max': {
+            requests: 2,
+            inputTokens: 3_000,
+            outputTokens: 2_777,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 5_777,
+          },
+        },
+      }),
+      salvageUnverified: true,
+    };
+    const subsetRun = dedupBySessionId([
+      supersetRebuild,
+      { ...disjointRun, requestExecutionIds: ['request-X'] },
+    ]);
+    expect(subsetRun).toHaveLength(1);
+    expect(sumTokens(subsetRun)).toBe(5_777);
+
+    const rebuildX = makeUsageRecord({
+      sessionId: 'sess-disjoint',
+      project,
+      transcriptRebuild: true,
+      requestExecutionIds: ['request-X'],
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+    });
+    const rebuildYUnverified = {
+      ...makeUsageRecord({
+        sessionId: 'sess-disjoint',
+        project,
+        transcriptRebuild: true,
+        requestExecutionIds: ['request-Y'],
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 500,
+            outputTokens: 277,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 777,
+          },
+        },
+      }),
+      salvageUnverified: true,
+    };
+    const sameTimestampRebuilds = dedupBySessionId([
+      rebuildX,
+      rebuildYUnverified,
+    ]);
+    expect(sameTimestampRebuilds).toHaveLength(1);
+    expect(sumTokens(sameTimestampRebuilds)).toBe(5_000);
+  });
+
+  it('preserves a multi-request transcript rebuild against a subset run', async () => {
+    const project = '/salvage/subset-run';
+    const firstSessionId = 'sess-first-delete';
+    const sessionId = 'sess-subset-rebuild';
+    const firstTranscript = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${firstSessionId}.jsonl`,
+    );
+    writeTranscript(firstTranscript, {
+      sessionId: firstSessionId,
+      cwd: project,
+      tokens: 111,
+    });
+    const firstPrepared =
+      await prepareUsageBeforeTranscriptDeletion(firstTranscript);
+    expect(firstPrepared).not.toBeNull();
+    fs.rmSync(firstTranscript, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(firstPrepared!)).toBe(true);
+
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      events: [
+        { tokens: 5_000, requestId: 'request-X' },
+        { tokens: 777, requestId: 'request-Y' },
+      ],
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    fs.appendFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          runScoped: true,
+          startTime: prepared!.record.startTime,
+          timestamp: prepared!.record.timestamp,
+          requestExecutionIds: ['request-X'],
+          models: {
+            'qwen-max': {
+              requests: 1,
+              inputTokens: 2_500,
+              outputTokens: 2_500,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 5_000,
+            },
+          },
+        }),
+      ) + '\n',
+    );
+    const history = await loadUsageHistory();
+    const forSession = history.filter(
+      (entry) => entry.sessionId === sessionId && entry.project === project,
+    );
+    expect(
+      forSession.reduce(
+        (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+        0,
+      ),
+    ).toBe(5_777);
+    const live = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    expect(
+      live
+        .filter(
+          (entry) => entry.sessionId === sessionId && entry.project === project,
+        )
+        .reduce(
+          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+          0,
+        ),
+    ).toBe(5_777);
+  });
+
+  it('prefers an existing rebuild snapshot when a disjoint >1MiB append arrives before commit', async () => {
+    const project = '/salvage/disjoint-rebuild';
+    const sessionId = 'sess-disjoint-rebuild';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+      requestId: 'request-Y',
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    const rebuilt = prepared!.record;
+    const existingX = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: rebuilt.startTime,
+      timestamp: rebuilt.timestamp,
+      transcriptRebuild: true,
+      requestExecutionIds: ['request-X'],
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 2_500,
+          outputTokens: 2_500,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 5_000,
+        },
+      },
+    });
+    const zeroFiller = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: `zero-filler-${i}`,
+          project,
+          runScoped: true,
+          models: {},
+        }),
+        payload: 'x'.repeat(30_000),
+      }),
+    );
+    const hugeAppend =
+      JSON.stringify(existingX) + '\n' + zeroFiller.join('\n') + '\n';
+    expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
+    fs.appendFileSync(usagePath, hugeAppend);
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    const history = await loadUsageHistory();
+    expect(
+      history
+        .filter(
+          (entry) => entry.sessionId === sessionId && entry.project === project,
+        )
+        .reduce(
+          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+          0,
+        ),
+    ).toBe(5_000);
+    const liveHistory = await loadUsageHistoryWithLive({
+      qwenHomeDir: tmpHome,
+      sinceMs: 0,
+    });
+    expect(
+      liveHistory
+        .filter(
+          (entry) => entry.sessionId === sessionId && entry.project === project,
+        )
+        .reduce(
+          (sum, entry) => sum + (entry.models['qwen-max']?.totalTokens ?? 0),
+          0,
+        ),
+    ).toBe(5_000);
+  });
+
+  it('dedupes covered unverified salvage before dashboard conflict classification', async () => {
+    const project = '/salvage/dashboard-dedup';
+    const sessionId = 'sess-dashboard-dedup';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+      requestId: 'request-same',
+    });
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    const rebuilt = prepared!.record;
+    const existing = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: rebuilt.startTime,
+      timestamp: rebuilt.timestamp,
+      transcriptRebuild: true,
+      requestExecutionIds: ['request-same'],
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 400,
+          outputTokens: 277,
+          cachedTokens: 100,
+          thoughtsTokens: 0,
+          totalTokens: 777,
+        },
+      },
+    });
+    const zeroFiller = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        ...makeUsageRecord({
+          sessionId: `dashboard-filler-${i}`,
+          project,
+          runScoped: true,
+          models: {},
+        }),
+        payload: 'x'.repeat(30_000),
+      }),
+    );
+    const hugeAppend =
+      JSON.stringify(existing) + '\n' + zeroFiller.join('\n') + '\n';
+    expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
+    fs.appendFileSync(usagePath, hugeAppend);
+    fs.rmSync(transcriptPath, { force: true });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    const sources = await loadUsageDashboardSources([tmpHome]);
+    const dashboard = buildUsageDashboard(
+      sources.records,
+      { range: 'all' },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(dashboard.summary).toMatchObject({
+      requests: 1,
+      totalTokens: 777,
+    });
   });
 
   it('preserves disjoint request-ID salvage when a later run covers the same window', async () => {

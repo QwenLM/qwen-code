@@ -3657,6 +3657,63 @@ function rebuildCoversRun(
   );
 }
 
+function isShadowedSalvageUnverified(
+  record: UsageSummaryRecord,
+  group: readonly UsageSummaryRecord[],
+): boolean {
+  if (record.salvageUnverified !== true) return false;
+  return group.some((other) => {
+    if (
+      other === record ||
+      other.salvageUnverified === true ||
+      other.transcriptSupplement === true
+    ) {
+      return false;
+    }
+    const legacyAuthoritative =
+      other.runScoped !== true && other.transcriptRebuild !== true;
+    const coversWindow =
+      Number.isFinite(other.startTime) &&
+      Number.isFinite(other.timestamp) &&
+      other.startTime <= record.startTime &&
+      other.timestamp >= record.timestamp;
+    if (!legacyAuthoritative && !coversWindow) return false;
+    const otherIds = other.requestExecutionIds;
+    const recordIds = record.requestExecutionIds;
+    if (
+      Array.isArray(otherIds) &&
+      otherIds.length > 0 &&
+      Array.isArray(recordIds) &&
+      recordIds.length > 0
+    ) {
+      if (requestIdsOverlap(other, record) === false) return false;
+      const otherSet = new Set(otherIds);
+      return recordIds.every((id) => otherSet.has(id));
+    }
+    return true;
+  });
+}
+
+export function pruneShadowedSalvageUnverified(
+  records: readonly UsageSummaryRecord[],
+): UsageSummaryRecord[] {
+  const groups = new Map<string, UsageSummaryRecord[]>();
+  for (const record of records) {
+    const key = projectSessionKey(record);
+    const group = groups.get(key);
+    if (group) group.push(record);
+    else groups.set(key, [record]);
+  }
+  const dropped = new Set<UsageSummaryRecord>();
+  for (const group of groups.values()) {
+    for (const record of group) {
+      if (isShadowedSalvageUnverified(record, group)) dropped.add(record);
+    }
+  }
+  if (dropped.size === 0) return [...records];
+  return records.filter((record) => !dropped.has(record));
+}
+
 export function dedupBySessionId(
   records: UsageSummaryRecord[],
 ): UsageSummaryRecord[] {
@@ -3670,27 +3727,9 @@ export function dedupBySessionId(
 
   const out: UsageSummaryRecord[] = [];
   for (const rawGroup of groups.values()) {
-    const group = rawGroup.filter((record) => {
-      if (record.salvageUnverified !== true) return true;
-      return !rawGroup.some((other) => {
-        if (
-          other === record ||
-          other.salvageUnverified === true ||
-          other.transcriptSupplement === true
-        ) {
-          return false;
-        }
-        const legacyAuthoritative =
-          other.runScoped !== true && other.transcriptRebuild !== true;
-        const coversWindow =
-          Number.isFinite(other.startTime) &&
-          Number.isFinite(other.timestamp) &&
-          other.startTime <= record.startTime &&
-          other.timestamp >= record.timestamp;
-        if (!legacyAuthoritative && !coversWindow) return false;
-        return requestIdsOverlap(other, record) !== false;
-      });
-    });
+    const group = rawGroup.filter(
+      (record) => !isShadowedSalvageUnverified(record, rawGroup),
+    );
     if (group.length === 0) continue;
     const runs = group.filter((r) => r.runScoped === true);
     const rebuilt = group.filter(
@@ -3701,7 +3740,12 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ? record : latest,
+            record.timestamp > latest.timestamp ||
+            (record.timestamp === latest.timestamp &&
+              latest.salvageUnverified === true &&
+              record.salvageUnverified !== true)
+              ? record
+              : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
@@ -3718,7 +3762,11 @@ export function dedupBySessionId(
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp || coversSupplement)
+        (newestRebuild.timestamp > last.timestamp ||
+          coversSupplement ||
+          (newestRebuild.timestamp === last.timestamp &&
+            last.salvageUnverified === true &&
+            newestRebuild.salvageUnverified !== true))
       ) {
         out.push(newestRebuild);
       } else {
