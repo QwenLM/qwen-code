@@ -1791,6 +1791,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
   });
 
   it('keeps a restored environment panel docked at 1084px of chat body when the rail is present', async () => {
+    let bodyWidth = 1084;
     window.localStorage.setItem(
       'qwen-code-web-shell-environment-panel-open',
       JSON.stringify({ v: 1, ['/tmp/project\0session-1']: true }),
@@ -1810,7 +1811,7 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       function () {
         if (this.dataset['testid'] !== 'context-body') return new DOMRect();
-        return new DOMRect(0, 0, 1084, 600);
+        return new DOMRect(0, 0, bodyWidth, 600);
       },
     );
     try {
@@ -1827,6 +1828,23 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
       );
       expect(panel).not.toBeNull();
       expect(panel?.getAttribute('data-floating')).toBe('false');
+
+      // The layout effect still sees the old width at the start of collapse.
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="toggle-sidebar-collapse"]',
+          )!
+          .click(),
+      );
+      const body = container.querySelector('[data-testid="context-body"]')!;
+      bodyWidth = 1384;
+      act(() => observers.get(body)!([], {} as ResizeObserver));
+      expect(
+        container
+          .querySelector('[data-testid="environment-panel"]:not([hidden])')
+          ?.getAttribute('data-floating'),
+      ).toBe('false');
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
     }

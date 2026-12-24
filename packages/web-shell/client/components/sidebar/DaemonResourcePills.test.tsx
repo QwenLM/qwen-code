@@ -813,6 +813,35 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(detail).not.toContain('future_issue');
   });
 
+  it('shows compact resource levels and routes each rail action', () => {
+    const onInspect = vi.fn();
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="rail"
+        headroom={buildDaemonResourceHeadroom(healthySnapshots)}
+        language="zh-CN"
+        onInspect={onInspect}
+      />,
+    );
+    const pills = el.querySelectorAll<HTMLButtonElement>(
+      '[data-daemon-resource-pills="rail"] button',
+    );
+    expect(
+      Array.from(
+        pills,
+        (pill) =>
+          pill.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style
+            .width,
+      ),
+    ).toEqual(['30%', '50%', '75%']);
+    act(() => pills.forEach((pill) => pill.click()));
+    expect(onInspect.mock.calls).toEqual([
+      ['metrics'],
+      ['overview'],
+      ['overview'],
+    ]);
+  });
+
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {
     const headroom = buildDaemonResourceHeadroom(healthySnapshots);
     const arLine = formatResourceSummaryLine(headroom, 'ar')!;

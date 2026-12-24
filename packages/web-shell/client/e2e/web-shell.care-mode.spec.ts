@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
@@ -345,10 +346,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     await maybeCapture(page, 'before-chat-light.png');
 
     // Open Settings -> UI category.
-    const settingsButton = page
-      .getByRole('button', { name: /设置|Settings/ })
-      .first();
-    await settingsButton.click();
+    await openSidebarSettings(page);
     const settingsNav = page.getByRole('navigation', { name: /设置|Settings/ });
     await expect(settingsNav).toBeVisible();
     await settingsNav.getByRole('button', { name: /界面|UI/ }).click();
@@ -1179,10 +1177,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
 
       // The RTL switch arm uses a mirrored translate; prove the thumb stays
       // inside the track in both directions instead of trusting the CSS.
-      await page
-        .getByRole('button', { name: /设置|الإعدادات/ })
-        .first()
-        .click();
+      await openSidebarSettings(page);
       const nav = page.getByRole('navigation', { name: /设置|الإعدادات/ });
       await expect(nav).toBeVisible();
       await nav.getByRole('button', { name: /界面|الواجهة/ }).click();

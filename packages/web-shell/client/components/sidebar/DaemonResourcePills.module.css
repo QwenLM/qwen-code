@@ -16,7 +16,18 @@
   padding: 2px 2px 4px;
 }
 
+.groupRail {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 44px;
+  min-width: 0;
+  padding: 2px 0 4px;
+}
+
 .pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -30,6 +41,7 @@
   font-size: 11px;
   line-height: 1;
   white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -39,9 +51,48 @@
 
 .groupSidebar .pill {
   flex: 1 1 0;
-  justify-content: center;
+  justify-content: space-between;
   height: 22px;
-  padding: 0 5px;
+  padding: 0 6px 2px;
+}
+
+.groupRail .pill {
+  width: 100%;
+  justify-content: space-between;
+  gap: 1px;
+  height: 22px;
+  padding: 0 3px 2px;
+  border-radius: 5px;
+  font-size: var(--web-shell-text-3xs, 9px);
+}
+
+.pillBar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  pointer-events: none;
+}
+
+.pillBarFill {
+  display: block;
+  height: 100%;
+  background: color-mix(
+    in srgb,
+    var(--primary) 68%,
+    var(--success-color, var(--primary))
+  );
+  transition: width 200ms ease;
+}
+
+.levelElevated .pillBarFill,
+.levelWarning .pillBarFill {
+  background: var(--warning-color);
+}
+
+.levelCritical .pillBarFill {
+  background: var(--error-color, var(--destructive));
 }
 
 .pill:hover {

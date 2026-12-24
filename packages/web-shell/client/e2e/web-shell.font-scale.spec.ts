@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   assistantTextEvent,
@@ -361,7 +362,7 @@ test('settings row previews the preset live and stays in sync with the sidebar',
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   const search = page.getByRole('searchbox').first();
   await search.fill('font size');
   const preview = page.locator('[data-web-shell-font-scale-preview]');
