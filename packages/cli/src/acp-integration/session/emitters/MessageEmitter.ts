@@ -29,6 +29,7 @@ import { StreamDeltaCoalescer } from './stream-delta-coalescer.js';
 import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { HistoryItemGoalStatus } from '../../../ui/types.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const debugLogger = createDebugLogger('ACP_MESSAGE_EMITTER');
 
@@ -237,7 +238,7 @@ export class MessageEmitter extends BaseEmitter {
       content: { type: 'text', text: '' },
       _meta: {
         source: 'stop_hook_notice',
-        qwenDiscreteMessage: true,
+        [META_KEYS.discreteMessage]: true,
         stopReason,
       },
     });
@@ -329,7 +330,7 @@ export class MessageEmitter extends BaseEmitter {
         text,
         extra: {
           source: 'vision_bridge_notice',
-          qwenDiscreteMessage: true,
+          [META_KEYS.discreteMessage]: true,
           visionBridgeNotice: {
             status: result.status,
             convertedCount: result.convertedCount,
