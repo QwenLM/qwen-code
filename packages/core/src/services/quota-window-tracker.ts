@@ -395,16 +395,56 @@ function hasCoveringThrottleWindow(
   });
 }
 
-export function extractQuotaWindowSignalsFromHeaders(
-  rawHeaders: HeadersLike,
-  ctx: QuotaHeaderContext,
+function mergeQuotaWindowById(
+  windows: readonly UsageQuotaWindow[],
 ): UsageQuotaWindow[] {
-  const provider = ctx.provider.trim() || 'unknown';
-  const model = ctx.model?.trim() || undefined;
-  const observedAt = ctx.observedAt ?? new Date();
-  const observedAtMs = observedAt.getTime();
-  const observedAtIso = observedAt.toISOString();
-  const headers = normalizeHeaders(rawHeaders);
+  const merged = new Map<string, UsageQuotaWindow>();
+  for (const window of windows) {
+    const existing = merged.get(window.id);
+    if (!existing) {
+      merged.set(window.id, window);
+      continue;
+    }
+    merged.set(window.id, {
+      ...existing,
+      status:
+        STATUS_SEVERITY[window.status] > STATUS_SEVERITY[existing.status]
+          ? window.status
+          : existing.status,
+      ...(existing.resetAt || !window.resetAt
+        ? {}
+        : { resetAt: window.resetAt }),
+      ...(existing.utilization === undefined && window.utilization !== undefined
+        ? { utilization: window.utilization }
+        : {}),
+      ...(existing.remaining === undefined && window.remaining !== undefined
+        ? { remaining: window.remaining }
+        : {}),
+      ...(existing.limit === undefined && window.limit !== undefined
+        ? { limit: window.limit }
+        : {}),
+      ...(existing.unit === undefined && window.unit !== undefined
+        ? { unit: window.unit }
+        : {}),
+      ...(existing.tier === undefined && window.tier !== undefined
+        ? { tier: window.tier }
+        : {}),
+      ...(existing.label === undefined && window.label !== undefined
+        ? { label: window.label }
+        : {}),
+    });
+  }
+  return [...merged.values()];
+}
+
+function extractHeaderWindows(
+  headers: Map<string, string>,
+  provider: string,
+  model: string | undefined,
+  observedAtMs: number,
+  observedAtIso: string,
+  fallbackStatus?: UsageQuotaWindowStatus,
+): UsageQuotaWindow[] {
   const windows: UsageQuotaWindow[] = [];
 
   for (const [suffix, label] of [
@@ -497,7 +537,7 @@ export function extractQuotaWindowSignalsFromHeaders(
       model,
       observedAtMs,
       observedAtIso,
-      ctx.fallbackStatus,
+      fallbackStatus,
     );
     if (bucket && !seenIds.has(bucket.id)) {
       seenIds.add(bucket.id);
@@ -505,32 +545,70 @@ export function extractQuotaWindowSignalsFromHeaders(
     }
   }
 
-  if (
-    ctx.fallbackStatus === 'throttled' ||
-    ctx.fallbackStatus === 'exhausted'
-  ) {
-    const retryAfterMs = parseRetryAfterHeaderMs(headers, observedAtMs);
-    if (retryAfterMs !== undefined) {
-      const retryResetMs = observedAtMs + retryAfterMs;
-      const coveringWindows = ctx.existingWindows
-        ? [...ctx.existingWindows, ...windows]
-        : windows;
-      if (!hasCoveringThrottleWindow(coveringWindows, retryResetMs)) {
-        windows.push({
-          id: buildWindowId(provider, model, 'cooldown'),
-          provider,
-          ...(model ? { model } : {}),
-          window: 'cooldown',
-          label: 'Rate limit cooldown',
-          status: ctx.fallbackStatus,
-          resetAt: new Date(retryResetMs).toISOString(),
-          observedAt: observedAtIso,
-          source: 'retry_after',
-        });
-      }
-    }
-  }
+  return windows;
+}
 
+function extractRetryAfterCooldownWindow(
+  headers: Map<string, string>,
+  provider: string,
+  model: string | undefined,
+  observedAtMs: number,
+  observedAtIso: string,
+  fallbackStatus: UsageQuotaWindowStatus | undefined,
+  coveringWindows: readonly UsageQuotaWindow[],
+): UsageQuotaWindow | undefined {
+  if (fallbackStatus !== 'throttled' && fallbackStatus !== 'exhausted') {
+    return undefined;
+  }
+  const retryAfterMs = parseRetryAfterHeaderMs(headers, observedAtMs);
+  if (retryAfterMs === undefined) return undefined;
+  const retryResetMs = observedAtMs + retryAfterMs;
+  if (hasCoveringThrottleWindow(coveringWindows, retryResetMs)) {
+    return undefined;
+  }
+  return {
+    id: buildWindowId(provider, model, 'cooldown'),
+    provider,
+    ...(model ? { model } : {}),
+    window: 'cooldown',
+    label: 'Rate limit cooldown',
+    status: fallbackStatus,
+    resetAt: new Date(retryResetMs).toISOString(),
+    observedAt: observedAtIso,
+    source: 'retry_after',
+  };
+}
+
+export function extractQuotaWindowSignalsFromHeaders(
+  rawHeaders: HeadersLike,
+  ctx: QuotaHeaderContext,
+): UsageQuotaWindow[] {
+  const provider = ctx.provider.trim() || 'unknown';
+  const model = ctx.model?.trim() || undefined;
+  const observedAt = ctx.observedAt ?? new Date();
+  const observedAtMs = observedAt.getTime();
+  const observedAtIso = observedAt.toISOString();
+  const headers = normalizeHeaders(rawHeaders);
+  const windows = mergeQuotaWindowById(
+    extractHeaderWindows(
+      headers,
+      provider,
+      model,
+      observedAtMs,
+      observedAtIso,
+      ctx.fallbackStatus,
+    ),
+  );
+  const cooldown = extractRetryAfterCooldownWindow(
+    headers,
+    provider,
+    model,
+    observedAtMs,
+    observedAtIso,
+    ctx.fallbackStatus,
+    ctx.existingWindows ? [...ctx.existingWindows, ...windows] : windows,
+  );
+  if (cooldown) windows.push(cooldown);
   return windows;
 }
 
@@ -652,13 +730,6 @@ export function extractQuotaWindowSignalsFromError(
   const observedAtMs = observedAt.getTime();
   const observedAtIso = observedAt.toISOString();
   const windows: UsageQuotaWindow[] = [];
-  const seenIds = new Set<string>();
-
-  const pushUnique = (entry: UsageQuotaWindow) => {
-    if (seenIds.has(entry.id)) return;
-    seenIds.add(entry.id);
-    windows.push(entry);
-  };
 
   const subscriptionQuota = subscriptionQuotaFromError(error);
   if (subscriptionQuota) {
@@ -674,7 +745,7 @@ export function extractQuotaWindowSignalsFromError(
       subscriptionResetAtMs - observedAtMs <= MAX_FUTURE_RESET_MS
         ? new Date(subscriptionResetAtMs).toISOString()
         : undefined;
-    pushUnique({
+    windows.push({
       id: buildWindowId(provider, undefined, windowName),
       provider,
       ...(tier ? { tier } : {}),
@@ -725,27 +796,39 @@ export function extractQuotaWindowSignalsFromError(
   }
 
   const headers = getHeadersFromError(error);
+  const fallbackStatus = isThrottleLike ? 'throttled' : undefined;
   if (headers) {
-    const existingWindows = quotaMessageWindow
-      ? [...windows, quotaMessageWindow]
-      : windows;
-    const fromHeaders = extractQuotaWindowSignalsFromHeaders(headers, {
+    const normalizedHeaders = normalizeHeaders(headers);
+    const headerWindows = extractHeaderWindows(
+      normalizedHeaders,
       provider,
       model,
-      observedAt,
-      fallbackStatus: isThrottleLike ? 'throttled' : undefined,
-      existingWindows,
-    });
-    for (const entry of fromHeaders) {
-      pushUnique(entry);
-    }
+      observedAtMs,
+      observedAtIso,
+      fallbackStatus,
+    );
+    const merged = mergeQuotaWindowById([
+      ...windows,
+      ...headerWindows,
+      ...(quotaMessageWindow ? [quotaMessageWindow] : []),
+    ]);
+    const cooldown = extractRetryAfterCooldownWindow(
+      normalizedHeaders,
+      provider,
+      model,
+      observedAtMs,
+      observedAtIso,
+      fallbackStatus,
+      merged,
+    );
+    if (cooldown) merged.push(cooldown);
+    return merged;
   }
 
-  if (quotaMessageWindow) {
-    pushUnique(quotaMessageWindow);
-  }
-
-  return windows;
+  return mergeQuotaWindowById([
+    ...windows,
+    ...(quotaMessageWindow ? [quotaMessageWindow] : []),
+  ]);
 }
 
 function parseStoredWindow(raw: unknown): UsageQuotaWindow | undefined {

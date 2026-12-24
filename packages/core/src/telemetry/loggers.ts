@@ -664,7 +664,7 @@ export function logApiError(
   // failed attempt, drained per live model round by the ACP MessageEmitter.
   apiActivityTracker.recordError();
   if (config.getUsageStatisticsEnabled()) {
-    recordApiErrorFromEventBestEffort(config, event, sessionId);
+    recordApiErrorFromEventBestEffort(config, event, ownerSessionId);
   }
   recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiErrorEvent(event);

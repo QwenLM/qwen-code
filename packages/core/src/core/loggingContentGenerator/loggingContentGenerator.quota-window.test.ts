@@ -5,7 +5,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GenerateContentParameters } from '@google/genai';
+import type {
+  GenerateContentParameters,
+  GenerateContentResponse,
+} from '@google/genai';
 import type { Config } from '../../config/config.js';
 import type { ContentGenerator } from '../contentGenerator.js';
 import { AuthType } from '../contentGenerator.js';
@@ -22,11 +25,13 @@ vi.mock('../../services/quota-window-tracker.js', () => ({
     quotaMocks.recordQuotaWindowSignalsFromErrorBestEffort,
 }));
 
-function makeConfig(): Config {
+function makeConfig(
+  session: { id: string } = { id: 'quota-test-session' },
+): Config {
   const configContent = {
     authType: 'openai',
     enableOpenAILogging: false,
-    sessionId: 'quota-test-session',
+    sessionId: session.id,
   };
   return {
     getContentGeneratorConfig: () => configContent,
@@ -37,7 +42,7 @@ function makeConfig(): Config {
     getTelemetrySensitiveSpanAttributeMaxLength: () => 1024,
     getChatRecordingService: () => undefined,
     notifyRequestLifecycle: vi.fn(),
-    getSessionId: () => configContent.sessionId,
+    getSessionId: () => session.id,
     getTelemetryUserId: () => undefined,
     getUserMemory: () => '',
     getAutoMemoryPrompt: () => '',
@@ -134,5 +139,42 @@ describe('LoggingContentGenerator quota window recording', () => {
       model: 'gpt-4',
       failureReason: 'rate_limited',
     });
+  });
+
+  it('attributes a stream 429 to the session active when it failed', async () => {
+    const error = makeRateLimitError();
+    const session = { id: 'session-a' };
+    const config = makeConfig(session);
+    const wrapped = {
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(async () =>
+        (async function* () {
+          yield {
+            responseId: 'resp-1',
+            candidates: [{ content: { parts: [{ text: 'hi' }] } }],
+          } as unknown as GenerateContentResponse;
+          session.id = 'session-b';
+          throw error;
+        })(),
+      ),
+      embedContent: vi.fn(),
+    } as unknown as ContentGenerator;
+    const generator = new LoggingContentGenerator(wrapped, config, {
+      model: 'gpt-4',
+      authType: AuthType.USE_OPENAI,
+    });
+
+    await expect(
+      (async () => {
+        const stream = await generator.generateContentStream(
+          request,
+          'prompt-switch',
+        );
+        await collect(stream);
+      })(),
+    ).rejects.toBe(error);
+    expect(
+      usageErrorLedger.recordApiErrorFromEventBestEffort,
+    ).toHaveBeenCalledWith(config, expect.anything(), 'session-b');
   });
 });

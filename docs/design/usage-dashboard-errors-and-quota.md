@@ -48,7 +48,7 @@ The Daemon Status **Usage** tab (`GET /usage/dashboard` and Web Shell `UsageDash
 ### 1. API Error Ledger (`packages/core/src/services/usage-error-ledger.ts`)
 
 - Stored alongside `token-usage-YYYY-MM.jsonl` under `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl` via `jsonl.writeLine` (mutex-protected append).
-- `logApiError` invokes `recordApiErrorFromEventBestEffort(config, event, sessionId)` under the same `config.getUsageStatisticsEnabled()` guard used by `recordTokenUsageFromApiResponseBestEffort`.
+- `logApiError` invokes `recordApiErrorFromEventBestEffort(config, event, ownerSessionId)` (the session active when the failure is logged, matching the UI metrics bucket and persisted run record even if the request started in another session before a mid-stream switch) under the same `config.getUsageStatisticsEnabled()` guard used by `recordTokenUsageFromApiResponseBestEffort`.
 - `loadApiErrorLedgerSince` reads only the month files spanning `[sinceLocalDate, today]`, skips corrupt lines, and deduplicates by `(sessionId, executionId)` (falling back to record `id`).
 - `loadApiErrorLedgerAcrossRoots` reads only the trusted runtime roots resolved by `loadUsageDashboardSources` via `Storage.runWithResolvedRuntimeBaseDir`, preserving multi-workspace trust isolation.
 
@@ -60,7 +60,8 @@ The Daemon Status **Usage** tab (`GET /usage/dashboard` and Web Shell `UsageDash
   - Windows with `resetAt` stay active strictly while `Date.parse(resetAt) > nowMs` and `resetAt - observedAt <= 31 days`; reset timestamps more than 31 days in the future are rejected at parse time, and past `resetAt` values are treated as expired (filtered out as inactive).
   - Windows without `resetAt` stay active for up to 24 hours after `observedAt`.
 - Ordering: severity descending (`exhausted` > `critical` > `throttled` > `warning` > `normal`), then earliest `resetAt`, then newest `observedAt`.
-- `Retry-After` cooldown extraction is independent of utilization bucket windows: a normal bucket (e.g. 20% with a 5s reset) does not suppress a 429 `Retry-After: 120` cooldown; dedupe only happens when an existing `throttled`/`exhausted` window (bucket, subscription, or quota-error) has `resetAt >= retryAfterResetAt`.
+- Signals with the same window ID (e.g. an error-message 5-hour quota window and an `anthropic-ratelimit-unified-5h-*` header window) are merged before cooldown dedupe, keeping the higher severity and any explicit `resetAt` instead of dropping the message-derived reset time.
+- `Retry-After` cooldown extraction is independent of utilization bucket windows: a normal bucket (e.g. 20% with a 5s reset) does not suppress a 429 `Retry-After: 120` cooldown; dedupe only happens when a final merged `throttled`/`exhausted` window (bucket, subscription, or quota-error) has `resetAt >= retryAfterResetAt`.
 
 ### 3. Dashboard Aggregation & Route (`usage-dashboard-service.ts`, `usage-dashboard-errors.ts` & `usage-stats.ts`)
 

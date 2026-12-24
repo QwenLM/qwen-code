@@ -48,7 +48,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
 ### 1. API 失败账本（`packages/core/src/services/usage-error-ledger.ts`）
 
 - 与 `token-usage-YYYY-MM.jsonl` 同目录存放于 `<runtimeBaseDir>/usage/api-errors-YYYY-MM.jsonl`，复用 `jsonl.writeLine` 的互斥锁追加写入。
-- `logApiError` 在与 `recordTokenUsageFromApiResponseBestEffort` 相同的 `config.getUsageStatisticsEnabled()` 条件下调用 `recordApiErrorFromEventBestEffort(config, event, sessionId)`。
+- `logApiError` 在与 `recordTokenUsageFromApiResponseBestEffort` 相同的 `config.getUsageStatisticsEnabled()` 条件下调用 `recordApiErrorFromEventBestEffort(config, event, ownerSessionId)`（取记录失败时当前活跃的会话，与 UI 指标桶及持久化的运行记录保持一致，即使请求在流读取期间从会话 A 切换到了会话 B）。
 - `loadApiErrorLedgerSince` 仅扫描覆盖 `[sinceLocalDate, today]` 的月份文件，自动跳过损坏行，并按 `(sessionId, executionId)` 去重（缺失 `executionId` 时回退到记录 `id`）。
 - `loadApiErrorLedgerAcrossRoots` 仅从 `loadUsageDashboardSources` 已解析的受信任 runtime roots 中通过 `Storage.runWithResolvedRuntimeBaseDir` 读取，严格保持多工作区信任隔离。
 
@@ -60,7 +60,8 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 带 `resetAt` 的窗口仅在 `Date.parse(resetAt) > nowMs` 且 `resetAt - observedAt <= 31 天` 时视为活跃；超过 31 天的未来 `resetAt` 在解析阶段即被拒绝，已过去的 `resetAt` 视为过期（活跃过滤时剔除）；
   - 不带 `resetAt` 的观测在 `observedAt` 后 24 小时内有效。
 - 排序规则：严重程度降序（`exhausted` > `critical` > `throttled` > `warning` > `normal`），其次按 `resetAt` 升序，再次按 `observedAt` 降序。
-- `Retry-After` 冷却提取独立于利用率桶窗口：正常利用率桶（如 20%、5 秒重置）不会屏蔽 429 的 `Retry-After: 120` 冷却窗口；仅当已有 `throttled`/`exhausted` 窗口（额度桶、订阅配额或配额错误文案）的 `resetAt >= retryAfterResetAt` 时才去重。
+- 同一窗口 ID 的信号（例如错误文案中的 5 小时配额窗口与 `anthropic-ratelimit-unified-5h-*` 响应头窗口）会先合并再去重冷却窗口，保留更高严重级别与明确的 `resetAt`，不再丢弃正文给出的重置时间。
+- `Retry-After` 冷却提取独立于利用率桶窗口：正常利用率桶（如 20%、5 秒重置）不会屏蔽 429 的 `Retry-After: 120` 冷却窗口；仅当合并后的最终 `throttled`/`exhausted` 窗口（额度桶、订阅配额或配额错误文案）的 `resetAt >= retryAfterResetAt` 时才去重。
 
 ### 3. Dashboard 聚合与路由（`usage-dashboard-service.ts`、`usage-dashboard-errors.ts` & `usage-stats.ts`）
 

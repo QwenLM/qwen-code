@@ -260,6 +260,42 @@ describe('quota-window-tracker', () => {
     expect(withCooldown[1]?.resetAt).toBe('2026-07-15T10:02:00.000Z');
   });
 
+  it('merges a same-id quota message reset time with header status before deciding on cooldown', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const err = Object.assign(
+      new Error(
+        '429 Your 5-hour quota has been exhausted. The quota will reset at 07-15 10:30:00 UTC.',
+      ),
+      {
+        status: 429,
+        headers: {
+          'retry-after': '120',
+          'anthropic-ratelimit-unified-5h-status': 'rejected',
+        },
+      },
+    );
+    const signals = extractQuotaWindowSignalsFromError(err, {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4',
+      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      observedAt,
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      id: 'anthropic|claude-sonnet-4|5h',
+      window: '5h',
+      status: 'exhausted',
+      utilization: 1,
+      resetAt: '2026-07-15T10:30:00.000Z',
+    });
+    expect(
+      isQuotaWindowActive(signals[0]!, observedAt.getTime() + 29 * 60_000),
+    ).toBe(true);
+    expect(
+      isQuotaWindowActive(signals[0]!, observedAt.getTime() + 31 * 60_000),
+    ).toBe(false);
+  });
+
   it('parses UTC reset timestamp from quota exhausted error message and rolls across year boundary', () => {
     const observedAt = new Date('2026-12-28T10:00:00.000Z');
     const err = Object.assign(
