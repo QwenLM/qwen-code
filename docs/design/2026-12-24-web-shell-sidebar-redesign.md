@@ -12,7 +12,7 @@ Keep the dual-column desktop layout, existing routes and saved widths. The phone
 
 - Keep the toggle in the 53px header of the 56px rail. Align the collapsed header with the chat header. Keep Home and the main destinations below it. When the rail runs out of height, a count button opens the remaining destinations in More.
 - Span the expanded footer across both columns. Its brand row opens More. The collapsed rail uses one brand button for the same menu. Place enabled settings, views, local files, computer connection, appearance and version information there. Keep update and connection controls mounted outside the popover so closing it preserves their state.
-- When resource readings are enabled and available, show load, memory and disk values with bars above the footer. Stack them on the collapsed rail. Retain accessible names, inspection actions and warning controls.
+- When resource readings are enabled and available, show load, memory and disk values with bars above the footer. On the collapsed rail, stack warnings and readings above the brand button. Warnings remain available with pinned readings off. Retain accessible names and inspection actions.
 
 ## Host integration
 

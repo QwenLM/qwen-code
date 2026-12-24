@@ -112,11 +112,11 @@ export interface SidebarRailProps {
   collapsedHeadroom?: ReactNode;
   settingsActive: boolean;
   home: SidebarRailHome;
-  /** Host-rendered compact health strips above the Home entry. */
+  /** Host-rendered compact warnings near the bottom of the rail. */
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
-  /** Exact health-strip count rendered above Home (0–4); falls back to the two legacy booleans. */
+  /** Number of compact warnings to reserve space for in the rail. */
   healthStripCount?: number;
   hasBaseMoreContent: boolean;
   /** Whether the active page belongs to a footer view inside the More menu. */
@@ -485,7 +485,6 @@ export function SidebarRail({
           className={styles.railPrimary}
           data-web-shell-rail-primary
         >
-          {railStripCount > 0 && healthStrips}
           <button
             type="button"
             className={styles.pluginButton}
@@ -542,6 +541,7 @@ export function SidebarRail({
               +{overflowRailNavEntries.length}
             </button>
           )}
+          {railStripCount > 0 && healthStrips}
         </div>
         {!expandedFooter && collapsedHeadroom && (
           <div

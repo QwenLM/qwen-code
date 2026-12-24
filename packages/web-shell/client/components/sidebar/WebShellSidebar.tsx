@@ -10239,18 +10239,7 @@ export function WebShellSidebar({
                 }
               },
             }}
-            healthStrips={
-              // Keep Home under the pointer while the warning moves into its preview.
-              homePreviewOpen
-                ? Array.from({ length: railHealthStripCount }, (_, index) => (
-                    <span
-                      key={index}
-                      className={cx(styles.overloadStrip, 'invisible')}
-                      aria-hidden="true"
-                    />
-                  ))
-                : renderHealthStrips(true)
-            }
+            healthStrips={!homePreviewOpen && renderHealthStrips(true)}
             overloadInRail={overloadInRail}
             diskInRail={diskInRail}
             healthStripCount={railHealthStripCount}

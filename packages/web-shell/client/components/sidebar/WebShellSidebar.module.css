@@ -4378,6 +4378,10 @@ button.livePendingSession:hover {
   border-radius: 10px;
 }
 
+.railPrimary > :not(.overloadStrip) + .overloadStrip {
+  margin-block-start: auto;
+}
+
 .railLayout .rail .overloadStrip + .overloadStrip {
   margin-top: 0;
 }

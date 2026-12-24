@@ -121,6 +121,38 @@ async function openStatusPanel(page: import('@playwright/test').Page) {
   return panel;
 }
 
+test('collapsed resource warnings stay above the footer with the pinned strip off', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  const report = baseReport();
+  report.runtime.loadAdmission.loadRatio = 1.8;
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.goto('/?language=en');
+  const warning = page.locator('[data-web-shell-resource-headroom-strip]');
+  await expect(warning).toBeVisible();
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
+  await expect(rail.locator('[data-daemon-resource-pills]')).toHaveCount(0);
+  for (const height of [900, 360]) {
+    await page.setViewportSize({ width: 1440, height });
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        alert.evaluate(
+          (button) =>
+            button.closest('nav')!.getBoundingClientRect().bottom -
+            button.getBoundingClientRect().bottom,
+        ),
+      )
+      .toBeLessThan(16);
+  }
+});
+
 test('a resolving runtime issue clears its row and the badge @smoke', async ({
   page,
 }, testInfo) => {
