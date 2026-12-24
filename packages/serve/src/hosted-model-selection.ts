@@ -17,7 +17,11 @@ import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import { resolveReasoningForModel } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import {
+  getGenericEffortOverride,
+  hasNestedReasoningOverride,
+  resolveReasoningForModel,
+} from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { anthropicSupportedEffortTiers } from '@qwen-code/qwen-code-core/core/anthropic-reasoning.js';
 import { supportsGeminiXhigh } from '@qwen-code/qwen-code-core/core/gemini-reasoning.js';
 import { isDeepSeekOfficialBaseUrl } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
@@ -50,6 +54,11 @@ export function isHostedReasoningEffortSupported(
     generation,
     generation.model,
   );
+  if (
+    hasNestedReasoningOverride(generation) &&
+    getGenericEffortOverride(generation, resolved) !== undefined
+  )
+    return false;
   if (
     !isReasoningSelectionSupported(
       generation.model,

@@ -156,6 +156,125 @@ describe('restart reconciliation and default daemon-agent integration', () => {
     );
   });
 
+  it('rejects cold creates with conflicting sources, mismatched transcript identity, or late parent records', async () => {
+    const admitted = async () => {
+      const fixture = await createReconcileFixture();
+      await fixture.f.admission.admit({
+        workspaceId: fixture.f.workspaceId,
+        key: fixture.reserved.key,
+        runtime: fixture.f.rt,
+        cwd: fixture.f.ws,
+        sessionScope: 'thread',
+        action: 'create_session',
+        sessionId: fixture.sessionId,
+        caseId: fixture.caseId,
+        decisionId: fixture.ready.decision!.id,
+        head: 'a'.repeat(40),
+        prNumber: 7,
+        assertCurrent: () => {},
+      });
+      await fixture.f.runtime.closeAll();
+      const transcript = join(fixture.f.chatsDir, `${fixture.sessionId}.jsonl`);
+      const first = JSON.parse((await readFile(transcript, 'utf8')).trim()) as {
+        systemPayload: { sourceId: string };
+      };
+      return { ...fixture, transcript, sourceId: first.systemPayload.sourceId };
+    };
+    const recordLine = (
+      fixture: Awaited<ReturnType<typeof admitted>>,
+      fields: {
+        sessionId?: string;
+        cwd?: string;
+        sourceId?: string;
+        subtype?: string;
+        systemPayload?: unknown;
+      } = {},
+    ) =>
+      JSON.stringify({
+        sessionId: fields.sessionId ?? fixture.sessionId,
+        cwd: fields.cwd ?? fixture.f.ws,
+        type: 'system',
+        subtype: fields.subtype ?? 'session_source',
+        systemPayload: fields.systemPayload ?? {
+          sourceType: 'inbox-agent',
+          sourceId: fields.sourceId ?? fixture.sourceId,
+        },
+      }) + '\n';
+    const reject = async (fixture: Awaited<ReturnType<typeof admitted>>) => {
+      await expect(
+        fixture.execution.reconcile(fixture.caseId),
+      ).rejects.toThrow();
+      expect(fixture.store.get(fixture.caseId).case.state).toBe(
+        'awaiting_user',
+      );
+      expect(fixture.store.get(fixture.caseId).case.sessionId).toBeUndefined();
+    };
+
+    const duplicate = await admitted();
+    await writeFile(
+      duplicate.transcript,
+      (await readFile(duplicate.transcript, 'utf8')) + recordLine(duplicate),
+    );
+    await duplicate.execution.reconcile(duplicate.caseId);
+    expect(duplicate.store.get(duplicate.caseId).case.state).toBe('pending');
+
+    for (const fields of [
+      { sourceId: randomUUID() },
+      { sessionId: randomUUID() },
+      { cwd: join(duplicate.f.ws, 'elsewhere') },
+    ]) {
+      const fixture = await admitted();
+      await writeFile(
+        fixture.transcript,
+        (await readFile(fixture.transcript, 'utf8')) +
+          recordLine(fixture, fields),
+      );
+      await reject(fixture);
+    }
+
+    const lateParent = await admitted();
+    await writeFile(
+      lateParent.transcript,
+      (await readFile(lateParent.transcript, 'utf8')) +
+        recordLine(lateParent).repeat(9) +
+        recordLine(lateParent, {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: randomUUID() },
+        }),
+    );
+    await reject(lateParent);
+
+    const oversized = await admitted();
+    const line = recordLine(oversized);
+    await writeFile(
+      oversized.transcript,
+      line.repeat(Math.ceil((4 * 1024 * 1024) / Buffer.byteLength(line))),
+    );
+    await reject(oversized);
+
+    const garbage = await admitted();
+    await writeFile(
+      garbage.transcript,
+      (await readFile(garbage.transcript, 'utf8')) + 'not-json\n',
+    );
+    await reject(garbage);
+
+    const nonObject = await admitted();
+    await writeFile(
+      nonObject.transcript,
+      (await readFile(nonObject.transcript, 'utf8')) + '[]\n',
+    );
+    await reject(nonObject);
+
+    const noNewline = await admitted();
+    await writeFile(
+      noNewline.transcript,
+      (await readFile(noNewline.transcript, 'utf8')) +
+        recordLine(noNewline).trimEnd(),
+    );
+    await reject(noNewline);
+  });
+
   it('holds dangling in_flight claim, foreign owner, ambiguous owner, or tampered cold transcript conservatively in awaiting_user', async () => {
     const a = await createReconcileFixture();
     mkdirSync(join(a.f.stateDir, 'restricted-admission'), {

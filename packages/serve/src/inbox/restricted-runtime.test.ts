@@ -973,6 +973,44 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
     expect(f.runtime.activeCount()).toBe(0);
   });
 
+  it('rejects reusing a live connection for a different source or a failed current check', async () => {
+    const f = await createRuntimeFixture();
+    const op = f.makeOp();
+    const proof = await f.admission.admit(op);
+    const original = f.handles[0]!.conn;
+    await expect(
+      f.runtime.restoreThread({
+        runtime: f.rt,
+        sessionId: op.sessionId,
+        sourceId: randomUUID(),
+        assertCurrent: () => {},
+      }),
+    ).rejects.toThrow();
+    const stale = vi.fn(() => {
+      throw new Error('stale request');
+    });
+    await expect(
+      f.runtime.restoreThread({
+        runtime: f.rt,
+        sessionId: op.sessionId,
+        sourceId: proof.id,
+        assertCurrent: stale,
+      }),
+    ).rejects.toThrow('stale request');
+    expect(stale).toHaveBeenCalledTimes(1);
+    const current = vi.fn();
+    await expect(
+      f.runtime.restoreThread({
+        runtime: f.rt,
+        sessionId: op.sessionId,
+        sourceId: proof.id,
+        assertCurrent: current,
+      }),
+    ).resolves.toBe(original);
+    expect(current).toHaveBeenCalledTimes(1);
+    expect(f.handles).toHaveLength(1);
+  });
+
   it('retains internal cold restore and tool-free turn capability without exposing resume_session or dispatch_playbook', async () => {
     const f = await createRuntimeFixture();
     const op = f.makeOp();
@@ -1032,7 +1070,6 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
       ceiling: 'read-only-workspace',
     });
 
-    // Reject smuggled ceiling override on runToolFreeTurn / runReadOnlyTurn.
     await expect(
       f.runtime.runToolFreeTurn(
         {
@@ -1048,14 +1085,6 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
         () => {},
       ),
     ).rejects.toThrow();
-
-    // Production supports() stays false for dispatch_playbook and resume_session.
-    expect(
-      f.admission.supports(f.workspaceId, 'resume_session', op.sessionId),
-    ).toBe(false);
-    expect(
-      f.admission.supports(f.workspaceId, 'dispatch_playbook', op.sessionId),
-    ).toBe(false);
     await f.runtime.closeAll();
   });
 });

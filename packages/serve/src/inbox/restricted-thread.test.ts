@@ -251,6 +251,44 @@ describe('openRestrictedThread fail-closed boundaries', () => {
   );
 
   it.skipIf(!existsSync(bundle))(
+    'treats asynchronous fork spawn failure before spawn as not delivered and cleans claim and intent',
+    async () => {
+      const f = await fixture();
+      const execPath = Object.getOwnPropertyDescriptor(process, 'execPath');
+      if (!execPath) throw new Error('Missing process.execPath');
+      try {
+        Object.defineProperty(process, 'execPath', {
+          ...execPath,
+          value: join(f.root, 'missing-node'),
+        });
+        try {
+          await expect(
+            openRestrictedThread(f.options, f.request, f.store, {
+              create: 'a'.repeat(40),
+            }),
+          ).rejects.toBeInstanceOf(RestrictedNotDeliveredError);
+        } finally {
+          Object.defineProperty(process, 'execPath', execPath);
+        }
+        expect(f.store.get(f.request.caseId).case.state).toBe('awaiting_user');
+        expect(f.store.journal(f.request.caseId).intents).toEqual([]);
+        expect(f.store.journal(f.request.caseId).feedback.at(-1)).toMatchObject(
+          {
+            outcome: 'not_delivered',
+          },
+        );
+        const claims = join(f.stateDir, 'restricted-admission');
+        expect(existsSync(claims) ? readdirSync(claims) : []).toEqual([]);
+        expect(
+          readdirSync(f.stateDir).filter((name) => name.startsWith('worker-')),
+        ).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.skipIf(!existsSync(bundle))(
     'releases an undelivered creation intent after workspace visibility is revoked',
     async () => {
       let visible = true;
