@@ -166,6 +166,8 @@ export interface ToolUseContext {
    * should check these fields to honor skill preferences.
    */
   readonly skillOverrides?: SkillOverrides;
+  /** Inline skill active in this query only, for child-agent directory guidance. */
+  readonly activeSkill?: string;
 
   // -- Parent agent lifecycle context (for subagent/fork creation) --
 

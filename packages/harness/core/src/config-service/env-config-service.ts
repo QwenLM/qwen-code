@@ -39,6 +39,7 @@ const DEFAULT_FEATURE_VALUES: Readonly<Record<ConfigKey, string>> =
     code_mode: JSON.stringify({ enabled: true, defaultMode: 'off' }),
     codebase_backflow: JSON.stringify({ enabled: true, allowed_org_ids: [] }),
     context_window_selection: ENABLED_FEATURE,
+    glob_grep: ENABLED_FEATURE,
     legacy_infer_domain_failover: ENABLED_FEATURE,
     model_request_zstd: ENABLED_FEATURE,
     model_stream_diagnostics: ENABLED_FEATURE,
