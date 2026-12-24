@@ -387,6 +387,84 @@ describe('table selection snapshot', () => {
     expect(appended.dataRevision).not.toBe(before.dataRevision);
   });
 
+  it('skips revision hashing for single-cell selections and caches unchanged tables', () => {
+    const rows = [row('East', '8'), row('West', '3')];
+    const table = { rows, columnCount: 2, headers: row('City', 'Sales').cells };
+    const single = markdownSelection(
+      table,
+      rows,
+      [0],
+      { minRow: 0, maxRow: 0 },
+      '',
+      {},
+      null,
+    )!;
+    expect(single.dataRevision).toBeUndefined();
+    const counted = row('East', '8');
+    let reads = 0;
+    Object.defineProperty(counted.cells[0], 'text', {
+      get: () => {
+        reads += 1;
+        return 'East';
+      },
+    });
+    const countedRows = [counted, row('West', '3')];
+    const countedTable = {
+      rows: countedRows,
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const first = markdownSelection(
+      countedTable,
+      countedRows,
+      [0, 1],
+      { minRow: 0, maxRow: 1 },
+      '',
+      {},
+      null,
+    )!;
+    const firstReads = reads;
+    expect(firstReads).toBeGreaterThan(0);
+    const second = markdownSelection(
+      countedTable,
+      countedRows,
+      [0, 1],
+      { minRow: 0, maxRow: 1 },
+      '',
+      {},
+      null,
+    )!;
+    expect(reads).toBe(firstReads);
+    expect(second.dataRevision).toBe(first.dataRevision);
+    const visible = [row('East', '8'), row('West', '3')];
+    const filteredTable = {
+      rows: visible,
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const east = markdownSelection(
+      filteredTable,
+      [visible[0]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['East'] } },
+      null,
+    )!;
+    const west = markdownSelection(
+      filteredTable,
+      [visible[1]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['West'] } },
+      null,
+    )!;
+    expect(east.rowCount).toBe(west.rowCount);
+    expect(east.filters).toEqual(west.filters);
+    expect(west.dataRevision).not.toBe(east.dataRevision);
+  });
+
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {
     const value = vi.fn((i: number, c: number) =>
       i === 0 && c === 0 ? '' : 'a'.repeat(78) + '😀' + 'b'.repeat(50000),

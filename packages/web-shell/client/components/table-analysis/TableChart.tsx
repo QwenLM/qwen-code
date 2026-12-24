@@ -26,14 +26,15 @@ export function TableChart({
   const sample = useMemo(() => chartSample(selection), [selection]);
   const { rows, columns, measures, best } = sample;
   const [point, setPoint] = useState<{ index: number; sample: ChartSample }>();
-  if (point && !sameSample(point.sample, sample)) setPoint(undefined);
+  const [line, setLine] = useState(false);
+  const [measureId, setMeasureId] = useState<number>();
+  const [dimensionId, setDimensionId] = useState<number>();
+  const [cursor, setCursor] = useState(0);
   const select = (index: number) => {
     setCursor(index);
     setPoint({ index, sample });
   };
-  const [line, setLine] = useState(false);
-  const [measureId, setMeasureId] = useState<number>();
-  const [dimensionId, setDimensionId] = useState<number>();
+  if (point && !sameSample(point.sample, sample)) setPoint(undefined);
   const measure = measures.find((c) => c.index === measureId) ?? best;
   const dimensions = columns.filter((c) => c !== measure);
   const dimension =
@@ -45,7 +46,6 @@ export function TableChart({
   const numbers = measure?.numbers ?? [];
   const valid = numbers.filter((n) => n !== null);
   const first = numbers.findIndex((n) => n !== null);
-  const [cursor, setCursor] = useState(0);
   const tabStop = numbers[cursor] != null ? cursor : first;
   const min = Math.min(0, ...valid);
   const max = Math.max(0, ...valid);

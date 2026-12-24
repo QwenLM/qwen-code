@@ -26,6 +26,7 @@ type Props = {
     eventRefs: Array<{ id: string; version: string }>,
   ) => void;
   onEdit: () => void;
+  draftPolicy?: { key: number; revision: number; policy: Policy };
 };
 type Policy = Settings['policies'][number];
 const actions: Policy['allowedActions'] = [
@@ -54,14 +55,40 @@ function relativePath(path: string) {
 }
 
 export function InboxSchedulerSettings(props: Props) {
-  return <Editor key={props.view.revision} {...props} />;
+  const draftPolicy =
+    props.draftPolicy && props.draftPolicy.revision === props.view.revision
+      ? props.draftPolicy
+      : undefined;
+  return (
+    <Editor
+      key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
+      {...props}
+      draftPolicy={draftPolicy}
+    />
+  );
 }
 
-function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
+function Editor({
+  view,
+  busy,
+  refs,
+  onEdit,
+  onSave,
+  onPreview,
+  draftPolicy,
+}: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
-  const [draft, setDraft] = useState(view.settings);
+  const [draft, setDraft] = useState<Settings>(() =>
+    draftPolicy &&
+    !view.settings.policies.some((entry) => entry.id === draftPolicy.policy.id)
+      ? {
+          ...view.settings,
+          policies: [...view.settings.policies, draftPolicy.policy],
+        }
+      : view.settings,
+  );
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
   const previewRefs = refs.filter(
