@@ -111,6 +111,7 @@ describe('interrupted shell restore', () => {
     expect(updates).toHaveBeenCalledWith(
       expect.objectContaining({
         _meta: expect.objectContaining({
+          qwenDiscreteMessage: true,
           backgroundTask: expect.objectContaining({ displayOnly: true }),
         }),
       }),
@@ -360,20 +361,20 @@ describe('interrupted shell restore', () => {
       {
         type: 'assistant',
         message: {
-          parts: [{ functionCall: { id: 'call-read', name: 'read_file' } }],
+          parts: [{ functionCall: { id: 'call_qwen_1', name: 'read_file' } }],
         },
       },
       {
         type: 'tool_result',
         toolCallResult: {
-          callId: 'call-read',
+          callId: 'call_qwen_1',
           resultDisplay: 'Background shell bg_aaaa0001 started (pid 42).',
         },
         message: {
           parts: [
             {
               functionResponse: {
-                id: 'call-read',
+                id: 'call_qwen_1',
                 name: 'read_file',
                 response: {
                   output: 'Background shell started.\nid: bg_aaaa0001\n',
