@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
@@ -77,8 +76,7 @@ final class RuntimeExecutionCancellation {
             String executionCallId,
             BiFunction<String, String, CompletionStage<SessionContext>> sessionLookup) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             OwnedExecution owned = executionState.requireOwnership(harnessSessionId,
                     runtimeSessionId, executionId);
@@ -138,7 +136,7 @@ final class RuntimeExecutionCancellation {
                             }
                             publicationV3 = isPublicationV3(requested.getReference());
                             drainProofLane = publicationV3
-                                    && WorkspaceExecutionProfile.isExternalShellRequest(
+                                    && WorkspaceExecutionProfile.usesExternalBrokerPull(
                                             context.binding().getRequest());
                             // An UNKNOWN record may still have an invocation
                             // running in this process, or be one its original

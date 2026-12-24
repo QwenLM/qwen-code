@@ -14,7 +14,6 @@ import type { SessionWriterLease } from './session-writer-lease.js';
 import {
   appendFencedSessionTelemetrySidecarRecord,
   filterActiveTelemetrySidecarRecords,
-  hasSessionTelemetrySidecar,
   mergeTelemetryRecordsIntoMessages,
   pruneSessionTelemetrySidecar,
   readSessionTelemetrySidecarRecords,
@@ -77,7 +76,6 @@ describe('session telemetry sidecar', () => {
     expect(lease.assertOwnedAndUnchanged).toHaveBeenCalledTimes(2);
     const loaded = await readSessionTelemetrySidecarRecords(sidecarPath);
     expect(loaded.map((item) => item.uuid)).toEqual(['t1', 't2']);
-    expect(hasSessionTelemetrySidecar(path.join(dir, 's1.jsonl'))).toBe(true);
     expect(
       sessionTelemetrySidecarPathForTranscript(path.join(dir, 's1.jsonl')),
     ).toBe(sidecarPath);

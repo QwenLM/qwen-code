@@ -97,7 +97,6 @@ const mockSelectTuiRenderer = vi.hoisted(() =>
   })),
 );
 const mockStartOpenTuiUI = vi.hoisted(() => vi.fn());
-const mockSetTuiRendererOfRecord = vi.hoisted(() => vi.fn());
 
 const sessionRegistryConfigStub = {
   getTargetDir: () => '/tmp/project',
@@ -200,7 +199,7 @@ vi.mock('./config/parse-arguments.js', () => ({
   parseArguments: vi.fn().mockResolvedValue({}),
 }));
 
-vi.mock('./config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn().mockResolvedValue({
     getSandbox: vi.fn(() => false),
     getQuestion: vi.fn(() => ''),
@@ -236,8 +235,11 @@ vi.mock('update-notifier', () => ({
   })),
 }));
 
-vi.mock('./utils/events.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./utils/events.js')>();
+vi.mock('@qwen-code/serve/support/utils/events.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/events.js')
+    >();
   return {
     ...actual,
     appEvents: {
@@ -246,7 +248,7 @@ vi.mock('./utils/events.js', async (importOriginal) => {
   };
 });
 
-vi.mock('./serve/sandbox.js', () => ({
+vi.mock('@qwen-code/serve/sandbox.js', () => ({
   sandbox_command: vi.fn(() => ''), // Default to no sandbox command
   start_sandbox: vi.fn(() => Promise.resolve()), // Mock as an async function that resolves
 }));
@@ -279,7 +281,7 @@ vi.mock(
   }),
 );
 
-vi.mock('./config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn(),
 }));
 
@@ -401,13 +403,6 @@ vi.mock('./ui/opentui/renderer-selection.js', async (importOriginal) => {
     selectTuiRenderer: mockSelectTuiRenderer,
   };
 });
-
-// The dispatch records the renderer that actually mounted; spy on the writer
-// so deleting either record call (OpenTUI success / ink fallback) is caught.
-vi.mock('./ui/tui-renderer-of-record.js', () => ({
-  setTuiRendererOfRecord: mockSetTuiRendererOfRecord,
-  getTuiRendererOfRecord: vi.fn(() => undefined),
-}));
 
 function withLspDisabledConfig<T extends object>(
   config: T,
@@ -627,7 +622,7 @@ describe('llm.tsx main function', () => {
           QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD:
             EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
           QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE:
-            '{"dotEnv":[],"settingsEnv":[]}',
+            '{"dotEnv":[],"settingsEnv":[],"workspace":[]}',
         });
       },
     );
@@ -701,7 +696,7 @@ describe('llm.tsx main function', () => {
           QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD:
             EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
           QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE:
-            '{"dotEnv":[],"settingsEnv":[]}',
+            '{"dotEnv":[],"settingsEnv":[],"workspace":[]}',
         },
         onUpdateRelaunch: expect.any(Function),
       }),
@@ -735,7 +730,7 @@ describe('llm.tsx main function', () => {
           QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'private-capability',
           QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME: '1',
           QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE:
-            '{"dotEnv":[],"settingsEnv":[]}',
+            '{"dotEnv":[],"settingsEnv":[],"workspace":[]}',
         });
       },
     );
@@ -805,7 +800,7 @@ describe('llm.tsx main function', () => {
           QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'private-capability',
           QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME: '1',
           QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE:
-            '{"dotEnv":[],"settingsEnv":[]}',
+            '{"dotEnv":[],"settingsEnv":[],"workspace":[]}',
         },
         onUpdateRelaunch: expect.any(Function),
       }),
@@ -950,7 +945,7 @@ describe('llm.tsx main function', () => {
         expect(options?.childEnv).toEqual({
           QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'private-capability',
           QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE:
-            '{"dotEnv":[],"settingsEnv":[]}',
+            '{"dotEnv":[],"settingsEnv":[],"workspace":[]}',
         });
       },
     );
@@ -1114,7 +1109,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     vi.mocked(start_sandbox).mockClear();
     vi.mocked(parseArguments).mockResolvedValue({
       acp: true,
@@ -1195,7 +1190,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     vi.mocked(start_sandbox).mockClear();
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'private-capability');
@@ -1273,7 +1268,7 @@ describe('llm.tsx main function', () => {
       const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-      const { start_sandbox } = await import('./serve/sandbox.js');
+      const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
       vi.mocked(start_sandbox).mockClear();
       vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
       delete process.env[MODEL_CATALOG_REFRESH_ENV];
@@ -2774,7 +2769,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     const { relaunchOnExitCode } = await import('./utils/relaunch.js');
 
     vi.mocked(start_sandbox).mockClear();
@@ -3566,27 +3561,21 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     // only falls through to startInteractiveUI, proven by the post-render
     // prefetch hook inside it running.
     mockStartOpenTuiUI.mockResolvedValue(false);
-    mockSetTuiRendererOfRecord.mockClear();
 
     await main();
 
     expect(mockStartPostRenderPrefetches).toHaveBeenCalled();
-    // The fallback must record ink as the renderer of record, not leave the
-    // requested opentui on record (which would mislabel /about and /bug).
-    expect(mockSetTuiRendererOfRecord).toHaveBeenCalledWith('ink');
-    expect(mockSetTuiRendererOfRecord).not.toHaveBeenCalledWith('opentui');
   });
 
-  it('records opentui as the renderer of record when the entry starts', async () => {
+  it('does not start ink when the OpenTUI entry starts', async () => {
     await interactiveMainSetup();
     selectOpentui(false);
     mockStartOpenTuiUI.mockResolvedValue(true);
-    mockSetTuiRendererOfRecord.mockClear();
+    mockStartPostRenderPrefetches.mockClear();
 
     await main();
 
-    expect(mockSetTuiRendererOfRecord).toHaveBeenCalledWith('opentui');
-    expect(mockSetTuiRendererOfRecord).not.toHaveBeenCalledWith('ink');
+    expect(mockStartPostRenderPrefetches).not.toHaveBeenCalled();
   });
 
   it('probes ICU on the interactive path before the UI renders', async () => {
@@ -4279,7 +4268,7 @@ describe('llm.tsx main function kitty protocol', () => {
     loadSettings: unknown,
   ) {
     vi.mocked(
-      loadCliConfig as (typeof import('./config/config.js'))['loadCliConfig'],
+      loadCliConfig as (typeof import('@qwen-code/serve/support/config/config.js'))['loadCliConfig'],
     ).mockResolvedValue({
       ...sessionRegistryConfigStub,
       isInteractive: () => true,
@@ -4829,6 +4818,17 @@ describe('startInteractiveUI', () => {
     registerCleanup: vi.fn(),
     runExitCleanup: vi.fn(() => Promise.resolve()),
   }));
+
+  // `registerCleanup` is a no-op here, so the real lifecycle helper would leak
+  // core's module-global worker-mode refcount across every interactive test.
+  vi.mock(
+    '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js',
+    () => ({
+      acquireSessionScannerWorkerLifecycle: vi.fn(() =>
+        vi.fn(() => Promise.resolve()),
+      ),
+    }),
+  );
 
   vi.mock('ink', () => ({
     render: vi.fn().mockReturnValue({ unmount: vi.fn() }),

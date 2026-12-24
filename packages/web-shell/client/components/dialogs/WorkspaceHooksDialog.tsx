@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type {
   DaemonHookEntry,
   DaemonHooksStateUpdateRequest,
@@ -47,6 +54,8 @@ function describeHookConfig(config: DaemonHookEntry['config']): string {
 }
 
 type HooksFilter = 'all' | 'broken' | 'disabled' | 'user' | 'project';
+
+const LEGACY_TIMEOUT_WARNINGS_KEY = 'qwen-web-shell-legacy-timeout-warnings';
 
 const FILTERS: readonly HooksFilter[] = [
   'all',
@@ -174,6 +183,18 @@ export function WorkspaceHooksDialog({
   const prevWorkspaceCwdRef = useRef(workspaceCwd);
   const focusedCard = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<HooksFilter>('all');
+  const timeoutWarningsId = useId();
+  const [showLegacyTimeoutWarnings, setShowLegacyTimeoutWarnings] = useState(
+    () => {
+      try {
+        return (
+          window.localStorage.getItem(LEGACY_TIMEOUT_WARNINGS_KEY) !== 'false'
+        );
+      } catch {
+        return true;
+      }
+    },
+  );
   const [deleteTarget, setDeleteTarget] = useState<DaemonHookEntry | null>(
     null,
   );
@@ -650,6 +671,29 @@ export function WorkspaceHooksDialog({
         ))}
       </div>
 
+      {hooks.some((hook) => hook.health?.code === 'legacy_ms_timeout') ? (
+        <div className="flex items-center gap-2 text-muted-foreground">
+          <Switch
+            id={timeoutWarningsId}
+            checked={showLegacyTimeoutWarnings}
+            onCheckedChange={(next) => {
+              setShowLegacyTimeoutWarnings(next);
+              try {
+                window.localStorage.setItem(
+                  LEGACY_TIMEOUT_WARNINGS_KEY,
+                  String(next),
+                );
+              } catch {
+                // Keep the current dialog preference when storage is blocked.
+              }
+            }}
+          />
+          <label htmlFor={timeoutWarningsId}>
+            {t('workspaceHooks.showLegacyTimeoutWarnings')}
+          </label>
+        </div>
+      ) : null}
+
       {hooks.length === 0 ? (
         <p className="py-4 text-center text-muted-foreground">
           {t('workspaceHooks.empty')}
@@ -694,7 +738,9 @@ export function WorkspaceHooksDialog({
                     <Badge variant="outline" className="text-xs">
                       {t(`hooks.source.${hook.source}`)}
                     </Badge>
-                    {hook.health ? (
+                    {hook.health &&
+                    (showLegacyTimeoutWarnings ||
+                      hook.health.code !== 'legacy_ms_timeout') ? (
                       <Badge
                         variant={
                           hook.health.status === 'broken'

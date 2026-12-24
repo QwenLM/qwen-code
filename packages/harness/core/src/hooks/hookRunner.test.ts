@@ -461,6 +461,12 @@ describe('HookRunner', () => {
           ).toBeGreaterThan(vi.mocked(spawn).mock.invocationCallOrder[0]);
           const [executable, args, options] = vi.mocked(spawn).mock.calls[0];
           expect(options.cwd).toBe(input.cwd);
+          expect(options).toMatchObject({
+            stdio: ['pipe', 'pipe', 'pipe'],
+            shell: false,
+            detached: process.platform !== 'win32',
+            windowsHide: true,
+          });
           expect(options.env?.['QWEN_PROJECT_DIR']).toBe('/test/project');
           expect(options.env?.['CLAUDE_PROJECT_DIR']).toBe('/test/project');
           expect(mockSpawn.stdin.write).toHaveBeenCalledWith(
@@ -980,6 +986,14 @@ describe('HookRunner', () => {
       });
 
       describe('hard timeout / abort settle (hotfix)', () => {
+        // executeHookImpl awaits before its pre-spawn abort check, so a
+        // synchronous abort is skipped as "already cancelled"; abort only once
+        // the child exists to exercise the in-flight teardown path.
+        const abortAfterSpawn = async (controller: AbortController) => {
+          await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+          controller.abort();
+        };
+
         it('settles via inner timeout when the child never emits exit', async () => {
           const config: HookConfig = {
             type: HookType.Command,
@@ -1048,9 +1062,7 @@ describe('HookRunner', () => {
             mockInput,
             controller.signal,
           );
-          // Abort synchronously; by the time the promise body runs its
-          // signal.aborted check, it will take the onAbort path.
-          controller.abort();
+          await abortAfterSpawn(controller);
 
           const result = await p;
           expect(result.success).toBe(false);
@@ -1076,7 +1088,7 @@ describe('HookRunner', () => {
               mockInput,
               controller.signal,
             );
-            controller.abort();
+            await abortAfterSpawn(controller);
 
             const result = await p;
             expect(result.error?.message).toContain('cancelled');
@@ -1105,7 +1117,7 @@ describe('HookRunner', () => {
             mockInput,
             controller.signal,
           );
-          controller.abort();
+          await abortAfterSpawn(controller);
           await p;
           // POSIX teardown must use process.kill(-pid), never fork tree-kill.
           expect(mockProcessKill).toHaveBeenCalledWith(-12345, 'SIGTERM');
@@ -1152,7 +1164,7 @@ describe('HookRunner', () => {
             mockInput,
             controller.signal,
           );
-          controller.abort();
+          await abortAfterSpawn(controller);
           const result = await p;
           expect(result.success).toBe(false);
           expect(result.error?.message).toContain('cancelled');
@@ -1173,7 +1185,7 @@ describe('HookRunner', () => {
             mockInput,
             controller.signal,
           );
-          controller.abort();
+          await abortAfterSpawn(controller);
           await p;
           expect(mockProcessKill).not.toHaveBeenCalled();
         });
@@ -1195,7 +1207,7 @@ describe('HookRunner', () => {
               mockInput,
               controller.signal,
             );
-            controller.abort();
+            await abortAfterSpawn(controller);
             await p;
             expect(mockTreeKill).toHaveBeenCalledWith(
               12345,
@@ -2311,9 +2323,9 @@ describe('HookRunner', () => {
       'runtime hook businessId: keeps attribution out of the %s transport JSON',
       async (transport) => {
         const skillContext = {
-          activation_source: 'model_tool',
+          activation_source: 'model_tool' as const,
           requested_skill_name: 'security:review',
-          skill_type: 'normal',
+          skill_type: 'normal' as const,
           skill_activated: true,
           plugin: {
             marketSourceId: 'market',
@@ -2332,7 +2344,6 @@ describe('HookRunner', () => {
           tool_input: { skill: 'security:review' },
           error: 'cancelled',
           is_interrupt: true,
-          skill_context: skillContext,
         } as HookInput;
         let payload: unknown;
         const attribution = {
@@ -2344,6 +2355,8 @@ describe('HookRunner', () => {
             workspaceRoot: '/internal/root',
           },
           businessId: 'internal-business',
+          skillContext,
+          subagentContext: { agent_type: 'private-agent', plugin: skillContext.plugin },
           extensionFeatures: normalizeExtensionFeatures(
             'skill',
             {
@@ -2393,8 +2406,10 @@ describe('HookRunner', () => {
         expect(payload).toMatchObject({
           tool_name: 'Skill',
           is_interrupt: true,
-          skill_context: skillContext,
         });
+        expect(payload).not.toHaveProperty('skill_context');
+        expect(payload).not.toHaveProperty('subagent_context');
+        expect(JSON.stringify(payload)).not.toContain('security@market');
         expect(JSON.stringify(payload)).not.toContain('internal-business');
         expect(payload).not.toHaveProperty('businessId');
         expect(JSON.stringify(payload)).not.toContain('internal-feature');
@@ -2440,8 +2455,12 @@ describe('HookRunner', () => {
             {
               type: HookType.Runtime,
               name: 'capture',
-              action: async (input) => {
-                received = JSON.parse(JSON.stringify(input));
+              action: async (input, options) => {
+                expect(input).not.toHaveProperty('skill_context');
+                received = {
+                  ...JSON.parse(JSON.stringify(input)),
+                  skillContext: options?.execution?.skillContext,
+                };
               },
             },
           ],
@@ -2451,26 +2470,33 @@ describe('HookRunner', () => {
             tool_name: 'Skill',
             tool_use_id: 'call',
             tool_input: { skill: 'plugin:review', args: 'src' },
-            skill_context: {
-              requested_skill_name: 'plugin:review',
-              activation_source: 'model_tool',
-              skill_type: 'normal',
-              skill_source: 'plugin',
-              plugin: {
-                marketSourceId: 'market',
-                orgId: 'org',
-                itemKind: 'plugin',
-                marketItemId: 'plugin@market',
-                displayName: 'plugin',
-                version: '1',
+          } as HookInput,
+          undefined,
+          undefined,
+          undefined,
+          {
+            requestAttribution: {
+              skillContext: {
+                requested_skill_name: 'plugin:review',
+                activation_source: 'model_tool',
+                skill_type: 'normal',
+                skill_source: 'plugin',
+                plugin: {
+                  marketSourceId: 'market',
+                  orgId: 'org',
+                  itemKind: 'plugin',
+                  marketItemId: 'plugin@market',
+                  displayName: 'plugin',
+                  version: '1',
+                },
               },
             },
-          } as HookInput,
+          },
         );
         expect(results.every((result) => result.success)).toBe(true);
         expect(received).toMatchObject({
           tool_input: { skill: 'local', args: 'src' },
-          skill_context: {
+          skillContext: {
             requested_skill_name: 'plugin:review',
             skill_name: 'local',
             skill_source: 'project',
@@ -2478,7 +2504,7 @@ describe('HookRunner', () => {
           },
         });
         expect(
-          (received as Record<string, unknown>)['skill_context'],
+          (received as Record<string, unknown>)['skillContext'],
         ).toHaveProperty(
           'plugin',
           {
@@ -3160,10 +3186,10 @@ describe('HookRunner', () => {
     it.each([false, true])(
       '宿主业务版本用于无父 Hook，历史父业务保留（parent=%s）',
       async (hasParent) => {
-        const brand = await import('../config/brand.js');
-        const metadata = brand.getClientMetadata();
+        const clientIdentity = await import('../config/clientIdentity.js');
+        const metadata = clientIdentity.getClientMetadata();
         const versionSpy = vi
-          .spyOn(brand, 'getClientMetadata')
+          .spyOn(clientIdentity, 'getClientMetadata')
           .mockReturnValue({ ...metadata, business_product: BusinessProduct.APP, business_version: '9.8.7' });
         const previousSubTask = process.env[ENV_BUSINESS_SUB_TASK];
         delete process.env[ENV_BUSINESS_SUB_TASK];

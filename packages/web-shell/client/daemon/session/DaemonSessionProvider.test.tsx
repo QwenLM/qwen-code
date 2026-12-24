@@ -2874,6 +2874,7 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.daemonClientOptions).toContainEqual({
       baseUrl: 'http://127.0.0.1:4171',
       token: undefined,
+      clientType: 'unknown',
     });
     expect(
       sdkMocks.MockDaemonSessionClient.createStandalone,
@@ -9883,7 +9884,8 @@ describe('DaemonSessionProvider', () => {
       v: 1,
       sessionId: session.sessionId,
       events: [],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'before:older',
     });
     let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
 
@@ -9917,8 +9919,15 @@ describe('DaemonSessionProvider', () => {
     // ...and the pagination state initialized by the replay injection
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
-    await act(async () => history?.loadMore());
-    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await history?.loadMore();
+      // The next read starts before React flushes the new list to the screen.
+      expect(sdkMocks.getSessionTranscriptPage).toHaveBeenLastCalledWith(
+        session.sessionId,
+        { cursor: 'before:older', limit: 100, clientId: session.clientId },
+      );
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(2);
     expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,
@@ -11998,7 +12007,7 @@ describe('DaemonSessionProvider', () => {
       hasActivePrompt: true,
       backgroundTurn,
       lastEventId: 5,
-      async *events() {
+      async *events(opts: { signal?: AbortSignal } = {}) {
         await eventsGate.promise;
         yield {
           id: 6,
@@ -12015,6 +12024,7 @@ describe('DaemonSessionProvider', () => {
           data: { promptId: 'user-1', stopReason: 'end_turn' },
         };
         finished.resolve();
+        await untilAborted(opts.signal);
       },
     });
     sdkMocks.sessions.push(session);
@@ -12064,7 +12074,9 @@ describe('DaemonSessionProvider', () => {
     const session = createMockSession({
       hasActivePrompt: true,
       lastEventId: 5,
-      events: async function* restoredPromptThenTurnComplete() {
+      events: async function* restoredPromptThenTurnComplete(
+        opts: { signal?: AbortSignal } = {},
+      ) {
         yield {
           id: 6,
           v: 1,
@@ -12072,6 +12084,7 @@ describe('DaemonSessionProvider', () => {
           data: { promptId: 'restored-prompt', stopReason: 'end_turn' },
         };
         turnCompleted.resolve();
+        await untilAborted(opts.signal);
       },
     });
     sdkMocks.sessions.push(session);
@@ -12166,7 +12179,9 @@ describe('DaemonSessionProvider', () => {
     const session = createMockSession({
       hasActivePrompt: true,
       lastEventId: 5,
-      events: async function* restoredPromptThenTurnError() {
+      events: async function* restoredPromptThenTurnError(
+        opts: { signal?: AbortSignal } = {},
+      ) {
         yield {
           id: 6,
           v: 1,
@@ -12178,6 +12193,7 @@ describe('DaemonSessionProvider', () => {
           },
         } satisfies DaemonEvent;
         turnErrored.resolve();
+        await untilAborted(opts.signal);
       },
     });
     sdkMocks.sessions.push(session);
@@ -12206,7 +12222,9 @@ describe('DaemonSessionProvider', () => {
     const session = createMockSession({
       hasActivePrompt: true,
       lastEventId: 5,
-      events: async function* restoredPromptThenPromptCancelled() {
+      events: async function* restoredPromptThenPromptCancelled(
+        opts: { signal?: AbortSignal } = {},
+      ) {
         yield {
           id: 6,
           v: 1,
@@ -12218,6 +12236,7 @@ describe('DaemonSessionProvider', () => {
           },
         } satisfies DaemonEvent;
         promptCancelled.resolve();
+        await untilAborted(opts.signal);
       },
     });
     sdkMocks.sessions.push(session);
@@ -12252,7 +12271,9 @@ describe('DaemonSessionProvider', () => {
       const session = createMockSession({
         hasActivePrompt: true,
         submitPrompt: vi.fn(() => accepted.promise),
-        events: async function* restoredPromptCancelDuringLocalPrompt() {
+        events: async function* restoredPromptCancelDuringLocalPrompt(
+          opts: { signal?: AbortSignal } = {},
+        ) {
           await releaseRestoredCancel.promise;
           yield {
             id: 6,
@@ -12285,6 +12306,7 @@ describe('DaemonSessionProvider', () => {
             data: { promptId: 'local-prompt', stopReason: 'end_turn' },
           } satisfies DaemonEvent;
           localCompleteDelivered.resolve();
+          await untilAborted(opts.signal);
         },
       });
       sdkMocks.sessions.push(session);
@@ -13793,6 +13815,7 @@ describe('DaemonSessionProvider', () => {
           type: 'turn_complete' as const,
           data: { promptId: 'prompt-2', stopReason: 'end_turn' },
         };
+        await untilAborted(opts.signal);
       },
     });
     sdkMocks.sessions.push(session);
@@ -20049,10 +20072,13 @@ describe('DaemonSessionProvider', () => {
     );
     sdkMocks.sessions.push(
       createMockSession({
-        events: async function* memoryPressureEvents() {
+        events: async function* memoryPressureEvents(
+          opts: { signal?: AbortSignal } = {},
+        ) {
           eventsCalls += 1;
           if (eventsCalls === 1) throw memoryPressure;
           yield* [];
+          await untilAborted(opts.signal);
         },
       }),
     );
@@ -20068,11 +20094,11 @@ describe('DaemonSessionProvider', () => {
       maxReconnectDelayMs: 1,
     });
     await act(async () => {
-      await wait(50);
+      await vi.waitFor(() => expect(eventsCalls).toBe(2));
       await flushPromises();
     });
 
-    expect(eventsCalls).toBeGreaterThan(1);
+    expect(eventsCalls).toBe(2);
     expect(connection?.missingSession).not.toBe(true);
   });
 

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionSt
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -108,6 +109,19 @@ class ToolPublicationStorageMySqlIT {
     @Test
     void ordinaryReserveDoesNotWaitForExclusiveOwner() throws Exception {
         ordinaryPublicationDoesNotWaitForStorageMetadata(false, "owner", "reserve", false);
+    }
+
+    @Test
+    void reserveRecordsDatabaseTimeWithZeroTimestampDefaults() {
+        fixture(false);
+        long before = journal.jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+
+        assertThat(journal.reserve().path("state").asText()).isEqualTo("OPEN");
+
+        long after = journal.jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        var timestamps = journal.jdbc.queryForObject("SELECT gmt_create, gmt_modified FROM ma_output_capture",
+                (row, index) -> List.of(row.getLong("gmt_create"), row.getLong("gmt_modified")));
+        assertThat(timestamps.getFirst()).isBetween(before, after).isEqualTo(timestamps.getLast());
     }
 
     @ParameterizedTest

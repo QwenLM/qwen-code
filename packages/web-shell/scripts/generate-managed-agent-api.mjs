@@ -4,9 +4,9 @@
 //
 //   npm run generate:managed-agent-api --workspace=@qwen-code/web-shell
 //
-// Only WebShell operations are generated, and planned operations, parameters
-// and properties are removed first: the contract says planned surface must not
-// reach a production client before the server implements it.
+// Generate implemented WebShell operations and the Public operations consumed
+// directly by the client. Planned operations, parameters and properties must
+// not reach a production client before the server implements them.
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import openapiTS, { astToString } from 'openapi-typescript';
@@ -28,8 +28,14 @@ export function webShellContract(spec) {
   const paths = {};
   for (const [path, item] of Object.entries(spec.paths)) {
     for (const [method, operation] of Object.entries(item)) {
-      if (operation.tags?.includes('WebShell') && !isPlanned(operation)) {
+      if (
+        !isPlanned(operation) &&
+        (operation.tags?.includes('WebShell') ||
+          (method === 'get' &&
+            operation.operationId === 'getSessionHookCatalog'))
+      ) {
         (paths[path] ??= {})[method] = operation;
+        if (item.parameters) paths[path].parameters = item.parameters;
       }
     }
   }

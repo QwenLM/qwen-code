@@ -15,13 +15,15 @@ export const DEFAULT_CLEANUP_CONCURRENCY = 4;
 
 export type WorktreeCleanupRemoveFn = (
   path: string,
-  opts: { force: false },
+  opts: { force: boolean },
 ) => Promise<DaemonGitWorktreeRemoveResult>;
 
 export interface WorktreeCleanupRemovedItem {
   path: string;
   name: string;
   directoryRemains: boolean;
+  /** Present only when the removal was explicitly confirmed to run with force. */
+  forced?: true;
 }
 
 export interface WorktreeCleanupSkippedItem {
@@ -43,6 +45,8 @@ export interface WorktreeCleanupProgress {
   removed: number;
   skipped: number;
   refused: number;
+  /** Present only once at least one forced removal succeeded. */
+  forced?: number;
 }
 
 export interface WorktreeCleanupSummary {
@@ -86,6 +90,12 @@ export async function runBatchWorktreeCleanup(
     concurrency?: number;
     signal?: AbortSignal;
     onProgress?: (progress: WorktreeCleanupProgress) => void;
+    /**
+     * Paths the user explicitly opted into force-removing. Force is only ever
+     * used for entries that are both listed here and classified as
+     * `isForceCleanEligible`; every other removal stays `force: false`.
+     */
+    forcePaths?: ReadonlySet<string>;
   } = {},
 ): Promise<WorktreeCleanupSummary> {
   const seen = new Set<string>();
@@ -100,7 +110,9 @@ export async function runBatchWorktreeCleanup(
   const removed: WorktreeCleanupRemovedItem[] = [];
   const skipped: WorktreeCleanupSkippedItem[] = [];
   const refused: WorktreeCleanupRefusedItem[] = [];
-  const safeQueue: WorktreeGovernanceEntry[] = [];
+  const safeQueue: Array<{ entry: WorktreeGovernanceEntry; force: boolean }> =
+    [];
+  let forcedRemoved = 0;
 
   const emitProgress = () => {
     options.onProgress?.({
@@ -109,21 +121,28 @@ export async function runBatchWorktreeCleanup(
       removed: removed.length,
       skipped: skipped.length,
       refused: refused.length,
+      ...(forcedRemoved > 0 ? { forced: forcedRemoved } : {}),
     });
   };
 
   // Defense in depth: re-check safety before issuing any delete RPC so dirty,
   // main, workspace, locked, or active-session worktrees can never be removed
-  // through the batch path even if passed programmatically.
+  // through the batch path even if passed programmatically. Force likewise
+  // requires both explicit confirmation and eligibility.
   for (const entry of unique) {
-    if (!entry.isSafeToClean) {
+    if (entry.isSafeToClean) {
+      safeQueue.push({ entry, force: false });
+    } else if (
+      options.forcePaths?.has(entry.worktree.path) &&
+      entry.isForceCleanEligible
+    ) {
+      safeQueue.push({ entry, force: true });
+    } else {
       skipped.push({
         path: entry.worktree.path,
         name: getWorktreeDisplayName(entry.worktree),
         reason: entry.blockReason ?? 'status_unavailable',
       });
-    } else {
-      safeQueue.push(entry);
     }
   }
   emitProgress();
@@ -135,6 +154,11 @@ export async function runBatchWorktreeCleanup(
     safeQueue.length,
   );
 
+  const recordRemoved = (item: WorktreeCleanupRemovedItem) => {
+    removed.push(item);
+    if (item.forced) forcedRemoved += 1;
+  };
+
   const runWorker = async () => {
     while (cursor < safeQueue.length) {
       if (options.signal?.aborted) {
@@ -142,25 +166,26 @@ export async function runBatchWorktreeCleanup(
         break;
       }
       const index = cursor++;
-      const entry = safeQueue[index];
-      if (!entry) break;
+      const queued = safeQueue[index];
+      if (!queued) break;
+      const { entry, force } = queued;
       const name = getWorktreeDisplayName(entry.worktree);
       try {
-        const result = await removeWorktree(entry.worktree.path, {
-          force: false,
-        });
-        removed.push({
+        const result = await removeWorktree(entry.worktree.path, { force });
+        recordRemoved({
           path: entry.worktree.path,
           name,
           directoryRemains: result?.directoryRemains === true,
+          ...(force ? { forced: true as const } : {}),
         });
       } catch (error) {
         const parsed = extractRefusal(error);
         if (parsed.code === 'worktree_not_found') {
-          removed.push({
+          recordRemoved({
             path: entry.worktree.path,
             name,
             directoryRemains: false,
+            ...(force ? { forced: true as const } : {}),
           });
         } else {
           refused.push({
@@ -179,11 +204,11 @@ export async function runBatchWorktreeCleanup(
   if (cursor < safeQueue.length) {
     aborted = true;
     while (cursor < safeQueue.length) {
-      const entry = safeQueue[cursor++];
-      if (!entry) break;
+      const queued = safeQueue[cursor++];
+      if (!queued) break;
       skipped.push({
-        path: entry.worktree.path,
-        name: getWorktreeDisplayName(entry.worktree),
+        path: queued.entry.worktree.path,
+        name: getWorktreeDisplayName(queued.entry.worktree),
         reason: 'aborted',
       });
     }

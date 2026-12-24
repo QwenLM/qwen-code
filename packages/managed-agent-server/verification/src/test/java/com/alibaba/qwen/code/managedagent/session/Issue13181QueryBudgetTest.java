@@ -412,8 +412,12 @@ class Issue13181QueryBudgetTest {
         assertThat(publicPage).hasSize(20);
         System.out.println("[issue-13181] listPublicSessions(20 rows): "
                 + fixture.ledger.summary());
-        // Page + active turns + message coverage.
-        assertThat(fixture.ledger.total()).isEqualTo(3);
+        // Page + active turns + message coverage, plus the private-external-workspace
+        // exclusion read: one constant per-tenant ma_storage scan that must run before
+        // LIMIT, never one per row.
+        assertThat(fixture.ledger.total()).isEqualTo(4);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("ma_session.model_config_ciphertext")).isZero();
         assertThat(fixture.ledger.count("ma_session.permission_rules_json")).isZero();
         // The batch turn read projects only the summary columns; the page
@@ -448,7 +452,10 @@ class Issue13181QueryBudgetTest {
         System.out.println("[issue-13181] listWebShellSessions(20 rows): "
                 + fixture.ledger.summary());
         // Page + latest turns + environment events + lifecycle summary; unbound rows read no model metadata.
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        // The private-external-workspace exclusion adds one constant per-tenant read.
+        assertThat(fixture.ledger.total()).isEqualTo(5);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
                 "where o.tenant_id = ? and o.session_id in (",
                 "!scope_id is null")).isEqualTo(1);
@@ -536,8 +543,11 @@ class Issue13181QueryBudgetTest {
                 + " rows): " + fixture.ledger.summary());
         // Page + active turns + covered sequences + the workspace-close
         // batch; compression adds its projection, missing-head and active-operation
-        // batches. The approval mode rides on the page's own SELECT *.
-        assertThat(fixture.ledger.total()).isEqualTo(7);
+        // batches. The approval mode rides on the page's own SELECT *. The
+        // private-external-workspace exclusion adds one constant per-tenant read.
+        assertThat(fixture.ledger.total()).isEqualTo(8);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count(
                 "approval_mode from ma_session"))
                 .isZero();
@@ -561,11 +571,14 @@ class Issue13181QueryBudgetTest {
         // turns the environment-event read is skipped, and the approval mode
         // rides on the page's own SELECT *. Model selection, context, approval
         // selection, ownership and lifecycle summary add one bounded query each;
-        // compression adds three page-wide batches.
-        assertThat(fixture.ledger.total()).isEqualTo(11);
+        // compression adds three page-wide batches, plus the constant
+        // private-external-workspace exclusion read.
+        assertThat(fixture.ledger.total()).isEqualTo(12);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count(
                 "approval_mode from ma_session"))
@@ -675,14 +688,17 @@ class Issue13181QueryBudgetTest {
         // both workspaces + the execution-facts batch over the
         // submit-shaped sessions, plus model/context, approval/owner and lifecycle batches:
         // compression projection, missing-head and operation batches remain
-        // constant, not per row.
-        assertThat(fixture.ledger.total()).isEqualTo(13);
+        // constant, not per row. The private-external-workspace exclusion adds one
+        // constant per-tenant ma_storage scan before LIMIT, not one per row.
+        assertThat(fixture.ledger.total()).isEqualTo(14);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
                 "where o.tenant_id = ? and o.session_id in (",
                 "!scope_id is null")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_workspace r join ma_workspace_access"))
                 .isEqualTo(1);
@@ -725,7 +741,11 @@ class Issue13181QueryBudgetTest {
             var page = fixture.service.listWebShellSessions(tenant, "actor", null, 20).data();
             assertThat(page).hasSize(size);
             assertThat(page).allSatisfy(row -> assertThat(JSON.valueToTree(row).path("capabilities").path("modelChange").asBoolean()).isTrue());
-            assertThat(fixture.ledger.total()).isEqualTo(13);
+            // Constant regardless of page size, including the single per-tenant
+            // private-external-workspace exclusion read.
+            assertThat(fixture.ledger.total()).isEqualTo(14);
+            assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                    .isEqualTo(1);
             assertThat(fixture.ledger.count("select session_id, revision from ma_session_record")).isEqualTo(1);
             assertThat(fixture.ledger.count("head_kind = 'managed_session'")).isEqualTo(1);
             assertThat(fixture.ledger.count("operation_kind = 'context_compression'")).isEqualTo(1);
@@ -734,7 +754,7 @@ class Issue13181QueryBudgetTest {
                     "!scope_id is null")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-            assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+            assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session s left join ma_workspace", "creator_actor_key")).isEqualTo(1);
         }

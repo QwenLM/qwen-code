@@ -123,8 +123,10 @@ function subscribe(refresh: () => void) {
 export interface ModelShortcutItem {
   id: string;
   label: string;
+  channelKey?: string;
   accessibleName?: string;
   section?: 'model.favorites' | 'model.recent' | 'model.section';
+  flat?: boolean;
   toggleFavorite?: () => void;
 }
 

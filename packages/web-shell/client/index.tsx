@@ -4,6 +4,7 @@ export type { WebShellUrlNavigationOptions, WebShellPage } from './navigation';
 import {
   DaemonWorkspaceProvider,
   type DaemonInitialCapabilities,
+  type DaemonWorkspaceProviderProps,
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { App, type WebShellProps } from './App';
@@ -24,7 +25,10 @@ export { WebShellTranscript } from './components/WebShellTranscript';
 export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
 export type { WebShellApprovalMode } from './utils/planMode';
-export type { WebShellBrowserNotificationsOptions } from './browser-turn-notifications';
+export type {
+  WebShellBrowserNotificationDiagnostic,
+  WebShellBrowserNotificationsOptions,
+} from './browser-turn-notifications';
 export type {
   WebShellWelcomeSuggestion,
   WebShellWelcomeSuggestionRenderProps,
@@ -68,6 +72,18 @@ export type {
   ManagedToolResultResponse,
   ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
+export type {
+  ManagedDeliverableArtifact,
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryOptions,
+  ManagedDeliverableQueryRequest,
+  ManagedDeliverablesProvider,
+} from './components/managed/managed-deliverables-types';
+export {
+  createManagedDeliverablesArtifactsProvider,
+  toWebShellDeliverableArtifact,
+} from './components/managed/managed-deliverables-adapter';
 export {
   WEB_SHELL_CAPABILITIES,
   WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
@@ -110,6 +126,7 @@ export {
 } from './components/managed/managed-agent-provider';
 
 export interface WebShellWithProvidersProps extends WebShellProps {
+  clientType?: DaemonWorkspaceProviderProps['clientType'];
   /** Unmount the chat view and its portals while keeping the daemon session attached. */
   viewHidden?: boolean;
   /**
@@ -133,6 +150,8 @@ export interface WebShellWithProvidersProps extends WebShellProps {
   sessionAdapter?: SessionAdapter;
   /** Bearer token passed to daemon requests. */
   token?: string;
+  /** Custom `fetch` implementation used for daemon HTTP and SSE requests. */
+  fetch?: typeof globalThis.fetch;
   /** Session id to load. Undefined starts on an empty page. */
   sessionId?: string;
   /** Registered daemon workspace id for the session. Undefined uses primary. */
@@ -213,11 +232,13 @@ export function WebShell(props: WebShellProps) {
 export function WebShellWithProviders(props: WebShellWithProvidersProps) {
   const {
     browserNotifications,
+    clientType,
     urlNavigation,
     baseUrl,
     initialCapabilities,
     sessionAdapter,
     token,
+    fetch,
     sessionId,
     workspaceId,
     workspaceCwd,
@@ -242,8 +263,10 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
       : undefined;
   const shell = (
     <DaemonWorkspaceProvider
+      clientType={clientType}
       baseUrl={resolvedBaseUrl}
       token={token}
+      fetch={fetch}
       initialCapabilities={initialCapabilities}
       sessionAdapter={activeAdapter}
     >

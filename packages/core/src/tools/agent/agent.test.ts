@@ -78,10 +78,7 @@ import {
   runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
 import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
-import {
-  isTeammate,
-  runWithTeammateIdentity,
-} from '../../agents/team/identity.js';
+import { runWithTeammateIdentity } from '../../agents/team/identity.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1111,20 +1108,22 @@ describe('AgentTool', () => {
       expect(mockSubagentManager.addChangeListener).toHaveBeenCalledTimes(1);
     });
 
-    it('should update description with available subagents', () => {
-      expectText(agentTool.description, [
-        'file-search',
-        'Specialized agent for searching and analyzing files',
-        'code-review',
-        'Agent for reviewing code quality and best practices',
-      ]);
+    it('keeps the main-session description independent of the roster', () => {
+      expectText(
+        agentTool.description,
+        ['Agent roster'],
+        [
+          'file-search',
+          'Specialized agent for searching and analyzing files',
+          'code-review',
+          'Agent for reviewing code quality and best practices',
+        ],
+      );
     });
 
     it('should handle empty subagents list gracefully', async () => {
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([]);
-      expect((await freshTool()).description).toContain(
-        'No subagents are currently configured',
-      );
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual([]);
     });
 
     it('should handle subagent loading errors gracefully', async () => {
@@ -1132,10 +1131,9 @@ describe('AgentTool', () => {
         new Error('Loading failed'),
       );
       // Falls back to built-in agents, not "no subagents".
-      expectText((await freshTool()).description, [
-        'general-purpose',
-        'Explore',
-      ]);
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual(
+        expect.arrayContaining(['general-purpose', 'Explore']),
+      );
     });
 
     it('gates the description worktree tail on the team feature', async () => {
@@ -2323,6 +2321,10 @@ describe('AgentTool', () => {
     });
 
     it('should refresh when change listener fires', async () => {
+      const setTools = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools,
+      } as unknown as ReturnType<Config['getLlmClient']>);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValueOnce([
         agentDef('new-agent', 'A brand new agent', 'Do new things.'),
       ]);
@@ -2330,36 +2332,25 @@ describe('AgentTool', () => {
       expect(listener).toBeDefined();
       listener?.();
       await vi.runAllTimersAsync();
-      expectText(agentTool.description, ['new-agent', 'A brand new agent']);
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
+      expect(setTools).toHaveBeenCalledTimes(1);
     });
 
-    it('should refresh available subagents and update description', async () => {
+    it('refreshes validation without changing the declaration', async () => {
+      const before = JSON.stringify(agentTool.schema);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([
         agentDef('test-agent', 'A test agent', 'Test prompt'),
       ]);
       await agentTool.refreshSubagents();
-      expectText(agentTool.description, ['test-agent', 'A test agent']);
-    });
-
-    it('rebuilds the client declarations outside a teammate scope', async () => {
-      // A teammate's derived Config resolves to the leader's client; a schema
-      // that reads the ambient scope (send_message) must not see the teammate.
-      let scopedAtRebuild: boolean | undefined;
-      vi.mocked(config.getLlmClient).mockReturnValue({
-        setTools: vi.fn(async () => {
-          scopedAtRebuild = isTeammate();
+      expect(JSON.stringify(agentTool.schema)).toBe(before);
+      const params = { description: 'test', prompt: 'Test prompt' };
+      expect(
+        agentTool.validateToolParams({
+          ...params,
+          subagent_type: 'test-agent',
         }),
-      } as unknown as ReturnType<Config['getLlmClient']>);
-      await runWithTeammateIdentity(
-        {
-          agentId: 'scribe@demo',
-          agentName: 'scribe',
-          teamName: 'demo',
-          isTeamLead: false,
-        },
-        () => agentTool.refreshSubagents(),
-      );
-      expect(scopedAtRebuild).toBe(false);
+      ).toBeNull();
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['test-agent']);
     });
   });
 

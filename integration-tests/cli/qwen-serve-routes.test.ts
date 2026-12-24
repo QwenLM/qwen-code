@@ -47,12 +47,12 @@ import {
   Storage,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
-import { isNativeDirectoryPickerAvailable } from '../../packages/cli/src/serve/native-directory-picker.js';
+import { isNativeDirectoryPickerAvailable } from '@qwen-code/serve/native-directory-picker.js';
 import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
-} from '../../packages/cli/src/serve/local-path-open.js';
-import { isGitAvailable } from '../../packages/cli/src/serve/git-availability.js';
+} from '@qwen-code/serve/local-path-open.js';
+import { isGitAvailable } from '@qwen-code/serve/git-availability.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Match the rest of the integration suite: prefer the bundled CLI
@@ -359,7 +359,7 @@ describe('qwen serve — capabilities envelope', () => {
     expect(caps.mode).toBe('http-bridge');
     // Order must match `SERVE_CAPABILITY_REGISTRY` in
     // `packages/sdk-typescript/src/daemon/capabilities.ts` and the unit-level
-    // baseline features in `packages/cli/src/serve/server.test.ts`.
+    // baseline features in `packages/serve/src/server.test.ts`.
     //
     // Conditional tags absent under this suite's spawn flags (no
     // `--require-auth` / `--allow-origin` / deadline env vars /
@@ -492,6 +492,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
+      'session_delete_include_children',
       'session_storage_conflict_repair',
       'session_metadata',
       'session_organization',
@@ -539,6 +540,11 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_prs_refresh',
       'workspace_github_pr_files',
       'workspace_github_pr_resolve',
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+      'workspace_github_pr_discussion',
+      'workspace_github_pr_file_diff',
+      'workspace_github_pr_viewed_files',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
@@ -586,7 +592,9 @@ describe('qwen serve — capabilities envelope', () => {
       ...(nativeDirectoryPickerAtBoot ? ['native_directory_picker'] : []),
       'workspace_runtime',
       'workspace_directories',
-      ...(localPathOpenAtBoot ? ['workspace_local_open'] : []),
+      ...(localPathOpenAtBoot
+        ? ['workspace_local_open', 'workspace_local_file_open']
+        : []),
       ...(localTerminalOpenAtBoot ? ['workspace_local_terminal'] : []),
       'workspace_qualified_rest_core',
       'extension_management_v2',
@@ -598,6 +606,10 @@ describe('qwen serve — capabilities envelope', () => {
       'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
+      'workspace_session_bundle_export_v1',
+      'workspace_session_bundle_export_files_v1',
+      'workspace_session_import_v1',
+      'workspace_session_import_files_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
@@ -607,6 +619,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_pr_refresh',
       'session_pr_actions',
       'session_pr_merge',
+      'session_pr_unbind',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',

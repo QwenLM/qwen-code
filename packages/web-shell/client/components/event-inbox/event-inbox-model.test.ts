@@ -9,8 +9,8 @@ import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
 import type { SessionCard } from '../overview/overview-model';
 import {
   applyAckToEngineState,
-  canEmbedCardInSidePane,
   clampInboxSplitRatio,
+  compareEventInboxItems,
   countEventInboxFilters,
   countEventInboxTabs,
   createInitialEventInboxEngineState,
@@ -420,24 +420,7 @@ describe('event-inbox-model', () => {
     });
   });
 
-  it('rejects live voice and removed-worktree cards from side-pane embedding and clamps split ratios', () => {
-    expect(canEmbedCardInSidePane(makeCard())).toEqual({ ok: true });
-    expect(
-      canEmbedCardInSidePane(makeCard({ sourceType: 'qwen-live' })),
-    ).toEqual({ ok: false, reason: 'liveVoice' });
-    expect(
-      canEmbedCardInSidePane(
-        makeCard({
-          worktree: {
-            slug: 'wt-1',
-            path: '/tmp/wt-1',
-            branch: 'feat/x',
-            worktreeRemoved: { archiveKey: 'arch-1' },
-          },
-        }),
-      ),
-    ).toEqual({ ok: false, reason: 'removedWorktree' });
-
+  it('clamps split ratios within the inbox bounds', () => {
     expect(clampInboxSplitRatio(Number.NaN)).toBe(DEFAULT_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.1)).toBe(MIN_INBOX_SPLIT_RATIO);
     expect(clampInboxSplitRatio(0.9)).toBe(MAX_INBOX_SPLIT_RATIO);
@@ -689,5 +672,54 @@ describe('event-inbox-model', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('ranks pr_ready_to_merge ahead of pr_merged_cleanup in both reconcileEventInbox and compareEventInboxItems', () => {
+    const cards: SessionCard[] = [
+      makeCard({
+        sessionId: 'merged-newer',
+        label: 'Merged PR Newer',
+        updatedAt: '2026-12-14T11:00:00.000Z',
+        hasPrMergedPendingCleanup: true,
+        prSummary: {
+          kind: 'merged',
+          prNumber: 20901,
+          needsAction: false,
+          mergedPendingCleanup: true,
+        },
+      }),
+      makeCard({
+        sessionId: 'ready-older',
+        label: 'Ready To Merge Older',
+        updatedAt: '2026-12-14T09:00:00.000Z',
+        prSummary: {
+          kind: 'mergeReady',
+          prNumber: 20902,
+          needsAction: false,
+          mergedPendingCleanup: false,
+        },
+      }),
+    ];
+
+    const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards,
+      ackMap: {},
+      now: Date.parse('2026-12-14T12:00:00.000Z'),
+    });
+    const inbox = selectTabItems(state, 'inbox');
+    expect(inbox.map((item) => item.kind)).toEqual([
+      'pr_ready_to_merge',
+      'pr_merged_cleanup',
+    ]);
+    expect(inbox[0]?.severity).toBe('p1');
+    expect(inbox[1]?.severity).toBe('p2');
+
+    // KIND_RANK alone also keeps pr_ready_to_merge ahead even under equal severity.
+    const sameSevReady = { ...inbox[0]!, severity: 'p2' as const };
+    const sameSevMerged = { ...inbox[1]!, severity: 'p2' as const };
+    expect(compareEventInboxItems(sameSevReady, sameSevMerged)).toBeLessThan(0);
+    expect(compareEventInboxItems(sameSevMerged, sameSevReady)).toBeGreaterThan(
+      0,
+    );
   });
 });
