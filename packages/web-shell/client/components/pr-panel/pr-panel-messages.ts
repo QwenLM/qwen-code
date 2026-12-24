@@ -160,6 +160,9 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': 'Mechanical',
   'prPanel.guide.filesTruncated':
     'Large PR: guide covers the first batch of changed files; see Changes for the full list.',
+  'prPanel.guide.fallbackStopTitle': 'Other changed files',
+  'prPanel.guide.fallbackStopSummary':
+    'Changed files not grouped into earlier stops.',
 };
 export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': 'プルリクエストのセクション',
@@ -317,6 +320,9 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': '機械的変更',
   'prPanel.guide.filesTruncated':
     '大規模な PR です: ガイドは先頭の変更ファイルのみ対象です。全一覧は変更タブで確認してください。',
+  'prPanel.guide.fallbackStopTitle': 'その他の変更ファイル',
+  'prPanel.guide.fallbackStopSummary':
+    '前述のステップに含まれなかった変更ファイル。',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -460,6 +466,8 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': '机械改动',
   'prPanel.guide.filesTruncated':
     'PR 文件较多：导览仅覆盖首批变更文件，完整列表请在变更页查看。',
+  'prPanel.guide.fallbackStopTitle': '其他变更文件',
+  'prPanel.guide.fallbackStopSummary': '未归入前述站点的变更文件。',
 };
 
 export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -604,6 +612,8 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': '機械式',
   'prPanel.guide.filesTruncated':
     'PR 檔案較多：導覽僅涵蓋首批變更檔案，完整清單請在變更分頁檢視。',
+  'prPanel.guide.fallbackStopTitle': '其他變更檔案',
+  'prPanel.guide.fallbackStopSummary': '未歸入前述站點的變更檔案。',
 };
 
 export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -764,6 +774,9 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': 'Механическое',
   'prPanel.guide.filesTruncated':
     'Крупный PR: гид охватывает первую часть файлов; полный список доступен в «Изменениях».',
+  'prPanel.guide.fallbackStopTitle': 'Прочие изменённые файлы',
+  'prPanel.guide.fallbackStopSummary':
+    'Изменённые файлы, не вошедшие в предыдущие шаги.',
 };
 
 export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -918,4 +931,7 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.guide.mechanicalReason.mechanical': 'آلي',
   'prPanel.guide.filesTruncated':
     'طلب سحب كبير: يغطي الدليل الدفعة الأولى من الملفات؛ راجع التغييرات للقائمة الكاملة.',
+  'prPanel.guide.fallbackStopTitle': 'ملفات معدّلة أخرى',
+  'prPanel.guide.fallbackStopSummary':
+    'ملفات معدّلة لم تُدرج ضمن المحطات السابقة.',
 };

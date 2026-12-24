@@ -23,14 +23,20 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
 
 .stateDesc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--web-shell-text-secondary, var(--muted-foreground));
 }
@@ -42,7 +48,10 @@
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--web-shell-text-secondary, var(--muted-foreground));
 }
 
@@ -56,7 +65,10 @@
   border-radius: 8px;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
 }
@@ -80,7 +92,10 @@
   border-radius: 7px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
 }
@@ -109,7 +124,10 @@
     var(--web-shell-warning, #d97706) 10%,
     transparent
   );
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--foreground);
 }
@@ -124,7 +142,10 @@
   border: 1px solid color-mix(in srgb, var(--destructive) 45%, var(--border));
   border-radius: 8px;
   background: color-mix(in srgb, var(--destructive) 8%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--foreground);
 }
@@ -150,7 +171,10 @@
 
 .overviewSummary {
   margin: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--foreground);
   overflow-wrap: anywhere;
@@ -162,7 +186,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   color: var(--web-shell-text-secondary, var(--muted-foreground));
 }
 
@@ -182,7 +209,10 @@
   border-radius: 7px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   cursor: pointer;
 }
@@ -240,7 +270,10 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-align: left;
   cursor: pointer;
 }
@@ -275,7 +308,10 @@
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -292,7 +328,10 @@
 
 .stopTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.35;
   color: var(--foreground);
@@ -301,7 +340,10 @@
 
 .stopSummary {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   color: var(--web-shell-text-secondary, var(--muted-foreground));
   overflow-wrap: anywhere;
@@ -325,7 +367,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
@@ -338,13 +383,19 @@
     var(--web-shell-warning, #d97706) 20%,
     transparent
   );
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
 }
 
 .lookCloselyNote {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--foreground);
   overflow-wrap: anywhere;
@@ -357,7 +408,10 @@
 }
 
 .subHeading {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -370,7 +424,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--foreground);
 }
@@ -423,7 +480,10 @@
   height: 16px;
   border-radius: 4px;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   flex-shrink: 0;
   background: var(--muted);
@@ -448,7 +508,10 @@
 
 .filePath {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -458,7 +521,10 @@
   align-items: center;
   gap: 4px;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   flex-shrink: 0;
 }
 
@@ -471,7 +537,10 @@
 }
 
 .fileNote {
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--web-shell-text-secondary, var(--muted-foreground));
   padding-left: 22px;
@@ -479,7 +548,10 @@
 }
 
 .reasonBadge {
-  font-size: 10.5px;
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--muted);
@@ -503,7 +575,10 @@
   border-radius: 7px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -543,7 +618,10 @@
   border: none;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -551,7 +629,10 @@
 
 .truncatedNote {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   color: var(--web-shell-text-secondary, var(--muted-foreground));
 }
 

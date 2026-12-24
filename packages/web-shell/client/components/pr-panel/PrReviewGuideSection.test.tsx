@@ -97,13 +97,16 @@ const SAMPLE_GUIDE_RESPONSE: DaemonGitHubPrReviewGuideResponse = {
 let container: HTMLDivElement;
 let root: Root;
 
-function mount(props: Partial<PrReviewGuideSectionProps> = {}) {
+function mount(
+  props: Partial<PrReviewGuideSectionProps> = {},
+  language: 'en' | 'zh-CN' = 'en',
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <PrReviewGuideSection
           workspaceCwd="/repo"
           prNumber={108}
@@ -284,6 +287,42 @@ describe('PrReviewGuideSection', () => {
     expect(fetchGuide).toHaveBeenCalledTimes(1);
     expect(generateGuide).toHaveBeenCalledTimes(2);
     expect(byId('pr-guide-active-stop')).not.toBeNull();
+  });
+
+  it('localizes the deterministic fallback stop title and summary in non-English locales', async () => {
+    const fallbackResponse: DaemonGitHubPrReviewGuideResponse = {
+      ...SAMPLE_GUIDE_RESPONSE,
+      guide: {
+        ...SAMPLE_GUIDE_RESPONSE.guide!,
+        stops: [
+          {
+            id: 'other-changes',
+            title: 'Other changed files',
+            summary: 'Changed files not grouped into earlier stops.',
+            files: [
+              {
+                path: 'packages/core/src/utils/github-pr-review-guide.ts',
+                status: 'modified',
+                additions: 5,
+                deletions: 1,
+              },
+            ],
+            changes: [],
+          },
+        ],
+      },
+    };
+    const fetchGuide = vi.fn().mockResolvedValue(fallbackResponse);
+    const onAddToChatText = vi.fn();
+    mount({ fetchGuide, onAddToChatText }, 'zh-CN');
+    await flush();
+
+    const activeStop = byId('pr-guide-active-stop');
+    expect(activeStop?.textContent).toContain('其他变更文件');
+    expect(activeStop?.textContent).toContain('未归入前述站点的变更文件。');
+
+    await act(async () => byId('pr-guide-ask-stop')!.click());
+    expect(onAddToChatText.mock.calls[0]![0]).toContain('其他变更文件');
   });
 
   it('shows unsupported notice when daemon lacks capability', async () => {

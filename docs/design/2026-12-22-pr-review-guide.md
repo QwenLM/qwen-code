@@ -86,7 +86,7 @@ Boundary invariants enforced on every request:
 
 - `PrReviewGuideSection.tsx` and `PrReviewGuideSection.module.css` keep `PrPanelView.tsx` below the 2,000-line soft limit while keeping `server.ts` untouched (`0` net lines).
 - `pr-add-to-chat.ts`, `pr-link.ts`, and `pr-tab-persistence.ts` remain free of daemon runtime imports so `managed-host` and `transcript` bundles preserve zero daemon runtime coupling.
-- All new UI copy lives in `pr-panel-messages.ts` across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with existing transcript-stub parity intact.
+- All new UI copy lives in `pr-panel-messages.ts` across all 6 locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ru`, `ar`) with existing transcript-stub parity intact.
 
 ## Acceptance Criteria
 

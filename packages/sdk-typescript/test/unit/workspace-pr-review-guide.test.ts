@@ -5,6 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import * as Public from '../../src/index.js';
+import * as DaemonPublic from '../../src/daemon/index.js';
 import {
   SERVE_CAPABILITY_REGISTRY,
   WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
@@ -65,6 +67,27 @@ const SAMPLE_RESPONSE: DaemonGitHubPrReviewGuideResponse = {
 };
 
 describe('workspace-pr-review-guide SDK', () => {
+  it('exports review guide contracts from both the root and daemon SDK entries', () => {
+    expect(Public.WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY).toBe(
+      'workspace_github_pr_review_guide',
+    );
+    expect(DaemonPublic.WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY).toBe(
+      'workspace_github_pr_review_guide',
+    );
+    expect(Public.fetchWorkspaceGitHubPrReviewGuide).toBe(
+      DaemonPublic.fetchWorkspaceGitHubPrReviewGuide,
+    );
+    expect(Public.generateWorkspaceGitHubPrReviewGuide).toBe(
+      DaemonPublic.generateWorkspaceGitHubPrReviewGuide,
+    );
+    expect(Public.isDaemonGitHubPrReviewGuide).toBe(
+      DaemonPublic.isDaemonGitHubPrReviewGuide,
+    );
+    expect(Public.isDaemonGitHubPrReviewGuideResponse).toBe(
+      DaemonPublic.isDaemonGitHubPrReviewGuideResponse,
+    );
+  });
+
   it('registers workspace_github_pr_review_guide capability in v1', () => {
     expect(WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY).toBe(
       'workspace_github_pr_review_guide',

@@ -86,7 +86,7 @@ Web Shell 已具备右侧栏 PR 面板（`PrPanelView`，基于 `workspace_githu
 
 - 新增独立组件 `PrReviewGuideSection.tsx` 与 `PrReviewGuideSection.module.css`，使 `PrPanelView.tsx` 保持在 2,000 行软门禁以内，同时 `server.ts` 保持零净增。
 - `pr-add-to-chat.ts`、`pr-link.ts` 与 `pr-tab-persistence.ts` 不引入 daemon 运行时依赖，保证 `managed-host` 与 `transcript` 产物零 daemon 泄漏。
-- 全部新增 UI 文案补齐至 `pr-panel-messages.ts` 的 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），保持 transcript stub 同步。
+- 全部新增 UI 文案补齐至 `pr-panel-messages.ts` 的 6 种语言（`en`、`zh-CN`、`zh-TW`、`ja`、`ru`、`ar`），保持 transcript stub 同步；服务端确定性兜底站（`other-changes*`）的标题与摘要由 Web Shell 按当前语言展示。
 
 ## 验收标准
 

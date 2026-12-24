@@ -85,6 +85,10 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function isFallbackGuideStop(stop: DaemonGitHubPrReviewGuideStop): boolean {
+  return /^other-changes(?:-\d+)?$/.test(stop.id);
+}
+
 export function PrReviewGuideSection({
   workspaceCwd,
   prNumber,
@@ -285,6 +289,21 @@ export function PrReviewGuideSection({
   const nextStop: DaemonGitHubPrReviewGuideStop | undefined =
     stops[safeStopIndex + 1];
 
+  const stopDisplayTitle = useCallback(
+    (stop: DaemonGitHubPrReviewGuideStop): string =>
+      isFallbackGuideStop(stop)
+        ? tRef.current('prPanel.guide.fallbackStopTitle')
+        : stop.title,
+    [],
+  );
+  const stopDisplaySummary = useCallback(
+    (stop: DaemonGitHubPrReviewGuideStop): string =>
+      isFallbackGuideStop(stop)
+        ? tRef.current('prPanel.guide.fallbackStopSummary')
+        : stop.summary,
+    [],
+  );
+
   const handleAskStop = useCallback(
     (stop: DaemonGitHubPrReviewGuideStop, question?: string) => {
       if (!onAddToChatText) return;
@@ -294,15 +313,23 @@ export function PrReviewGuideSection({
           prUrl,
           stopIndex: safeStopIndex,
           stopCount: stops.length,
-          title: stop.title,
-          summary: stop.summary,
+          title: stopDisplayTitle(stop),
+          summary: stopDisplaySummary(stop),
           files: stop.files,
           lookClosely: stop.lookClosely,
           question,
         }),
       );
     },
-    [onAddToChatText, prNumber, prUrl, safeStopIndex, stops.length],
+    [
+      onAddToChatText,
+      prNumber,
+      prUrl,
+      safeStopIndex,
+      stopDisplaySummary,
+      stopDisplayTitle,
+      stops.length,
+    ],
   );
 
   const renderReasonLabel = (reason: string): string => {
@@ -535,7 +562,7 @@ export function PrReviewGuideSection({
                     >
                       <span className={styles.stopListItemTitle}>
                         <span className={styles.stopIndexBadge}>{idx + 1}</span>
-                        <span>{stop.title}</span>
+                        <span>{stopDisplayTitle(stop)}</span>
                       </span>
                       {stop.lookClosely && (
                         <AlertTriangleIcon size={12} aria-hidden="true" />
@@ -549,9 +576,13 @@ export function PrReviewGuideSection({
                 className={styles.stopCard}
                 data-testid="pr-guide-active-stop"
               >
-                <h3 className={styles.stopTitle}>{activeStop.title}</h3>
-                {activeStop.summary && (
-                  <p className={styles.stopSummary}>{activeStop.summary}</p>
+                <h3 className={styles.stopTitle}>
+                  {stopDisplayTitle(activeStop)}
+                </h3>
+                {stopDisplaySummary(activeStop) && (
+                  <p className={styles.stopSummary}>
+                    {stopDisplaySummary(activeStop)}
+                  </p>
                 )}
 
                 {activeStop.lookClosely && (
