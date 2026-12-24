@@ -209,10 +209,10 @@ function isNewerArtifactVersion(
   candidate: DaemonSessionArtifact,
   current: DaemonSessionArtifact,
 ): boolean {
-  const candidateTime = Date.parse(
-    candidate.updatedAt ?? candidate.createdAt ?? '',
-  );
-  const currentTime = Date.parse(current.updatedAt ?? current.createdAt ?? '');
+  // `updatedAt` moves on a reference-only re-record, so version order must come
+  // from the immutable `createdAt`.
+  const candidateTime = Date.parse(candidate.createdAt);
+  const currentTime = Date.parse(current.createdAt);
   if (Number.isFinite(candidateTime) && Number.isFinite(currentTime)) {
     return candidateTime >= currentTime;
   }

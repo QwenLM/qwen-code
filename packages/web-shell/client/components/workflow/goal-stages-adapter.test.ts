@@ -226,7 +226,9 @@ describe('matchStageArtifacts', () => {
             'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
         },
         createdAt: '2026-12-24T03:00:00.000Z',
-        updatedAt: '2026-12-24T03:00:00.000Z',
+        // A later reference-only re-record bumps `updatedAt` without adding a
+        // version, so it must not outrank the newer snapshot.
+        updatedAt: '2026-12-24T03:20:00.000Z',
       },
       {
         id: '5fed556e5c7a5e9c-v2',
