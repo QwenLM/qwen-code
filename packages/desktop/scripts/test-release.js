@@ -1735,6 +1735,22 @@ function testRuntimeTargetMappings() {
       prepareRuntime.indexOf('QWEN_DESKTOP_SKIP_BUILD'),
     'the offline cache precondition must precede the build stage',
   );
+  assert.ok(
+    prepareRuntime.indexOf('QWEN_DESKTOP_PTY_TARBALLS') <
+      prepareRuntime.indexOf('if (!skipBuild)'),
+    'the offline PTY-tarball gate must precede the build stage',
+  );
+  assert.ok(
+    prepareRuntime.includes('assertOfflineNodeCache(target)') &&
+      prepareRuntime.indexOf('assertOfflineNodeCache(target)') <
+        prepareRuntime.indexOf('if (!skipBuild)'),
+    'the offline Node-cache precondition must precede the build stage',
+  );
+  assert.ok(
+    prepareRuntime.indexOf('QWEN_DESKTOP_PTY_TARBALLS') <
+      prepareRuntime.indexOf("mkdtempSync(path.join(runtimeDir, '.prepare-'))"),
+    'the staging root must be created only after the offline gates refuse',
+  );
   const literal =
     /const NODE_PTY_PREBUILD_PACKAGE = new Map\(\[([\s\S]*?)\]\);/.exec(
       prepareRuntime,
@@ -2358,6 +2374,11 @@ globalThis.fetch = async (url) => {
       .sort(),
     ptyDirsBeforeUnnamed,
   );
+  assert.deepEqual(
+    fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
+    [],
+    'a refused offline run must not leave a staging directory behind',
+  );
 
   // Offline without the tarball list: the actionable count message, not a
   // TypeError from a missing value.
@@ -2374,6 +2395,11 @@ globalThis.fetch = async (url) => {
     fs.existsSync(fetchLog),
     false,
     'refused offline runs must not fetch anything',
+  );
+  assert.deepEqual(
+    fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
+    [],
+    'a refused offline run must not leave a staging directory behind',
   );
 
   // Fully populated stores: the whole runtime staging resolves offline, the
@@ -2448,6 +2474,30 @@ globalThis.fetch = async (url) => {
     fs.existsSync(fetchLog),
     false,
     'the missing-list arm must not fetch anything',
+  );
+
+  // The cache refusal must happen before the build stage pays for npm: the
+  // same broken cache, but without QWEN_DESKTOP_SKIP_BUILD — if the gate
+  // let the run pass, the npm build would show up in the stub's log before
+  // the Node stage failed on the very same missing list.
+  const npmLogBeforeUnbuilt = fs.readFileSync(npmLog, 'utf8');
+  const offlineUnbuiltEnv = { ...offlineArgs().env };
+  delete offlineUnbuiltEnv.QWEN_DESKTOP_SKIP_BUILD;
+  const offlineUnbuilt = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineUnbuiltEnv,
+  });
+  assert.equal(offlineUnbuilt.status, 1, offlineUnbuilt.stderr);
+  assert.match(offlineUnbuilt.stderr, /SHASUMS256\.txt is missing/);
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogBeforeUnbuilt,
+    'the offline gate must refuse a broken cache before the build stage reaches npm',
+  );
+  assert.deepEqual(
+    fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
+    [],
+    'a refused offline run must not leave a staging directory behind',
   );
 
   // Missing archive: names the cache and how to fill it.
@@ -2938,6 +2988,45 @@ globalThis.fetch = async (url) => {
   assert.match(
     missingPrebuild.stderr,
     /@lydell\/node-pty-darwin-x64 is not pinned/,
+  );
+
+  // Offline the gate's skip branch must behave identically: with a dropped
+  // pin there is nothing to validate a tarball list against, so the gate
+  // must not demand one — the run proceeds and the Node stage degrades
+  // exactly as it does networked.
+  fs.writeFileSync(
+    path.join(sourceRoot, 'package.json'),
+    JSON.stringify({ version: '0.0.0-test' }),
+  );
+  fs.rmSync(fetchLog, { force: true });
+  const npmLogBeforeOfflineDegraded = fs.readFileSync(npmLog, 'utf8');
+  const offlineDegraded = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineBase,
+  });
+  assert.equal(offlineDegraded.status, 0, offlineDegraded.stderr);
+  assert.match(offlineDegraded.stderr, /@lydell\/node-pty is not pinned/);
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the offline degrade arm must not fetch anything',
+  );
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogBeforeOfflineDegraded,
+    'the degraded offline run must not reach npm',
+  );
+  assert.equal(
+    fs.existsSync(path.join(runtimeDir, 'qwen-code', 'lib', 'node_modules')),
+    false,
+    'the offline degrade arm must stage no PTY packages',
+  );
+  fs.writeFileSync(
+    path.join(sourceRoot, 'package.json'),
+    JSON.stringify({
+      version: '0.0.0-test',
+      optionalDependencies: { '@lydell/node-pty': '1.2.0-beta.10' },
+    }),
   );
 
   // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools

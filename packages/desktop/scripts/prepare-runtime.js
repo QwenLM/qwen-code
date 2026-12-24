@@ -62,17 +62,12 @@ const sourceReleaseModule = releaseMatrixPresent
   : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
-const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
-const packageRoot = path.join(stagingRoot, 'qwen-code');
-const libDir = path.join(packageRoot, 'lib');
-const nodeDir = path.join(packageRoot, 'node');
 const qwenCodeVersion = JSON.parse(
   fs.readFileSync(path.join(sourceRoot, 'package.json'), 'utf8'),
 ).version;
 const desktopVersion = JSON.parse(
   fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'),
 ).version;
-const binDir = path.join(packageRoot, 'bin');
 
 const target = desktopTarget();
 const skipBuild = process.env.QWEN_DESKTOP_SKIP_BUILD === '1';
@@ -163,6 +158,15 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
       }
     }
   }
+  // The offline gate's third half: the named cache must actually hold the
+  // pinned Node runtime's checksum list and archive before the build stage
+  // pays for npm — the same preconditions the Node stage re-checks at its
+  // point of use, because a build takes minutes and the cache lives on a
+  // disk that can change underneath it. Content validation (the archive's
+  // own checksum) deliberately stays in the Node stage: only there is a
+  // corrupt archive distinguishable from a missing one, and hashing the
+  // archive a second time serves nobody.
+  assertOfflineNodeCache(target);
 }
 
 // Self-contained target table matching scripts/release-packages.mjs so this
@@ -270,6 +274,17 @@ for (const required of [
   }
 }
 
+// Staging starts only after every pre-build validation has passed: a
+// refused run (bad target, refused offline gate) must not even leave an
+// empty .prepare-* directory behind. recoverInterruptedRuntime() sweeps
+// stale staging on the next run, but a refusal that repeats on every run
+// would keep exactly one such remnant in runtimeDir forever.
+const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
+const packageRoot = path.join(stagingRoot, 'qwen-code');
+const libDir = path.join(packageRoot, 'lib');
+const nodeDir = path.join(packageRoot, 'node');
+const binDir = path.join(packageRoot, 'bin');
+
 try {
   fs.mkdirSync(libDir, { recursive: true });
   fs.writeFileSync(path.join(packageRoot, '.gitkeep'), '');
@@ -330,6 +345,87 @@ console.log(
   `Prepared desktop runtime at ${path.relative(repoRoot, finalPackageRoot)}`,
 );
 
+// Where the Node stage expects its cache: this Node's own version
+// (installNodeRuntime has already matched it against .nvmrc), named per
+// nodeArchiveName for the target. Shared by the offline gate and the Node
+// stage so both talk about the same paths, and so the list-matching rule
+// below has exactly one definition.
+function nodeCacheExpectations(desktopTarget) {
+  const nodeVersion = process.versions.node;
+  const archiveName = nodeArchiveName(nodeVersion, desktopTarget);
+  const cacheRoot = process.env.QWEN_DESKTOP_NODE_CACHE_DIR
+    ? path.resolve(process.env.QWEN_DESKTOP_NODE_CACHE_DIR)
+    : path.join(os.tmpdir(), 'qwen-desktop-node-cache');
+  const cacheDir = path.join(cacheRoot, `v${nodeVersion}`);
+  return {
+    archiveName,
+    cacheDir,
+    cachedArchivePath: path.join(cacheDir, archiveName),
+    cachedChecksumsPath: path.join(cacheDir, 'SHASUMS256.txt'),
+  };
+}
+
+// SHASUMS256.txt lists each archive as a line's whitespace-separated second
+// token — the same rule verifyChecksum applies when it picks a hash.
+function checksumsListArchive(checksums, archiveName) {
+  return checksums
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .some(([, fileName]) => fileName === archiveName);
+}
+
+// Shared message builders: the offline gate refuses with the exact words
+// the Node stage would have used, so a cache broken before the build and
+// one broken after it read the same.
+function missingOfflineChecksumsError(cachedChecksumsPath) {
+  return (
+    `QWEN_DESKTOP_OFFLINE=1 and ${cachedChecksumsPath} is missing. ` +
+    'Populate the cache with a networked run (or point ' +
+    'QWEN_DESKTOP_NODE_CACHE_DIR at a prepared cache) before ' +
+    'building offline.'
+  );
+}
+
+function foreignOfflineListError(archiveName, cacheDir) {
+  return (
+    `SHASUMS256.txt does not list ${archiveName}; ` +
+    `the checksum list in ${cacheDir} belongs to another archive. ` +
+    `Replace the checksum list in ${cacheDir} (a networked run writes ` +
+    'it back) or point QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache.'
+  );
+}
+
+function missingOfflineArchiveError(archiveName, cacheDir) {
+  return (
+    `QWEN_DESKTOP_OFFLINE=1 and ${archiveName} is missing from ` +
+    `${cacheDir}. Populate the cache with a networked run (or point ` +
+    'QWEN_DESKTOP_NODE_CACHE_DIR at a prepared cache) before building ' +
+    'offline.'
+  );
+}
+
+// The offline cache preconditions of the Node stage. The gate runs this
+// before the build stage (a sandboxed build must not pay for npm when the
+// cache cannot serve it); installNodeRuntime runs it again at its point of
+// use, because a build takes minutes and the cache may change in between.
+// Content validation stays in copyValidCachedArchive: only there can a
+// corrupt archive be told apart from a missing one, and offline nothing is
+// deleted anyway.
+function assertOfflineNodeCache(desktopTarget) {
+  const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
+    nodeCacheExpectations(desktopTarget);
+  if (!fs.existsSync(cachedChecksumsPath)) {
+    throw new Error(missingOfflineChecksumsError(cachedChecksumsPath));
+  }
+  const checksums = fs.readFileSync(cachedChecksumsPath, 'utf8');
+  if (!checksumsListArchive(checksums, archiveName)) {
+    throw new Error(foreignOfflineListError(archiveName, cacheDir));
+  }
+  if (!fs.existsSync(cachedArchivePath)) {
+    throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
+  }
+}
+
 async function installNodeRuntime(destination, desktopTarget) {
   const nvmrc = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim();
   const nodeVersion = process.versions.node;
@@ -339,14 +435,9 @@ async function installNodeRuntime(destination, desktopTarget) {
         'Run the correct Node or update .nvmrc.',
     );
   }
-  const archiveName = nodeArchiveName(nodeVersion, desktopTarget);
+  const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
+    nodeCacheExpectations(desktopTarget);
   const downloadRoot = `https://nodejs.org/dist/v${nodeVersion}`;
-  const cacheRoot = process.env.QWEN_DESKTOP_NODE_CACHE_DIR
-    ? path.resolve(process.env.QWEN_DESKTOP_NODE_CACHE_DIR)
-    : path.join(os.tmpdir(), 'qwen-desktop-node-cache');
-  const cacheDir = path.join(cacheRoot, `v${nodeVersion}`);
-  const cachedArchivePath = path.join(cacheDir, archiveName);
-  const cachedChecksumsPath = path.join(cacheDir, 'SHASUMS256.txt');
   // Sandboxed builds (flatpak-builder et al.) have no network access, yet the
   // checksum list is always re-fetched from nodejs.org. With
   // QWEN_DESKTOP_OFFLINE=1 the cached SHASUMS256.txt is reused instead, and a
@@ -370,14 +461,9 @@ async function installNodeRuntime(destination, desktopTarget) {
     const archivePath = path.join(temporaryRoot, archiveName);
     let checksums;
     if (offlineMode) {
-      if (!fs.existsSync(cachedChecksumsPath)) {
-        throw new Error(
-          `QWEN_DESKTOP_OFFLINE=1 and ${cachedChecksumsPath} is missing. ` +
-            'Populate the cache with a networked run (or point ' +
-            'QWEN_DESKTOP_NODE_CACHE_DIR at a prepared cache) before ' +
-            'building offline.',
-        );
-      }
+      // The offline gate already refused an unusable cache before the build
+      // stage; this re-check catches a cache that changed in between.
+      assertOfflineNodeCache(desktopTarget);
       checksums = fs.readFileSync(cachedChecksumsPath, 'utf8');
     } else {
       await download(`${downloadRoot}/SHASUMS256.txt`, checksumsPath);
@@ -390,25 +476,17 @@ async function installNodeRuntime(destination, desktopTarget) {
     // A checksum list that does not name this archive would make
     // copyValidCachedArchive delete a perfectly good archive (its catch
     // cannot tell a corrupt archive from a mismatched list). Fail before the
-    // call and name the real culprit instead. Same matching rule as
-    // verifyChecksum: whitespace-separated second token.
-    const listed = checksums
-      .split(/\r?\n/)
-      .map((line) => line.trim().split(/\s+/))
-      .some(([, fileName]) => fileName === archiveName);
-    if (!listed) {
-      const hint = offlineMode
-        ? `Replace the checksum list in ${cacheDir} (a networked run writes ` +
-          'it back) or point QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache.'
-        : 'The freshly fetched list and the archive source disagree; the ' +
-          'cached archive was kept. Verify the archiveName/downloadRoot ' +
-          'pair for this Node version.';
+    // call and name the real culprit instead. Offline the gate already
+    // refused this case before the build; the words stay identical.
+    if (!checksumsListArchive(checksums, archiveName)) {
       throw new Error(
-        `SHASUMS256.txt does not list ${archiveName}; ` +
-          (offlineMode
-            ? `the checksum list in ${cacheDir} `
-            : 'the freshly fetched checksum list ') +
-          `belongs to another archive. ${hint}`,
+        offlineMode
+          ? foreignOfflineListError(archiveName, cacheDir)
+          : `SHASUMS256.txt does not list ${archiveName}; ` +
+              'the freshly fetched checksum list belongs to another archive. ' +
+              'The freshly fetched list and the archive source disagree; the ' +
+              'cached archive was kept. Verify the archiveName/downloadRoot ' +
+              'pair for this Node version.',
       );
     }
     const cacheState = copyValidCachedArchive(
@@ -438,12 +516,7 @@ async function installNodeRuntime(destination, desktopTarget) {
             'building offline.',
         );
       }
-      throw new Error(
-        `QWEN_DESKTOP_OFFLINE=1 and ${archiveName} is missing from ` +
-          `${cacheDir}. Populate the cache with a networked run (or point ` +
-          'QWEN_DESKTOP_NODE_CACHE_DIR at a prepared cache) before building ' +
-          'offline.',
-      );
+      throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
     } else {
       await download(`${downloadRoot}/${archiveName}`, archivePath);
       verifyChecksum(archivePath, archiveName, checksums);
