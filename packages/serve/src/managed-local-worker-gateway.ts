@@ -392,6 +392,23 @@ function validateEntryFile(entryPath: string, cwd: string): void {
   }
 }
 
+const SUPPORTED_WORKER_GATEWAY_VFS = new Set(
+  process.platform === 'win32'
+    ? [
+        'win32',
+        'win32-longpath',
+        'win32-none',
+        'win32-dotfile',
+        'win32-longpath-dotfile',
+        'memdb',
+      ]
+    : ['unix', 'unix-excl', 'unix-dotfile', 'unix-none', 'memdb'],
+);
+
+function invalidWorkerGatewayDbPathUri(rawPath: string): Error {
+  return new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+}
+
 function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   if (rawPath === ':memory:') {
     return rawPath;
@@ -400,67 +417,82 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   let filePath = rawPath;
   let fileMode: string | undefined;
   if (isFileUri) {
-    let rest = rawPath.slice('file:'.length);
-    const hashIndex = rest.indexOf('#');
-    if (hashIndex !== -1) {
-      rest = rest.slice(0, hashIndex);
-    }
-    let query = '';
+    let rest = rawPath.slice('file:'.length).split('#', 1)[0];
     const queryIndex = rest.indexOf('?');
+    let isMemoryMode = false;
     if (queryIndex !== -1) {
-      query = rest.slice(queryIndex + 1);
+      // SQLite decodes names and values case-sensitively, validates every
+      // cache, rejects permission escalation between mode parameters, and
+      // keeps only the final vfs.
+      const query = new URLSearchParams(rest.slice(queryIndex));
+      let selectedMode: string | undefined;
+      let vfs: string | undefined;
+      for (const [key, value] of query) {
+        if (key.includes('\0') || value.includes('\0')) {
+          throw invalidWorkerGatewayDbPathUri(rawPath);
+        }
+        if (key === 'mode') {
+          if (!['memory', 'ro', 'rw', 'rwc'].includes(value)) {
+            throw invalidWorkerGatewayDbPathUri(rawPath);
+          }
+          if (
+            (selectedMode === 'ro' && value === 'rw') ||
+            ((selectedMode === 'ro' || selectedMode === 'rw') &&
+              value === 'rwc')
+          ) {
+            throw invalidWorkerGatewayDbPathUri(rawPath);
+          }
+          if (value === 'memory') {
+            selectedMode = undefined;
+            isMemoryMode = true;
+          } else {
+            selectedMode = value;
+            isMemoryMode = false;
+          }
+        } else if (key === 'cache') {
+          if (value !== 'private' && value !== 'shared') {
+            throw invalidWorkerGatewayDbPathUri(rawPath);
+          }
+        } else if (key === 'vfs') {
+          vfs = value;
+        }
+      }
+      if (vfs !== undefined && !SUPPORTED_WORKER_GATEWAY_VFS.has(vfs)) {
+        throw invalidWorkerGatewayDbPathUri(rawPath);
+      }
+      fileMode = selectedMode;
       rest = rest.slice(0, queryIndex);
     }
     if (rest.startsWith('//')) {
       const slashIndex = rest.indexOf('/', 2);
       const authority =
         slashIndex === -1 ? rest.slice(2) : rest.slice(2, slashIndex);
-      if (authority && authority !== 'localhost') {
-        throw new Error(
-          `Invalid worker gateway dbPath file URI: "${rawPath}".`,
-        );
+      if (
+        slashIndex === -1 ||
+        (authority !== '' && authority !== 'localhost')
+      ) {
+        throw invalidWorkerGatewayDbPathUri(rawPath);
       }
-      rest = slashIndex === -1 ? '' : rest.slice(slashIndex);
+      rest = rest.slice(slashIndex);
     }
     try {
       filePath = decodeURIComponent(rest);
     } catch {
-      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+      throw invalidWorkerGatewayDbPathUri(rawPath);
     }
-    if (query) {
-      for (const part of query.split('&')) {
-        const equalsIndex = part.indexOf('=');
-        const rawKey = equalsIndex === -1 ? part : part.slice(0, equalsIndex);
-        const rawValue = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1);
-        let key: string;
-        let value: string;
-        try {
-          key = decodeURIComponent(rawKey);
-          value = decodeURIComponent(rawValue);
-        } catch {
-          throw new Error(
-            `Invalid worker gateway dbPath file URI: "${rawPath}".`,
-          );
-        }
-        if (key !== 'mode' || fileMode !== undefined) {
-          continue;
-        }
-        fileMode = value;
-      }
+    if (filePath.includes('\0')) {
+      throw invalidWorkerGatewayDbPathUri(rawPath);
     }
     if (fileMode === 'ro') {
       throw new Error(
         `Worker gateway dbPath cannot use read-only SQLite mode=ro: "${rawPath}".`,
       );
     }
-    if (fileMode !== undefined && !['memory', 'rw', 'rwc'].includes(fileMode)) {
-      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
-    }
-    if (fileMode === 'memory') {
+    if (isMemoryMode || filePath === ':memory:') {
       return rawPath;
     }
     if (!filePath) {
-      throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
+      throw invalidWorkerGatewayDbPathUri(rawPath);
     }
   }
   if (filePath.includes('\0')) {

@@ -512,7 +512,31 @@ describe('runManagedLocalServe front-door parity', () => {
           dbPath: `file:${path.join(dataDirectory, 'dup.db')}?mode=invalid&mode=memory`,
           expected: /Invalid worker gateway dbPath file URI/,
         },
+        {
+          dbPath: `file:${dbDirectory}?mode=rwc`,
+          expected: /dbPath target is not a regular file/,
+        },
+        {
+          dbPath: `file:${path.join(fileParent, 'worker-gateway.db')}`,
+          expected: /dbPath parent is not a directory/,
+        },
+        {
+          dbPath: `file:${dbDirectory}?MODE=memory`,
+          expected: /dbPath target is not a regular file/,
+        },
+        {
+          dbPath: `file:${dbDirectory}?mode=memory&cache=bogus`,
+          expected: /Invalid worker gateway dbPath file URI/,
+        },
       ];
+      if (process.platform !== 'win32') {
+        const dangling = path.join(dataDirectory, 'dangling.db');
+        await symlink('missing/target.db', dangling);
+        scenarios.push({
+          dbPath: dangling,
+          expected: /dbPath target is not a regular file/,
+        });
+      }
       for (const scenario of scenarios) {
         vi.clearAllMocks();
         vi.unstubAllEnvs();

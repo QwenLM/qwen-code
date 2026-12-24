@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -268,6 +268,25 @@ describe('daemon-managed worker-gateway wiring', () => {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: `file:${path.join(dbRoot, 'missing', 'db')}?MODE=memory`,
         },
       ];
+      const dbPaths = [
+        `file:${dbDirectory}?mode=rwc`,
+        `file:${path.join(dbRoot, 'missing.db')}?mo%64e=rw`,
+        `file:${dbDirectory}?MODE=memory`,
+        'file::memory:?mode=ro&mode=rw',
+        'file::memory:?mode=rw&cache=bogus',
+      ];
+      if (process.platform !== 'win32') {
+        const dangling = path.join(dbRoot, 'dangling.db');
+        await symlink('missing/target.db', dangling);
+        dbPaths.push(dangling);
+      }
+      for (const dbPath of dbPaths) {
+        invalidEnvs.push({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: dbPath,
+        });
+      }
       const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       try {
         for (const env of invalidEnvs) {

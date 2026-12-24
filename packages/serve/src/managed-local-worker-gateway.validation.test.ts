@@ -202,6 +202,18 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         'file://remote.example.test/tmp/worker.db',
         `file://LOCALHOST${path.join(root, 'upper.db')}?mode=rwc`,
         'file:%E0%A4%A',
+        'file:worker.db?mode=memory&mode%00x=rw',
+        'file:worker.db?mode=memory&note=x%00y',
+        'file:worker.db?mode=ro&mode=rw',
+        'file:worker.db?mode=rw&mode=rwc',
+        'file:worker.db?mode=memory&mode=ro&mode=rw',
+        'file:worker.db?mode=rwc&mode=rw&mode=rwc',
+        'file:worker.db?mode=rw&cache=bogus',
+        'file:worker.db?mode=rw&cache=Shared',
+        'file:worker.db?mode=rw&vfs=bogus',
+        'file:worker.db?mode=memory&vfs=unix&vfs=bogus',
+        'file://localhost?mode=memory',
+        'file://?mode=memory',
       ]) {
         expect(() =>
           resolveManagedLocalWorkerGatewayConfig({
@@ -213,7 +225,15 @@ describe('managed-local worker-gateway config validation edge cases', () => {
       }
       for (const memoryUri of [
         `file:${directoryTarget}?mode=memory`,
+        `file:${directoryTarget}?mo%64e=%6Demory#ignored`,
+        `file:${directoryTarget}?mode=rwc&mode=memory`,
+        `file:${directoryTarget}?mode=ro&mode=memory`,
+        `file:${directoryTarget}?mode=rw&mode=memory`,
+        `file:${directoryTarget}?mode=memory&cache=shared&vfs=memdb`,
+        'file::memory:?mode=rw',
         'file:?mode=memory',
+        'file:?mo%64e=memory&%63ache=shared',
+        'file://localhost/?mode=memory',
       ]) {
         const memoryUriConfig = resolveManagedLocalWorkerGatewayConfig({
           enabled: true,
@@ -276,9 +296,23 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         resolveManagedLocalWorkerGatewayConfig({
           enabled: true,
           entryPath: process.execPath,
-          dbPath: `file:${path.join(root, 'existing-rw.db')}?mode=ro`,
+          dbPath: `file:${directoryTarget}?mode=memory&mode=rw`,
         }),
-      ).toThrow(/cannot use read-only SQLite mode=ro/);
+      ).toThrow(/dbPath target is not a regular file/);
+      for (const readOnlyUri of [
+        `file:${path.join(root, 'existing-rw.db')}?mode=ro`,
+        `file:${path.join(root, 'existing-rw.db')}?mode=ro#snapshot`,
+        `file:${path.join(root, 'existing-rw.db')}?mode=ro&mode=ro`,
+        'file::memory:?mode=ro',
+      ]) {
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: readOnlyUri,
+          }),
+        ).toThrow(/cannot use read-only SQLite mode=ro/);
+      }
       for (const acceptedUri of [
         `file:${path.join(root, 'fragment.db')}?mode=rwc#label`,
         `file:${directoryTarget}?m%6fde=memory`,
