@@ -73,7 +73,6 @@ import {
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
-import { getExtractNoopSkipTurns } from '../memory/extract-cadence.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import {
@@ -3749,14 +3748,11 @@ export class LlmClient {
         sessionId,
         history,
         config: this.config,
-        ...(getExtractNoopSkipTurns() > 0 && {
-          // The next prompt's known base; see isBelowCompactionWarn.
-          belowCompactionWarn: isBelowCompactionWarn(
-            this.config,
-            this.getChat().getLastPromptTokenCount() +
-              this.getChat().getLastOutputTokenCount(),
-          ),
-        }),
+        // 合并普通回合前，将上次答复的输出也计入下一次请求的上下文预算。
+        belowCompactionWarn: isBelowCompactionWarn(
+          this.config,
+          this.getChat().peekNextPromptTokenCount(),
+        ),
       })
       .then((result) => result.touchedTopics.length)
       .catch((error: unknown) => {

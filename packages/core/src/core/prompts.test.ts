@@ -1122,6 +1122,7 @@ describe('main-session style: reminder decision matches prompt section', () => {
     expect(enabledDirect).toContain('**Goal Stages:**');
     expect(enabledDirect).toContain('task_create');
     expect(enabledDirect).toContain('blockedBy');
+    expect(enabledDirect).toContain('durable workspace file paths');
     expect(enabledDirect).toContain('metadata.pendingAction');
 
     const enabledCodeMode = getCoreSystemPrompt(
