@@ -12,6 +12,7 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { getServeHost } from '../host.js';
 import { buildAcpModelOptions } from '../support/utils/acpModelUtils.js';
 import { z } from 'zod';
 
@@ -87,6 +88,7 @@ interface CompletionOptions {
   allowAnthropicThinking?: boolean;
   requireAnthropicEndTurn?: boolean;
   requireGeminiStop?: boolean;
+  requireExplicitStop?: boolean;
 }
 
 const SUPERVISOR_COMPLETION: CompletionOptions = {
@@ -303,22 +305,24 @@ const geminiCandidate = z.object({
   }),
 });
 
-function geminiReplySchema(requireStop: boolean) {
+function geminiReplySchema(options: CompletionOptions) {
   return z.object({
     candidates: z.tuple([
-      requireStop
+      options.requireGeminiStop || options.requireExplicitStop
         ? geminiCandidate.extend({
-            finishReason: z.literal('STOP').optional(),
+            finishReason: options.requireExplicitStop
+              ? z.literal('STOP')
+              : z.literal('STOP').optional(),
           })
         : geminiCandidate,
     ]),
   });
 }
 
-function anthropicHeaders(
+async function anthropicHeaders(
   route: InboxCompletionRoute,
   proxyIdentity: boolean | undefined,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
@@ -327,7 +331,7 @@ function anthropicHeaders(
     headers['x-api-key'] = route.apiKey;
     return headers;
   }
-  const version = process.env['CLI_VERSION'] || 'unknown';
+  const version = await getServeHost().getVersion();
   if (isAnthropicNativeEndpoint(route.endpoint)) {
     headers['x-api-key'] = route.apiKey;
     headers['User-Agent'] =
@@ -340,12 +344,12 @@ function anthropicHeaders(
   return headers;
 }
 
-function buildRequest(
+async function buildRequest(
   route: InboxCompletionRoute,
   protocol: InboxModelProtocol,
   messages: ReadonlyArray<{ role: string; content: string }>,
   options: CompletionOptions,
-): { headers: Record<string, string>; body: string } {
+): Promise<{ headers: Record<string, string>; body: string }> {
   const parsed = z
     .array(
       z.object({
@@ -387,7 +391,7 @@ function buildRequest(
       };
     case 'anthropic':
       return {
-        headers: anthropicHeaders(route, options.anthropicProxyIdentity),
+        headers: await anthropicHeaders(route, options.anthropicProxyIdentity),
         body: JSON.stringify({
           model: route.model,
           ...(system ? { system } : {}),
@@ -425,7 +429,10 @@ function parseResponse(
   switch (protocol) {
     case 'openai': {
       const parsed = openaiReply.safeParse(payload);
-      if (!parsed.success)
+      if (
+        !parsed.success ||
+        (options.requireExplicitStop && !parsed.data.choices[0].finish_reason)
+      )
         throw new CompletionError('invalid', 'Invalid inbox response');
       return parsed.data.choices[0].message.content;
     }
@@ -446,9 +453,7 @@ function parseResponse(
       return validated.data;
     }
     case 'gemini': {
-      const parsed = geminiReplySchema(
-        options.requireGeminiStop === true,
-      ).safeParse(payload);
+      const parsed = geminiReplySchema(options).safeParse(payload);
       if (!parsed.success)
         throw new CompletionError('invalid', 'Invalid inbox response');
       const joined = parsed.data.candidates[0].content.parts
@@ -472,7 +477,12 @@ async function completeWithOptions(
 ): Promise<string> {
   signal.throwIfAborted();
   const protocol = route.protocol ?? 'openai';
-  const { headers, body } = buildRequest(route, protocol, messages, options);
+  const { headers, body } = await buildRequest(
+    route,
+    protocol,
+    messages,
+    options,
+  );
   let response: Response;
   try {
     response = await fetch(route.endpoint, {
@@ -532,6 +542,22 @@ export async function complete(
   signal: AbortSignal,
 ): Promise<string> {
   return completeWithOptions(route, messages, signal, {});
+}
+
+export function completeInboxDecision(
+  route: InboxModelRoute,
+  prompt: string,
+  signal: AbortSignal,
+): Promise<string> {
+  return completeWithOptions(
+    route,
+    [{ role: 'user', content: prompt }],
+    signal,
+    {
+      requireAnthropicEndTurn: true,
+      requireExplicitStop: true,
+    },
+  );
 }
 
 export async function completeSupervisor(

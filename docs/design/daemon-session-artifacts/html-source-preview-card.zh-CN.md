@@ -2,7 +2,7 @@
 
 [English](html-source-preview-card.md) | [简体中文](html-source-preview-card.zh-CN.md)
 
-**状态：提案。** [#21987](https://github.com/QwenLM/qwen-code/issues/21987) 的范围是本地 HTML 发布器，且已开启工作区产物登记与预览保存。本提案只改变 Web Shell 如何展示配对产物，不改变两条记录各自的归属和保留期限。
+**状态：已实现。** [#21987](https://github.com/QwenLM/qwen-code/issues/21987) 的范围是本地 HTML 发布器，且已开启工作区产物登记与预览保存。本设计只改变 Web Shell 如何展示配对产物，不改变两条记录各自的归属和保留期限。
 
 ## 用户看到什么
 

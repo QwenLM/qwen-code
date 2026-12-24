@@ -7,3 +7,4 @@
 export const WORKSPACE_REMOVAL_MESSAGES_EN = {};
 export const WORKSPACE_REMOVAL_MESSAGES_ZH = {};
 export const WORKSPACE_REMOVAL_MESSAGES_RU = {};
+export const WORKSPACE_REMOVAL_MESSAGES_JA = {};

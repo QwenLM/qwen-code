@@ -43,6 +43,8 @@ export const CUSTOM_MODEL_PROVIDER_CONFIG_ERROR = {
   authRequired: 'BYOK_CONFIG_AUTH_REQUIRED',
   accessDenied: 'BYOK_CONFIG_ACCESS_DENIED',
   persistFailed: 'BYOK_CONFIG_PERSIST_FAILED',
+  userSettingsReadFailed: 'BYOK_USER_SETTINGS_READ_FAILED',
+  userSettingsInvalid: 'BYOK_USER_SETTINGS_INVALID',
 } as const;
 
 export class CustomModelProviderConfigError extends Error {

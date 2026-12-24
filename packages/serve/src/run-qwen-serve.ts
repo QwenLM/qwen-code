@@ -26,6 +26,10 @@ import {
   createSingleFlightDisposer,
   stopSubSessionLaunchers,
 } from './runtime-app-shutdown.js';
+import {
+  resolvePersistedHistoryRuntimeBaseDir,
+  resolveSessionRuntimeBaseDir,
+} from './session-runtime-base-dir.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -355,7 +359,10 @@ import {
   DaemonMetricsRing,
   dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
-import { ModelRouteHealthTracker } from './model-route-health.js';
+import {
+  defaultModelRouteHealthBaselinePath,
+  ModelRouteHealthTracker,
+} from './model-route-health.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from './support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
@@ -2228,6 +2235,8 @@ export function currentServeFeaturesForRunQwenServe(
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
     ...hostCapabilities,
+    localFileOpenAvailable:
+      hostCapabilities.localPathOpenAvailable && isLoopbackBind(opts.hostname),
     workspaceRuntimeAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope
@@ -3739,6 +3748,7 @@ async function runQwenServeImpl(
     );
   }
   let workspaceRegistrationStore = deps.workspaceRegistrationStore;
+  const skippedRegistrations = new Map<string, string>();
   // Snapshot before the restore loop below pushes persisted records into
   // `workspaceInputs`, so the overflow diagnostic can tell the operator which
   // component they can actually shrink.
@@ -3769,8 +3779,17 @@ async function runQwenServeImpl(
         let cwd: string;
         try {
           cwd = validateAndCanonicalizeWorkspace(storedWorkspace);
+          if (
+            stored.historyBindings?.[registrationId] &&
+            cwd !== storedWorkspace
+          ) {
+            throw new Error('Persisted workspace path was redirected');
+          }
           readSshWorkspace(cwd);
         } catch (err) {
+          if (stored.historyBindings?.[registrationId]) {
+            skippedRegistrations.set(registrationId, storedWorkspace);
+          }
           writeStderrLine(
             `qwen serve: skipping persisted workspace registration ${JSON.stringify(
               storedWorkspace,
@@ -4538,6 +4557,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let flushTranscriptIndexWrites: (() => Promise<void>) | undefined;
+  let activeModelRouteHealthTracker: ModelRouteHealthTracker | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
   let managedProcessRegistry: ProcessRegistry | undefined;
   let managedStandbyPool:
@@ -5276,47 +5296,6 @@ async function runQwenServeImpl(
           envFileReadFailed: false,
           envFileReadFailures: Object.freeze([]),
         };
-    const resolveSessionRuntimeBaseDir = (
-      workspace: string,
-      settings: ReturnType<SettingsRuntime['loadSettings']> | undefined,
-      effectiveEnv: Readonly<NodeJS.ProcessEnv>,
-    ): string => {
-      const resolveConfiguredPath = (
-        configuredPath: string,
-        relativeTo: string,
-      ): string => {
-        const expanded =
-          configuredPath === '~'
-            ? os.homedir()
-            : configuredPath.startsWith('~/') ||
-                configuredPath.startsWith('~\\')
-              ? path.join(
-                  os.homedir(),
-                  ...configuredPath
-                    .slice(2)
-                    .split(/[/\\]+/)
-                    .filter(Boolean),
-                )
-              : configuredPath;
-        return path.resolve(relativeTo, expanded);
-      };
-      const runtimeDir = effectiveEnv['QWEN_RUNTIME_DIR'];
-      if (runtimeDir) {
-        return resolveConfiguredPath(runtimeDir, process.cwd());
-      }
-      const settingsDir = settings?.merged.advanced?.runtimeOutputDir;
-      if (settingsDir) {
-        return resolveConfiguredPath(settingsDir, workspace);
-      }
-      const qwenHome = effectiveEnv['QWEN_HOME'];
-      if (qwenHome) {
-        return resolveConfiguredPath(qwenHome, process.cwd());
-      }
-      const homeDir = os.homedir();
-      return homeDir
-        ? path.join(homeDir, '.qwen')
-        : path.join(os.tmpdir(), '.qwen');
-    };
     const logRuntimeEnvFileReadFailures = (
       workspace: string,
       snapshot: {
@@ -5375,7 +5354,7 @@ async function runQwenServeImpl(
     };
     const primarySessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
       boundWorkspace,
-      runtimeBootSettings,
+      runtimeBootSettings?.merged.advanced?.runtimeOutputDir,
       runtimeEnvSnapshot.effectiveEnv,
     );
     const {
@@ -5466,7 +5445,18 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
-    const modelRouteHealthTracker = new ModelRouteHealthTracker();
+    if (activeModelRouteHealthTracker) {
+      await activeModelRouteHealthTracker
+        .flushBaseline()
+        .catch(() => undefined);
+      activeModelRouteHealthTracker.dispose();
+    }
+    const modelRouteHealthTracker = new ModelRouteHealthTracker({
+      baselineStorePath: defaultModelRouteHealthBaselinePath(
+        core.Storage.getGlobalQwenDir(),
+      ),
+    });
+    activeModelRouteHealthTracker = modelRouteHealthTracker;
     const { pipeStats, promptQueueWaitStats } = createDaemonPerfCounters();
     const recordPipeMessage = (
       direction: keyof DaemonPerfSnapshot['pipe'],
@@ -6250,7 +6240,20 @@ async function runQwenServeImpl(
         assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        if (generationModelConfiguration && generationKey) {
+        if (
+          scope === WORKSPACE_SETTING_SCOPE &&
+          key === 'general.outputLanguage'
+        ) {
+          const { persistWorkspaceOutputLanguage } = await import(
+            './support/i18n/languageUtils.js'
+          );
+          assertGenerationOpen?.();
+          persistWorkspaceOutputLanguage(workspace, value, () =>
+            fresh.setValue(scope, key, value, assertGenerationOpen, {
+              throwOnWriteFailure: true,
+            }),
+          );
+        } else if (generationModelConfiguration && generationKey) {
           fresh.setValues(
             generationModelConfiguration.buildGenerationModelSettingsWrites(
               fresh,
@@ -6862,7 +6865,7 @@ async function runQwenServeImpl(
       logRuntimeEnvFileReadFailures(workspace, snapshot);
       const sessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
         workspace,
-        settings,
+        settings?.merged.advanced?.runtimeOutputDir,
         snapshot.effectiveEnv,
       );
       const { effectiveEnv, replace } = bindRuntimeEffectiveEnv(
@@ -8955,6 +8958,11 @@ async function runQwenServeImpl(
           | undefined)
       | undefined;
 
+    const historyRuntimeBaseDir = resolvePersistedHistoryRuntimeBaseDir(
+      boundWorkspace,
+      buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
+      daemonRuntimeBaseEnv,
+    );
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
@@ -8987,6 +8995,14 @@ async function runQwenServeImpl(
       liveConversationWorkspace,
       readLiveConversationScheduledTasks,
       workspaceRegistrationStore,
+      ...(historyRuntimeBaseDir !== undefined
+        ? {
+            persistedHistory: {
+              skippedRegistrations,
+              runtimeBaseDir: historyRuntimeBaseDir,
+            },
+          }
+        : {}),
       workspaceRuntimeRemoval,
       workspaceTrustHotReloadAvailable,
       voiceCoordinator: workspaceVoiceCoordinator,
@@ -9063,6 +9079,9 @@ async function runQwenServeImpl(
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getHostMemorySnapshot: hostMemory.getSnapshot,
+      ...(buildRuntimeGlobalLayersSnapshot !== undefined
+        ? { globalLayersSnapshot: buildRuntimeGlobalLayersSnapshot }
+        : {}),
       getHostResourceLimitsSnapshot: hostResources.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
@@ -11269,6 +11288,11 @@ async function runQwenServeImpl(
               );
               void Promise.all([
                 flushTranscriptIndexWrites?.().catch(() => undefined) ??
+                  Promise.resolve(),
+                activeModelRouteHealthTracker
+                  ?.flushBaseline()
+                  .catch(() => undefined)
+                  .finally(() => activeModelRouteHealthTracker?.dispose()) ??
                   Promise.resolve(),
                 coreRuntimePromise
                   ? coreRuntimePromise.then((core) => core.shutdownTelemetry())

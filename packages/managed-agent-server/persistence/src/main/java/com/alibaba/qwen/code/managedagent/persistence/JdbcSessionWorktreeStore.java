@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -234,10 +235,9 @@ public class JdbcSessionWorktreeStore
     }
 
     public List<Row> due() {
-        long now = System.currentTimeMillis();
         return jdbc.query(SELECT + " WHERE w.state IN ('PREPARING', 'REMOVING') AND o.delivery_state = 'PENDING'"
-                + " AND o.available_at <= ? AND (o.claim_until IS NULL OR o.claim_until <= ?) ORDER BY o.available_at LIMIT 20",
-                JdbcSessionWorktreeStore::row, now, now);
+                + " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + ") ORDER BY o.available_at LIMIT 20",
+                JdbcSessionWorktreeStore::row);
     }
 
     public List<String[]> failedInitialSessions() {
@@ -250,10 +250,9 @@ public class JdbcSessionWorktreeStore
     public Row claim(Row row, String owner, long leaseMillis) {
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, row.tenantId());
-            long now = System.currentTimeMillis();
             if (jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_ref = ? AND delivery_state = 'PENDING'"
-                            + " AND (claim_until IS NULL OR claim_until <= ?) FOR UPDATE", Integer.class,
-                    ManagedSchemaKeys.identity(key(row)), now).isEmpty()) {
+                            + " AND (claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + ") FOR UPDATE", Integer.class,
+                    ManagedSchemaKeys.identity(key(row))).isEmpty()) {
                 return null;
             }
             String physical = JdbcWorkspaceExecutionStore.storageKey(jdbc, SessionWorktreeStore.storageBinding(row.plan()));
@@ -264,9 +263,9 @@ public class JdbcSessionWorktreeStore
                         + " revision = revision + 1 WHERE tenant_id = ? AND worktree_id = ?", row.tenantId(), row.worktreeId());
                 return null;
             }
-            if (jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = ?, claim_generation = claim_generation + 1"
-                            + " WHERE operation_ref = ? AND delivery_state = 'PENDING' AND (claim_until IS NULL OR claim_until <= ?)",
-                    owner, now + leaseMillis, ManagedSchemaKeys.identity(key(row)), now) != 1) {
+            if (jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_generation = claim_generation + 1"
+                            + " WHERE operation_ref = ? AND delivery_state = 'PENDING' AND (claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + ")",
+                    owner, leaseMillis, ManagedSchemaKeys.identity(key(row))) != 1) {
                 return null;
             }
             return find(jdbc, row.tenantId(), row.sessionId());
@@ -274,9 +273,9 @@ public class JdbcSessionWorktreeStore
     }
 
     public boolean renew(Row row, String owner, long leaseMillis) {
-        return jdbc.update("UPDATE ma_operation SET claim_until = ? WHERE operation_ref = ? AND claim_owner = ?"
-                        + " AND claim_generation = ? AND claim_until > ?", System.currentTimeMillis() + leaseMillis,
-                ManagedSchemaKeys.identity(key(row)), owner, row.generation(), System.currentTimeMillis()) == 1;
+        return jdbc.update("UPDATE ma_operation SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ? WHERE operation_ref = ? AND claim_owner = ?"
+                        + " AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW, leaseMillis,
+                ManagedSchemaKeys.identity(key(row)), owner, row.generation()) == 1;
     }
 
     public boolean complete(Row row, String owner, String state, String identity, String error) {
@@ -306,9 +305,9 @@ public class JdbcSessionWorktreeStore
         transaction.executeWithoutResult(status -> {
             if (lockClaim(row, owner)) {
                 long delay = failure ? Math.min(60000, 1000L << Math.min(row.attempts(), 6)) : 1000;
-                jdbc.update("UPDATE ma_operation SET available_at = ?, attempt_count = attempt_count + ?,"
+                jdbc.update("UPDATE ma_operation SET available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, attempt_count = attempt_count + ?,"
                                 + " claim_owner = NULL, claim_until = NULL WHERE operation_ref = ?",
-                        System.currentTimeMillis() + delay, failure ? 1 : 0, ManagedSchemaKeys.identity(key(row)));
+                        delay, failure ? 1 : 0, ManagedSchemaKeys.identity(key(row)));
                 jdbc.update("UPDATE ma_session_worktree SET failure_code = ? WHERE tenant_id = ? AND session_id = ?",
                         error, row.tenantId(), row.sessionId());
             }
@@ -406,8 +405,8 @@ public class JdbcSessionWorktreeStore
 
     private boolean lockClaim(Row row, String owner) {
         return !jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_ref = ? AND claim_owner = ?"
-                        + " AND claim_generation = ? AND claim_until > ? FOR UPDATE", Integer.class,
-                ManagedSchemaKeys.identity(key(row)), owner, row.generation(), System.currentTimeMillis()).isEmpty();
+                        + " AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + " FOR UPDATE", Integer.class,
+                ManagedSchemaKeys.identity(key(row)), owner, row.generation()).isEmpty();
     }
 
     private static long blockIdentity(JdbcTemplate jdbc, Row row, String code) {

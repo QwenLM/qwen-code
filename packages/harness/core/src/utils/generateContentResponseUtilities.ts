@@ -45,6 +45,21 @@ function toParts(input: PartListUnion): Part[] {
   return parts;
 }
 
+const SYNTHETIC_BINARY_CONTENT_PLACEHOLDER_RE =
+  /^Binary content provided \(\d+ item\(s\)\)\.$/;
+
+export function formatSyntheticBinaryContentPlaceholder(count: number): string {
+  return `Binary content provided (${count} item(s)).`;
+}
+
+export function isSyntheticBinaryContentPlaceholder(text: string): boolean {
+  return SYNTHETIC_BINARY_CONTENT_PLACEHOLDER_RE.test(text);
+}
+
+/**
+ * Converts a tool's llmContent (PartListUnion) into a Gemini-compatible Part[]
+ * with a functionResponse wrapper.
+ */
 export function convertToFunctionResponse(
   toolName: string,
   callId: string,
@@ -119,7 +134,7 @@ export function convertToFunctionResponse(
   ) {
     const totalBinaryItems = inlineDataParts.length + fileDataParts.length;
     part.functionResponse!.response = {
-      output: `Binary content provided (${totalBinaryItems} item(s)).`,
+      output: formatSyntheticBinaryContentPlaceholder(totalBinaryItems),
     };
   }
 

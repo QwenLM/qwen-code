@@ -81,11 +81,10 @@ export async function hostedToolProgress(
     };
   }
   if (event.kind !== 'tool.intent' && event.kind !== 'tool.receipt') return;
-  const events = session.authority.eventsInSequenceRange(1, event.sequence);
   const intent =
     event.kind === 'tool.intent'
       ? event
-      : events.findLast(
+      : session.authority.findLastEvent(
           (entry) =>
             entry.kind === 'tool.intent' &&
             entry.sequence < event.sequence &&
@@ -93,13 +92,14 @@ export async function hostedToolProgress(
               event.payload['executionCallId'],
         );
   if (!intent) return;
-  const batch = events.find(
-    (entry) =>
-      entry.kind === 'message.committed' &&
-      entry.sequence < intent.sequence &&
-      entry.payload['role'] === 'assistant' &&
-      entry.payload['messageId'] === intent.payload['batchId'],
-  );
+  const batch = session.authority
+    .eventOutline(intent.sequence)
+    .filter((entry) => entry.kind === 'message.committed')
+    .find(
+      (entry) =>
+        entry.payload['role'] === 'assistant' &&
+        entry.payload['messageId'] === intent.payload['batchId'],
+    );
   const ordinal = intent.payload['ordinal'];
   if (
     !batch ||

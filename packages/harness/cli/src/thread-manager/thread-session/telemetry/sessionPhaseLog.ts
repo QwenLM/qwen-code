@@ -22,34 +22,6 @@ export interface SessionPhaseRecord {
   readonly status?: 'resolved' | 'rejected';
 }
 
-export interface SessionPhaseTelemetryRecord {
-  name: string;
-  duration_ms: number;
-  status?: 'resolved' | 'rejected';
-}
-
-/** Stable English names for telemetry; the Chinese log names stay untouched. */
-const TELEMETRY_PHASE_NAMES: Readonly<Record<string, string>> = {
-  读取会话设置: 'settings',
-  '构造会话 Config': 'config',
-  'Config 初始化': 'config_initialize',
-  'Config 初始化后启动生命周期': 'after_config_startup',
-  'fork 计划状态迁移': 'fork_plan_state',
-  会话广播与桥接装配: 'bridge_setup',
-  '应用 initialize 声明': 'apply_declarations',
-  推理就绪: 'inference_ready',
-  身份准备: 'identity_ready',
-  采集产品快照: 'initialize_snapshot',
-  'init 帧装配与发射': 'init_frame',
-  '首 token': 'first_token',
-  'ThreadManager 初始化': 'thread_manager_init',
-  等待旧会话收尾: 'retiring_barrier',
-  加载会话模块: 'module_load',
-  准备恢复数据: 'prepare_resume',
-  'open_session 参数翻译': 'open_session_params',
-  'ThreadManager 创建会话': 'thread_manager_open',
-};
-
 export class SessionPhaseLog {
   private readonly records: SessionPhaseRecord[] = [];
   private readonly receivedAt = Date.now();
@@ -109,13 +81,6 @@ export class SessionPhaseLog {
   }
 
   /** Machine-readable phase snapshot for startup_summary. */
-  snapshot(): SessionPhaseTelemetryRecord[] {
-    return this.records.map((record) => ({
-      name: TELEMETRY_PHASE_NAMES[record.name] ?? record.name,
-      duration_ms: Math.max(0, Math.round(record.durationMs)),
-      ...(record.status ? { status: record.status } : {}),
-    }));
-  }
 
   /** 汇总表。在 init 帧出门与首 token 到达两个边界各打一次。 */
   summary(title: string): void {

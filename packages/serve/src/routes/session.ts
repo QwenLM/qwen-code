@@ -5,6 +5,7 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getServeSandboxSessionRequestError,
   sessionModelRequest,
@@ -40,6 +41,10 @@ import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/ses
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
+  handleAckSessionGoalStage,
+  handleGetSessionGoalStages,
+} from './session-goal-stages.js';
+import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -70,7 +75,6 @@ import {
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
-import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
   SessionSourceInput,
   ApprovalMode,
@@ -221,9 +225,7 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
-  isBridgeSessionRetirementFenced,
   parseSessionPageSizeQuery,
-  searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
 import {
@@ -251,16 +253,11 @@ import {
 import {
   ArtifactLibraryRequestError,
   artifactLibraryMemberError,
-  removeWorkspaceLibraryArtifact,
   removeWorkspaceLibraryArtifacts,
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
-import {
-  WORKSPACE_SESSION_READ_SUFFIX,
-  readWorkspaceSessionResource,
-  sendWorkspaceSessionAttachmentResponse,
-} from '../server/workspace-session-context.js';
+import { registerWorkspaceResourceRoutes } from './session/workspace-resources.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -282,6 +279,8 @@ import {
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
+import type { PromptLinkStore } from '../prompt-link-store.js';
+import { preparePromptLinkSentRecorder } from './prompt-links.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
@@ -358,6 +357,7 @@ import {
   resolveWorkspaceRuntimeFromParamAsync,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendUntrustedWorkspaceResponse,
+  sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
@@ -395,6 +395,11 @@ import {
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
 } from '../restart-recovery-scan.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
+import {
+  attachRestartRecoveryAutoContinue,
+  createColdRecoverySessionRestorer,
+} from '../restart-recovery/auto-continue.js';
 import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
@@ -426,7 +431,19 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
+import {
+  sendHistoryAccessError,
+  type ResolveHistory,
+} from '../persisted-workspace-history.js';
+import {
+  isReadOnlyWorkspaceInspection,
+  runWorkspaceInspectionWithLogPolicy,
+  searchCatalogSessions,
+  sendHistorySessionList,
+} from './session/catalog-reads.js';
+
 interface RegisterSessionRoutesDeps {
+  resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
   workspaceRegistry: WorkspaceRegistry;
@@ -453,10 +470,14 @@ interface RegisterSessionRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
+  daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
   channelDeliveryAuthorizations?: ChannelDeliveryAuthorizationStore;
+  promptLinkStore?: PromptLinkStore;
   promptDeadlineMs?: number;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -496,20 +517,6 @@ function isPrimaryOrInternalLiveSessionRoute(
   return (
     PRIMARY_OR_INTERNAL_LIVE_SESSION_ROUTES as readonly string[]
   ).includes(route);
-}
-
-function isReadOnlyWorkspaceInspection(runtime: WorkspaceRuntime): boolean {
-  return !runtime.primary && !runtime.trusted;
-}
-
-function runWorkspaceInspectionWithLogPolicy<T>(
-  runtime: WorkspaceRuntime,
-  read: () => Promise<T>,
-): Promise<T> {
-  const readInRuntime = () => runWithWorkspaceRuntimeStorage(runtime, read);
-  return isReadOnlyWorkspaceInspection(runtime)
-    ? runWithoutDebugLogSession(readInRuntime)
-    : readInRuntime();
 }
 
 function requireSessionArtifactClientId(
@@ -2243,7 +2250,9 @@ export function registerSessionRoutes(
       });
       return undefined;
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   };
 
   const parseResolveConflicts = (
@@ -2260,19 +2269,29 @@ export function registerSessionRoutes(
     return undefined;
   };
 
-  const parseRequireIdle = (
+  const parseOptionalBooleanBody = (
     req: Request,
     res: Response,
+    field: 'requireIdle' | 'includeChildren',
   ): boolean | undefined => {
-    const value: unknown = safeBody(req)['requireIdle'];
+    const value: unknown = safeBody(req)[field];
     if (value === undefined) return false;
     if (typeof value === 'boolean') return value;
     res.status(400).json({
-      error: '`requireIdle` must be a boolean',
+      error: `\`${field}\` must be a boolean`,
       code: 'invalid_request',
     });
     return undefined;
   };
+
+  const parseRequireIdle = (req: Request, res: Response): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'requireIdle');
+
+  const parseIncludeChildren = (
+    req: Request,
+    res: Response,
+  ): boolean | undefined =>
+    parseOptionalBooleanBody(req, res, 'includeChildren');
 
   const serializeSessionErrors = (
     errors: Array<{ sessionId: string; error: unknown }>,
@@ -2334,6 +2353,7 @@ export function registerSessionRoutes(
     route: string,
     sessionIds: string[],
     requireIdle = false,
+    includeChildren = false,
   ) => {
     const run = async (
       runtime: WorkspaceRuntime,
@@ -2356,6 +2376,8 @@ export function registerSessionRoutes(
               coordinator: archiveCoordinator,
               coordinatorLockHeld,
               requireIdle,
+              includeChildren,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
               isClaimWorkspaceActive: (cwd) =>
@@ -2698,13 +2720,14 @@ export function registerSessionRoutes(
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
         isWebShellSessionSource(source.sourceType) &&
-        runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv
       ) {
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
           modelPolicyEnv,
+          undefined,
+          { workspaceTrusted: runtime.trusted },
         );
         if (startupConfig) modelServiceId = undefined;
         assertRuntimeGenerationOpen?.();
@@ -5313,6 +5336,8 @@ export function registerSessionRoutes(
   );
 
   registerSessionTranscriptRoutes(app, {
+    resolveHistory: deps.resolveHistory,
+    workspaceRegistry,
     archiveCoordinator,
     exportChannel: deps.exportChannel,
     mutate,
@@ -6190,122 +6215,23 @@ export function registerSessionRoutes(
     else app.post(route, handler);
   }
 
-  // Persisted workspace management neither borrows a session client identity
-  // nor loads cold sessions.
-  for (const operation of [
-    'read',
-    'remove',
-    'context',
-    'goal',
-    'attachments',
-    'attachment',
-  ] as const) {
-    const isArtifactOp = operation === 'read' || operation === 'remove';
-    const route =
-      '/workspaces/:workspace/session/:id' +
-      (isArtifactOp
-        ? '/artifact-library' + (operation === 'remove' ? '/:artifactId' : '')
-        : WORKSPACE_SESSION_READ_SUFFIX[operation]);
-    const handler: RequestHandler = async (req, res) => {
-      const sessionId = requireSessionId(req, res);
-      if (sessionId === null) return;
-      const attachmentId =
-        operation === 'attachment' ? req.params['attachmentId'] : undefined;
-      if (operation === 'attachment' && !attachmentId) {
-        res.status(400).json({ error: '`attachmentId` is required' });
-        return;
-      }
-      if (isArtifactOp && deps.sessionArtifactsPersistenceAvailable === false) {
-        res.status(409).json({
-          code: 'artifact_library_unavailable',
-          error: 'Artifact persistence is unavailable',
-        });
-        return;
-      }
-      try {
-        const runtime = await resolveQualifiedSessionRuntime(
-          req,
-          res,
-          route,
-          [sessionId],
-          'any',
-        );
-        if (!runtime) return;
-        const assertOpen = captureRuntimeGenerationAssertion(runtime);
-        const run = async () => {
-          assertOpen?.();
-          const liveOwner =
-            workspaceRegistry.resolveLiveSessionOwner(sessionId);
-          if (liveOwner.kind === 'unavailable') {
-            sendWorkspaceRuntimeUnavailable(res);
-            return undefined;
-          }
-          if (liveOwner.kind === 'ambiguous') {
-            sendAmbiguousSessionOwner(
-              res,
-              route,
-              sessionId,
-              liveOwner.runtimes,
-            );
-            return undefined;
-          }
-          if (liveOwner.kind === 'found' && liveOwner.runtime !== runtime) {
-            sendSessionWorkspaceConflict(
-              res,
-              route,
-              sessionId,
-              runtime,
-              liveOwner.runtime,
-            );
-            return undefined;
-          }
-          if (operation === 'remove')
-            workspaceArtifactCaches.get(runtime)?.invalidate(sessionId);
-          const result = await runWithWorkspaceRuntimeStorage(
-            runtime,
-            async () => {
-              if (operation === 'read')
-                return artifactCache(runtime).read(sessionId);
-              if (operation === 'remove') {
-                return removeWorkspaceLibraryArtifact(
-                  runtime,
-                  sessionId,
-                  req.params['artifactId']!,
-                  () => assertOpen?.(),
-                );
-              }
-              return readWorkspaceSessionResource(
-                operation,
-                runtime,
-                sessionId,
-                liveOwner.kind === 'found',
-                attachmentId,
-              );
-            },
-          );
-          assertOpen?.();
-          return result;
-        };
-        const result = await runOwnerRuntimeActivity(runtime, () =>
-          operation === 'remove'
-            ? archiveCoordinator.runExclusiveMany([sessionId], run)
-            : archiveCoordinator.runSharedMany([sessionId], run),
-        );
-        if (!result) return;
-        if (operation === 'attachment') {
-          sendWorkspaceSessionAttachmentResponse(res, result);
-          return;
-        }
-        res.status(200).set('Cache-Control', 'no-store').json(result);
-      } catch (error) {
-        if (isArtifactOp && sendArtifactValidationError(res, error)) return;
-        sendBridgeError(res, error, { route, sessionId });
-      }
-    };
-    if (operation === 'remove')
-      app.delete(route, mutate({ strict: true }), handler);
-    else app.get(route, handler);
-  }
+  registerWorkspaceResourceRoutes(app, {
+    resolveHistory: deps.resolveHistory,
+    sessionArtifactsPersistenceAvailable:
+      deps.sessionArtifactsPersistenceAvailable,
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    daemonLog,
+    sendBridgeError,
+    sendArtifactValidationError,
+    captureRuntimeGenerationAssertion,
+    resolveQualifiedSessionRuntime,
+    runOwnerRuntimeActivity,
+    artifactCache,
+    invalidateArtifactCache: (runtime, id) =>
+      workspaceArtifactCaches.get(runtime)?.invalidate(id),
+  });
 
   app.get(
     '/session/:id/artifacts',
@@ -6538,6 +6464,32 @@ export function registerSessionRoutes(
   );
 
   app.post(
+    '/session/:id/tasks/:taskId/retry-download',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/tasks/:taskId/retry-download',
+      async (req, res, sessionId, runtime) => {
+        const taskId = req.params['taskId'];
+        if (!taskId || !runtime.trusted || !runtime.bridge.retryVideoDownload) {
+          res.status(200).json({ retried: false });
+          return;
+        }
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        res
+          .status(200)
+          .json(
+            await runtime.bridge.retryVideoDownload(
+              sessionId,
+              taskId,
+              clientId !== undefined ? { clientId } : undefined,
+            ),
+          );
+      },
+    ),
+  );
+
+  app.post(
     '/session/:id/tasks/:taskId/workflow-action',
     mutate({ strict: true }),
     withOwnerMutableSession(
@@ -6625,6 +6577,23 @@ export function registerSessionRoutes(
         const goal = await runtime.bridge.getSessionGoal(sessionId);
         res.status(200).json({ snapshot: goal.snapshot });
       },
+    ),
+  );
+
+  app.get(
+    '/session/:id/goal-stages',
+    withOwnerReadSession(
+      'GET /session/:id/goal-stages',
+      handleGetSessionGoalStages,
+    ),
+  );
+
+  app.post(
+    '/session/:id/goal-stages/ack',
+    mutate({ strict: true }),
+    withOwnerMutableSession(
+      'POST /session/:id/goal-stages/ack',
+      handleAckSessionGoalStage,
     ),
   );
 
@@ -7086,6 +7055,16 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
 
         const abort = new AbortController();
         let responseFinished = false;
@@ -7381,9 +7360,10 @@ export function registerSessionRoutes(
                   signal: abort.signal,
                   onPromptId: (promptId) =>
                     addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
-                  onPromptAdmitted: () => {
+                  onPromptAdmitted: (promptId) => {
                     onPromptAdmitted?.();
                     recordInputHistory();
+                    recordPromptLinkSent(promptId);
                   },
                 },
               ),
@@ -7419,6 +7399,7 @@ export function registerSessionRoutes(
           return;
         }
         recordInputHistory();
+        recordPromptLinkSent(admission.promptId);
         res.status(202).json({
           skillDigest: admission.skillDigest,
           sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
@@ -7758,6 +7739,8 @@ export function registerSessionRoutes(
     if (uniqueIds === undefined) return;
     const requireIdle = parseRequireIdle(req, res);
     if (requireIdle === undefined) return;
+    const includeChildren = parseIncludeChildren(req, res);
+    if (includeChildren === undefined) return;
     if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
     try {
       const operation = await deleteSessions(
@@ -7766,6 +7749,7 @@ export function registerSessionRoutes(
         'POST /sessions/delete',
         uniqueIds,
         requireIdle,
+        includeChildren,
       );
       if (!operation) return;
       const result = operation.internal
@@ -7854,6 +7838,8 @@ export function registerSessionRoutes(
       if (uniqueIds === undefined) return;
       const requireIdle = parseRequireIdle(req, res);
       if (requireIdle === undefined) return;
+      const includeChildren = parseIncludeChildren(req, res);
+      if (includeChildren === undefined) return;
       if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
       try {
         const operation = await deleteSessions(
@@ -7862,6 +7848,7 @@ export function registerSessionRoutes(
           route,
           uniqueIds,
           requireIdle,
+          includeChildren,
         );
         if (!operation) return;
         const result = operation.internal
@@ -8722,6 +8709,20 @@ export function registerSessionRoutes(
     },
   );
 
+  const resolveCatalogSource = async (
+    req: Request,
+    res: Response,
+    paramName: 'id' | 'workspace',
+    route: string,
+  ) => {
+    const history = await deps.resolveHistory?.(
+      req.params[paramName] ?? '',
+      res,
+    );
+    if (history !== undefined) return history;
+    return resolveRuntimeForCatalogRoute(req, res, paramName, route);
+  };
+
   const listWorkspaceSessionsHandler =
     (paramName: 'id' | 'workspace'): RequestHandler =>
     async (req, res) => {
@@ -8735,11 +8736,9 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
-      const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
       try {
         const cursor =
           typeof req.query['cursor'] === 'string'
@@ -8907,6 +8906,21 @@ export function registerSessionRoutes(
         res.once('close', onResponseClosed);
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
+          if (!('bridge' in runtime)) {
+            if (liveOnly) {
+              sendWorkspaceMismatchWithoutPaths(res, workspaceRegistry);
+              return;
+            }
+            await sendHistorySessionList(
+              req,
+              res,
+              runtime,
+              options,
+              controller.signal,
+            );
+            return;
+          }
+          const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
           if (liveOnly && !runtime.trusted) {
             res.status(403).json({
               error: '`liveOnly` requires a trusted workspace',
@@ -8958,17 +8972,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         if (err instanceof InvalidCursorError) {
           res.status(400).json({
             error: err.message,
@@ -9019,8 +9023,7 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       try {
@@ -9074,20 +9077,11 @@ export function registerSessionRoutes(
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
           const search = () =>
-            runWorkspaceInspectionWithLogPolicy(runtime, () =>
-              searchWorkspaceSessionsForResponse(
-                key,
-                trimmedQuery,
-                { ...(maxResults !== undefined ? { maxResults } : {}) },
-                {
-                  allowSidecarWrite: runtime.trusted,
-                  runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                  worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  signal: controller.signal,
-                  isSessionRetirementFenced: (id) =>
-                    isBridgeSessionRetirementFenced(runtime.bridge, id),
-                },
-              ),
+            searchCatalogSessions(
+              runtime,
+              trimmedQuery,
+              maxResults,
+              controller.signal,
             );
           const result =
             liveRuntime && deps.conversationRuntimeActivity
@@ -9110,17 +9104,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         writeStderrLine(
           `qwen serve: failed to search sessions for workspace ${safeLogValue(
             key,
@@ -9612,6 +9596,15 @@ export function registerSessionRoutes(
     })
     .strict();
 
+  const restoreColdRecoverySession = createColdRecoverySessionRestorer({
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    captureRuntimeGenerationAssertion,
+    daemonLog,
+    materializeLiveConversationDirectory:
+      deps.materializeLiveConversationDirectory,
+  });
+
   app.post(
     '/sessions/recovery/continue',
     mutate({ strict: true }),
@@ -9753,24 +9746,10 @@ export function registerSessionRoutes(
               failureCache: recoveryContinueFailureCache,
               isCancelled,
               restoreFor: (historyPageSize) =>
-                restoreSessionCore({
-                  action: 'load',
+                restoreColdRecoverySession({
                   runtime,
-                  workspaceCwd: runtime.workspaceCwd,
                   sessionId: requested.sessionId,
-                  archiveCoordinator,
-                  requestedSessionIdAdmission,
-                  assertRuntimeGenerationOpen:
-                    captureRuntimeGenerationAssertion(runtime),
-                  daemonLog,
-                  materializeLiveConversationDirectory:
-                    deps.materializeLiveConversationDirectory,
                   historyPageSize,
-                  liveReplayMode: undefined,
-                  compactedReplayMode: undefined,
-                  clientId: undefined,
-                  approvalMode: undefined,
-                  restoreSource: {},
                   isCancelled,
                 }),
             });
@@ -9975,6 +9954,24 @@ export function registerSessionRoutes(
     isSessionNotFoundError,
     logSessionRoutingFailure,
     inspectRestartRecoverySession,
+  });
+
+  attachRestartRecoveryAutoContinue(app, {
+    workspaceRegistry,
+    restartRecoveryCache,
+    archiveCoordinator,
+    failureCache: recoveryContinueFailureCache,
+    createSessionService: createWorkspaceRuntimeSessionService,
+    inspectSession: inspectRestartRecoverySession,
+    restoreSession: restoreColdRecoverySession,
+    onSessionRestored: deps.onSessionRestored,
+    getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: deps.getHostMemorySnapshot,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
+    ...(deps.daemonEnv !== undefined ? { environment: deps.daemonEnv } : {}),
+    daemonLog,
   });
 
   const workspaceSessionInfoHandler =
@@ -10516,6 +10513,16 @@ export function registerSessionRoutes(
         // originator for SSE echo routing. `null` = malformed id (already answered).
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
         let alreadyRecordedMidTurn = false;
         if (typeof messageId === 'string') {
           const previous = runtime.bridge.getMidTurnMessages(
@@ -10540,6 +10547,11 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
+        if (result.accepted && !alreadyRecordedMidTurn && !result.duplicate)
+          recordPromptLinkSent(
+            result.messageId,
+            result.messageId ? `${sessionId}:${result.messageId}` : undefined,
+          );
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(
