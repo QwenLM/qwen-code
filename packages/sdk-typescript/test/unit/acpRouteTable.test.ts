@@ -184,6 +184,30 @@ describe('acpRouteTable – matchRoute', () => {
         new URLSearchParams(),
       ),
     ).toEqual({ sessionId: 's2' });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=false'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: false });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=yes'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: 'yes' });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=true&requireIdle=false'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: ['true', 'false'] });
   });
 
   // ---- POST /session/:id/load → session/load --------------------------

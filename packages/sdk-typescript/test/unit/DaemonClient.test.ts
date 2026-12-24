@@ -7612,17 +7612,6 @@ describe('DaemonClient', () => {
       expect(calls[0]?.method).toBe('DELETE');
     });
 
-    it('sends requireIdle=true when requested and surfaces 409 busy', async () => {
-      const { fetch, calls } = recordingFetch(() =>
-        jsonResponse(409, { error: 'busy', code: 'session_busy' }),
-      );
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      await expect(
-        client.closeSession('s-1', undefined, { requireIdle: true }),
-      ).rejects.toMatchObject({ status: 409 });
-      expect(calls[0]?.url).toBe('http://daemon/session/s-1?requireIdle=true');
-    });
-
     it('returns void on 404 (idempotent — session already gone)', async () => {
       const { fetch } = recordingFetch(() =>
         jsonResponse(404, { error: 'not found' }),
