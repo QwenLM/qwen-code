@@ -19138,8 +19138,9 @@ describe('useLlmStream', () => {
           Object.assign(goalQueueRef.current, {
             getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
           });
+          let status = 'running';
           Object.assign(mockBackgroundShellRegistry, {
-            get: () => ({ status: 'completed' }),
+            get: () => ({ status }),
           });
           const { result, rerender, client } =
             renderQueuedNotifications(goalQueueRef);
@@ -19171,6 +19172,9 @@ describe('useLlmStream', () => {
               });
             }
           });
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          status = 'completed';
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(false);
           await act(async () => {
             shellCallback('awaited', '<awaited />', {
               shellId: 'bg_main',

@@ -8,6 +8,7 @@
 import { drainTranscriptSteps, runTranscriptSteps } from './cooperative.js';
 import { isNodeError } from '../../utils/errors.js';
 import { runLogger } from '../../utils/runLogger.js';
+import { StartupDiagnostics } from '../../startup/startupDiagnostics.js';
 import {
   applyTranscriptCompatibility,
   applyTranscriptCompatibilitySteps,
@@ -159,13 +160,14 @@ export class TranscriptRepository implements SessionWriterStateSource {
   async readForFork(
     filePath: string,
     sessionId: string,
+    options: { readonly signal?: AbortSignal } = {},
   ): Promise<Pick<
     ResumeTranscriptResult,
     'chain' | 'metadata' | 'fileHistorySnapshots' | 'contentReplacements'
   > | null> {
     return this.withBoundedIndex(
       filePath,
-      { consistency: 'flush-pending' },
+      { consistency: 'flush-pending', signal: options.signal },
       async (index, attempt) => {
         const { chain, fileHistorySnapshots, contentReplacements } =
           await runTranscriptSteps(
@@ -192,11 +194,13 @@ export class TranscriptRepository implements SessionWriterStateSource {
     options: ResumeTranscriptReadOptions,
   ): Promise<ResumeTranscriptResult | null> {
     const started = performance.now();
+    const diagnostics = new StartupDiagnostics(options.sessionId, filePath);
     runLogger.debug('[transcript.resume.read.started]', {
       session_id: options.sessionId,
     });
     try {
-      return await options.attempt.run(async () => {
+      return await diagnostics.operation('transcript.resume.read', () =>
+        options.attempt.run(async () => {
         if (options.consistency === 'flush-pending') {
           await this.beforeStrongRead?.(filePath);
         }
@@ -315,7 +319,8 @@ export class TranscriptRepository implements SessionWriterStateSource {
             options.attempt.retrySnapshot();
           }
         }
-      });
+      }),
+      );
     } catch (error) {
       runLogger.warn('[transcript.resume.read.failed]', {
         session_id: options.sessionId,

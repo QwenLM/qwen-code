@@ -29,10 +29,16 @@
                 </exclusion>
             </exclusions>
         </dependency>
-        <!-- managed-local enforces local-process exclusively; omit external, ssh and static providers. -->
+        <!-- managed-local runs local-process plus the external-workspace companion
+             provider; omit ssh and static providers. -->
         <dependency>
             <groupId>com.alibaba</groupId>
             <artifactId>qwen-managed-agent-runtime-local</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>qwen-managed-agent-runtime-external</artifactId>
             <scope>runtime</scope>
         </dependency>
         <!-- Re-declare optional server runtime dependencies used by managed-local

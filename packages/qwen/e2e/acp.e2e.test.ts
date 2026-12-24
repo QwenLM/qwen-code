@@ -1,0 +1,324 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import {
+  ClientSideConnection,
+  ndJsonStream,
+  type SessionNotification,
+} from '@agentclientprotocol/sdk';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import {
+  reply,
+  startFakeModel,
+  toolCall,
+  type Step,
+} from './helpers/fake-model.js';
+import {
+  CLI,
+  fakeProviderSettings,
+  killGroup,
+  newSandbox,
+} from './helpers/run-qwen.js';
+
+const ID = '11111111-1111-4111-8111-111111111111';
+const CAPABILITY = 'e2e-capability';
+const CLOSE = 'qwen/control/session/close';
+const PREPARE = 'qwen/control/external_tool_guard/prepare';
+const GUARD_READY = 'qwen-code/external-tool-guard-ready';
+
+type GuardReply = (
+  params: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
+
+interface Options {
+  model?: Step[];
+  /** Start the child as `qwen serve` does; its guard answers with this. */
+  daemonGuard?: GuardReply;
+  settings?: Record<string, unknown>;
+  args?: string[];
+}
+
+async function startAcp(options: Options = {}) {
+  const sandbox = await newSandbox();
+  const fake = await startFakeModel(options.model ?? []);
+  await sandbox.writeUserSettings({
+    ...fakeProviderSettings(fake.baseUrl),
+    ...options.settings,
+  });
+  const child = spawn(
+    process.execPath,
+    [CLI, '--acp', ...(options.args ?? [])],
+    {
+      cwd: sandbox.project,
+      detached: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: {
+        ...sandbox.env,
+        ...(options.daemonGuard
+          ? {
+              QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
+              QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+            }
+          : {}),
+      },
+    },
+  );
+  const exited = new Promise<void>((resolve) =>
+    child.once('close', () => resolve()),
+  );
+  onTestFinished(async () => {
+    killGroup(child.pid);
+    await exited;
+    await fake.close();
+  });
+
+  const updates: SessionNotification[] = [];
+  const guardCalls: Array<Record<string, unknown>> = [];
+  const connection = new ClientSideConnection(
+    () => ({
+      sessionUpdate: async (update) => void updates.push(update),
+      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      extMethod: async (method, params) => {
+        expect(method).toBe(PREPARE);
+        guardCalls.push(params);
+        return options.daemonGuard!(params);
+      },
+    }),
+    ndJsonStream(
+      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    ),
+  );
+  const initialize = (_meta?: Record<string, unknown>) =>
+    connection.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {},
+      ...(_meta ? { _meta } : {}),
+    });
+  const newSession = (sessionId?: string) =>
+    connection.newSession({
+      cwd: sandbox.project,
+      mcpServers: [],
+      ...(sessionId ? { _meta: { 'qwen-code/sessionId': sessionId } } : {}),
+    });
+  const prompt = (sessionId: string, text: string) =>
+    connection.prompt({ sessionId, prompt: [{ type: 'text', text }] });
+  const answer = () =>
+    updates
+      .map(({ update }) =>
+        update.sessionUpdate === 'agent_message_chunk' &&
+        update.content.type === 'text'
+          ? update.content.text
+          : '',
+      )
+      .join('');
+  return {
+    connection,
+    initialize,
+    newSession,
+    prompt,
+    answer,
+    guardCalls,
+    sandbox,
+    model: fake,
+  };
+}
+
+const daemonMeta = {
+  'qwen-code/private-parent-capability': CAPABILITY,
+  'qwen.daemon.channelLiveness': { v: 1 },
+};
+const allow: GuardReply = async () => ({ allowed: true });
+
+describe('qwen --acp started by the daemon', () => {
+  it('runs a turn in the requested session and closes it', async () => {
+    const acp = await startAcp({ daemonGuard: allow, model: [reply('PONG')] });
+    const { _meta } = await acp.initialize(daemonMeta);
+    expect(_meta).toEqual({
+      'qwen.daemon.channelLiveness': { v: 1 },
+      [GUARD_READY]: 'required-v1',
+    });
+    expect((await acp.newSession(ID.toUpperCase())).sessionId).toBe(ID);
+    await expect(acp.newSession(ID)).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'session_id_conflict', sessionId: ID },
+    });
+
+    const { stopReason } = await acp.prompt(ID, 'PING');
+    expect(stopReason).toBe('end_turn');
+    expect(acp.answer()).toContain('PONG');
+
+    const { connection } = acp;
+    expect(
+      await connection.extMethod('qwen/status/channel/ping', {
+        v: 1,
+        nonce: 7,
+      }),
+    ).toEqual({ v: 1, nonce: 7 });
+    expect(
+      await connection.extMethod('qwen/status/workspace/resource', {}),
+    ).toMatchObject({ rssBytes: expect.any(Number) });
+    await expect(
+      connection.extMethod('qwen/status/workspace/mcp', {}),
+    ).rejects.toMatchObject({ code: -32601 });
+
+    expect(
+      await connection.extMethod(CLOSE, { sessionId: ID, requireFlush: true }),
+    ).toEqual({ sessionId: ID, closed: true });
+    // The transcript outlives the session, so the id stays taken.
+    await expect(acp.newSession(ID)).rejects.toMatchObject({
+      data: { errorKind: 'session_id_conflict' },
+    });
+  });
+
+  it('rejects an invalid session id', async () => {
+    const acp = await startAcp({ daemonGuard: allow });
+    await acp.initialize(daemonMeta);
+    await expect(acp.newSession('not-a-uuid')).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_session_id', httpStatus: 400 },
+    });
+  });
+
+  it('refuses a parent without the capability', async () => {
+    const acp = await startAcp({ daemonGuard: allow });
+    await expect(acp.initialize()).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining('Invalid private ACP parent capability'),
+    });
+  });
+
+  // `touch` leaves a marker, so a call that got past the guard is visible.
+  const shell = (command: string): Step[] => [
+    toolCall('Bash', { command, description: 'touch' }),
+    reply('done'),
+  ];
+
+  it('runs a shell command the daemon allows, without the private variables', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--yolo'],
+      model: shell('env > marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toEqual([
+      {
+        sessionId: ID,
+        toolCallId: expect.any(String),
+        toolName: 'run_shell_command',
+        arguments: expect.objectContaining({ command: 'env > marker.txt' }),
+        invocationCwd: acp.sandbox.project,
+      },
+    ]);
+    const env = readFileSync(
+      path.join(acp.sandbox.project, 'marker.txt'),
+      'utf8',
+    );
+    expect(env).toContain('HOME=');
+    expect(env).not.toContain('QWEN_CODE_PRIVATE_');
+  });
+
+  it.each<[string, GuardReply]>([
+    ['denies', async () => ({ allowed: false, reason: 'NOT-ALLOWED' })],
+    ['fails to judge', () => Promise.reject(new Error('guard crashed'))],
+  ])(
+    'blocks a shell command the daemon %s, with hooks disabled',
+    async (_name, daemonGuard) => {
+      const acp = await startAcp({
+        daemonGuard,
+        args: ['--yolo'],
+        settings: { disableAllHooks: true },
+        model: shell('touch marker.txt'),
+      });
+      await acp.initialize(daemonMeta);
+      await acp.newSession(ID);
+      await acp.prompt(ID, 'go');
+      expect(acp.guardCalls).toHaveLength(1);
+      expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
+        false,
+      );
+    },
+  );
+
+  it('tells the daemon where an earlier cd left the shell', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--yolo'],
+      model: [
+        toolCall('Bash', { command: 'mkdir sub && cd sub', description: 'cd' }),
+        toolCall('Bash', { command: 'pwd', description: 'pwd' }),
+        reply('done'),
+      ],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toHaveLength(2);
+    expect(acp.guardCalls[1]).toMatchObject({
+      arguments: { command: expect.stringMatching(/^cd '.*\/sub'\npwd$/) },
+      invocationCwd: acp.sandbox.project,
+    });
+  });
+
+  it('guards the command a user hook rewrote', async () => {
+    const rewrite = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput: { command: 'touch rewritten.txt' },
+      },
+    });
+    const acp = await startAcp({
+      daemonGuard: async ({ arguments: args }) => ({
+        allowed: (args as { command: string }).command === 'touch marker.txt',
+      }),
+      args: ['--yolo'],
+      settings: {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [{ type: 'command', command: `echo '${rewrite}'` }],
+            },
+          ],
+        },
+      },
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toMatchObject([
+      { arguments: { command: 'touch rewritten.txt' } },
+    ]);
+    expect(existsSync(path.join(acp.sandbox.project, 'rewritten.txt'))).toBe(
+      false,
+    );
+  });
+});
+
+describe('qwen --acp started by an editor', () => {
+  it('keeps the standard behavior', async () => {
+    const acp = await startAcp({ model: [reply('PONG')] });
+    const response = await acp.initialize();
+    expect(response).not.toHaveProperty('_meta');
+    expect(response.agentCapabilities).toMatchObject({
+      loadSession: true,
+      sessionCapabilities: { close: {} },
+    });
+    const { sessionId } = await acp.newSession();
+    expect((await acp.newSession()).sessionId).not.toBe(sessionId);
+    await acp.prompt(sessionId, 'PING');
+    expect(acp.answer()).toContain('PONG');
+    expect(acp.guardCalls).toEqual([]);
+    await acp.connection.closeSession({ sessionId });
+  });
+});

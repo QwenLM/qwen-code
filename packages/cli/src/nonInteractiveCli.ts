@@ -111,6 +111,7 @@ import {
   finishTurnTiming,
   getActiveTurnTiming,
 } from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
@@ -802,6 +803,21 @@ export async function runNonInteractive(
     );
     const queuedGoalTurns: HeadlessGoalTurn[] = [];
     let activeGoalTurn: HeadlessGoalTurn | undefined;
+    const buildGoalTurnParts = async (turn: HeadlessGoalTurn) => {
+      const turnWithStages = config.isGoalStagesEnabled?.()
+        ? {
+            ...turn,
+            goalStages: {
+              enabled: true,
+              stages: await readGoalStages(config.getSessionId?.() ?? ''),
+            },
+          }
+        : turn;
+      return buildGoalContinuationParts(
+        turnWithStages,
+        config.getToolRegistry?.(),
+      );
+    };
     let goalRuntimeUnsubscribe: (() => void) | undefined;
     const emitGoalSnapshot = (snapshot: GoalSnapshotV2) => {
       adapter.processEvent({
@@ -1555,10 +1571,7 @@ export async function runNonInteractive(
                 );
               }
               markGoalTurnDelivered(activeGoalTurn);
-              initialPartList = buildGoalContinuationParts(
-                activeGoalTurn,
-                config.getToolRegistry?.(),
-              );
+              initialPartList = await buildGoalTurnParts(activeGoalTurn);
               slashHandled = true;
               break;
             }
@@ -2862,10 +2875,7 @@ export async function runNonInteractive(
                 currentMessages = [
                   {
                     role: 'user',
-                    parts: buildGoalContinuationParts(
-                      nextGoalTurn,
-                      config.getToolRegistry?.(),
-                    ),
+                    parts: await buildGoalTurnParts(nextGoalTurn),
                   },
                 ];
                 hasUnsentToolResponse = false;
@@ -2900,10 +2910,7 @@ export async function runNonInteractive(
               currentMessages = [
                 {
                   role: 'user',
-                  parts: buildGoalContinuationParts(
-                    nextGoalTurn,
-                    config.getToolRegistry?.(),
-                  ),
+                  parts: await buildGoalTurnParts(nextGoalTurn),
                 },
               ];
               hasUnsentToolResponse = false;

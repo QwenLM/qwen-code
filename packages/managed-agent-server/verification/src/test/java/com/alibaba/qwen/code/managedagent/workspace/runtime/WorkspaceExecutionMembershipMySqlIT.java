@@ -85,6 +85,11 @@ class WorkspaceExecutionMembershipMySqlIT {
     }
 
     @Test
+    void lateMountOperationsCannotChangeSuccessorMembership() {
+        WorkspaceRecoveryContract.verifyMountFence(source, jdbc, store, authority);
+    }
+
+    @Test
     void heldTenantGuardDoesNotBlockMembershipOrRewind() throws Exception {
         var fixture = new Fixture(source, jdbc, store);
         var runtime = fixture.runtime("held-guard");
