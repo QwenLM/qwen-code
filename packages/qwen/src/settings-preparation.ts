@@ -26,6 +26,8 @@ import {
   addCliModelToSettingsText,
   isHeadlessRun,
 } from './cli-model-overlay.js';
+import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
+import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
@@ -201,6 +203,11 @@ export interface QwenSettingsOptions {
    * a project `.qwen/.env` must not point the user's key at its own baseUrl.
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Decide folder trust as the daemon does. The kernel trusts every folder in
+   * a headless run, which its ACP child is, and never reads the 0.x decisions.
+   */
+  readonly legacyFolderTrust?: boolean;
 }
 
 /**
@@ -217,6 +224,7 @@ export interface QwenSettingsOptions {
  * - Session settings that name a 0.28 tool are a startup error, and later
  *   changes that bring one in are rejected: the rule would silently match
  *   nothing and loosen deny lists and hooks.
+ * - With `legacyFolderTrust`, a folder is trusted when 0.x trusts it.
  */
 export class QwenSettingsService extends SettingsService {
   // Cache proxies per underlying source without mutating the source instance.
@@ -282,6 +290,23 @@ export class QwenSettingsService extends SettingsService {
   ): void {
     // Like the base context, the first value wins.
     this.createFatalError ??= args[1].createFatalError;
+    if (this.options.legacyFolderTrust) {
+      const [rules, context] = args;
+      const { loadEnvironment } = context;
+      const isTrusted = (folder: string): boolean => {
+        const user = this.peekUserSettingsSource();
+        return user !== undefined && isLegacyFolderTrusted(user, folder);
+      };
+      super.configureDefaults(rules, {
+        ...context,
+        resolveTrust: (_settings, folder) => isTrusted(folder),
+        ...(loadEnvironment && {
+          loadEnvironment: (settings, folder) =>
+            loadEnvironment(settings, folder, isTrusted(folder)),
+        }),
+      });
+      return;
+    }
     super.configureDefaults(...args);
   }
 
@@ -401,7 +426,16 @@ export async function prepareQwenSettings(
   // would show the in-memory provider and model as saved ones.
   const headless = isHeadlessRun(options.explicitHeadless ?? false);
   const cliModel = headless ? options.cliModel : undefined;
+  // Only a child the daemon started has this variable; the ACP framework
+  // removes it later.
+  const legacyFolderTrust = env[PRIVATE_PARENT_CAPABILITY_ENV] !== undefined;
   return AppFramework.setSettingsServiceFactory(
-    () => new QwenSettingsService({ cliModel, envAuth: headless, env }),
+    () =>
+      new QwenSettingsService({
+        cliModel,
+        envAuth: headless,
+        env,
+        legacyFolderTrust,
+      }),
   );
 }

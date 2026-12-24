@@ -55,6 +55,15 @@ describe('session approval mode', () => {
 
   it('enters plan with an execution mode and leaves it again', async () => {
     const { set } = setup();
+    expect(await set({ mode: 'plan' })).toEqual({
+      previous: 'default',
+      current: 'plan',
+      planExecutionMode: 'default',
+    });
+    expect(await set({ mode: 'default' })).toEqual({
+      previous: 'plan',
+      current: 'default',
+    });
     expect(await set({ mode: 'yolo', planMode: true })).toEqual({
       previous: 'default',
       current: 'plan',

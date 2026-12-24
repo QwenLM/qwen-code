@@ -2005,6 +2005,9 @@ importers:
       '@qwen-code/serve':
         specifier: workspace:*
         version: link:../serve
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2

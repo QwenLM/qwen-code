@@ -5,7 +5,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -92,6 +92,12 @@ function createSession(url: string): Promise<Response> {
     });
     return res.status === 503 ? undefined : res;
   });
+}
+
+/** A hook that leaves a file outside the project. */
+function touch(sandbox: Sandbox, name: string) {
+  const command = `touch '${path.join(sandbox.root, name)}'`;
+  return { hooks: [{ type: 'command', command }] };
 }
 
 async function startServe(sandbox: Sandbox, args: string[]) {
@@ -196,6 +202,56 @@ describe('qwen serve', () => {
     expect((await createSession(url)).status).toBe(200);
     await stop();
   });
+
+  // The daemon records folder trust where 0.x does; the kernel looks elsewhere.
+  it.each([
+    ['no decision', undefined, false],
+    ['DO_NOT_TRUST', 'DO_NOT_TRUST', false],
+    ['TRUST_FOLDER', 'TRUST_FOLDER', true],
+  ])(
+    'gates approval modes and project hooks by folder trust: %s',
+    async (_name, level, trusted) => {
+      const sandbox = await newSandbox();
+      await sandbox.writeUserSettings({
+        ...fakeProviderSettings('http://127.0.0.1:9/v1'),
+        security: { folderTrust: { enabled: true } },
+        hooks: { SessionStart: [touch(sandbox, 'user-hook')] },
+      });
+      if (level) {
+        await fs.writeFile(
+          path.join(sandbox.home, '.qwen', 'trustedFolders.json'),
+          JSON.stringify({ [sandbox.project]: level }),
+        );
+      }
+      await fs.mkdir(path.join(sandbox.project, '.qwen'));
+      await fs.writeFile(
+        path.join(sandbox.project, '.qwen', 'settings.json'),
+        JSON.stringify({
+          hooks: { SessionStart: [touch(sandbox, 'project-hook')] },
+        }),
+      );
+      const { url, stop } = await startServe(sandbox, []);
+      expect((await createSession(url)).status).toBe(200);
+
+      const yolo = await request(`${url}/session/${ID}/approval-mode`, 'POST', {
+        mode: 'yolo',
+      });
+      expect(yolo.status).toBe(trusted ? 200 : 403);
+      if (!trusted) {
+        expect(await yolo.json()).toMatchObject({ code: 'trust_gate' });
+      }
+
+      // The user's own hook shows that hooks ran at all.
+      const ran = (name: string) => existsSync(path.join(sandbox.root, name));
+      await until('the hooks', () =>
+        ran('user-hook') && (!trusted || ran('project-hook'))
+          ? true
+          : undefined,
+      );
+      await stop();
+      expect(ran('project-hook')).toBe(trusted);
+    },
+  );
 
   it.each([
     ['--experimental-lsp', []],

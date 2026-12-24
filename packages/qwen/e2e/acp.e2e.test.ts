@@ -375,6 +375,24 @@ describe('qwen --acp started by the daemon', () => {
     },
   );
 
+  it('asks the daemon about a shell command in an untrusted folder', async () => {
+    const acp = await startAcp({
+      daemonGuard: async () => ({ allowed: false, reason: 'NOT-ALLOWED' }),
+      settings: {
+        security: { folderTrust: { enabled: true } },
+        permissions: { allow: ['Bash(touch:*)'] },
+      },
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toHaveLength(1);
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
+      false,
+    );
+  });
+
   it('tells the daemon where an earlier cd left the shell', async () => {
     const acp = await startAcp({
       daemonGuard: allow,

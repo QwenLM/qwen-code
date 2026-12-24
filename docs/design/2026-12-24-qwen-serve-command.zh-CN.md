@@ -69,6 +69,14 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 会话自己改变模式时（例如用户批准计划后离开 plan），子进程会发送 `qwen/notify/session/mode-update`。没有它，agent 已经在改文件时 Web Shell 仍会显示 plan。只有 daemon 启动的子进程才会发送。
 - 因目录不受信任而被拒绝的模式返回 `-32003`，带 `errorKind: 'trust_gate'`，与 0.x 一致。其他拒绝返回 `-32602` 和内核给出的消息。
 
+### 目录信任
+
+内核在 headless 运行时信任所有目录，而通过管道启动的子进程就属于这种情况。内核还把信任决定存在 `permissions.trustDirectories`，daemon 和 Web Shell 用的则是 0.x 的 `trustedFolders.json`。如果不处理，用户标为 `DO_NOT_TRUST` 的目录也能切换到 `yolo`，并执行项目设置里的 hook。
+
+因此，daemon 启动的子进程按 0.x 的规则判定信任：用户设置没有打开 `security.folderTrust.enabled` 时信任所有目录；打开后，由 `trustedFolders.json` 里最具体的一条决定。没有对应条目，或文件无法读取，都视为不信任。判定由设置服务给出，所以审批模式、项目设置、hook 和 MCP 服务器都遵循它。`qwen -p` 和编辑器启动的 `qwen --acp` 仍用内核的规则。
+
+在不受信任的目录里，内核拒绝执行交互式会话的所有 hook，而 daemon 的工具守卫就是一个 hook。子进程通过内核提供给产品的工厂安装自己的 hook runner，让守卫和用户自己的 hook 照常执行，与 0.x 一致。用户的 `agent` 类型 hook 仍不执行，因为放行会延伸到它调用的工具。
+
 ### 未捕获的错误
 
 终端在读取或调整大小时关闭，`node-pty` 会以未捕获异常的形式报告。和 0.x 入口一样，`serve` 会忽略这类异常，关闭 Web Shell 终端不会结束 daemon。其他未捕获异常会打印出来，并以状态码 1 退出。
@@ -78,6 +86,7 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 在内核版本跟随发布版本之前，`qwen --version` 和 daemon 显示的版本不同。
 - 依赖子进程尚未实现的私有方法的 daemon 功能会返回 `-32601`。
 - `--managed` 只把 `packages/cli` 下的入口识别为源码目录，因此从源码运行新 CLI 时，它的开发模式不生效。
+- 子进程只从用户设置读取 `security.folderTrust.enabled`。内核不读取 0.x 的系统设置文件，所以仅在系统设置里打开的目录信任对子进程不生效。
 - 新 CLI 的 CI 会在 `packages/serve` 变化时运行，但只改动 `packages/serve` 所依赖的包时不会运行。
 
 ## 验证
@@ -91,6 +100,7 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 四个选项和 `--channel` 会被点名拒绝，状态码非 0。
 - 会话内离开 plan 会通知到 daemon。
 - 切换审批模式会生效：`default` 在执行 shell 命令前询问，`yolo` 不询问。
+- 打开目录信任后，没有决定或标为 `DO_NOT_TRUST` 的目录会以 `trust_gate` 拒绝 `yolo`，也不执行项目 hook，但 daemon 的工具守卫和用户的 hook 照常执行；受信任的目录两者都允许。
 - 设置里的渠道会给出提示，其余功能正常。
 - `qwen -p` 和 `qwen --acp` 除 worker 角色表和命令名之外不加载 daemon 代码。
 - 服务停止后没有遗留进程。

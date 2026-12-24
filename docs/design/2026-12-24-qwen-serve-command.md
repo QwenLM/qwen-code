@@ -69,6 +69,14 @@ Web Shell sends an approval mode with every new session, and the daemon applies 
 - When the session changes its mode by itself, for example by leaving plan once the user approves it, the child sends `qwen/notify/session/mode-update`. Without it Web Shell would keep showing plan while the agent already edits files. Only a child the daemon started sends it.
 - A mode refused because the folder is not trusted answers `-32003` with `errorKind: 'trust_gate'`, as in 0.x. Any other refusal answers `-32602` with the kernel's message.
 
+### Folder trust
+
+The kernel trusts every folder in a headless run, and a child started over pipes is one. It also keeps its decisions in `permissions.trustDirectories`, while the daemon and Web Shell use the 0.x `trustedFolders.json`. Left alone, a folder the user marked `DO_NOT_TRUST` could switch to `yolo` and run the hooks in its project settings.
+
+A child the daemon started therefore decides trust by the 0.x rules: every folder is trusted unless the user settings turn `security.folderTrust.enabled` on, and then the most specific entry in `trustedFolders.json` decides. No entry, or a file that cannot be read, means not trusted. The settings service supplies the decision, so approval modes, project settings, hooks and MCP servers all follow it. `qwen -p` and a `qwen --acp` that an editor starts keep the kernel's rule.
+
+In an untrusted folder the kernel refuses to run every hook of an interactive session, and the daemon's tool guard is a hook. The child installs its own hook runner, through the factory the kernel offers products, that still runs the guard and the user's own hooks, as 0.x does. The user's `agent` hooks stay off, since the exemption would reach the tools they run.
+
 ### Uncaught errors
 
 `node-pty` reports a terminal that closed during a read or resize as an uncaught exception. As in the 0.x entry, `serve` ignores those, so closing a Web Shell terminal does not end the daemon. Any other uncaught exception prints and exits with status 1.
@@ -78,6 +86,7 @@ Web Shell sends an approval mode with every new session, and the daemon applies 
 - `qwen --version` and the daemon show different versions until the kernel version follows the release.
 - Daemon features built on private methods the child does not implement answer `-32601`.
 - `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
+- The child reads `security.folderTrust.enabled` only from the user settings. The kernel does not read the 0.x system settings files, so folder trust that only those turn on does not reach the child.
 - The new CLI's CI runs for changes in `packages/serve`, but not for changes only in the packages `packages/serve` builds on.
 
 ## Validation
@@ -91,6 +100,7 @@ Acceptance:
 - The four options and `--channel` are refused by name with a non-zero status.
 - Leaving plan inside a session reaches the daemon.
 - A switched approval mode takes effect: `default` asks before a shell command and `yolo` does not.
+- With folder trust on, a folder without a decision or marked `DO_NOT_TRUST` refuses `yolo` with `trust_gate` and does not run project hooks, while the daemon's tool guard and the user's hooks still run; a trusted one allows both.
 - Channels in settings are reported and everything else works.
 - `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.
 - No process is left after the server stops.
