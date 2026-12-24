@@ -1087,6 +1087,67 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     ).not.toBeNull();
   });
 
+  it('keeps the draft and re-enables submission when a pending reply fails after a remount', async () => {
+    const store = createPrPanelDraftStore();
+    let rejectSubmit!: (err: Error) => void;
+    const onReplyToThread = vi.fn(
+      (_threadId: string, _body: string) =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSubmit = reject;
+        }),
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#45';
+    const props = {
+      discussion: sampleDiscussion(),
+      canReplyToThreads: true,
+      onReplyToThread,
+      draftKey,
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    act(() =>
+      byTestIdIn(first.container, 'pr-review-thread-reply-open-PRRT_1').click(),
+    );
+    act(() =>
+      setControlValue(
+        byTestIdIn<HTMLTextAreaElement>(
+          first.container,
+          'pr-review-thread-reply-input-PRRT_1',
+        ),
+        'draft kept on failure',
+      ),
+    );
+    act(() =>
+      byTestIdIn(
+        first.container,
+        'pr-review-thread-reply-submit-PRRT_1',
+      ).click(),
+    );
+    first.unmount();
+
+    const second = mountTimeline(props);
+    await act(async () => {
+      rejectSubmit(new Error('Network timeout'));
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).pendingReplies).toEqual({});
+    expect(store.get(draftKey).replyDrafts).toEqual({
+      PRRT_1: 'draft kept on failure',
+    });
+    const input = byTestIdIn<HTMLTextAreaElement>(
+      second.container,
+      'pr-review-thread-reply-input-PRRT_1',
+    );
+    expect(input.value).toBe('draft kept on failure');
+    expect(input.disabled).toBe(false);
+    expect(
+      byTestIdIn<HTMLButtonElement>(
+        second.container,
+        'pr-review-thread-reply-submit-PRRT_1',
+      ).disabled,
+    ).toBe(false);
+  });
+
   it('isolates drafts by the stable PR identity key', () => {
     const store = createPrPanelDraftStore();
     const baseProps = {

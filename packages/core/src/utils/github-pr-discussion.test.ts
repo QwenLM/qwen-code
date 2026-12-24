@@ -496,8 +496,9 @@ describe('github-pr-discussion', () => {
     expect(res.kind).toBe('ok');
     const queryArg =
       lastExecCall().args.find((a) => a.startsWith('query=')) ?? '';
-    expect(queryArg).toContain('comments(first: 20)');
-    expect(queryArg).toContain('totalCount');
+    expect(queryArg).toMatch(
+      /comments\(first: 20\)\s*\{\s*totalCount\s+pageInfo\s*\{\s*hasNextPage/,
+    );
     expect(queryArg).toContain('latestComments: comments(last: 5)');
   });
 
