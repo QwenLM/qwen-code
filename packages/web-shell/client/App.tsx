@@ -535,6 +535,7 @@ import {
   type ImageTabSource,
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
+import * as teamTabs from './components/team/team-tab-persistence';
 import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
@@ -2245,6 +2246,7 @@ type PersistedArtifactPanelTab =
       Extract<ArtifactPanelTab, { kind: 'workflow' }>,
       'id' | 'kind' | 'title' | 'sessionId'
     >
+  | teamTabs.TeamPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2607,6 +2609,8 @@ function parsePersistedArtifactPanelTab(
         kind: 'workflow',
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
+    case 'team':
+      return teamTabs.parsePersistedTeamTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2784,6 +2788,8 @@ function serializeArtifactPanelTabs(
           : [];
       case 'workflow':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
+      case 'team':
+        return [teamTabs.serializePersistedTeamTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'change_overview':
@@ -8290,14 +8296,15 @@ export function App({
       const retainedTabs = artifactPanelTabsRef.current.filter(
         (tab) =>
           previousSessionId === nextSessionId &&
-          trajectoryAvailable &&
-          tab.kind === 'trajectory' &&
-          tab.loadPage ===
-            createTrajectoryPageLoader(
-              workspace.client,
-              tab.sessionId,
-              sessionContextKey(connection.sessionContext),
-            ),
+          ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+            (trajectoryAvailable &&
+              tab.kind === 'trajectory' &&
+              tab.loadPage ===
+                createTrajectoryPageLoader(
+                  workspace.client,
+                  tab.sessionId,
+                  sessionContextKey(connection.sessionContext),
+                ))),
       );
       setArtifactPanelTabs(
         retainedTabs.map((tab) =>
@@ -8716,6 +8723,8 @@ export function App({
                       sessionAgentTraceSupported)
                     ? tab
                     : undefined;
+                case 'team':
+                  return teamTabs.restoreTeamTab(tab, connection.sessionId);
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -9241,6 +9250,22 @@ export function App({
         );
         return;
       }
+      if (request.kind === 'team') {
+        const tab = teamTabs.createTeamPanelTab(
+          request,
+          connection.sessionId,
+          connection.workspaceCwd,
+        );
+        if (!tab) return;
+        rememberArtifactPanelTrigger();
+        setArtifactPanelTabs((t) => teamTabs.upsertTeamPanelTab(t, tab));
+        setActiveArtifactPanelTabId(tab.id);
+        setArtifactPanelWidth((w) =>
+          artifactPanelOpenRef.current ? w : getDefaultReviewPanelWidth(),
+        );
+        setArtifactPanelOpen(true);
+        return;
+      }
       const previewUrl =
         webPreviewAvailable &&
         request.artifact.metadata?.['artifactType'] !==
@@ -9334,6 +9359,7 @@ export function App({
       webPreviewAvailable,
       workspace.baseUrl,
       connection.sessionId,
+      connection.workspaceCwd,
       rememberArtifactPanelTrigger,
     ],
   );
@@ -13458,6 +13484,16 @@ export function App({
     },
     [selectWelcomeModel],
   );
+  const advanceComposerSource = useCallback((changingTarget: boolean) => {
+    const draft = subscriptionDraftModelRef.current;
+    if (
+      !changingTarget &&
+      draft?.sourceVersion === composerSourceVersionRef.current
+    ) {
+      draft.sourceVersion += 1;
+    }
+    composerSourceVersionRef.current += 1;
+  }, []);
   /**
    * Whether a local action must be held back because a Goal owns the session.
    * Reads the latest connection through the ref so callers get the gate as of
@@ -19053,23 +19089,13 @@ export function App({
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
         // intent.
-        const changingTarget =
-          !sameTarget ||
-          pendingSessionContextRef.current?.kind === 'standalone';
+        const changingTarget = !sameTarget || sessionIsStandalone;
         if (!sameTarget) pendingManualTitleRef.current = undefined;
         if (changingTarget) explicitWelcomeSelection.current = undefined;
         if (changingTarget && targetCwd) {
           await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
-        const subscriptionDraft = subscriptionDraftModelRef.current;
-        if (
-          sameTarget &&
-          pendingSessionContextRef.current?.kind !== 'standalone' &&
-          subscriptionDraft?.sourceVersion === composerSourceVersionRef.current
-        ) {
-          subscriptionDraft.sourceVersion += 1;
-        }
-        composerSourceVersionRef.current += 1;
+        advanceComposerSource(changingTarget);
         selectedWorkspaceCwdRef.current = workspaceCwd;
         setSelectedWorkspaceCwd(workspaceCwd);
         setPendingSessionContext(
@@ -19087,7 +19113,12 @@ export function App({
         }
       }
     },
-    [createNewSession, setPendingSessionContext],
+    [
+      advanceComposerSource,
+      createNewSession,
+      sessionIsStandalone,
+      setPendingSessionContext,
+    ],
   );
 
   /** Refreshes once and switches only from the accepted capability snapshot. */
@@ -19502,13 +19533,13 @@ export function App({
       void createNewSession({ kind: 'global' });
       return;
     }
-    const sameTarget = pendingSessionContextRef.current?.kind === 'standalone';
+    const sameTarget = sessionIsStandalone;
     if (!sameTarget) {
       pendingManualTitleRef.current = undefined;
       explicitWelcomeSelection.current = undefined;
       await editorRef.current?.carryDraftToWorkspace?.('standalone');
     }
-    composerSourceVersionRef.current += 1;
+    advanceComposerSource(!sameTarget);
     selectedWorkspaceCwdRef.current = undefined;
     setSelectedWorkspaceCwd(undefined);
     setPendingSessionContext({ kind: 'standalone' });
@@ -19516,7 +19547,12 @@ export function App({
       gitModeIntentRef.current = { mode: 'current' };
       setGitModeIntent({ mode: 'current' });
     }
-  }, [createNewSession, setPendingSessionContext]);
+  }, [
+    advanceComposerSource,
+    createNewSession,
+    sessionIsStandalone,
+    setPendingSessionContext,
+  ]);
   const handleCreateComposerScratchWorkspace = useCallback(() => {
     void handleCreateScratchWorkspace();
   }, [handleCreateScratchWorkspace]);
@@ -25299,7 +25335,7 @@ export function App({
           e.preventDefault();
           return;
         }
-        if (e.key === 'y') {
+        if (e.key === 'y' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleRetry();
           return;
@@ -25308,7 +25344,7 @@ export function App({
     };
     window.addEventListener('keydown', onGlobalShortcut, true);
     return () => window.removeEventListener('keydown', onGlobalShortcut, true);
-  }, [interactionBlocked, handleClearScreen, handleRetry, store, t]);
+  }, [interactionBlocked, handleClearScreen, handleRetry, portalRoot]);
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
@@ -27993,6 +28029,8 @@ export function App({
     unavailableModels,
     mountUnavailableModelTooltip,
     workflow: goalStagesWorkflow.panelWorkflow,
+    teamPanelMessages: toolActivityMessages,
+    onOpenTeamMemberSession: openSessionPanel,
     onImageIngestionNotice: pushToast,
     deferSubagentMount,
     onClose: closeArtifactPanel,
@@ -29502,13 +29540,11 @@ export function App({
                         workspaceCwd,
                         workspacesRef.current,
                       );
-                    const changingTarget =
-                      !sameTarget ||
-                      pendingSessionContextRef.current?.kind === 'standalone';
+                    const changingTarget = !sameTarget || sessionIsStandalone;
                     if (changingTarget) {
                       explicitWelcomeSelection.current = undefined;
                     }
-                    composerSourceVersionRef.current += 1;
+                    advanceComposerSource(changingTarget);
                     selectedWorkspaceCwdRef.current = workspaceCwd;
                     setSelectedWorkspaceCwd(workspaceCwd);
                     setPendingSessionContext(
