@@ -434,6 +434,7 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
+import * as toolCeiling from './session/tool-ceiling.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
@@ -7854,6 +7855,13 @@ class QwenAgent implements Agent {
   }
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
+    return this.runPrompt(params);
+  }
+
+  private async runPrompt(
+    params: PromptRequest,
+    restricted?: toolCeiling.RestrictedTurnCapture,
+  ): Promise<PromptResponse> {
     if (this.workspaceChangeInFlight > 0) {
       throw new RequestError(
         -32000,
@@ -7866,6 +7874,7 @@ class QwenAgent implements Agent {
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
+    toolCeiling.validateToolCeiling(params);
     const sanitizedParams = { ...params, sessionId };
     const meta =
       params._meta && typeof params._meta === 'object'
@@ -8041,6 +8050,16 @@ class QwenAgent implements Agent {
     }
     calls.add(call);
     try {
+      if (restricted) {
+        return await session.prompt(
+          sanitizedParams,
+          undefined,
+          call.controller.signal,
+          undefined,
+          undefined,
+          restricted,
+        );
+      }
       const execute = () =>
         session.prompt(
           sanitizedParams,
@@ -10832,6 +10851,15 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
+      case 'qwen/control/session/restrictedTurn':
+        return toolCeiling.runRestrictedTurn(
+          params,
+          this.isTrustedManagedParent() ? sessionConfig : undefined,
+          (id) =>
+            !this.activePromptCalls.has(id) &&
+            this.sessions.get(id)?.isIdle() === true,
+          (request, capture) => this.runPrompt(request, capture),
+        );
       case TURN_SKILL_LEASE_METHOD: {
         const key = params['key'];
         if (
