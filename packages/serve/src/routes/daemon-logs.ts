@@ -125,7 +125,7 @@ const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const GLUED_AFTER_REDACTED_QUOTE_RE =
-  /(["']\[REDACTED\]\\*["'])([A-Za-z0-9_]+(?:[._-][A-Za-z0-9_]+)*(?=[\s,;}\])]|$))/g;
+  /(["']\[REDACTED\]\\*["'])(?![A-Za-z_][A-Za-z0-9_.-]*=|[A-Za-z][A-Za-z0-9+.-]*:\/\/)([A-Za-z0-9_]+(?:[._/-][A-Za-z0-9_]+)*)/g;
 // RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
 // secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
 const PEM_PRIVATE_KEY_BEGIN_RE =
@@ -910,6 +910,13 @@ function enclosingEscapedQuote(
     : null;
 }
 
+function isEscapedCredentialSlot(line: string, tokenStart: number): boolean {
+  const window = line.slice(Math.max(0, tokenStart - 256), tokenStart);
+  return /\b(?:Bearer|Basic|Token|Digest)[ \t]+(?:[^\s,;}\])]+[ \t]+){0,4}$/i.test(
+    window,
+  );
+}
+
 function redactAuthorizationQuotedValues(line: string): string {
   const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
   if (!prefix || prefix.index === undefined) return line;
@@ -965,7 +972,11 @@ function redactAuthorizationQuotedValues(line: string): string {
         i = j;
         continue;
       }
-      if (escapedFieldClosed) {
+      if (
+        escapedFieldClosed &&
+        openEscaped === null &&
+        !isEscapedCredentialSlot(line, i)
+      ) {
         chunks.push(syn);
         i = j;
         continue;

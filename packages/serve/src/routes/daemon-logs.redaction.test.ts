@@ -486,6 +486,56 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(nestedQuoteSpanFixture).not.toContain('nestedSpanSecret');
     expect(nestedQuoteSpanFixture).toContain('status=200');
+    const r35Regressions = redactDaemonLogText(
+      [
+        String.raw`error="{\"msg\":\"authorization: OAuth r35OauthSecret\",\"hdr\":\"Bearer \\\"r35BearerSecret\\\"\"}"`,
+        String.raw`error="{\"msg\":\"authorization: OAuth r35OauthSecret2\",\"hdr\":\"Basic \\\"r35BasicSecret\\\"\"}"`,
+        String.raw`error="{\"msg\":\"authorization: OAuth r35OauthSecret3\",\"hdr\":\"Token \\\"r35TokenSecret\\\"\"}"`,
+        String.raw`error="{\"msg\":\"authorization: OAuth r35OauthSecret4\",\"hdr\":\"Digest \\\"r35DigestSecret\\\"\"}"`,
+        String.raw`error="{\"msg\":\"authorization: OAuth r35OauthSecret5\",\"hdr\":\"Bearer extra \\\"r35BearerExtraSecret\\\"\"}"`,
+        String.raw`password="r35ColonSecret"r35ColonTail:status=200`,
+        String.raw`password="r35PeriodSecret"r35PeriodTail.`,
+        String.raw`password="r35SlashSecret"r35SlashTail/foo`,
+        String.raw`authorization: Bearer "r35QuoteSecret"r35QuoteTail"status=200`,
+        String.raw`password="r35DashSecret"r35DashTail-x:y`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'r35OauthSecret',
+      'r35BearerSecret',
+      'r35BasicSecret',
+      'r35TokenSecret',
+      'r35DigestSecret',
+      'r35BearerExtraSecret',
+      'r35ColonTail',
+      'r35PeriodTail',
+      'r35SlashTail',
+      'r35QuoteTail',
+      'r35DashTail',
+    ]) {
+      expect(r35Regressions).not.toContain(secret);
+    }
+    expect(r35Regressions).toContain(String.raw`Bearer \\\"[REDACTED]\\\"`);
+    expect(r35Regressions).toContain(':status=200');
+    expect(r35Regressions).toContain('[REDACTED].');
+    expect(r35Regressions).toContain(':y');
+    const m05Fixture = redactDaemonLogText(
+      String.raw`note="hi" Cookie: sid=probeM05 status=200`,
+    );
+    expect(m05Fixture).not.toContain('probeM05');
+    expect(m05Fixture).toContain('Cookie: [REDACTED] status=200');
+    const m08Fixture = redactDaemonLogText(
+      String.raw`word "Cookie: sid=probeM08" status=200 marker=keepMe`,
+    );
+    expect(m08Fixture).not.toContain('probeM08');
+    expect(m08Fixture).toContain(
+      String.raw`"Cookie: [REDACTED]" status=200 marker=keepMe`,
+    );
+    const m09GlueFixture = redactDaemonLogText(
+      String.raw`password="probeM09"gluedTail`,
+    );
+    expect(m09GlueFixture).not.toContain('probeM09');
+    expect(m09GlueFixture).not.toContain('gluedTail');
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',
