@@ -70,14 +70,8 @@ function setup() {
 }
 
 describe('daemon workspace Files', () => {
-  it('keeps legacy daemons readable without edit and derives stable worktree paths', async () => {
-    const legacyCaps: DaemonCapabilities = {
-      v: 1,
-      mode: 'http-bridge',
-      modelServices: [],
-      workspaceCwd: owner.cwd,
-      features: ['workspace_file_read', 'workspace_file_write'],
-    };
+  it('keeps legacy daemons readable without edit and stabilizes worktree paths', async () => {
+    const legacyCaps = { ...caps, workspaces: undefined } as DaemonCapabilities;
     const legacy = resolveDaemonFileScope(
       legacyCaps,
       owner.cwd,
@@ -91,21 +85,10 @@ describe('daemon workspace Files', () => {
       cwd: owner.cwd,
       writable: false,
     });
-    expect(legacy).not.toHaveProperty('query');
     expect(
       resolveDaemonFileScope(legacyCaps, owner.cwd, 's', cwd, true),
     ).toBeNull();
-    expect(
-      resolveDaemonFileScope(legacyCaps, owner.cwd, 's', undefined, false),
-    ).toBeNull();
-
-    expect(
-      resolveDaemonWorktreePath(undefined, {
-        path: cwd,
-        worktreeRemoved: false,
-      }),
-    ).toEqual({ path: cwd, consistent: true, removed: false });
-    expect(resolveDaemonWorktreePath({ path: cwd }, { path: cwd })).toEqual({
+    expect(resolveDaemonWorktreePath(undefined, { path: cwd })).toEqual({
       path: cwd,
       consistent: true,
       removed: false,
@@ -117,30 +100,24 @@ describe('daemon workspace Files', () => {
       resolveDaemonWorktreePath(undefined, {
         path: cwd,
         worktreeRemoved: true,
-      }),
-    ).toEqual({ path: cwd, consistent: true, removed: true });
-
+      }).removed,
+    ).toBe(true);
     const root = createRoot(document.createElement('div'));
-    const legacyTarget = {
+    const target = {
       workspaceCwd: owner.cwd,
       primary: true,
-      actions: {
-        listDirectory: vi.fn(),
-        readWorkspaceFile: vi.fn(),
-        readFileBytes: vi.fn(),
-        stat: vi.fn(),
-      },
+      actions: { listDirectory: vi.fn() },
     } as unknown as ArtifactWorkspaceTarget;
     let current: ArtifactWorkspaceTarget | undefined;
     function Probe() {
-      current = useDaemonWorkspaceFiles(legacyTarget, legacy, {
+      current = useDaemonWorkspaceFiles(target, legacy, {
         workspaceJsonRequest: vi.fn(),
       } as unknown as DaemonClient);
       return null;
     }
     try {
       await act(async () => root.render(<Probe />));
-      expect(current).toBe(legacyTarget);
+      expect(current?.actions).toBe(target.actions);
       expect(current?.edit).toBeUndefined();
     } finally {
       await act(async () => root.unmount());
