@@ -1274,11 +1274,11 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text, the round count and the token
-        // usage, then the time limit (true once it has passed), in that order.
-        // The usage comes first because the round's request was answered: it
-        // is counted even when its answer ends the run. The limit is read
-        // before the usage is recorded: recording runs the usage listeners
+        // After the round's stream: its text and the round count, then the
+        // time limit is captured, any reported usage is recorded, and the
+        // captured decision is returned. The usage is counted even when the
+        // round's answer ends the run, because the request was answered; the
+        // limit is captured first because recording runs the usage listeners
         // synchronously, and an answer that arrived in time stays accepted
         // whatever they do to the clock.
         const finishModelRound = (
