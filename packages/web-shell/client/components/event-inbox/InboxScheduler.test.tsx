@@ -18,6 +18,13 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  getCaseEventVersions,
+  partitionSnoozedCases,
+  readCaseWakeMap,
+} from './inbox-case-wake';
 
 afterEach(cleanup);
 const settings: Sdk.DaemonInboxAgentSettings = {
@@ -209,6 +216,35 @@ describe('InboxScheduler', () => {
       expect(
         screen.queryByRole('button', { name: /Deferred case/ }),
       ).toBeNull(),
+    );
+    expect(screen.queryByText('No cases in this view')).toBeNull();
+    expect(screen.getByText("Couldn't load decisions.")).toBeTruthy();
+    fireEvent.click(button('Retry'));
+    expect(snapshot.revalidate).toHaveBeenCalled();
+  });
+
+  it('shows load failure and retry over an empty snapshot with a failed refresh', async () => {
+    const { client } = makeClient([], {});
+    const snapshot = {
+      cases: [],
+      available: true,
+      reason: 'failed' as const,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() =>
+      expect(button('Needs my decision').disabled).toBe(false),
     );
     expect(screen.queryByText('No cases in this view')).toBeNull();
     expect(screen.getByText("Couldn't load decisions.")).toBeTruthy();
@@ -1073,6 +1109,109 @@ describe('InboxScheduler', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  it('binds a reminder set from a stale detail to the latest snapshot revision', async () => {
+    const oldCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const newCase = makeCase({
+      id: 'wake-stale',
+      title: 'Stale detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-stale');
+    clearCaseWake('alpha', 'wake-stale');
+    const snapshot = { cases: [oldCase], available: true, refresh: vi.fn() };
+    const { client, getInboxCase } = makeClient([oldCase], {
+      [oldCase.id]: { case: oldCase, history: [] },
+    });
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const renderTree = (cases: Sdk.DaemonInboxCase[]) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={{ ...snapshot, cases }}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderTree([oldCase]));
+    await openCase('Stale detail wake case');
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    await screen.findByTestId('inbox-case-wake-toggle');
+
+    rerender(renderTree([newCase]));
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    expect(entry.eventVersions).toEqual(getCaseEventVersions(newCase));
+    const partitioned = partitionSnoozedCases([newCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    act(() => clearCaseWake('alpha', 'wake-stale'));
+  });
+
+  it('keeps a reminder set from a detail newer than the loaded list', async () => {
+    const listedCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 1,
+      updatedAt: 2,
+    });
+    const detailCase = makeCase({
+      id: 'wake-newer',
+      title: 'Newer detail wake case',
+      revision: 2,
+      updatedAt: 5,
+      eventRefs: [{ id: 'e1', version: 'v2' }],
+    });
+    const key = caseWakeKey('alpha', 'wake-newer');
+    clearCaseWake('alpha', 'wake-newer');
+    const snapshot = {
+      cases: [listedCase],
+      available: true,
+      refresh: vi.fn(),
+    };
+    const { client } = makeClient([listedCase], {
+      [listedCase.id]: { case: detailCase, history: [] },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await openCase('Newer detail wake case');
+    await screen.findByTestId('inbox-case-wake-toggle');
+    fireEvent.click(screen.getByTestId('inbox-case-wake-toggle'));
+    fireEvent.click(await screen.findByRole('button', { name: 'In 30 min' }));
+    await waitFor(() => expect(readCaseWakeMap()[key]).toBeDefined());
+    const entry = readCaseWakeMap()[key]!;
+    expect(entry.revision).toBe(2);
+    const partitioned = partitionSnoozedCases([listedCase], readCaseWakeMap(), {
+      now: Date.now(),
+    });
+    expect(partitioned.active).toEqual([]);
+    expect(partitioned.snoozed).toHaveLength(1);
+    expect(partitioned.resolvedWakes).toEqual([]);
+    act(() => clearCaseWake('alpha', 'wake-newer'));
+  });
   it('does not reopen the detail when Back is pressed while a decision is pending', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
     const detail: Sdk.DaemonInboxCaseDetail = {
@@ -1173,4 +1312,40 @@ describe('InboxScheduler', () => {
       expect(listInboxCases).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('does not reopen a pending openCase detail after closing it', async () => {
+    const alpha = makeCase({ id: 'alpha', title: 'Alpha case' });
+    const beta = makeCase({ id: 'beta', title: 'Beta case' });
+    const alphaDetail: Sdk.DaemonInboxCaseDetail = {
+      case: alpha,
+      history: [],
+    };
+    const betaDetail: Sdk.DaemonInboxCaseDetail = {
+      case: beta,
+      history: [],
+    };
+    const pendingBeta = deferred<Sdk.DaemonInboxCaseDetail>();
+    const getInboxCase = vi.fn((id: string) =>
+      id === 'alpha' ? Promise.resolve(alphaDetail) : pendingBeta.promise,
+    );
+    const { client } = makeClient(
+      [alpha, beta],
+      { alpha: alphaDetail, beta: betaDetail },
+      { getInboxCase },
+    );
+    renderScheduler(client);
+    await openCase('Alpha case');
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeTruthy();
+    await openCase('Beta case');
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+    await act(async () => {
+      pendingBeta.resolve(betaDetail);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
 });

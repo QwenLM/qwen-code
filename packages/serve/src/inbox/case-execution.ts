@@ -117,7 +117,11 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
   const lifecycle = { registry, collectPrWatches: deps.collectPrWatches };
   function runtime(id: string) {
     const rt = registry.getByWorkspaceId(id);
-    return rt?.trusted === true && rt.workspaceId === id ? rt : undefined;
+    return rt?.trusted === true &&
+      rt.workspaceId === id &&
+      !rt.generationGuard?.closed
+      ? rt
+      : undefined;
   }
   function authorized(c: InboxCase, revision?: number) {
     const view = service.current();
@@ -253,11 +257,28 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       if (selected.kind === 'archive_eligible')
         eligible.push({ action: 'archive_session' });
       if (result.actionable) {
-        if (selected.kind === 'create_candidate')
+        if (
+          selected.kind === 'create_candidate' &&
+          restricted?.supports(c.workspaceId, 'create_session')
+        )
           eligible.push({ action: 'create_session' });
-        if (selected.kind === 'resume_candidate')
+        if (
+          selected.kind === 'resume_candidate' &&
+          restricted?.supports(
+            c.workspaceId,
+            'resume_session',
+            selected.sessionId,
+          )
+        )
           eligible.push({ action: 'resume_session' });
-        if (selected.kind === 'reuse')
+        if (
+          selected.kind === 'reuse' &&
+          restricted?.supports(
+            c.workspaceId,
+            'dispatch_playbook',
+            selected.sessionId,
+          )
+        )
           for (const playbookId of allowed)
             eligible.push({ action: 'dispatch_playbook', playbookId });
       }
