@@ -51,7 +51,7 @@ describe('local file rewind', () => {
     await record?.(before, after, undefined);
   }
 
-  it('does not save an unreferenced output when another edit records first', async () => {
+  it('keeps the winning edit rewindable without saving a stale output', async () => {
     await writeFile(file, original);
     const first = await service.trackEdit(file);
     const second = await service.trackEdit(file);
@@ -64,7 +64,9 @@ describe('local file rewind', () => {
       await gate;
       return describeEdit(...args);
     });
+    await writeFile(file, after);
     const pending = first!(original, after, undefined);
+    await writeFile(file, other);
     await second!(original, other, undefined);
     const history = join(dir, 'file-history', 'test');
     const files = await readdir(history);
@@ -72,6 +74,8 @@ describe('local file rewind', () => {
     resume();
     await pending;
     expect(await readdir(history)).toEqual(files);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
   });
 
   it('previews and restores only the recorded edit, including after resume', async () => {

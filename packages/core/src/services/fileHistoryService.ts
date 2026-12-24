@@ -1027,7 +1027,7 @@ export class FileHistoryService {
             if (replaced && replaced !== backup)
               await this.cleanupOrphanedBackups([], [replaced]);
           } catch (error) {
-            edits[trackingPath] = null;
+            if (edits[trackingPath] === previous) edits[trackingPath] = null;
             debugLogger.error(`FileHistory: cannot record edit: ${error}`);
           }
           this.recordSnapshotUpdate(mostRecent);
