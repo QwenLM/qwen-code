@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, RequestHandler } from 'express';
+import type { IRouter, RequestHandler } from 'express';
 import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
@@ -25,11 +25,12 @@ const filters = z.strictObject({
 });
 
 export function registerInboxAgentCaseRoutes(
-  app: Application,
+  app: IRouter,
   deps: {
     runtimeToken?: string;
     strictGate: RequestHandler;
     store: InboxCaseStore;
+    onDecision?: () => void;
   },
 ) {
   const authorized = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
@@ -76,6 +77,10 @@ export function registerInboxAgentCaseRoutes(
   app.post(
     `${base}/:id/decision`,
     ...gates,
-    handle((req) => deps.store.decide(String(req.params['id']), req.body)),
+    handle((req) => {
+      const result = deps.store.decide(String(req.params['id']), req.body);
+      deps.onDecision?.();
+      return result;
+    }),
   );
 }
