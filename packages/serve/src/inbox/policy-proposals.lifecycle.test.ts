@@ -1,0 +1,577 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DEFAULT_INBOX_AGENT_LEARNING,
+  DEFAULT_INBOX_AGENT_SETTINGS,
+  inboxAgentSettingsSchema,
+  type InboxAgentPolicy,
+  type InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  InboxAgentSettingsError,
+  type InboxAgentSettingsService,
+  type SettingsView,
+} from './agent-settings.js';
+import {
+  createInboxEpisodeStore,
+  type InboxEpisodeInput,
+} from './episode-store.js';
+import { createInboxExperienceStore } from './experience-store.js';
+import {
+  createInboxPolicyProposalService,
+  resolveInboxProposalsFilePath,
+  type InboxProposalRationalePolisher,
+} from './policy-proposals.js';
+
+const DAY_MS = 86_400_000;
+type EpisodeTemplate = Omit<
+  InboxEpisodeInput,
+  'correlationKey' | 'recordedAt' | 'source'
+>;
+const dismissTurn: EpisodeTemplate = {
+  workspaceId: 'ws-a',
+  eventKind: 'turn_completed',
+  prSignals: [],
+  sessionOwnership: 'developer',
+  hadActiveWatch: false,
+  proposedAction: 'dismiss_event',
+  humanAction: 'accept',
+  outcome: 'completed',
+  summary: 'Dismiss turn',
+};
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function makePolicy(
+  overrides: Partial<InboxAgentPolicy> = {},
+): InboxAgentPolicy {
+  return {
+    id: 'p-ci',
+    name: 'Escalate PR CI failures',
+    enabled: true,
+    workspaceIds: ['ws-a'],
+    eventKinds: ['pr_attention'],
+    prSignals: ['failingCi'],
+    instructions: '',
+    mode: 'assist',
+    allowedActions: ['escalate_human'],
+    allowedPlaybooks: [],
+    ...overrides,
+  };
+}
+
+function makeSettings(
+  overrides: Partial<InboxAgentSettings> = {},
+): InboxAgentSettings {
+  return {
+    ...DEFAULT_INBOX_AGENT_SETTINGS,
+    mode: 'assist',
+    modelServiceId: 'model-1',
+    workspaceIds: ['ws-a', 'ws-b'],
+    policies: [],
+    learning: {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      minPatternSupport: 3,
+      minAgreementRate: 0.75,
+    },
+    ...overrides,
+  };
+}
+
+function createHarness(options?: {
+  initialSettings?: InboxAgentSettings;
+  visibleWorkspaces?: string[];
+  polishRationale?: InboxProposalRationalePolisher;
+}) {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-proposals-life-'));
+  tempDirs.push(dir);
+  const state = {
+    nowMs: Date.parse('2026-12-22T12:00:00.000Z'),
+    revision: 10,
+    settings: structuredClone(options?.initialSettings ?? makeSettings()),
+    visible: new Set(options?.visibleWorkspaces ?? ['ws-a', 'ws-b']),
+  };
+  const isVisible = (ws: string) => state.visible.has(ws);
+  const episodeStore = createInboxEpisodeStore({
+    file: join(dir, 'agent.episodes.json'),
+    visible: isVisible,
+    learning: () =>
+      state.settings.learning ?? { ...DEFAULT_INBOX_AGENT_LEARNING },
+    now: () => state.nowMs,
+  });
+  const experienceStore = createInboxExperienceStore({
+    file: join(dir, 'agent.experience.json'),
+    isWorkspaceAuthorized: isVisible,
+    now: () => state.nowMs,
+  });
+  const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
+    {
+      current(): SettingsView {
+        if (state.settings.workspaceIds.some((ws) => !state.visible.has(ws))) {
+          throw new InboxAgentSettingsError(403, 'Workspace not authorized');
+        }
+        return structuredClone({
+          revision: state.revision,
+          settings: state.settings,
+          workspaceIds: [...state.visible],
+          modelServiceIds: ['model-1'],
+        });
+      },
+      update(input: unknown): SettingsView {
+        const req = input as { revision: number; settings: InboxAgentSettings };
+        const parsed = inboxAgentSettingsSchema.safeParse(req.settings);
+        if (!parsed.success) {
+          throw new InboxAgentSettingsError(400, 'Invalid settings');
+        }
+        if (req.revision !== state.revision) {
+          throw new InboxAgentSettingsError(
+            409,
+            'Inbox Agent settings changed',
+          );
+        }
+        state.settings = structuredClone(parsed.data);
+        state.revision++;
+        return structuredClone({
+          revision: state.revision,
+          settings: state.settings,
+          workspaceIds: [...state.visible],
+          modelServiceIds: ['model-1'],
+        });
+      },
+    };
+  const file = resolveInboxProposalsFilePath(join(dir, 'agent.audit.json'));
+  const service = createInboxPolicyProposalService({
+    file,
+    isWorkspaceVisible: isVisible,
+    episodeStore,
+    settingsService,
+    experienceStore,
+    polishRationale: options?.polishRationale,
+    now: () => state.nowMs,
+  });
+
+  function addEpisodes(
+    count: number,
+    template: EpisodeTemplate,
+    startOffsetMs = 1_000,
+  ) {
+    for (let i = 0; i < count; i++) {
+      episodeStore.append({
+        source: 'live',
+        correlationKey: `l-${template.workspaceId}-${template.eventKind}-${startOffsetMs}-${i}`,
+        recordedAt: state.nowMs - 60_000 + startOffsetMs + i * 1_000,
+        ...template,
+      });
+    }
+  }
+
+  return {
+    file,
+    state,
+    experienceStore,
+    settingsService,
+    service,
+    addEpisodes,
+  };
+}
+
+describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scope superseding, and races', () => {
+  it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toBeDefined();
+
+    expect(() =>
+      h.service.decide(proposal!.id, {
+        settingsRevision: h.state.revision,
+        choice: 'snooze',
+        snoozeDays: 0,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 400 }));
+
+    const snoozed = h.service.decide(proposal!.id, {
+      settingsRevision: h.state.revision,
+      choice: 'snooze',
+      snoozeDays: 3,
+    });
+    expect(snoozed.proposal.status).toBe('snoozed');
+    expect(snoozed.proposal.snoozeUntil).toBe(h.state.nowMs + 3 * DAY_MS);
+    expect(snoozed.settingsView).toBeUndefined();
+
+    // Unexpired snoozed proposal rejects decide (409) and deduplicates on re-mine
+    expect(() =>
+      h.service.decide(proposal!.id, {
+        settingsRevision: h.state.revision,
+        choice: 'accept',
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect((await h.service.mine()).skippedExisting).toBe(1);
+
+    // Advance clock past snoozeUntil -> auto-wakes to pending
+    h.state.nowMs += 3 * DAY_MS;
+    const woken = h.service.list({ status: 'pending' }).items;
+    expect(woken).toHaveLength(1);
+    expect(woken[0]!.snoozeUntil).toBeUndefined();
+
+    // Stale settingsRevision -> 409 without changing proposal status
+    expect(() =>
+      h.service.decide(proposal!.id, {
+        settingsRevision: h.state.revision - 1,
+        choice: 'accept',
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+
+    // Escalating editedPolicy -> 403 without changing proposal status
+    expect(() =>
+      h.service.decide(proposal!.id, {
+        settingsRevision: h.state.revision,
+        choice: 'accept',
+        editedPolicy: {
+          ...proposal!.draftPolicy!,
+          allowedActions: ['resume_session'],
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+
+    // Accept with safe editedPolicy (including custom policy id) -> CAS commits, previousPolicy: null
+    const edited: InboxAgentPolicy = {
+      ...proposal!.draftPolicy!,
+      id: 'custom-dismiss-policy',
+      name: 'Edited dismiss policy',
+      mode: 'observe',
+    };
+    const accepted = h.service.decide(proposal!.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+      editedPolicy: edited,
+    });
+    expect(accepted.proposal.status).toBe('accepted');
+    expect(accepted.proposal.previousPolicy).toBeNull();
+    expect(accepted.proposal.targetPolicyId).toBe('custom-dismiss-policy');
+    expect(accepted.settingsView?.settings.policies).toContainEqual(edited);
+
+    // Concurrent operator edit adds unrelated policy + updates instructions
+    const concurrentPolicy = makePolicy({
+      id: 'p-concurrent',
+      workspaceIds: ['ws-b'],
+    });
+    const concurrentView = h.settingsService.update({
+      revision: accepted.settingsView!.revision,
+      settings: {
+        ...accepted.settingsView!.settings,
+        instructions: 'Concurrent preference',
+        policies: [
+          ...accepted.settingsView!.settings.policies,
+          concurrentPolicy,
+        ],
+      },
+    });
+
+    // Stale rollback -> 409 & status stays accepted
+    expect(() =>
+      h.service.rollback(proposal!.id, {
+        settingsRevision: accepted.settingsView!.revision,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.service.get(proposal!.id).status).toBe('accepted');
+
+    // Rollback with latest revision removes ONLY created policy and preserves concurrent edits
+    const rolled = h.service.rollback(proposal!.id, {
+      settingsRevision: concurrentView.revision,
+    });
+    expect(rolled.proposal.status).toBe('rolled_back');
+    expect(rolled.settingsView.settings.instructions).toBe(
+      'Concurrent preference',
+    );
+    expect(rolled.settingsView.settings.policies).toEqual([concurrentPolicy]);
+
+    // Second rollback returns 409
+    expect(() =>
+      h.service.rollback(proposal!.id, {
+        settingsRevision: rolled.settingsView.revision,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+  });
+
+  it('restores previousPolicy on tighten_policy rollback and writes experience_candidate on accept', async () => {
+    const original = makePolicy({ prSignals: ['failingCi', 'conflict'] });
+    const h = createHarness({
+      initialSettings: makeSettings({ policies: [original] }),
+    });
+
+    h.addEpisodes(2, {
+      workspaceId: 'ws-a',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      sessionOwnership: 'agent_private',
+      hadActiveWatch: false,
+      proposedAction: 'escalate_human',
+      policyIds: ['p-ci'],
+      humanAction: 'reject',
+      outcome: 'escalated',
+      summary: 'Reject CI',
+    });
+    h.addEpisodes(
+      2,
+      {
+        workspaceId: 'ws-a',
+        eventKind: 'turn_errored',
+        prSignals: [],
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        policyIds: [],
+        humanAction: 'redirect',
+        outcome: 'escalated',
+        summary: 'Redirect error',
+      },
+      5_000,
+    );
+
+    const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
+    const tighten = mined.created.find((p) => p.kind === 'tighten_policy')!;
+    const expProp = mined.created.find(
+      (p) => p.kind === 'experience_candidate',
+    )!;
+
+    const acceptedTighten = h.service.decide(tighten.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+    });
+    expect(acceptedTighten.proposal.previousPolicy).toEqual(original);
+    expect(
+      acceptedTighten.settingsView!.settings.policies[0]!.prSignals,
+    ).toEqual(['conflict']);
+
+    const otherPolicy = makePolicy({ id: 'p-other', workspaceIds: ['ws-b'] });
+    const afterOther = h.settingsService.update({
+      revision: acceptedTighten.settingsView!.revision,
+      settings: {
+        ...acceptedTighten.settingsView!.settings,
+        policies: [
+          ...acceptedTighten.settingsView!.settings.policies,
+          otherPolicy,
+        ],
+      },
+    });
+
+    const rolled = h.service.rollback(tighten.id, {
+      settingsRevision: afterOther.revision,
+    });
+    expect(rolled.settingsView.settings.policies).toEqual([
+      original,
+      otherPolicy,
+    ]);
+
+    expect(() =>
+      h.service.decide(expProp.id, {
+        settingsRevision: rolled.settingsView.revision - 1,
+        choice: 'accept',
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.experienceStore.list()).toHaveLength(0);
+
+    if (process.platform !== 'win32') {
+      const { upsert } = h.experienceStore;
+      vi.spyOn(h.experienceStore, 'upsert').mockImplementationOnce((input) => {
+        const saved = upsert(input);
+        chmodSync(h.file, 0o644);
+        return saved;
+      });
+      expect(() =>
+        h.service.decide(expProp.id, {
+          settingsRevision: rolled.settingsView.revision,
+          choice: 'accept',
+        }),
+      ).toThrowError(expect.objectContaining({ status: 503 }));
+      expect(h.experienceStore.list()).toHaveLength(0);
+      chmodSync(h.file, 0o600);
+    }
+    const acceptedExp = h.service.decide(expProp.id, {
+      settingsRevision: rolled.settingsView.revision,
+      choice: 'accept',
+    });
+    expect(acceptedExp.proposal.status).toBe('accepted');
+    expect(acceptedExp.settingsView).toBeUndefined();
+    expect(h.experienceStore.list({ workspaceId: 'ws-a' })).toHaveLength(1);
+
+    expect(() =>
+      h.service.rollback(expProp.id, {
+        settingsRevision: rolled.settingsView.revision,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 400 }));
+  });
+
+  it.each(['create', 'tighten'])(
+    'refuses rollback of a removed, changed or repurposed %s target even at the latest revision',
+    async (kind) => {
+      const original = makePolicy({ prSignals: ['failingCi', 'conflict'] });
+      const h = createHarness({
+        initialSettings: makeSettings({
+          policies: kind === 'create' ? [] : [original],
+        }),
+      });
+      h.addEpisodes(3, {
+        workspaceId: 'ws-a',
+        eventKind: 'pr_attention',
+        prSignals: ['failingCi'],
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        proposedAction: 'escalate_human',
+        policyIds: kind === 'create' ? [] : [original.id],
+        humanAction: kind === 'create' ? 'accept' : 'reject',
+        outcome: 'escalated',
+        summary: 'Escalation',
+      });
+      const [proposal] = (await h.service.mine()).created;
+      const { proposal: accepted } = h.service.decide(proposal!.id, {
+        choice: 'accept',
+        settingsRevision: h.state.revision,
+      });
+      expect(accepted.kind).toBe(`${kind}_policy`);
+      const target = accepted.draftPolicy!;
+      for (const policies of [
+        [],
+        [{ ...target, instructions: 'Edited independently' }],
+        [{ ...target, workspaceIds: ['ws-b'] }],
+      ]) {
+        const latest = h.settingsService.update({
+          revision: h.state.revision,
+          settings: { ...h.state.settings, policies },
+        });
+        expect(() =>
+          h.service.rollback(accepted.id, {
+            settingsRevision: latest.revision,
+          }),
+        ).toThrowError(expect.objectContaining({ status: 409 }));
+        expect(h.settingsService.current()).toEqual(latest);
+        expect(h.service.get(accepted.id)).toEqual(accepted);
+      }
+    },
+  );
+
+  it('supersedes pending proposals on scope changes, isolates revoked workspaces, and fails closed on runtime store tamper or async polisher race', async () => {
+    let triggerConcurrentChange = false;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        if (triggerConcurrentChange) {
+          // Concurrent settings update lowers global mode below assist during async polishing!
+          h.settingsService.update({
+            revision: h.state.revision,
+            settings: { ...h.state.settings, mode: 'observe' },
+          });
+        }
+        return input.deterministicRationale;
+      },
+    });
+
+    h.addEpisodes(3, { ...dismissTurn, summary: 'WS A pattern' });
+
+    // Async polisher race: global mode lowered from assist -> observe mid-mine blocks assist candidate!
+    triggerConcurrentChange = true;
+    const raced = await h.service.mine({ workspaceIds: ['ws-a'] });
+    expect(raced.created).toHaveLength(0);
+    triggerConcurrentChange = false;
+
+    // Restore assist mode and mine for ws-a and ws-b
+    h.settingsService.update({
+      revision: h.state.revision,
+      settings: { ...h.state.settings, mode: 'assist' },
+    });
+    h.addEpisodes(
+      3,
+      { ...dismissTurn, workspaceId: 'ws-b', summary: 'WS B pattern' },
+      10_000,
+    );
+    const mined = await h.service.mine();
+    expect(mined.created).toHaveLength(2);
+    const propA = mined.created.find((p) => p.workspaceId === 'ws-a')!;
+    const propB = mined.created.find((p) => p.workspaceId === 'ws-b')!;
+
+    // Runtime file mode tampering before decide fails closed with 503 BEFORE mutating settings
+    if (process.platform !== 'win32') {
+      const revBefore = h.state.revision;
+      chmodSync(h.file, 0o644);
+      expect(() =>
+        h.service.decide(propA.id, {
+          settingsRevision: revBefore,
+          choice: 'accept',
+        }),
+      ).toThrowError(expect.objectContaining({ status: 503 }));
+      expect(h.state.revision).toBe(revBefore);
+      chmodSync(h.file, 0o600);
+    }
+
+    // Global mode lowered to observe -> pending assist proposals become superseded
+    h.settingsService.update({
+      revision: h.state.revision,
+      settings: { ...h.state.settings, mode: 'observe' },
+    });
+    expect(h.service.get(propB.id).status).toBe('superseded');
+    expect(() =>
+      h.service.decide(propB.id, {
+        settingsRevision: h.state.revision,
+        choice: 'accept',
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+
+    // Revoke ws-a live -> hidden from list(), 403 on workspaceId filter, 404 on get/decide
+    h.state.visible.delete('ws-a');
+    expect(h.service.list().items.map((p) => p.id)).toEqual([propB.id]);
+    expect(() => h.service.list({ workspaceId: 'ws-a' })).toThrowError(
+      expect.objectContaining({ status: 403 }),
+    );
+    expect(() => h.service.get(propA.id)).toThrowError(
+      expect.objectContaining({ status: 404 }),
+    );
+    expect(() =>
+      h.service.decide(propA.id, {
+        settingsRevision: h.state.revision,
+        choice: 'dismiss',
+      }),
+    ).toThrowError(expect.objectContaining({ status: 404 }));
+  });
+
+  it('tightens policy whose mode exceeds lowered global mode down to global mode', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({
+        mode: 'observe',
+        policies: [makePolicy({ id: 'p-higher' })],
+      }),
+    });
+    h.addEpisodes(2, {
+      workspaceId: 'ws-a',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      sessionOwnership: 'agent_private',
+      hadActiveWatch: false,
+      proposedAction: 'escalate_human',
+      policyIds: ['p-higher'],
+      humanAction: 'reject',
+      outcome: 'escalated',
+      summary: 'Reject higher mode policy',
+    });
+
+    const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
+    expect(mined.created).toHaveLength(1);
+    expect(mined.created[0]!.kind).toBe('tighten_policy');
+    expect(mined.created[0]!.draftPolicy?.mode).toBe('observe');
+  });
+});
