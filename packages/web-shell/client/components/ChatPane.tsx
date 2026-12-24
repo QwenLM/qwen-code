@@ -3175,6 +3175,30 @@ export function ChatPane({
                           />
                         </>
                       }
+                      tableComposer={
+                        connection.sessionId &&
+                        !readOnly &&
+                        !hidden &&
+                        parentSurfaceVisible &&
+                        (!explicitSessionId ||
+                          explicitSessionId === connection.sessionId) &&
+                        (!workspaceCwd ||
+                          workspaceCwd === connection.workspaceCwd)
+                          ? {
+                              scope: JSON.stringify([
+                                connection.workspaceCwd,
+                                connection.sessionId,
+                              ]),
+                              editor: editorRef,
+                              enabled:
+                                !tailDisabled &&
+                                !composerShellMode &&
+                                !connection.loadingTranscript &&
+                                !connection.catchingUp,
+                              isCurrent: sessionOwnerGuard.capture().isCurrent,
+                            }
+                          : undefined
+                      }
                       composerEditorVisible={!readOnly}
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
@@ -3251,6 +3275,7 @@ export function ChatPane({
                         onShellModeChange: setComposerShellMode,
                         onImageIngestionNotice,
                         onImagePreview: handleImagePreview,
+                        draftImagePreviewInComposer: true,
                         onAttachmentPreview: handleAttachmentPreview,
                         placeholderText: t('splitView.composerPlaceholder'),
                       }}

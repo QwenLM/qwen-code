@@ -5,6 +5,7 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { privateThreads } from './private-restricted-thread.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
 import {
   applyOptimisticInitialTitle,
@@ -10989,7 +10990,27 @@ export function createSessionControlPlane(
     onDiagnosticLine: opts.onDiagnosticLine,
   };
 
+  const isolated = privateThreads({
+    workspace: boundWorkspace,
+    assertOpen: assertFreshSessionAdmissionOpen,
+    emit: emitSessionLifecycle,
+    markChanged: liveSummary.markChanged,
+    touchActivity: () => (lastActivityTimestamp = Date.now()),
+    reservations: inFlightSessionIdReservations,
+    capacity: () => capacityEviction.tryReserveSlotSync(),
+    admission: createLazyFreshSessionAdmission,
+    check(sessionId) {
+      retirementLedger?.assertOpen(sessionId);
+      if (
+        executionEngines ||
+        bridgeApi.hasSessionOrPendingRegistration(sessionId)
+      ) {
+        throw new Error('Private session unavailable');
+      }
+    },
+  });
   const bridgeApi: AcpSessionBridge = {
+    reservePrivateSession: isolated.reserve,
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -11040,7 +11061,8 @@ export function createSessionControlPlane(
           maxSessionsPerChild:
             maxSessionsPerChild === Infinity ? null : maxSessionsPerChild,
         },
-        sessionCount: byId.size,
+        sessionCount: byId.size + isolated.live.size,
+        privateSessionCount: isolated.live.size,
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
         liveChannelCount: liveChannelInfos().length,
@@ -11094,7 +11116,7 @@ export function createSessionControlPlane(
     },
 
     get sessionCount() {
-      return byId.size;
+      return byId.size + isolated.live.size;
     },
 
     get pendingPromptTotal() {
@@ -11119,10 +11141,11 @@ export function createSessionControlPlane(
     refreshChildResource,
 
     get activePromptCount() {
-      return activePromptCounter;
+      return activePromptCounter + isolated.activeCount();
     },
 
     get activeWork() {
+      if (isolated.activeCount() > 0) return true;
       for (const entry of byId.values()) {
         if (entryHasActiveWork(entry)) return true;
       }
@@ -11138,9 +11161,10 @@ export function createSessionControlPlane(
      * were unreported aggregate to `partial`. Counts compose; grades do not.
      */
     get activeWorkCoverage() {
-      let covered = 0;
+      const privateLive = isolated.live.size;
+      let covered = privateLive;
       let onNegotiatedChannel = 0;
-      let total = 0;
+      let total = privateLive;
       let oldestCoveredReportAt: number | null = null;
       for (const entry of byId.values()) {
         total++;
@@ -11217,6 +11241,7 @@ export function createSessionControlPlane(
         ) ||
         releasingQuarantines.size > 0;
       const reservedWork =
+        isolated.activeCount() > 0 ||
         harness.runtimeOperationReservations > 0 ||
         inFlightSpawns.size > 0 ||
         inFlightRestores.size > 0 ||
@@ -14665,6 +14690,7 @@ export function createSessionControlPlane(
           out.push(toSessionSummary(entry));
         }
       }
+      for (const summary of isolated.live.values()) out.push(summary());
       return out;
     },
 
@@ -14675,6 +14701,8 @@ export function createSessionControlPlane(
     markSessionCatalogChanged,
 
     getSessionSummary(sessionId) {
+      const privateOwner = isolated.live.get(sessionId);
+      if (privateOwner) return privateOwner();
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       return toSessionSummary(entry);
@@ -15432,6 +15460,12 @@ export function createSessionControlPlane(
 
     async getSessionTranscriptPage(req) {
       return requestSessionTranscriptPage(req);
+    },
+
+    async getCommittedSessionArtifacts(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return entry.artifacts.listRestored();
     },
 
     async flushSessionTranscript(sessionId) {
@@ -16677,7 +16711,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (existing.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16702,7 +16740,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (promoted.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected promoted id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16710,10 +16752,18 @@ export function createSessionControlPlane(
           return { accepted: false };
         }
         if (entry.settledMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
         if (entry.promotedMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
       }
       // Answer retries for daemon-owned ids before rejecting genuinely new
@@ -18652,6 +18702,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
       const channels = Array.from(harness.values());
@@ -18691,6 +18742,7 @@ export function createSessionControlPlane(
         // entered the bridge.shutdown() phase fails fast instead of
         // spawning a child this teardown won't see.
         shuttingDown = true;
+        if (isolated.closing.size) await isolated.close();
         unregisterJournalGrowthSessionLimits?.();
         harness.cancelIdleTimer();
         sessionReaper.stop();

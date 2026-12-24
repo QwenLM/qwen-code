@@ -22,7 +22,7 @@ import java.util.List;
 
 @RestController
 public final class ExternalStorageRegistrationController {
-    private static final int MATERIALIZE_LIMIT = 160 * 1024;
+    private static final int MATERIALIZE_LIMIT = 640 * 1024;
     private final ExternalStorageRegistrationStore store;
     private final ExternalWorkspaceMaterializationStore workspaces;
     private final ManagedAgentProperties properties;

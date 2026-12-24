@@ -347,6 +347,15 @@ const PluginManifestSkillsSchema = z
   })
   .partial();
 
+const PluginManifestRulesSchema = z
+  .object({
+    rules: z.union([
+      RelativePath.describe('Path to a rule file or directory'),
+      z.array(RelativePath).describe('Rule files or directories'),
+    ]),
+  })
+  .partial();
+
 // ---------------------------------------------------------------------------
 // Plugin output styles
 // ---------------------------------------------------------------------------
@@ -488,6 +497,7 @@ export const PluginManifestSchema = z.object({
   ...PluginManifestCommandsSchema.shape,
   ...PluginManifestAgentsSchema.shape,
   ...PluginManifestSkillsSchema.shape,
+  ...PluginManifestRulesSchema.shape,
   ...PluginManifestOutputStylesSchema.shape,
   ...PluginManifestWorkflowsSchema.shape,
   ...PluginManifestMcpServerSchema.shape,

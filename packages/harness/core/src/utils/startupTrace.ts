@@ -13,6 +13,7 @@ import {
   STARTUP_SLOW_THRESHOLD_MS,
   type StartupPhaseAttrs,
 } from '../startup/startupDiagnostics.js';
+import { captureStartupIoQueueSnapshot } from '../startup/startupIoQueueDiagnostics.js';
 
 let nextObservationId = 0;
 
@@ -36,9 +37,14 @@ export function beginStartupStep(
   const startedAt = performance.now();
   const observationId = ++nextObservationId;
   let finished = false;
-  const log = (state: string, status?: StartupStepStatus): void => {
+  const log = (
+    state: string,
+    status?: StartupStepStatus,
+    extra?: Readonly<Record<string, unknown>>,
+  ): void => {
     try {
       runLogger.log(`[startup-trace] step=${step} state=${state}`, {
+        ...extra,
         observation_id: observationId,
         pid: process.pid,
         thread_id: threadId,
@@ -53,7 +59,14 @@ export function beginStartupStep(
   log('started');
   // Legacy callers may not close on failure; only settlement-safe callers opt in.
   const timer = observePending
-    ? setTimeout(() => log('still_pending'), STARTUP_SLOW_THRESHOLD_MS)
+    ? setTimeout(() => {
+        const ioQueueSnapshot = captureStartupIoQueueSnapshot();
+        log(
+          'still_pending',
+          undefined,
+          ioQueueSnapshot ? { io_queue_snapshot: ioQueueSnapshot } : undefined,
+        );
+      }, STARTUP_SLOW_THRESHOLD_MS)
     : undefined;
   timer?.unref();
   return (status) => {
