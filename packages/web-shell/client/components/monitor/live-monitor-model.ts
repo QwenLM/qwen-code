@@ -291,7 +291,8 @@ export function deriveLiveMonitorCards(
   for (const { summary, isStandalone } of byId.values()) {
     const status = deriveLiveMonitorStatus(summary);
     const hasCancelableTurn =
-      summary.hasActivePrompt === true || (summary.pendingPromptCount ?? 0) > 0;
+      (summary.hasActivePrompt === true && !summary.backgroundTurn) ||
+      (summary.pendingPromptCount ?? 0) > 0;
     const label = summary.displayName?.trim() || summary.sessionId.slice(0, 8);
     const activityAt =
       summary.recencyAt || summary.updatedAt || summary.createdAt;

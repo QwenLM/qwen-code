@@ -91,7 +91,13 @@ describe('live-monitor-model', () => {
         makeSession('bg-approval', {
           isWaitingForPermission: true,
           hasRunningBackgroundTasks: true,
-          hasActivePrompt: false,
+          hasActivePrompt: true,
+          backgroundTurn: {
+            kind: 'peer',
+            taskId: 'message',
+            turnId: 't',
+            startedAt: 1,
+          },
           pendingPromptCount: 0,
         }),
         makeSession('fg-approval', {
