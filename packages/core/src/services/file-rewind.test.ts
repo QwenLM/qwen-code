@@ -79,6 +79,24 @@ describe('local file rewind', () => {
     expect(await readFile(file, 'utf8')).toBe(original);
   });
 
+  it('keeps the first recorded edit when the newer callback finishes last', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    await writeFile(file, after);
+    const pending = first!(original, after, undefined);
+    const describeEdit = rewind.describeEdit;
+    vi.spyOn(rewind, 'describeEdit').mockImplementationOnce(async (...args) => {
+      await pending;
+      return describeEdit(...args);
+    });
+    await second!(original, other, undefined);
+
+    expect((await service.getDiffStats('first'))?.filesChanged).toEqual([file]);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(original);
+  });
+
   it('keeps an in-flight edit rewindable when an older output save fails', async () => {
     await writeFile(file, original);
     const first = await service.trackEdit(file);
