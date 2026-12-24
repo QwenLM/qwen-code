@@ -97,6 +97,7 @@ import {
   type ReplyQuote,
 } from '../utils/reply-quote';
 import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
+import { findStandaloneMessageIndexByRecords } from './message-locate-records';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
@@ -2832,9 +2833,7 @@ export function findDisplayItemIndex(
   }
   // The exact display identity outranks a records match: a thought or
   // assistant row can share its record with the tool card that folded it,
-  // and a records-only scan would retarget the jump onto that card. When the
-  // caller knows the persisted records, a reused display id must still belong
-  // to one of them.
+  // and a records-only scan would retarget the jump onto that card.
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (
@@ -2848,19 +2847,8 @@ export function findDisplayItemIndex(
     }
   }
   if (records?.length) {
-    // Page-local ids change when history is re-materialized; find the row by
-    // its persisted record first, preferring standalone message rows over the
-    // tool card that may share the same record.
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (
-        item.type === 'message' &&
-        item.message.role !== 'tool_group' &&
-        item.message.sourceRecordIds?.some((id) => records.includes(id))
-      ) {
-        return i;
-      }
-    }
+    const standaloneIndex = findStandaloneMessageIndexByRecords(items, records);
+    if (standaloneIndex >= 0) return standaloneIndex;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (
