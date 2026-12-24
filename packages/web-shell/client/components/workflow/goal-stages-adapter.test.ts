@@ -210,6 +210,75 @@ describe('matchStageArtifacts', () => {
     expect(matchStageArtifacts(['REPORTS/REPORT.MD'], artifacts)).toEqual([]);
     expect(matchStageArtifacts(['report.md'], artifacts)).toEqual([]);
   });
+
+  it('matches persisted web preview snapshot artifacts by published artifact ID, publishedUrl, or managedId', () => {
+    const artifacts = [
+      {
+        id: '5fed556e5c7a5e9c-v1',
+        kind: 'html',
+        status: 'available',
+        title: '工作区概览 overview.md',
+        managedId: 'preview-old',
+        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-old/index.html',
+        metadata: {
+          artifactType: 'web_preview_snapshot',
+          publishedUrl:
+            'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+        },
+        createdAt: '2026-12-24T03:00:00.000Z',
+        updatedAt: '2026-12-24T03:00:00.000Z',
+      },
+      {
+        id: '5fed556e5c7a5e9c-v2',
+        kind: 'html',
+        status: 'available',
+        title: '工作区概览 overview.md',
+        managedId: 'preview-new',
+        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-new/index.html',
+        metadata: {
+          artifactType: 'web_preview_snapshot',
+          publishedUrl:
+            'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+        },
+        createdAt: '2026-12-24T03:05:00.000Z',
+        updatedAt: '2026-12-24T03:05:00.000Z',
+      },
+      {
+        id: '85c5b462a616593e',
+        kind: 'html',
+        status: 'available',
+        title: '后续计划 plan.md',
+        managedId: 'preview-plan',
+        url: 'file:///Users/test/.qwen/artifacts/snapshots/preview-plan/index.html',
+        metadata: {
+          artifactType: 'web_preview_snapshot',
+          publishedUrl:
+            'file:///Users/test/.qwen/artifacts/b05aba10e5191508/index.html',
+        },
+        createdAt: '2026-12-24T03:10:00.000Z',
+        updatedAt: '2026-12-24T03:10:00.000Z',
+      },
+    ] as DaemonSessionArtifact[];
+
+    // Published ID from `artifact` tool output resolves to the latest snapshot version.
+    expect(
+      matchStageArtifacts(
+        ['62d6cfcf8ea2a68a', 'b05aba10e5191508'],
+        artifacts,
+      ).map((artifact) => artifact.id),
+    ).toEqual(['5fed556e5c7a5e9c-v2', '85c5b462a616593e']);
+
+    // Full publishedUrl and managedId also resolve directly.
+    expect(
+      matchStageArtifacts(
+        [
+          'file:///Users/test/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
+          'preview-plan',
+        ],
+        artifacts,
+      ).map((artifact) => artifact.id),
+    ).toEqual(['5fed556e5c7a5e9c-v2', '85c5b462a616593e']);
+  });
 });
 
 describe('stripAcknowledgedPendingActions & pruneAcknowledgedPendingActions', () => {
@@ -285,7 +354,7 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
     { status: 'in_progress' as const },
   ];
 
-  it('returns true when goal revision is unchanged, status is blocked/paused, remaining stages exist, and no pendingAction remains', () => {
+  it('returns true when goal revision is unchanged, status is blocked/paused, and no pendingAction remains (including all stages completed)', () => {
     expect(
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: blockedGoal,
@@ -300,9 +369,16 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
         stages: remainingStages,
       }),
     ).toBe(true);
+    expect(
+      shouldAutoResumeGoalAfterConfirmation({
+        beforeGoal: blockedGoal,
+        afterGoal: { ...blockedGoal },
+        stages: [{ status: 'completed' }, { status: 'completed' }],
+      }),
+    ).toBe(true);
   });
 
-  it('returns false when goal is missing, changed id/revision, already active/complete, all stages done, or a new pendingAction exists', () => {
+  it('returns false when goal is missing, changed id/revision, already active/complete, or a new pendingAction exists', () => {
     expect(
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: null,
@@ -349,7 +425,14 @@ describe('shouldAutoResumeGoalAfterConfirmation', () => {
       shouldAutoResumeGoalAfterConfirmation({
         beforeGoal: blockedGoal,
         afterGoal: blockedGoal,
-        stages: [{ status: 'completed' }, { status: 'completed' }],
+        stages: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoResumeGoalAfterConfirmation({
+        beforeGoal: blockedGoal,
+        afterGoal: blockedGoal,
+        stages: undefined,
       }),
     ).toBe(false);
     expect(

@@ -563,7 +563,7 @@ export function useGoalStagesWorkflow({
             shouldAutoResumeGoalAfterConfirmation({
               beforeGoal,
               afterGoal: latestSnapshot?.goal ?? null,
-              stages: latestStagesRes?.stages ?? [],
+              stages: latestStagesRes?.stages ?? null,
             })
           ) {
             await resumePinnedGoal(beforeGoal, owner);

@@ -87,21 +87,31 @@ export type AutoResumeGoalSnapshot = Pick<
 export interface AutoResumeGoalAfterConfirmationInput {
   beforeGoal: AutoResumeGoalSnapshot | null | undefined;
   afterGoal: AutoResumeGoalSnapshot | null | undefined;
-  stages: readonly Pick<DaemonSessionGoalStage, 'status' | 'pendingAction'>[];
+  /**
+   * Latest server stages after confirmation, or `null`/`undefined` if the
+   * stage fetch failed. When omitted, auto-resume stays off so an unseen
+   * server-side `pendingAction` can never be bypassed.
+   */
+  stages:
+    | readonly Pick<DaemonSessionGoalStage, 'status' | 'pendingAction'>[]
+    | null
+    | undefined;
 }
 
 /**
  * Decides whether the client should resume a `blocked`/`paused` Goal after a
- * user's confirmation prompt settles. Resumes only when the model did not
- * advance/complete/re-block the Goal itself (identical `goalId` + `revision`),
- * incomplete stages remain, and no stage carries a new `pendingAction`.
+ * user's confirmation prompt settles. Resumes when the Goal did not advance
+ * itself (identical `goalId` + `revision`), the post-turn stage fetch
+ * succeeded, and no stage carries a new `pendingAction`, including when all
+ * stages are now `completed` so the Goal verifier can transition a previously
+ * `blocked`/`paused` Goal to `complete`.
  */
 export function shouldAutoResumeGoalAfterConfirmation({
   beforeGoal,
   afterGoal,
   stages,
 }: AutoResumeGoalAfterConfirmationInput): boolean {
-  if (!beforeGoal || !afterGoal) return false;
+  if (!beforeGoal || !afterGoal || !stages) return false;
   if (
     beforeGoal.goalId !== afterGoal.goalId ||
     beforeGoal.revision !== afterGoal.revision
@@ -109,9 +119,6 @@ export function shouldAutoResumeGoalAfterConfirmation({
     return false;
   }
   if (afterGoal.status !== 'blocked' && afterGoal.status !== 'paused') {
-    return false;
-  }
-  if (!stages.some((stage) => stage.status !== 'completed')) {
     return false;
   }
   if (stages.some((stage) => Boolean(stage.pendingAction?.trim()))) {
@@ -174,6 +181,59 @@ function resolveUniqueLookup(
   return { ambiguous: false };
 }
 
+const PUBLISHED_ARTIFACT_ID_PATTERN =
+  /\/artifacts\/([A-Za-z0-9_-]+)\/index\.html(?:$|[?#])/i;
+
+function extractPublishedArtifactRefs(
+  artifact: DaemonSessionArtifact,
+): string[] {
+  const refs: string[] = [];
+  const managedId = artifact.managedId?.trim();
+  if (managedId) refs.push(managedId);
+
+  const publishedUrl =
+    typeof artifact.metadata?.['publishedUrl'] === 'string'
+      ? artifact.metadata['publishedUrl'].trim()
+      : undefined;
+  const directUrl = artifact.url?.trim();
+  for (const url of [publishedUrl, directUrl]) {
+    if (!url) continue;
+    refs.push(url);
+    const match = url.match(PUBLISHED_ARTIFACT_ID_PATTERN);
+    if (match?.[1]) refs.push(match[1]);
+  }
+  return refs;
+}
+
+function isNewerArtifactVersion(
+  candidate: DaemonSessionArtifact,
+  current: DaemonSessionArtifact,
+): boolean {
+  const candidateTime = Date.parse(
+    candidate.updatedAt ?? candidate.createdAt ?? '',
+  );
+  const currentTime = Date.parse(current.updatedAt ?? current.createdAt ?? '');
+  if (Number.isFinite(candidateTime) && Number.isFinite(currentTime)) {
+    return candidateTime >= currentTime;
+  }
+  return true;
+}
+
+// Published artifact IDs are lowercase hex SHA-256 prefixes derived from
+// canonical file paths, so two snapshot records sharing a publishedUrl/ID
+// represent versions of the same artifact rather than a path collision.
+function addLatestPublishedRef(
+  map: UniqueArtifactLookup,
+  key: string | undefined,
+  artifact: DaemonSessionArtifact,
+): void {
+  if (!key) return;
+  const existing = map.get(key);
+  if (!existing || isNewerArtifactVersion(artifact, existing)) {
+    map.set(key, artifact);
+  }
+}
+
 /**
  * Matches stage `artifactIds` entries against session artifacts with strict
  * exact-match precedence before unique case-insensitive fallbacks, rejecting
@@ -186,10 +246,12 @@ export function matchStageArtifacts(
   if (artifactRefs.length === 0 || artifacts.length === 0) return [];
 
   const byExactId: UniqueArtifactLookup = new Map();
+  const byExactPublishedRef: UniqueArtifactLookup = new Map();
   const byExactPath: UniqueArtifactLookup = new Map();
   const byExactLabel: UniqueArtifactLookup = new Map();
   const byExactBasename: UniqueArtifactLookup = new Map();
   const byFoldedId: UniqueArtifactLookup = new Map();
+  const byFoldedPublishedRef: UniqueArtifactLookup = new Map();
   const byFoldedPath: UniqueArtifactLookup = new Map();
   const byFoldedLabel: UniqueArtifactLookup = new Map();
   const byFoldedBasename: UniqueArtifactLookup = new Map();
@@ -205,6 +267,15 @@ export function matchStageArtifacts(
     const exactId = artifact.id.trim();
     addUniqueArtifactKey(byExactId, exactId, artifact);
     addUniqueArtifactKey(byFoldedId, exactId.toLowerCase(), artifact);
+
+    for (const publishedRef of extractPublishedArtifactRefs(artifact)) {
+      addLatestPublishedRef(byExactPublishedRef, publishedRef, artifact);
+      addLatestPublishedRef(
+        byFoldedPublishedRef,
+        publishedRef.toLowerCase(),
+        artifact,
+      );
+    }
 
     const exactDisplayName = normalizeExactArtifactRef(
       artifactDisplayName(artifact),
@@ -259,9 +330,11 @@ export function matchStageArtifacts(
 
     const lookup = resolveUniqueLookup([
       [byExactId, exact],
+      [byExactPublishedRef, exact],
       [byExactPath, exact],
       [byExactLabel, exact],
       [byFoldedId, folded],
+      [byFoldedPublishedRef, folded],
       [byFoldedPath, folded],
       [byFoldedLabel, folded],
       [byExactBasename, exact],

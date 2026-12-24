@@ -561,4 +561,74 @@ describe('useGoalStagesProjection & useGoalStagesWorkflow', () => {
       root.unmount();
     });
   });
+
+  it('does not auto-resume a blocked goal when post-confirmation getGoalStages fails', async () => {
+    const t = getTranslator('en');
+    const blockedGoal: GoalSnapshotV2 = {
+      ...sampleGoal,
+      goal: {
+        ...sampleGoal.goal!,
+        goalId: 'goal-fail-fetch',
+        status: 'blocked',
+      },
+    };
+    const controlGoal = vi.fn().mockResolvedValue({ snapshot: blockedGoal });
+    const state = makeState({
+      goalSnapshot: blockedGoal,
+      sessionActions: {
+        getGoalStages: vi.fn().mockRejectedValue(new Error('503')),
+        acknowledgeGoalStage: vi
+          .fn()
+          .mockResolvedValue({ stages: sampleStages }),
+        controlGoal,
+      },
+    });
+    let captured: ReturnType<typeof useGoalStagesWorkflow> | undefined;
+
+    function Harness() {
+      const projection = useGoalStagesProjection(state, [], [], []);
+      captured = useGoalStagesWorkflow({
+        state,
+        workflow: projection,
+        goalSnapshotRef: { current: blockedGoal },
+        goalControlBusy: false,
+        approvalOverlayActive: false,
+        artifacts: [],
+        selectedWorkflowTodoId: undefined,
+        setSelectedWorkflowTodoId: vi.fn(),
+        mainView: 'chat',
+        refreshGoal: vi.fn().mockResolvedValue(blockedGoal),
+        runGoalControl: vi.fn(),
+        sendPrompt: vi.fn().mockResolvedValue(true),
+        openWorkflowInspector: vi.fn(),
+        expandWorkflowGraph: vi.fn(),
+        openSubagentPanel: vi.fn(),
+        openArtifactPanel: vi.fn(),
+        t,
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    await act(async () => {
+      captured?.inlineCardProps?.goalContext.onConfirmContinue?.(
+        '2',
+        'Review plan.md and confirm execution',
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(controlGoal).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });
