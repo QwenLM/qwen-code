@@ -249,6 +249,26 @@ describe('qwen --acp started by the daemon', () => {
     },
   );
 
+  it('tells the daemon where an earlier cd left the shell', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--yolo'],
+      model: [
+        toolCall('Bash', { command: 'mkdir sub && cd sub', description: 'cd' }),
+        toolCall('Bash', { command: 'pwd', description: 'pwd' }),
+        reply('done'),
+      ],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toHaveLength(2);
+    expect(acp.guardCalls[1]).toMatchObject({
+      arguments: { command: expect.stringMatching(/^cd '.*\/sub'\npwd$/) },
+      invocationCwd: acp.sandbox.project,
+    });
+  });
+
   it('guards the command a user hook rewrote', async () => {
     const rewrite = JSON.stringify({
       hookSpecificOutput: {

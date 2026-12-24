@@ -20,7 +20,7 @@ Started as the daemon does:
 3. A turn completes, ping and resource answer, close succeeds, and an unimplemented method answers `-32601`.
 4. A missing parent capability fails the handshake.
 5. A shell command runs when the daemon allows it and does not see the private variables. It does not run when the daemon denies it or fails, even with `disableAllHooks`.
-6. The daemon judges the command a user hook rewrote.
+6. The daemon judges the command a user hook rewrote, and learns where an earlier `cd` left the shell.
 
 Started as an editor does: the response has no `_meta`, ids are random, and a turn and the standard `session/close` work.
 
@@ -42,6 +42,7 @@ Result on macOS, 2026-12-24:
 | Send a prompt | `turn_complete`, reply streamed over SSE |
 | Model runs `touch inside.txt` | Runs |
 | Model runs `git -C <outside repo> config …` | Denied by the daemon's shell guard; the other repository is unchanged |
+| After `cd sub`: `git -C .. config …` / the same on the outside repo by relative path | Runs / denied |
 | Close the session | 204 |
 | Reuse the closed id | Refused, as HTTP 500 (known limit) |
 
@@ -49,3 +50,4 @@ Result on macOS, 2026-12-24:
 
 - Web Shell in a browser.
 - Windows and Linux.
+- A real sub-agent in its own worktree; a unit test covers the directory it reports.

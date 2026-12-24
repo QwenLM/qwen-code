@@ -43,6 +43,7 @@ A built-in `PreToolUse` hook sends each `Bash`, `PowerShell` and `Monitor` call 
 - The kernel ignores a hook that throws or times out. The hook therefore turns every failure into a denial and gives up on the daemon after 30 seconds, before the kernel's own timeout.
 - It is an internal hook, so `disableAllHooks` does not turn it off.
 - It runs sequentially after user and project hooks and checks the command they produced.
+- The kernel's shell keeps its directory between calls. The hook sends the directory the session or sub-agent started in and puts any later `cd` in front of the command, so the daemon judges it where it will run.
 - `BashInput` types into a running terminal. The daemon cannot judge keystrokes, so the call is denied.
 - An external guard provider must see every tool and sub-agent call. The hook does not send those, so with a provider attached the child does not acknowledge the guard and the daemon refuses to start it.
 
@@ -74,6 +75,7 @@ The daemon sends the last two only to a child that negotiated the matching capab
 ## Known limits
 
 - A hook from an installed plugin, or one a skill or agent registers for the session, runs after the guard. If it rewrites the command, the daemon has judged the earlier text. Closing this needs a kernel hook point right before execution.
+- The same gap exists for a `PermissionRequest` hook that rewrites the command while approving it, and for shell commands embedded in a skill body, which the kernel runs without any `PreToolUse` hook.
 - `drainTimeoutMs` is validated but not applied. The kernel waits at most 5 seconds for the transcript on close and only logs a later write failure.
 - The daemon's own duplicate check does not look at the new CLI's transcripts. Reusing the id of a closed session is refused by the child, and REST reports it as HTTP 500 instead of 409.
 - The daemon's experimental paired engines also require an engine receipt on `session/new`, which the child does not send.

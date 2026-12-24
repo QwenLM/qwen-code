@@ -7,6 +7,7 @@
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AppPlugin } from '@qwen-code/cli';
+import { getCwd, getOriginalCwd } from '@qwen-code/core';
 
 type GuardHook = Extract<
   ReturnType<NonNullable<AppPlugin['getHooks']>>[number],
@@ -75,8 +76,10 @@ export class DaemonToolGuardPlugin implements AppPlugin {
             sessionId: input.session_id,
             toolCallId: input.tool_use_id,
             toolName,
-            arguments: input.tool_input,
-            invocationCwd: input.cwd,
+            arguments: withShellCwd(input.tool_input),
+            // Not input.cwd: that is the session's directory even when a
+            // sub-agent runs in its own worktree.
+            invocationCwd: getOriginalCwd(),
           },
         ),
         new Promise<never>((_resolve, reject) => {
@@ -99,6 +102,21 @@ export class DaemonToolGuardPlugin implements AppPlugin {
       clearTimeout(timer);
     }
   }
+}
+
+/**
+ * The kernel's shell keeps its directory between calls, while the daemon judges
+ * each command from `invocationCwd`. Spell out an earlier `cd` so that relative
+ * paths and Git's repository lookup resolve where the command will run.
+ */
+function withShellCwd(
+  toolInput: GuardHookInput['tool_input'],
+): GuardHookInput['tool_input'] {
+  const cwd = getCwd();
+  const command = toolInput?.['command'];
+  if (cwd === getOriginalCwd() || typeof command !== 'string') return toolInput;
+  const quoted = `'${cwd.replaceAll("'", `'\\''`)}'`;
+  return { ...toolInput, command: `cd ${quoted}\n${command}` };
 }
 
 function deny(reason: string) {

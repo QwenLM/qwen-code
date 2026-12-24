@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCwdContext } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 
@@ -14,16 +15,18 @@ function setup(extMethod?: () => Promise<Record<string, unknown>>) {
   const send = vi.fn(extMethod);
   if (extMethod) plugin.connect({ extMethod: send });
   const [hook] = plugin.getHooks();
-  const check = (tool_name: string) =>
-    hook!.action({
-      hook_event_name: 'PreToolUse',
-      session_id: 'session-1',
-      transcript_path: '/t.jsonl',
-      cwd: '/work/sub',
-      tool_use_id: 'call-1',
-      tool_name,
-      tool_input: { command: 'git status' },
-    });
+  const check = (tool_name: string, cwd = '/work/sub') =>
+    runWithCwdContext({ cwd, originalCwd: '/work/sub' }, () =>
+      hook!.action({
+        hook_event_name: 'PreToolUse',
+        session_id: 'session-1',
+        transcript_path: '/t.jsonl',
+        cwd: '/work',
+        tool_use_id: 'call-1',
+        tool_name,
+        tool_input: { command: 'git status' },
+      }),
+    );
   return { hook: hook!, send, check };
 }
 
@@ -60,6 +63,18 @@ describe('DaemonToolGuardPlugin', () => {
       arguments: { command: 'git status' },
       invocationCwd: '/work/sub',
     });
+  });
+
+  it('tells the daemon where an earlier cd left the shell', async () => {
+    const { send, check } = setup(async () => ({ allowed: true }));
+    await check('Bash', "/other/it's");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      PREPARE,
+      expect.objectContaining({
+        arguments: { command: "cd '/other/it'\\''s'\ngit status" },
+        invocationCwd: '/work/sub',
+      }),
+    );
   });
 
   it('denies with the reason from the daemon', async () => {

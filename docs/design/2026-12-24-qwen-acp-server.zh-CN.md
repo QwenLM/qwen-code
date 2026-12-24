@@ -43,6 +43,7 @@
 - 内核会忽略抛错或超时的 hook。所以这个 hook 把所有失败都转成拒绝，并在 30 秒后放弃等待 daemon，早于内核自己的超时。
 - 它是内部 hook，`disableAllHooks` 关不掉它。
 - 它排在用户和项目 hook 之后顺序执行，检查的是它们改写后的命令。
+- 内核的 shell 在多次调用之间保留所在目录。hook 发送会话或子代理的起始目录，并把之后的 `cd` 写在命令前面，让 daemon 按命令实际执行的位置审核。
 - `BashInput` 向运行中的终端输入内容。daemon 无法判断按键，所以这个调用一律拒绝。
 - 外部守卫提供方必须看到每一次工具和子代理调用。这个 hook 不发送那些调用，所以接了提供方时子进程不确认守卫，daemon 会拒绝启动它。
 
@@ -74,6 +75,7 @@
 ## 已知限制
 
 - 已安装插件的 hook，以及 skill 或 agent 为会话注册的 hook，在守卫之后运行。它们如果改写命令，daemon 审核的就是改写前的文本。要堵住这一点，需要内核在执行前提供一个钩子。
+- 同样的缺口还有两处：`PermissionRequest` hook 在批准时改写命令；skill 正文里内嵌的 shell 命令，内核执行时不触发任何 `PreToolUse` hook。
 - `drainTimeoutMs` 只校验，不生效。内核关闭时最多等 transcript 5 秒，之后的写入失败只记日志。
 - daemon 自己的重复检查不看新 CLI 的 transcript。重用已关闭会话的 id 会由子进程拒绝，REST 返回 HTTP 500 而不是 409。
 - daemon 实验性的双引擎模式还要求 `session/new` 返回引擎回执，子进程不发送。
