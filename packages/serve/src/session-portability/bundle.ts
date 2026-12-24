@@ -78,6 +78,15 @@ export async function exportHistory(
   sessionId: string,
   stage?: string,
 ) {
+  return (await prepareSessionBundle(ctx, sessionId, stage)).stream;
+}
+
+export async function prepareSessionBundle(
+  ctx: PortableContext,
+  sessionId: string,
+  stage?: string,
+  transferTime?: Date,
+) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
   assertCurrent();
@@ -102,7 +111,9 @@ export async function exportHistory(
   const assertIdle = () => {
     const summary = bridge.getSessionSummary(sessionId);
     check(
-      summary.activeWorkState !== 'active' &&
+      (transferTime
+        ? summary.activeWorkState === 'idle'
+        : summary.activeWorkState !== 'active') &&
         !summary.hasActivePrompt &&
         !summary.pendingPromptCount &&
         !summary.hasRunningBackgroundTasks &&
@@ -170,13 +181,22 @@ export async function exportHistory(
     stage,
     bundleLimits.maxSessionBundleBytes - bytes.length,
   );
+  if (transferTime && stage) {
+    check(
+      artifactMode === 'complete' &&
+        history.artifacts.length === source.artifacts.length,
+      'incomplete_transfer',
+      'Every session file must be available for transfer.',
+      409,
+    );
+  }
   const manifest = Buffer.from(
     JSON.stringify({
       format: 'qwen-session',
       version: 1,
       sourceSessionId: sessionId,
       title: history.title,
-      exportedAt: new Date().toISOString(),
+      exportedAt: (transferTime ?? new Date()).toISOString(),
       transcript: { sizeBytes: bytes.length, digest: sha(bytes) },
       artifactMode,
       artifacts,
@@ -199,7 +219,8 @@ export async function exportHistory(
     'Session bundle limit exceeded.',
     413,
   );
-  if (stage && sessionLiveOnBridge(bridge, sessionId)) assertIdle();
+  if ((stage || transferTime) && sessionLiveOnBridge(bridge, sessionId))
+    assertIdle();
   const after = await lstat(path);
   check(
     before.dev === after.dev &&
@@ -214,8 +235,10 @@ export async function exportHistory(
   assertCurrent();
   // The SDK can preview the first stored entry without downloading the transcript.
   const zip = new yazl.ZipFile();
-  zip.addBuffer(manifest, 'manifest.json', { compress: false, mode: 0o100600 });
-  zip.addBuffer(bytes, 'session.jsonl', { compress: false, mode: 0o100600 });
+  // A retry rebuilds the same package instead of keeping a second copy on disk.
+  const entry = { compress: false, mode: 0o100600, mtime: transferTime };
+  zip.addBuffer(manifest, 'manifest.json', entry);
+  zip.addBuffer(bytes, 'session.jsonl', entry);
   const output = zip.outputStream as Readable;
   // yazl pipes one entry at a time. Closing the ZIP alone leaves the
   // current reader paused with the staged file still open.
@@ -225,7 +248,7 @@ export async function exportHistory(
   for (const file of files) {
     zip.addReadStreamLazy(
       file.entry,
-      { compress: false, mode: 0o100600, size: file.sizeBytes },
+      { ...entry, size: file.sizeBytes },
       (start) => {
         if (output.destroyed) return;
         reader = fs.createReadStream(file.path);
@@ -235,5 +258,9 @@ export async function exportHistory(
     );
   }
   zip.end();
-  return output;
+  return {
+    stream: output,
+    artifacts,
+    sourceVersion: transferTime ? sha(text) : undefined,
+  };
 }
