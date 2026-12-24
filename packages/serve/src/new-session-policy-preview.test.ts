@@ -694,6 +694,47 @@ describe('createWorkspaceProvidersStatusProvider newSessionPolicy integration', 
     return { qwenHome, workspaceDir };
   }
 
+  it('does not override a fixed tier with the highest new-session policy', async () => {
+    const { qwenHome, workspaceDir } = setupTempDirs();
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'qwen3-27b' },
+        serve: { newSessionEffort: 'highest' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'qwen3-27b',
+              baseUrl: 'https://example.com/v1',
+              envKey: 'OPENAI_API_KEY',
+              generationConfig: {
+                extra_body: { reasoning: { effort: 'low' } },
+              },
+              capabilities: {
+                reasoning: {
+                  thinking: true,
+                  efforts: ['low', 'high'],
+                  defaultEffort: 'high',
+                  disableField: 'enable_thinking',
+                },
+              },
+            },
+          ],
+        },
+      }),
+    );
+    const provider = createWorkspaceProvidersStatusProvider({
+      env: { OPENAI_API_KEY: 'test' },
+      workspaceTrusted: true,
+    });
+    const status = await provider(workspaceDir, false);
+    expect(status.newSessionPolicy).toMatchObject({
+      effortMode: 'highest',
+      reasoningEffort: 'default',
+    });
+  });
+
   it('omits newSessionPolicy when default and populates pinned preview without altering current', async () => {
     const { qwenHome, workspaceDir } = setupTempDirs();
     const baseUrl = 'https://api.example.com/v1';
