@@ -1,4 +1,4 @@
-name: 'Bun AOT Linux Preview Release'
+name: 'Bun AOT Preview Release'
 
 on:
   workflow_dispatch:

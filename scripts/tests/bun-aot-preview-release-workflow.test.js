@@ -239,6 +239,11 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(releaseStep.run).toContain(
       'asset_files+=(qwen-code-darwin-arm64-bun-aot-preview.tar.gz)',
     );
+    // The installer refuses an archive that the release SHA256SUMS does not
+    // list, so this merge is what makes the attached darwin asset installable.
+    expect(releaseStep.run).toContain(
+      'cat SHA256SUMS "$RUNNER_TEMP/release-assets-darwin-arm64/SHA256SUMS"',
+    );
     expect(releaseStep.run).toContain('--repo "$GITHUB_REPOSITORY"');
     expect(releaseStep.run).toContain('--prerelease');
     expect(releaseStep.run).toContain('--latest=false');
