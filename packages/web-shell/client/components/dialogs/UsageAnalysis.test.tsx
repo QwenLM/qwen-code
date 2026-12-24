@@ -121,9 +121,9 @@ it('only submits edited text explicitly and shows an error for non-transient fai
   expect((screen.getByText('生成分析') as HTMLButtonElement).disabled).toBe(
     true,
   );
-  fireEvent.click(screen.getByText('缓存收益'));
-  expect(field.value).toContain('目标缓存率');
-  fireEvent.click(screen.getByText('成本估算'));
+  fireEvent.click(screen.getByText('团队扩容'));
+  expect(field.value).toContain('人均用量');
+  fireEvent.click(screen.getByText('预算取舍'));
   expect(field.value).toContain('单价');
   expect(request).not.toHaveBeenCalled();
   fireEvent.change(field, { target: { value: '  按成本对比  ' } });
@@ -153,7 +153,7 @@ it('can cancel generation without losing the question or rendering a late result
       }),
     )
     .mockReturnValueOnce(pending.promise);
-  fireEvent.click(screen.getByText('用量预测'));
+  fireEvent.click(screen.getByText('团队扩容'));
   fireEvent.click(screen.getByText('生成分析'));
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   const signal = request.mock.calls[1][1]?.signal;
@@ -162,7 +162,7 @@ it('can cancel generation without losing the question or rendering a late result
   expect(signal?.aborted).toBe(true);
   pending.resolve(new Response(null, { status: 503 }));
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toContain(
-    '30',
+    '人均用量',
   );
   expect(screen.queryByRole('status')).toBeNull();
 });
@@ -250,6 +250,11 @@ it('clears the active view and question draft when policy revocation arrives', a
         path.includes('/generated-ui/events'),
       ),
     ).toBe(true),
+  );
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(screen.getByText('编辑问题'));
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+    '撤权后应清空此草稿',
   );
   act(() => revoke());
   await waitFor(() =>

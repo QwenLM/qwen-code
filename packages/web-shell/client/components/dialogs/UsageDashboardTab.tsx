@@ -7,9 +7,10 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { McpAppReadOnlyContext } from '../../mcpAppHostContext';
 import type { GeneratedUiPage } from '../../generated-ui/use-generated-ui-analysis';
+import { observeUsageDashboard } from '../../generated-ui/usage-snapshot';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { Button } from '../ui/button';
-import { UsageAnalysis } from './UsageAnalysis';
+import { UsageEstimates } from './UsageEstimates';
 import { usageAnalysisMessages } from './usage-analysis-messages';
 import {
   useUsageDashboard,
@@ -421,8 +422,7 @@ export function UsageDashboardTab({
   const analysisId = useId();
   const [analyze, setAnalyze] = useState(false);
   const readOnly = useContext(McpAppReadOnlyContext);
-  const showAnalysis =
-    !readOnly && import.meta.env.MODE !== 'transcript' && Boolean(analysisHost);
+  const showAnalysis = !readOnly && import.meta.env.MODE !== 'transcript';
   useEffect(() => {
     if (!analyze) return;
     const hide = () => {
@@ -444,6 +444,9 @@ export function UsageDashboardTab({
     heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
     autoLoad: true,
   });
+  useEffect(() => {
+    if (dashboard) observeUsageDashboard(dashboard);
+  }, [dashboard]);
   const elapsedSec = useLoadingElapsedSeconds(
     loading,
     progress?.elapsedMs,
@@ -712,33 +715,23 @@ export function UsageDashboardTab({
           </button>
         </div>
       </header>
-      {showAnalysis && analyze && analysisHost && (
+      {showAnalysis && analyze && (
         <ErrorBoundary
-          label="usage-analysis"
-          fallback={<p role="status">{analysisLabels.failed}</p>}
+          label="usage-estimates"
+          fallback={<p role="status">{analysisLabels.invalid}</p>}
         >
-          <UsageAnalysis
+          <UsageEstimates
             key={JSON.stringify([
-              analysisHost.baseUrl,
-              analysisHost.workspace.id,
-              analysisHost.workspace.workspaceGeneration,
-              range,
-              date ?? '',
+              analysisHost?.baseUrl,
+              analysisHost?.workspace.id,
+              analysisHost?.workspace.workspaceGeneration,
             ])}
             id={analysisId}
+            dashboard={dashboard}
+            host={analysisHost}
             refreshing={loading}
-            page={
-              loading
-                ? null
-                : {
-                    ...analysisHost,
-                    usage: {
-                      dashboard,
-                      range,
-                      date: date === 'yesterday' ? yesterday : date,
-                    },
-                  }
-            }
+            range={range}
+            date={date === 'yesterday' ? yesterday : date}
           />
         </ErrorBoundary>
       )}

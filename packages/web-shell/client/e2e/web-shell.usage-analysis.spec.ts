@@ -119,7 +119,11 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
           daily: [],
           heatmap: {},
           heatmapDays: 365,
-          recentDaily: [{ date: '2026-12-23', tokens: 7000000, sessions: 9 }],
+          recentDaily: Array.from({ length: 8 }, (_, index) => ({
+            date: `2026-12-${16 + index}`,
+            tokens: index === 7 ? 7000000 : 1000000,
+            sessions: 9,
+          })),
         },
       });
     });
@@ -160,12 +164,13 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
         return requests.length === 1
           ? route.fulfill({
               json: sandbox.createShowResult({
-                title: 'Token projection',
-                summary: 'Seven million tokens per day.',
-                html: '<label for="days">Days</label><input id="days" type="number" value="2"><output id="total"></output>',
-                css: 'output{display:block}',
+                title: 'Team expansion',
+                summary:
+                  'Compare headcount and individual workloads against a team of four.',
+                html: '<label for="people">Team size</label><input id="people" type="number" value="8"><label for="load">Workload (%)</label><input id="load" type="number" value="100"><output id="total"></output>',
+                css: 'output{display:block;font-weight:bold}input{display:block;max-width:100%}',
                 javascript:
-                  "function calc(){ui.text('total',String(Number(ui.input('days').value)*7)+'M tokens')} ui.on('days','input',calc);calc();",
+                  "function calc(){ui.text('total',String(Number(ui.input('people').value)/4*Number(ui.input('load').value)/100*7)+'M tokens')} ui.on('people','input',calc);ui.on('load','input',calc);calc();",
               }),
             })
           : route.fulfill({
@@ -180,18 +185,34 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await page.getByRole('button', { name: 'Daemon Status' }).click();
     await page.locator('#daemon-tab-usage').click();
     const tab = page.locator('#daemon-tabpanel-usage');
-    const toggle = tab.getByRole('button', { name: 'AI analysis' });
+    const toggle = tab.getByRole('button', { name: 'Estimates', exact: true });
     await expect(tab.getByText('tokens consumed')).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await page.screenshot({ path: testInfo.outputPath('usage-collapsed.png') });
     await toggle.press('Enter');
+    const output = tab.locator('output');
+    await expect(output).toHaveText('Forecast: 30,000,000 Tokens');
+    await tab.getByLabel('Change vs. average').fill('20');
+    await expect(output).toHaveText('Forecast: 36,000,000 Tokens');
+    await tab.getByRole('button', { name: 'Cost estimate' }).click();
+    await tab.getByLabel('Uncached input').fill('2');
+    await tab.getByLabel('Cached input', { exact: true }).fill('0.5');
+    await tab.getByLabel('Output', { exact: true }).fill('4');
+    await expect(output).toHaveText('Cost estimate: 14.25');
+    await tab.getByRole('button', { name: 'Cache savings' }).click();
+    await expect(output).toHaveText('Cache savings: 2.25');
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('usage-local.png') });
+    await tab.getByRole('button', { name: 'Custom analysis' }).click();
     const field = tab.getByRole('textbox', { name: 'Ask about this period' });
-    await tab.getByRole('button', { name: 'Forecast' }).click();
+    await tab.getByRole('button', { name: 'Team growth' }).click();
     await expect(field).toBeFocused();
-    await expect(field).toHaveValue(/30 days/);
+    await expect(field).toHaveValue(/headcount/);
     expect(permissions).toBe(0);
     expect(requests).toHaveLength(0);
-    await field.fill('Project my token use');
+    await field.fill(
+      'Scale a team of four with adjustable headcount and workload',
+    );
     await field.press('Control+Enter');
     const view = tab
       .frameLocator('iframe')
@@ -200,14 +221,22 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(view.locator('#total')).toHaveText('14M tokens');
     expect(requests).toEqual([
       {
-        question: 'Project my token use',
+        question: 'Scale a team of four with adjustable headcount and workload',
         language: 'en',
         data: { scope: 'daemon', range: 'today', ...summary },
       },
     ]);
-    await view.locator('#days').fill('3');
+    await expect(field).toHaveCount(0);
+    await view.locator('#people').fill('16');
+    await expect(view.locator('#total')).toHaveText('28M tokens');
+    await view.locator('#load').fill('75');
     await expect(view.locator('#total')).toHaveText('21M tokens');
     await page.screenshot({ path: testInfo.outputPath('usage-analysis.png') });
+    await tab.getByRole('button', { name: 'Edit question' }).click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(/team of four/);
+    await expect(view.locator('#total')).toHaveText('21M tokens');
+    expect(requests).toHaveLength(1);
     await tab.getByRole('button', { name: 'Generate', exact: true }).click();
     await expect(tab.getByText(/Showing the previous result/)).toBeVisible();
     await expect(view.locator('#total')).toHaveText('21M tokens');
@@ -222,6 +251,9 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect
       .poll(() => tab.evaluate((node) => node.scrollWidth - node.clientWidth))
       .toBeLessThanOrEqual(1);
+    await view.locator('#load').fill('50');
+    await expect(view.locator('#total')).toHaveText('14M tokens');
+    await expect(view.locator('#total')).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath('usage-mobile.png') });
     await field.fill('Keep my draft across refresh');
     await tab
@@ -234,6 +266,15 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(tab.locator('iframe')).toHaveCount(0);
     await expect(field).toHaveValue('');
     await expect(tab.getByText('tokens consumed')).toBeVisible();
+    await tab.getByRole('button', { name: 'Cost estimate' }).click();
+    await expect(output).toHaveText('Cost estimate: 14.25');
+    await output.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await expect
+      .poll(() => tab.evaluate((node) => node.scrollWidth - node.clientWidth))
+      .toBeLessThanOrEqual(1);
+    await page.screenshot({
+      path: testInfo.outputPath('usage-mobile-local.png'),
+    });
     expect(requests).toHaveLength(2);
   } finally {
     await sandbox.close();

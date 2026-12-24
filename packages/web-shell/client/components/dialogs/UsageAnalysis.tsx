@@ -31,6 +31,18 @@ export function UsageAnalysis({
   const { surface, run, close, ready, attempt, snapshotIssue } =
     useGeneratedUiAnalysis(refreshing ? null : page);
   const busy = attempt === 'running';
+  const [editing, setEditing] = useState(false);
+  const view = surface?.analysis.view;
+  const collapsed = Boolean(
+    view && surface?.analysis.status === 'ready' && !editing && !busy,
+  );
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (view) setEditing(false);
+  }, [view]);
+  useEffect(() => {
+    if (editing) section.current?.querySelector('textarea')?.focus();
+  }, [editing]);
 
   useEffect(() => {
     const nextRequest = page?.request;
@@ -71,11 +83,27 @@ export function UsageAnalysis({
   const disabledForm = busy || refreshing;
   return (
     <section
+      ref={section}
       id={id}
-      aria-label={labels.title}
-      className="min-w-0 space-y-3 rounded-xl border bg-background p-3 text-sm"
+      aria-label={labels.custom}
+      className="flex min-w-0 flex-col gap-2"
     >
-      {!refreshing && !ready ? (
+      {collapsed ? (
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate" title={question}>
+            {question}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pointer-coarse:min-h-11"
+            onClick={() => setEditing(true)}
+          >
+            {labels.edit}
+          </Button>
+        </div>
+      ) : !refreshing && !ready ? (
         <p role="status">
           {snapshotIssue === 'clock-skew' ? labels.clockSkew : labels.stale}
         </p>
@@ -88,7 +116,7 @@ export function UsageAnalysis({
           }}
         >
           <div className="flex flex-wrap gap-2">
-            {(['cache', 'forecast', 'cost'] as const).map((key) => (
+            {(['team', 'budget'] as const).map((key) => (
               <Button
                 key={key}
                 type="button"

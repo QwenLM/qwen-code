@@ -45,7 +45,10 @@ export type UsageSnapshotInspection =
   | { ok: true; snapshot: UsageSnapshot }
   | { ok: false; reason: 'invalid' | 'expired' | 'clock-skew' };
 
-function observedAtFor(dashboard: object, now: number): number {
+export function observeUsageDashboard(
+  dashboard: UsageSelection['dashboard'],
+  now = Date.now(),
+): number {
   const existing = observedAtByDashboard.get(dashboard);
   if (existing !== undefined) return existing;
   observedAtByDashboard.set(dashboard, now);
@@ -75,7 +78,7 @@ export function inspectUsageSnapshot(
     if (generated > serverNow) return { ok: false, reason: 'clock-skew' };
     const ageMs = serverNow - generated;
     if (ageMs >= MAX_SNAPSHOT_AGE_MS) return { ok: false, reason: 'expired' };
-    const observedAt = observedAtFor(dashboard, now);
+    const observedAt = observeUsageDashboard(dashboard, now);
     // Anchor lifetime at first local observation so rerenders cannot extend it,
     // while server-side age avoids rejecting valid snapshots on skewed clocks.
     expiresAt = observedAt + (MAX_SNAPSHOT_AGE_MS - ageMs);

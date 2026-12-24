@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { fireEvent } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 
@@ -143,6 +144,132 @@ describe('UsageDashboardTab', () => {
     const grid = container!.querySelector('[aria-label="Token Heatmap"]');
     expect(grid).not.toBeNull();
     expect(grid!.querySelectorAll('div').length).toBeGreaterThan(150);
+  });
+
+  it('offers local estimates without a model host and excludes today from the baseline', () => {
+    const recentDaily = Array.from({ length: 8 }, (_, i) => ({
+      date: `2026-06-${20 + i}`,
+      tokens: i === 7 ? 99999 : i === 0 ? 0 : 700,
+      sessions: 1,
+    }));
+    mockState = {
+      dashboard: makeDashboard({ recentDaily }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      'header button[aria-expanded]',
+    )!;
+    expect(toggle.textContent).toBe('Estimates');
+    act(() => toggle.click());
+    expect(container!.querySelector('output')?.textContent).toBe(
+      'Forecast: 18,000 Tokens',
+    );
+    expect(container!.textContent).not.toContain('Custom analysis');
+    expect(container!.querySelector('iframe')).toBeNull();
+  });
+
+  it('does not give old data five more minutes when moving from local estimates to custom analysis', () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date().toISOString();
+      mockState = {
+        dashboard: makeDashboard({ generatedAt: now, serverTime: now }),
+        loading: false,
+        error: null,
+        reload,
+      };
+      const request = vi.fn();
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab
+              analysisHost={{
+                baseUrl: 'http://localhost',
+                workspace: {
+                  id: 'local',
+                  trusted: true,
+                  workspaceGeneration: 'first',
+                },
+                request,
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+      const click = (text: string) =>
+        act(() =>
+          Array.from(container!.querySelectorAll('button'))
+            .find((button) => button.textContent === text)!
+            .click(),
+        );
+      click('Estimates');
+      act(() => {
+        vi.advanceTimersByTime(300001);
+      });
+      click('Custom analysis');
+      expect(container!.textContent).toContain('Refresh usage');
+      click('Cost estimate');
+      expect(container!.querySelector('output')?.textContent).toContain(
+        'Enter all unit prices',
+      );
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not invent a forecast and distinguishes unknown prices from zero or extra cost', () => {
+    const dashboard = makeDashboard();
+    mockState = {
+      dashboard: {
+        ...dashboard,
+        summary: {
+          ...dashboard.summary,
+          inputTokens: 1_000_000,
+          cachedTokens: 500_000,
+          outputTokens: 2_000_000,
+          thoughtsTokens: 123,
+        },
+      },
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const click = (text: string) =>
+      act(() =>
+        Array.from(container!.querySelectorAll('button'))
+          .find((button) => button.textContent === text)!
+          .click(),
+      );
+    const output = () => container!.querySelector('output')?.textContent;
+    click('Estimates');
+    expect(output()).toContain('Seven full days');
+    click('Cost estimate');
+    expect(output()).toContain('Enter all unit prices');
+    const fill = (index: number, value: string) =>
+      fireEvent.change(
+        container!.querySelectorAll('input[type="number"]')[index],
+        { target: { value } },
+      );
+    fill(0, '2');
+    fill(1, '0');
+    fill(2, '3');
+    expect(output()).toBe('Cost estimate: 7');
+    click('Cache savings');
+    fill(2, '25');
+    expect(output()).toBe('Additional cost: 0.5');
+    fill(2, '101');
+    expect(output()).toContain('Check');
+    fill(2, '100');
+    fill(1, '-1');
+    expect(output()).toContain('Check');
   });
 
   it('caps the cache rate in the summary, model, and daily history rows', () => {
@@ -369,7 +496,7 @@ describe('UsageDashboardTab', () => {
     expect(rows()[1]!.parentElement!.textContent).toContain('00—');
     act(() =>
       container!
-        .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+        .querySelector<HTMLButtonElement>('section button[aria-expanded]')!
         .click(),
     );
     expect(rows()).toHaveLength(30);

@@ -1,0 +1,180 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useState } from 'react';
+import type { DaemonUsageDashboard } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { GeneratedUiPage } from '../../generated-ui/use-generated-ui-analysis';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { UsageAnalysis } from './UsageAnalysis';
+import { usageAnalysisMessages } from './usage-analysis-messages';
+
+const modes = ['forecast', 'cost', 'cache', 'custom'] as const;
+type Mode = (typeof modes)[number];
+
+export function UsageEstimates({
+  id,
+  dashboard,
+  host,
+  refreshing,
+  range,
+  date,
+}: {
+  id: string;
+  dashboard: DaemonUsageDashboard;
+  host?: Omit<GeneratedUiPage, 'usage'>;
+  refreshing: boolean;
+  range: GeneratedUiPage['usage']['range'];
+  date?: string;
+}) {
+  const { language } = useI18n();
+  const labels = usageAnalysisMessages[language];
+  const [mode, setMode] = useState<Mode>('forecast');
+  const [values, setValues] = useState({
+    days: '30',
+    growth: '0',
+    input: '',
+    cached: '',
+    output: '',
+    target: '80',
+  });
+  const { inputTokens, outputTokens, cachedTokens } = dashboard.summary;
+  const cached = Math.min(inputTokens, cachedTokens);
+  const complete = dashboard.recentDaily?.slice(-8, -1);
+  const average =
+    complete?.length === 7
+      ? complete.reduce((sum, day) => sum + day.tokens, 0) / 7
+      : undefined;
+  const price = (key: 'input' | 'cached' | 'output') =>
+    values[key] === '' ? NaN : Number(values[key]);
+  const days = Number(values.days);
+  const growth = Number(values.growth);
+  const target = Number(values.target);
+  const format = (value: number) =>
+    value.toLocaleString(language, { maximumSignificantDigits: 9 });
+  const result = () => {
+    if (mode === 'forecast') {
+      if (average === undefined) return labels.noHistory;
+      const projected = Math.round(average * days * (1 + growth / 100));
+      if (
+        !Number.isInteger(days) ||
+        days < 1 ||
+        days > 365 ||
+        !values.growth ||
+        growth < -100 ||
+        !Number.isSafeInteger(projected)
+      )
+        return labels.invalid;
+      return `${labels.forecast}: ${projected.toLocaleString(language)} Tokens`;
+    }
+    const input = price('input'),
+      read = price('cached'),
+      output = price('output');
+    const prices = mode === 'cache' ? [input, read] : [input, read, output];
+    if (prices.some((value) => value < 0)) return labels.invalid;
+    if (prices.some(Number.isNaN)) return labels.enterPrices;
+    if (mode === 'cache' && (!values.target || target < 0 || target > 100))
+      return labels.invalid;
+    const amount =
+      mode === 'cost'
+        ? ((inputTokens - cached) * input +
+            cached * read +
+            outputTokens * output) /
+          1_000_000
+        : (((inputTokens * target) / 100 - cached) * (input - read)) /
+          1_000_000;
+    if (!Number.isFinite(amount)) return labels.invalid;
+    return `${mode === 'cost' ? labels.cost : amount < 0 ? labels.extra : labels.cache}: ${format(Math.abs(amount))}`;
+  };
+  function field(key: keyof typeof values, min = 0, max?: number) {
+    return (
+      <label
+        key={key}
+        className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground"
+      >
+        {labels[key]}
+        <Input
+          className="text-foreground pointer-coarse:min-h-11"
+          type="number"
+          min={min}
+          max={max}
+          step={key === 'days' ? 1 : 'any'}
+          value={values[key]}
+          onChange={(event) =>
+            setValues({ ...values, [key]: event.currentTarget.value })
+          }
+        />
+      </label>
+    );
+  }
+  return (
+    <section
+      id={id}
+      aria-label={labels.title}
+      className="flex min-w-0 flex-col gap-3 rounded-xl border bg-background p-3 text-sm"
+    >
+      <div className="flex flex-wrap gap-1">
+        {modes.map((key) =>
+          key === 'custom' && !host ? null : (
+            <Button
+              key={key}
+              type="button"
+              size="sm"
+              variant={key === mode ? 'default' : 'ghost'}
+              aria-pressed={key === mode}
+              className="pointer-coarse:min-h-11"
+              onClick={() => setMode(key)}
+            >
+              {labels[key]}
+            </Button>
+          ),
+        )}
+      </div>
+      {mode === 'custom' && host ? (
+        <ErrorBoundary
+          label="usage-analysis"
+          fallback={<p role="status">{labels.failed}</p>}
+        >
+          <UsageAnalysis
+            key={JSON.stringify([range, date])}
+            id={`${id}-custom`}
+            refreshing={refreshing}
+            page={
+              refreshing ? null : { ...host, usage: { dashboard, range, date } }
+            }
+          />
+        </ErrorBoundary>
+      ) : (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {mode === 'forecast'
+              ? `${labels.average}: ${average === undefined ? '—' : format(average)} Tokens`
+              : labels.prices}
+          </p>
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+            {mode === 'forecast' ? (
+              <>
+                {field('days', 1, 365)}
+                {field('growth', -100)}
+              </>
+            ) : (
+              <>
+                {field('input')}
+                {field('cached')}
+                {mode === 'cost' ? field('output') : field('target', 0, 100)}
+              </>
+            )}
+          </div>
+          <output className="break-words font-medium tabular-nums">
+            {result()}
+          </output>
+        </>
+      )}
+    </section>
+  );
+}
