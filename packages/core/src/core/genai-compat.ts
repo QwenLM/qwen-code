@@ -103,6 +103,15 @@ export function createModelContent(value: PartListUnion): Content {
   return createContent('model', value);
 }
 
+/**
+ * Provider-level completion facts before compatibility normalization, for
+ * callers that must reject coerced normal completions or legacy tool calls.
+ * `explicitFinishReason` is provider-shaped: OpenAI Chat requires every raw
+ * choice to carry an explicit reason mapping to STOP; OpenAI Responses is true
+ * only for `response.completed`; Anthropic is true for any non-empty
+ * `stop_reason` (including `max_tokens`). Callers must still gate on the
+ * normalized finish reason.
+ */
 export interface ProviderCompletion {
   explicitFinishReason: boolean;
   toolCallOutput: boolean;

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,9 +20,11 @@ import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   agentMessageChunks,
   createEmptyStream,
+  createOpenStream,
   mockChat,
   mockChatRecordingService,
   mockConfig,
+  mockGoalRuntime,
   mockLlmClient,
   mockClient,
   mockSettings,
@@ -296,6 +304,79 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    [
+      'empty text',
+      {
+        candidates: [
+          {
+            content: { parts: [{ text: '' }] },
+            finishReason: FinishReason.STOP,
+          },
+        ],
+      },
+    ],
+    [
+      'whitespace-only text',
+      {
+        candidates: [
+          {
+            content: { parts: [{ text: ' \n\t' }] },
+            finishReason: FinishReason.STOP,
+          },
+        ],
+      },
+    ],
+    [
+      'thought-only text',
+      {
+        candidates: [
+          {
+            content: { parts: [{ text: 'hidden', thought: true }] },
+            finishReason: FinishReason.STOP,
+          },
+        ],
+      },
+    ],
+    [
+      'missing parts',
+      {
+        candidates: [{ finishReason: FinishReason.STOP }],
+      },
+    ],
+  ])(
+    'rejects an answerless response (%s) before committing or emitting',
+    async (_label, response) => {
+      generateContent.mockResolvedValueOnce(response);
+      await expect(session.prompt(restricted)).rejects.toMatchObject({
+        code: -32000,
+      });
+      expect(mockChat.addHistory).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(agentMessageChunks().join('')).toBe('');
+      await session.prompt(plain);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('rejects a ceiling prompt while a goal is active and allows once idle', async () => {
+    vi.mocked(mockGoalRuntime.getSnapshot).mockReturnValueOnce({
+      v: 2,
+      activity: 'active',
+      goal: { status: 'active' },
+    } as never);
+    await expect(session.prompt(restricted)).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    await expect(session.prompt(restricted)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(generateContent).toHaveBeenCalledOnce();
+  });
 
   it.each([
     [
@@ -906,6 +987,153 @@ describe('native ACP per-prompt tool ceiling', () => {
       historyCallsBeforeCancel,
     );
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+  });
+
+  describe('mid-turn ceiling drain filters', () => {
+    const textChunk = {
+      type: core.StreamEventType.CHUNK,
+      value: {
+        candidates: [{ content: { parts: [{ text: 'plan A' }] } }],
+      },
+    };
+    const finishChunk = {
+      type: core.StreamEventType.CHUNK,
+      value: { candidates: [{ finishReason: FinishReason.STOP }] },
+    };
+    const startSteeredPrompt = () =>
+      session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text' as const, text: 'do it' }],
+        },
+        {
+          version: 1,
+          sessionId: 'test-session-id',
+          promptId: 'rpc-steer',
+        },
+      );
+
+    it('drops a mid-turn drain response carrying ceiling metadata', async () => {
+      mockClient.extMethod = vi.fn().mockResolvedValue({
+        _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
+        messages: ['forbidden mid-turn input'],
+      });
+      let markStreaming!: () => void;
+      const streaming = new Promise<void>((resolve) => {
+        markStreaming = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockImplementationOnce(
+          async (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            const open = createOpenStream(
+              [textChunk],
+              request.config.abortSignal,
+              released,
+              markStreaming,
+            );
+            return (async function* () {
+              yield* open;
+              yield finishChunk;
+            })();
+          },
+        );
+
+      const pending = startSteeredPrompt();
+      await streaming;
+      session.sendMidTurnInputNow();
+      await vi.waitFor(() =>
+        expect(mockClient.extMethod).toHaveBeenCalledWith(
+          'craft/drainMidTurnQueue',
+          {
+            sessionId: 'test-session-id',
+            promptId: 'rpc-steer',
+            userInputOnly: true,
+          },
+        ),
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release();
+      await expect(pending).resolves.toEqual({ stopReason: 'end_turn' });
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+      expect(
+        mockChatRecordingService.recordMidTurnUserMessage,
+      ).not.toHaveBeenCalled();
+      expect(
+        JSON.stringify(vi.mocked(mockChat.sendMessageStream).mock.calls),
+      ).not.toContain('forbidden mid-turn input');
+    });
+
+    it('drops only ceiling-tagged items from a mixed drain response', async () => {
+      mockClient.extMethod = vi
+        .fn()
+        .mockResolvedValueOnce({
+          items: [
+            {
+              messageId: 'm-forbidden',
+              displayText: 'forbidden item',
+              content: [{ type: 'text', text: 'forbidden item' }],
+              _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
+            },
+            {
+              messageId: 'm-allowed',
+              displayText: 'allowed item',
+              content: [{ type: 'text', text: 'allowed item' }],
+            },
+          ],
+        })
+        .mockResolvedValue({ messages: [] });
+      let markStreaming!: () => void;
+      const streaming = new Promise<void>((resolve) => {
+        markStreaming = resolve;
+      });
+      let sends = 0;
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockImplementation(
+          async (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            if (sends++ > 0) return createEmptyStream();
+            const signal = request.config.abortSignal;
+            return (async function* () {
+              yield textChunk;
+              markStreaming();
+              await new Promise<void>((resolve) =>
+                signal.addEventListener('abort', () => resolve(), {
+                  once: true,
+                }),
+              );
+              signal.throwIfAborted();
+            })();
+          },
+        );
+
+      const pending = startSteeredPrompt();
+      await streaming;
+      session.sendMidTurnInputNow();
+      await expect(pending).resolves.toEqual({ stopReason: 'end_turn' });
+      const sendCalls = vi.mocked(mockChat.sendMessageStream).mock.calls;
+      expect(sendCalls).toHaveLength(2);
+      expect(JSON.stringify(sendCalls[1])).toContain('allowed item');
+      expect(JSON.stringify(sendCalls)).not.toContain('forbidden item');
+      expect(
+        mockChatRecordingService.recordMidTurnUserMessage,
+      ).toHaveBeenCalledOnce();
+      const recorded = JSON.stringify(
+        mockChatRecordingService.recordMidTurnUserMessage.mock.calls,
+      );
+      expect(recorded).toContain('allowed item');
+      expect(recorded).not.toContain('forbidden item');
+    });
   });
 
   it('rejects special entry points and managed engines before dispatch', async () => {
