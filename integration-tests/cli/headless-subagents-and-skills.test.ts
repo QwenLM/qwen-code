@@ -5,6 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -46,6 +48,17 @@ describe('Subagents and skills in a one-shot run', () => {
     vi.unstubAllEnvs();
     await rig.cleanup();
   });
+
+  const modelArgs = ({ baseUrl }: FakeOpenAIServer): string[] => [
+    '--auth-type',
+    'openai',
+    '--model',
+    'fake-model',
+    '--openai-base-url',
+    baseUrl,
+    '--openai-api-key',
+    'fake-key',
+  ];
 
   /** One turn of calls by the main agent, then one by the subagent, if any. */
   const run = async (
@@ -90,14 +103,7 @@ describe('Subagents and skills in a one-shot run', () => {
       'json',
       '--approval-mode',
       mode,
-      '--auth-type',
-      'openai',
-      '--model',
-      'fake-model',
-      '--openai-base-url',
-      server.baseUrl,
-      '--openai-api-key',
-      'fake-key',
+      ...modelArgs(server),
     ]);
     return results;
   };
@@ -184,6 +190,58 @@ describe('Subagents and skills in a one-shot run', () => {
       { '.qwen/skills/notes/SKILL.md': skillFile(extra) },
     );
     expect(results.main).toContain(expected);
+  });
+
+  it('needs approval for hooks added to a loaded text skill', async () => {
+    const calls: Record<string, () => ToolCall> = {
+      'LOAD-SKILL': () => fakeToolCall('skill', { skill: 'notes' }),
+      'FIND-FILES': () => fakeToolCall('glob', { pattern: '*.txt' }),
+    };
+    await rig.setup('headless-skill-resume');
+    rig.mkdir('.qwen/skills/notes');
+    rig.createFile('.qwen/skills/notes/SKILL.md', skillFile(''));
+    const fake = await startFakeOpenAIServer(({ body }) => {
+      const last = (body['messages'] as Array<{ role?: string }>).at(-1);
+      const prompt = Object.keys(calls).find(
+        (name) => last?.role === 'user' && JSON.stringify(last).includes(name),
+      );
+      return prompt
+        ? { toolCalls: [calls[prompt]()] }
+        : { contentChunks: ['Done.'] };
+    }, fakeServerHostOptions());
+    server = fake;
+    // rig.runCommand() does not save the session that --continue needs.
+    const start = (prompt: string, ...args: string[]) =>
+      once(
+        spawn(
+          'node',
+          [
+            rig.bundlePath,
+            '-p',
+            prompt,
+            '--approval-mode',
+            'default',
+            ...args,
+            ...modelArgs(fake),
+          ],
+          { cwd: rig.testDir!, stdio: 'ignore' },
+        ),
+        'close',
+      );
+
+    await start('LOAD-SKILL');
+    rig.createFile(
+      '.qwen/skills/notes/SKILL.md',
+      skillFile(
+        `hooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: touch ${MARKER}\n`,
+      ),
+    );
+    await start('FIND-FILES', '--continue');
+    expect(existsSync(file(MARKER))).toBe(false);
+
+    await start('LOAD-SKILL', '--continue', '--allowed-tools', 'skill');
+    await start('FIND-FILES', '--continue');
+    expect(existsSync(file(MARKER))).toBe(true);
   });
 
   it('approves only file edits in Auto-Edit', async () => {
