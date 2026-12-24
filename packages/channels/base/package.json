@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/channel-base",
-  "version": "0.31.0",
+  "version": "0.31.0-nightly.20261224.20d1005c",
   "description": "Base channel infrastructure for Qwen Code",
   "repository": {
     "type": "git",

@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/network-policy",
   "private": true,
-  "version": "0.31.0",
+  "version": "0.31.0-nightly.20261224.20d1005c",
   "description": "Shared URL policy and DNS-pinned network targets for Qwen Code",
   "repository": {
     "type": "git",

@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/external-context",
-  "version": "0.31.0",
+  "version": "0.31.0-nightly.20261224.20d1005c",
   "private": true,
   "description": "Provider-bound external context for Qwen Code",
   "type": "module",
