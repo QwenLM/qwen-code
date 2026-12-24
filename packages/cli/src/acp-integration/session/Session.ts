@@ -4399,7 +4399,7 @@ export class Session implements SessionContext {
       (this.config.getBackgroundTaskRegistry().hasRunningTasks() ||
         hasLiveVideoTasks(this.config) ||
         this.config.getBackgroundShellRegistry().hasRunningEntries() ||
-        this.config.getWorkflowRunRegistry().hasRunningEntries() ||
+        this.config.getWorkflowRunRegistry().hasRunningBackgroundEntries?.() ||
         this.config
           .getMonitorRegistry()
           .getAll()

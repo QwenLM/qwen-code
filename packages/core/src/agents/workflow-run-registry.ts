@@ -1774,6 +1774,22 @@ export class WorkflowRunRegistry {
     return false;
   }
 
+  /** Active backgrounded workflows only; foreground runs stay out of summaries. */
+  hasRunningBackgroundEntries(): boolean {
+    for (const controller of this.starting.values()) {
+      if (this.backgroundStarts.has(controller)) return true;
+    }
+    for (const entry of this.entries.values()) {
+      if (
+        entry.isBackgrounded &&
+        (entry.status === 'running' || entry.status === 'pausing')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * R7 (wenshao): drop every in-memory entry without touching
    * controllers. Mirrors `BackgroundShellRegistry.reset()` and the

@@ -136,6 +136,45 @@ it('stops a pausing workflow but not a paused one', async () => {
   );
 });
 
+it('shows active video tasks read-only instead of an empty state', async () => {
+  client.sessionWorkflowTasks.mockResolvedValue({
+    sessionId: 'mixed',
+    tasks: [],
+    videoTasks: [
+      {
+        taskId: 'video-1',
+        toolCallId: 'call-1',
+        sessionId: 'mixed',
+        operation: 'generate',
+        createdAt: 1,
+        phase: 'running',
+        active: true,
+        canRetry: false,
+        outputs: [],
+      },
+      {
+        taskId: 'video-other',
+        toolCallId: 'call-2',
+        sessionId: 'other',
+        operation: 'generate',
+        createdAt: 1,
+        phase: 'running',
+        active: true,
+        canRetry: false,
+        outputs: [],
+      },
+    ],
+  });
+  mount();
+  await click(toggle);
+  expect(get('live-monitor-card-tasks-empty')).toBeNull();
+  expect(get('live-monitor-video-video-1')?.textContent).toContain('Video');
+  expect(get('live-monitor-video-video-1')?.textContent).toContain('generate');
+  expect(get('live-monitor-video-video-1')?.textContent).toContain('Running');
+  expect(get('live-monitor-video-video-1')?.querySelector('button')).toBeNull();
+  expect(get('live-monitor-video-video-other')).toBeNull();
+});
+
 it('retries a failed read and never offers a stop on another session’s snapshot', async () => {
   client.sessionWorkflowTasks
     .mockRejectedValueOnce(new Error('offline'))

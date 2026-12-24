@@ -8441,9 +8441,13 @@ export class DaemonClient {
    * Close a daemon session. The daemon treats DELETE as idempotent for SDK
    * callers: both 204 (closed) and 404 (already gone) resolve successfully.
    */
-  async closeSession(sessionId: string, clientId?: string): Promise<void> {
+  async closeSession(
+    sessionId: string,
+    clientId?: string,
+    options?: { requireIdle?: boolean },
+  ): Promise<void> {
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}${options?.requireIdle ? '?requireIdle=true' : ''}`,
       {
         method: 'DELETE',
         headers: this.headers({}, clientId),

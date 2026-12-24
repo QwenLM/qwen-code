@@ -7697,6 +7697,7 @@ export function registerSessionRoutes(
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
+    const requireIdle = req.query['requireIdle'] === 'true';
     try {
       const owner = await resolveOwnerSessionRuntime(
         sessionId,
@@ -7716,7 +7717,10 @@ export function registerSessionRoutes(
               runtime.bridge.closeSession(
                 sessionId,
                 clientId !== undefined ? { clientId } : undefined,
-                { cancelReason: 'user' },
+                {
+                  cancelReason: 'user',
+                  ...(requireIdle ? { requireIdle } : {}),
+                },
               ),
             ),
           { sessionIds: [sessionId] },

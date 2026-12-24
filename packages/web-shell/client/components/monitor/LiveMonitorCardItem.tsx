@@ -5,7 +5,10 @@
  */
 
 import { memo, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionTaskWithWorkflowStatus as Task } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionTaskWithWorkflowStatus as Task,
+  DaemonVideoTaskSnapshot,
+} from '@qwen-code/sdk/daemon';
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -139,11 +142,13 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
   const [tasks, setTasks] = useState<
     Task[] | 'loading' | 'stopping' | 'failed' | null
   >(null);
+  const [videos, setVideos] = useState<DaemonVideoTaskSnapshot[]>([]);
   const [confirming, setConfirming] = useState<Task>();
   const [stopError, setStopError] = useState<string>();
   const sequence = useRef(0);
   useEffect(() => {
     setTasks(null);
+    setVideos([]);
     return () => {
       sequence.current += 1;
     };
@@ -191,8 +196,18 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
                 !(task.kind === 'workflow' && task.isHistorical),
             ),
       );
+      setVideos(
+        snapshot.sessionId === sessionId
+          ? (snapshot.videoTasks ?? []).filter(
+              (task) => task.sessionId === sessionId && task.active,
+            )
+          : [],
+      );
     } catch {
-      if (request === sequence.current) setTasks('failed');
+      if (request === sequence.current) {
+        setTasks('failed');
+        setVideos([]);
+      }
     }
   };
 
@@ -210,6 +225,7 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
           if (!expanded) return void refresh();
           sequence.current += 1;
           setTasks(null);
+          setVideos([]);
         }}
       >
         {t('tasks.title')}
@@ -236,68 +252,88 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
             <p role="alert" data-testid="live-monitor-card-tasks-load-error">
               {t('common.failedToLoad')}
             </p>
-          ) : tasks.length === 0 ? (
+          ) : tasks.length === 0 && videos.length === 0 ? (
             <p role="status" data-testid="live-monitor-card-tasks-empty">
               {t('tasks.empty')}
             </p>
           ) : (
-            <ul data-testid="live-monitor-card-tasks-list">
-              {tasks.map((task) => {
-                const confirm = confirming === task;
-                const title = getComposerTaskTitle(task);
-                const duration = formatComposerTaskDuration(task, now);
-                return (
-                  <li
-                    key={`${task.kind}:${task.id}`}
-                    className="flex flex-wrap items-center gap-1"
-                    data-testid={`live-monitor-task-${task.id}`}
-                  >
-                    <span className="min-w-0 flex-1 wrap-anywhere">
-                      {t(
-                        task.kind === 'agent'
-                          ? 'common.agent'
-                          : `tasks.kind.${task.kind}`,
-                      )}
-                      : <bdi>{title}</bdi>
-                      {duration && (
-                        <span className="ms-1 whitespace-nowrap text-muted-foreground tabular-nums">
-                          · {duration}
-                        </span>
-                      )}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={confirm ? 'destructive' : 'outline'}
-                      className="min-h-11 sm:min-h-7"
-                      data-testid={`live-monitor-task-${confirm ? 'confirm-stop' : 'stop'}-${task.id}`}
-                      onClick={() =>
-                        confirm ? void refresh(task) : setConfirming(task)
-                      }
+            <>
+              {videos.length > 0 && (
+                <ul data-testid="live-monitor-card-video-tasks">
+                  {videos.map((video) => (
+                    <li
+                      key={video.taskId}
+                      className="flex flex-wrap items-center gap-1"
+                      data-testid={`live-monitor-video-${video.taskId}`}
                     >
-                      {t(
-                        confirm
-                          ? 'tasks.action.confirmStop'
-                          : 'tasks.action.stop',
-                      )}
-                      <span className="sr-only">{title}</span>
-                    </Button>
-                    {confirm && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="min-h-11 sm:min-h-7"
-                        data-testid={`live-monitor-task-cancel-stop-${task.id}`}
-                        onClick={() => setConfirming(undefined)}
+                      <span className="min-w-0 flex-1 wrap-anywhere">
+                        {t('tasks.video')} · <bdi>{video.operation}</bdi> ·{' '}
+                        {t(`tasks.${video.phase}`)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {tasks.length > 0 && (
+                <ul data-testid="live-monitor-card-tasks-list">
+                  {tasks.map((task) => {
+                    const confirm = confirming === task;
+                    const title = getComposerTaskTitle(task);
+                    const duration = formatComposerTaskDuration(task, now);
+                    return (
+                      <li
+                        key={`${task.kind}:${task.id}`}
+                        className="flex flex-wrap items-center gap-1"
+                        data-testid={`live-monitor-task-${task.id}`}
                       >
-                        {t('common.cancel')}
-                      </Button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          {t(
+                            task.kind === 'agent'
+                              ? 'common.agent'
+                              : `tasks.kind.${task.kind}`,
+                          )}
+                          : <bdi>{title}</bdi>
+                          {duration && (
+                            <span className="ms-1 whitespace-nowrap text-muted-foreground tabular-nums">
+                              · {duration}
+                            </span>
+                          )}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={confirm ? 'destructive' : 'outline'}
+                          className="min-h-11 sm:min-h-7"
+                          data-testid={`live-monitor-task-${confirm ? 'confirm-stop' : 'stop'}-${task.id}`}
+                          onClick={() =>
+                            confirm ? void refresh(task) : setConfirming(task)
+                          }
+                        >
+                          {t(
+                            confirm
+                              ? 'tasks.action.confirmStop'
+                              : 'tasks.action.stop',
+                          )}
+                          <span className="sr-only">{title}</span>
+                        </Button>
+                        {confirm && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            className="min-h-11 sm:min-h-7"
+                            data-testid={`live-monitor-task-cancel-stop-${task.id}`}
+                            onClick={() => setConfirming(undefined)}
+                          >
+                            {t('common.cancel')}
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
           )}
           <Button
             type="button"

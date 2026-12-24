@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonStatusReportSession } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonStatusReport,
+  DaemonStatusReportSession,
+} from '@qwen-code/sdk/daemon';
 import type { ChannelRecoveryTarget } from './daemon-ops-model';
 
 export interface DaemonOpsWorkspaceChannelClient {
@@ -26,7 +29,15 @@ export interface DaemonOpsClient {
     clientId?: string,
     options?: { cancelReason?: 'user' | 'interrupted' },
   ) => Promise<void>;
-  closeSession?: (sessionId: string, clientId?: string) => Promise<void>;
+  closeSession?: (
+    sessionId: string,
+    clientId?: string,
+    options?: { requireIdle?: boolean },
+  ) => Promise<void>;
+  daemonStatus?: (
+    detail: 'full',
+    options?: { includeMetrics?: boolean },
+  ) => Promise<DaemonStatusReport>;
   workspaceByCwd?: (workspaceCwd: string) => DaemonOpsWorkspaceChannelClient;
 }
 
@@ -94,7 +105,32 @@ export async function releaseDiagnosticsSession(
   if (typeof client.closeSession !== 'function') {
     throw new Error('Daemon client does not support releasing sessions');
   }
-  await client.closeSession(session.sessionId);
+  if (typeof client.daemonStatus !== 'function') {
+    throw new ReleaseRunningSessionError();
+  }
+  let fresh: DaemonStatusReport;
+  try {
+    fresh = await client.daemonStatus('full', { includeMetrics: false });
+  } catch {
+    throw new ReleaseRunningSessionError();
+  }
+  const matches =
+    fresh.full?.sessions.filter(
+      (candidate) => candidate.sessionId === session.sessionId,
+    ) ?? [];
+  const current = matches.length === 1 ? matches[0] : undefined;
+  if (
+    !current ||
+    (current.workspaceCwd ?? '') !== (session.workspaceCwd ?? '') ||
+    current.hasActivePrompt ||
+    current.pendingPromptCount > 0 ||
+    current.hasRunningBackgroundTasks
+  ) {
+    throw new ReleaseRunningSessionError();
+  }
+  await client.closeSession(session.sessionId, undefined, {
+    requireIdle: true,
+  });
   const owningWorkspace = session.workspaceCwd?.trim();
   if (owningWorkspace) {
     options.invalidateWorkspace?.(owningWorkspace);

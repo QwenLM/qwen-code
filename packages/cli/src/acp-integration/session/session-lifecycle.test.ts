@@ -1612,9 +1612,11 @@ describe('Session', () => {
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(false);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(true);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(false);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(
+        false,
+      );
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'running' }]);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'completed' }]);

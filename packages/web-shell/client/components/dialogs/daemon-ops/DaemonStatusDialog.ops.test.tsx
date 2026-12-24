@@ -60,6 +60,7 @@ const {
   const workspaceClient = {
     cancel: cancelMock,
     closeSession: closeSessionMock,
+    daemonStatus: vi.fn(async () => stateRef.fullReport),
     workspaceByCwd: workspaceByCwdMock,
   };
   return {
@@ -402,7 +403,11 @@ describe('DaemonStatusDialog operational controls', () => {
     });
     await flush();
 
-    expect(closeSessionMock).toHaveBeenCalledWith('sess-idle-secondary');
+    expect(closeSessionMock).toHaveBeenCalledWith(
+      'sess-idle-secondary',
+      undefined,
+      { requireIdle: true },
+    );
     expect(invalidateWorkspaceMock).toHaveBeenCalledTimes(1);
     expect(invalidateWorkspaceMock).toHaveBeenCalledWith('/work/secondary');
     expect(idleRow.textContent).toContain('Session unloaded from memory.');
@@ -640,7 +645,11 @@ describe('DaemonStatusDialog operational controls', () => {
     });
     await flush();
 
-    expect(closeSessionMock).toHaveBeenCalledWith('sess-idle-secondary');
+    expect(closeSessionMock).toHaveBeenCalledWith(
+      'sess-idle-secondary',
+      undefined,
+      { requireIdle: true },
+    );
     expect(idleRow.textContent).toContain('Session unloaded from memory.');
   });
 
@@ -732,6 +741,8 @@ describe('DaemonStatusDialog operational controls', () => {
     });
     await flush();
 
-    expect(closeSessionMock.mock.calls).toEqual([['sess-idle-secondary']]);
+    expect(closeSessionMock.mock.calls).toEqual([
+      ['sess-idle-secondary', undefined, { requireIdle: true }],
+    ]);
   });
 });
