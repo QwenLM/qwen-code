@@ -1494,6 +1494,55 @@ const PENDING_TEST_SKIP_ACCESS_RE =
   /(?:^|[;\s{(=!:,])(?:(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])\s*$/;
 const PENDING_CALL_OPEN_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:each|for)\b|(?:\?\.\s*)?(?:`|\(|<))/;
+const TEST_CALLBACK_PARAM_PATTERNS = [
+  /\b(?:test|it|describe|beforeEach|afterEach|before|after)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\([^)]*,\s*(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)\s*(?::[^)]*)?\)\s*=>/g,
+  /\b(?:test|it|describe|beforeEach|afterEach|before|after)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\([^)]*,\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/g,
+  /\b(?:test|it|describe|beforeEach|afterEach|before|after)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\([^)]*,\s*(?:async\s+)?function\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?/g,
+];
+
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function extractTestCallbackContextNames(line: string): string[] {
+  if (
+    !/\b(?:test|it|describe|beforeEach|afterEach|before|after)\b/.test(line)
+  ) {
+    return [];
+  }
+  const names = new Set<string>();
+  for (const re of TEST_CALLBACK_PARAM_PATTERNS) {
+    re.lastIndex = 0;
+    for (let m = re.exec(line); m; m = re.exec(line)) {
+      if (m[1]) names.add(m[1]);
+      if (m[0].length === 0) re.lastIndex++;
+    }
+  }
+  return [...names];
+}
+
+function hasNamedContextSkipAccess(
+  names: Iterable<string>,
+  line: string,
+): boolean {
+  for (const name of names) {
+    const re = new RegExp(
+      `(?:^|[;\\s{(=!:,])${escapeRegExp(name)}\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
+    );
+    if (re.test(line)) return true;
+  }
+  return false;
+}
+
+function hasScopedNamedContextSkipAccess(
+  scopes: Array<{ names: string[]; depth: number }>,
+  lineNames: string[],
+  line: string,
+): boolean {
+  for (const scope of scopes) {
+    if (hasNamedContextSkipAccess(scope.names, line)) return true;
+  }
+  return lineNames.length > 0 && hasNamedContextSkipAccess(lineNames, line);
+}
 
 const JS_SKIP_SHORTHAND_MEMBER_RE =
   /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}]|$)/;
@@ -1619,7 +1668,13 @@ function analyzeShorthandObjectExpression(
     match = SHORTHAND_OBJECT_BLOCK_RE.exec(line)
   ) {
     const content = match[1]!;
-    if (!SHORTHAND_OBJECT_CONTENT_RE.test(content)) continue;
+    const hasShorthand = SHORTHAND_OBJECT_CONTENT_RE.test(content);
+    const hasOptionProperty =
+      !hasShorthand &&
+      /skip|todo|runIf/.test(content) &&
+      (JS_SKIP_OPTION_RE.test(content) ||
+        (content.includes('[') && JS_SKIP_COMPUTED_OPTION_RE.test(content)));
+    if (!hasShorthand && !hasOptionProperty) continue;
     const idx = match.index;
     let p = idx - 1;
     while (p >= 0 && /\s/.test(line[p]!)) p--;
@@ -1865,12 +1920,22 @@ function trackDestructureAlias(
   return false;
 }
 
+type CastTaintRestore = {
+  name: string;
+  prevTainted: boolean;
+  prevDepth: number;
+  scopeDepth: number;
+};
+
 type CastAliasState = {
   active: boolean;
   hasAdded: boolean;
   hasRoot: boolean;
   aliasVar: string | null;
   taintedVars: Set<string>;
+  taintDepths: Map<string, number>;
+  taintRestores: CastTaintRestore[];
+  scopeDepth: number;
 };
 
 const CAST_ALIAS_START_RE = /=(?!=)/;
@@ -1884,29 +1949,95 @@ const CAST_ALIAS_POST_CAST_MEMBER_RE =
   /\)\s*!*\s*(?:[.[(]|(?!(?:as|satisfies)\b)[A-Za-z_$])/;
 const CAST_DECLARED_NAME_RE =
   /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g;
+const CAST_PLAIN_ASSIGN_RE =
+  /(?:^|[;{}])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*(?:=(?![=>])|\+=|-=|\*=|\/=|%=|\|\|=|&&=|\?\?=)/g;
+
+function addTaintedVar(state: CastAliasState, name: string): void {
+  state.taintedVars.add(name);
+  state.taintDepths.set(name, state.scopeDepth);
+}
+
+function removeTaintedVar(state: CastAliasState, name: string): void {
+  state.taintedVars.delete(name);
+  state.taintDepths.delete(name);
+}
+
+function restoreCastTaintsToDepth(
+  state: CastAliasState,
+  targetDepth: number,
+): void {
+  for (const [name, depth] of [...state.taintDepths]) {
+    if (depth > targetDepth) removeTaintedVar(state, name);
+  }
+  while (
+    state.taintRestores.length > 0 &&
+    state.taintRestores[state.taintRestores.length - 1]!.scopeDepth >
+      targetDepth
+  ) {
+    const entry = state.taintRestores.pop()!;
+    removeTaintedVar(state, entry.name);
+    if (entry.prevTainted && !state.taintedVars.has(entry.name)) {
+      state.taintedVars.add(entry.name);
+      state.taintDepths.set(entry.name, entry.prevDepth);
+    }
+  }
+}
 
 function clearTaintedCastTargets(
   state: CastAliasState,
   sanitized: string,
 ): void {
-  if (state.taintedVars.size === 0) return;
+  const startDepth = state.scopeDepth;
+  let braceDelta = 0;
+  for (const ch of sanitized) {
+    if (ch === '{') braceDelta++;
+    else if (ch === '}') braceDelta--;
+  }
+  const endDepth = Math.max(0, startDepth + braceDelta);
+  state.scopeDepth = endDepth;
+  restoreCastTaintsToDepth(state, endDepth);
+  if (state.taintedVars.size === 0 && state.taintRestores.length === 0) return;
+  const declared = new Map<string, number>();
   CAST_DECLARED_NAME_RE.lastIndex = 0;
   for (
     let m = CAST_DECLARED_NAME_RE.exec(sanitized);
     m;
     m = CAST_DECLARED_NAME_RE.exec(sanitized)
   ) {
-    state.taintedVars.delete(m[1]!);
+    const prefix = sanitized.slice(0, m.index);
+    let prefixDelta = 0;
+    for (const ch of prefix) {
+      if (ch === '{') prefixDelta++;
+      else if (ch === '}') prefixDelta--;
+    }
+    declared.set(m[1]!, Math.max(0, startDepth + prefixDelta));
     if (m[0].length === 0) CAST_DECLARED_NAME_RE.lastIndex++;
   }
-  SHORTHAND_ASSIGN_RE.lastIndex = 0;
+  for (const [name, declDepth] of declared) {
+    if (!state.taintedVars.has(name)) continue;
+    const depth = state.taintDepths.get(name) ?? 0;
+    if (declDepth > depth) {
+      state.taintRestores.push({
+        name,
+        prevTainted: true,
+        prevDepth: depth,
+        scopeDepth: declDepth,
+      });
+    }
+    removeTaintedVar(state, name);
+  }
+  restoreCastTaintsToDepth(state, endDepth);
+  CAST_PLAIN_ASSIGN_RE.lastIndex = 0;
   for (
-    let m = SHORTHAND_ASSIGN_RE.exec(sanitized);
+    let m = CAST_PLAIN_ASSIGN_RE.exec(sanitized);
     m;
-    m = SHORTHAND_ASSIGN_RE.exec(sanitized)
+    m = CAST_PLAIN_ASSIGN_RE.exec(sanitized)
   ) {
-    state.taintedVars.delete(m[1]!);
-    if (m[0].length === 0) SHORTHAND_ASSIGN_RE.lastIndex++;
+    const name = m[1]!;
+    if (!declared.has(name) && state.taintedVars.has(name)) {
+      removeTaintedVar(state, name);
+    }
+    if (m[0].length === 0) CAST_PLAIN_ASSIGN_RE.lastIndex++;
   }
 }
 
@@ -1937,7 +2068,7 @@ function hasTaintedCastSkipAccess(
   if (state.taintedVars.size === 0) return false;
   for (const name of state.taintedVars) {
     const re = new RegExp(
-      `\\b${name}\\b\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf)`,
+      `\\b${escapeRegExp(name)}\\b\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf)`,
     );
     if (re.test(line)) return true;
   }
@@ -1951,6 +2082,9 @@ function createCastAliasState(): CastAliasState {
     hasRoot: false,
     aliasVar: null,
     taintedVars: new Set(),
+    taintDepths: new Map(),
+    taintRestores: [],
+    scopeDepth: 0,
   };
 }
 
@@ -1964,6 +2098,9 @@ function resetCastAliasState(state: CastAliasState): void {
 function clearCastAliasState(state: CastAliasState): void {
   resetCastAliasState(state);
   state.taintedVars.clear();
+  state.taintDepths.clear();
+  state.taintRestores.length = 0;
+  state.scopeDepth = 0;
 }
 
 function trackCastAlias(
@@ -1979,7 +2116,7 @@ function trackCastAlias(
       )
     ) {
       if (state.hasRoot && state.aliasVar) {
-        state.taintedVars.add(state.aliasVar);
+        addTaintedVar(state, state.aliasVar);
       }
       resetCastAliasState(state);
       return false;
@@ -1998,7 +2135,7 @@ function trackCastAlias(
     }
     if (sanitized.includes(';')) {
       if (state.hasRoot && state.aliasVar) {
-        state.taintedVars.add(state.aliasVar);
+        addTaintedVar(state, state.aliasVar);
       }
       resetCastAliasState(state);
     }
@@ -2020,7 +2157,7 @@ function trackCastAlias(
     if (/;\s*$/.test(rhs)) {
       const stripped = rhs.replace(/;\s*$/, '');
       if (isCastAliasRhs(stripped)) {
-        if (targetVar) state.taintedVars.add(targetVar);
+        if (targetVar) addTaintedVar(state, targetVar);
         return false;
       }
     }
@@ -2052,11 +2189,6 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   {
     label: 'js_ts_test_skip',
     re: /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<)/,
-    matchesFile: isJsTsTestFile,
-  },
-  {
-    label: 'js_ts_test_skip',
-    re: JS_SKIP_OPTION_RE,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -2344,6 +2476,8 @@ function detectJsTestSkipsInSource(
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
   const pendingOptionVars = new Set<string>();
+  const callbackContextScopes: Array<{ names: string[]; depth: number }> = [];
+  let jsBraceDepth = 0;
   let pendingOpenAssignVar: string | null = null;
   let pendingFunctionVar: string | null = null;
   const lines = source.split('\n');
@@ -2438,6 +2572,32 @@ function detectJsTestSkipsInSource(
     if (isAdded && shorthandMemberLine && pendingParenObject) {
       pendingParenShorthandHit = true;
     }
+    let callbackBraceDelta = 0;
+    for (const ch of sanitized) {
+      if (ch === '{') callbackBraceDelta++;
+      else if (ch === '}') callbackBraceDelta--;
+    }
+    if (callbackBraceDelta < 0) {
+      jsBraceDepth = Math.max(0, jsBraceDepth + callbackBraceDelta);
+      while (
+        callbackContextScopes.length > 0 &&
+        callbackContextScopes[callbackContextScopes.length - 1]!.depth >
+          jsBraceDepth
+      ) {
+        callbackContextScopes.pop();
+      }
+    } else if (callbackBraceDelta > 0) {
+      jsBraceDepth += callbackBraceDelta;
+    }
+    const callbackNames = extractTestCallbackContextNames(sanitized);
+    if (
+      callbackNames.length > 0 &&
+      /(?:=>|\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\))\s*\{\s*$/.test(
+        sanitized,
+      )
+    ) {
+      callbackContextScopes.push({ names: callbackNames, depth: jsBraceDepth });
+    }
     if (
       isAdded &&
       (bracketKeyLine ||
@@ -2447,7 +2607,12 @@ function detectJsTestSkipsInSource(
         (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
         (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
         (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
-        (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
+        (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)) ||
+        hasScopedNamedContextSkipAccess(
+          callbackContextScopes,
+          callbackNames,
+          sanitized,
+        ))
     ) {
       hits.add('js_ts_test_skip');
     }
@@ -2623,6 +2788,8 @@ export function detectAddedTestSkips(
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
   const pendingOptionVars = new Set<string>();
+  const callbackContextScopes: Array<{ names: string[]; depth: number }> = [];
+  let jsBraceDepth = 0;
   let pendingOpenAssignVar: string | null = null;
   let pendingFunctionVar: string | null = null;
   const resetLineState = () => {
@@ -2645,6 +2812,8 @@ export function detectAddedTestSkips(
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     pendingOptionVars.clear();
+    callbackContextScopes.length = 0;
+    jsBraceDepth = 0;
     pendingBracketKey = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
@@ -2806,6 +2975,35 @@ export function detectAddedTestSkips(
       if (isAdded && shorthandMemberLine && pendingParenObject) {
         pendingParenShorthandHit = true;
       }
+      let callbackBraceDelta = 0;
+      for (const ch of sanitized) {
+        if (ch === '{') callbackBraceDelta++;
+        else if (ch === '}') callbackBraceDelta--;
+      }
+      if (callbackBraceDelta < 0) {
+        jsBraceDepth = Math.max(0, jsBraceDepth + callbackBraceDelta);
+        while (
+          callbackContextScopes.length > 0 &&
+          callbackContextScopes[callbackContextScopes.length - 1]!.depth >
+            jsBraceDepth
+        ) {
+          callbackContextScopes.pop();
+        }
+      } else if (callbackBraceDelta > 0) {
+        jsBraceDepth += callbackBraceDelta;
+      }
+      const callbackNames = extractTestCallbackContextNames(sanitized);
+      if (
+        callbackNames.length > 0 &&
+        /(?:=>|\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\))\s*\{\s*$/.test(
+          sanitized,
+        )
+      ) {
+        callbackContextScopes.push({
+          names: callbackNames,
+          depth: jsBraceDepth,
+        });
+      }
       if (
         isAdded &&
         (bracketKeyLine ||
@@ -2815,7 +3013,12 @@ export function detectAddedTestSkips(
           (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
           (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
           (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
-          (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
+          (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)) ||
+          hasScopedNamedContextSkipAccess(
+            callbackContextScopes,
+            callbackNames,
+            sanitized,
+          ))
       ) {
         hits.add('js_ts_test_skip');
       }

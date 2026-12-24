@@ -85,9 +85,7 @@ function collectSuspectCommits(
     lastGreenSha && isValidGitSha(lastGreenSha) && lastGreenSha !== baseSha
       ? lastGreenSha
       : null;
-  const range = safeLastGreen
-    ? `${safeLastGreen}..${baseSha}`
-    : `${baseSha}~5..${baseSha}`;
+  const range = safeLastGreen ? `${safeLastGreen}..${baseSha}` : baseSha;
   const out = gitOpt(
     '-C',
     root,

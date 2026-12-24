@@ -568,4 +568,16 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     const unresolvedReason = unresolved.skippedPrs[0]?.reason;
     expect(unresolvedReason).toMatch(/could not resolve the originating/);
   });
+  it('lists available commits when the baseline is missing on a short history', async () => {
+    writeFileSync(join(cloneDir, 'README.md'), 'docs\n');
+    gitIn(cloneDir, 'add', 'README.md');
+    gitIn(cloneDir, 'commit', '-m', 'docs only');
+    const tip = gitIn(cloneDir, 'rev-parse', 'HEAD');
+    const prepared = await prepare(makeFailingProvider({ tipSha: tip }));
+    expect(prepared.suspectCommits.map((c) => c.sha)).toContain(brokenSha);
+    expect(prepared.suspectCommits.length).toBe(3);
+    expect(readFileSync(prepared.briefPath, 'utf8')).toContain(
+      brokenSha.slice(0, 12),
+    );
+  });
 });
