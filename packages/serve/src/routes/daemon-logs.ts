@@ -661,6 +661,12 @@ function findUnquotedCookieHeaderEnd(
         if (fieldAfter.test(line)) {
           if (i < lastSemicolon) {
             spacedKey = true;
+            while (
+              i + 1 < line.length &&
+              (line[i + 1] === ' ' || line[i + 1] === '\t')
+            ) {
+              i += 1;
+            }
             i += 1;
             continue;
           }
@@ -937,10 +943,24 @@ function isEscapedCredentialSlot(
   segmentStart: number,
   tokenStart: number,
 ): boolean {
-  const slot = line.slice(segmentStart, tokenStart);
-  return /\b(?:Bearer|Basic|Token|Digest)[ \t]+(?:[^\s;})]+[ \t]+)*$/i.test(
-    slot,
-  );
+  let i = tokenStart - 1;
+  while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) i -= 1;
+  let tokenEnd = i + 1;
+  for (;;) {
+    while (i >= segmentStart && line[i] !== ' ' && line[i] !== '\t') i -= 1;
+    const start = i + 1;
+    if (start >= tokenEnd) return false;
+    const token = line.slice(start, tokenEnd);
+    if (/(?:Bearer|Basic|Token|Digest)$/i.test(token)) return true;
+    if (i < segmentStart) return false;
+    let spaces = 0;
+    while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+      i -= 1;
+      spaces += 1;
+    }
+    if (spaces === 0 || i < segmentStart) return false;
+    tokenEnd = i + 1;
+  }
 }
 
 function redactAuthorizationQuotedValues(line: string): string {

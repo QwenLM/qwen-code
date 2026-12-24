@@ -579,6 +579,10 @@ describe('daemon log redaction escape boundaries', () => {
           'a '.repeat(200) +
           String.raw`\\\"slotLongSecret\\\"\"}`,
         String.raw`{\"msg\":\"authorization: OAuth lowerOauth\",\"hdr\":\"bearer \\\"slotLowerSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer a;b \\\"Zq9SemiSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer a}b \\\"Zq9BraceSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"xBearer \\\"Zq9NoBoundarySecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\\\"Zq9NoSpaceSecret\\\"\"}`,
       ].join('\n'),
     );
     for (const secret of [
@@ -586,9 +590,35 @@ describe('daemon log redaction escape boundaries', () => {
       'slotCommaSecret',
       'slotLongSecret',
       'slotLowerSecret',
+      'Zq9SemiSecret',
+      'Zq9BraceSecret',
+      'Zq9NoBoundarySecret',
+      'Zq9NoSpaceSecret',
     ]) {
       expect(slotBoundaryFixtures).not.toContain(secret);
     }
+    const cookieWhitespaceSemi =
+      'Cookie: sid=fixture' + ' '.repeat(32000) + 'x=1; y=2';
+    const cookieWhitespaceSemiStart = performance.now();
+    const cookieWhitespaceSemiOut = redactDaemonLogText(cookieWhitespaceSemi);
+    expect(performance.now() - cookieWhitespaceSemiStart).toBeLessThan(500);
+    expect(cookieWhitespaceSemiOut).toContain('Cookie: [REDACTED]');
+    const cookieWhitespaceTabs =
+      'Cookie: sid=fixture' + '\t'.repeat(32000) + 'prose words';
+    const cookieWhitespaceTabsStart = performance.now();
+    const cookieWhitespaceTabsOut = redactDaemonLogText(cookieWhitespaceTabs);
+    expect(performance.now() - cookieWhitespaceTabsStart).toBeLessThan(500);
+    expect(cookieWhitespaceTabsOut).toContain('prose words');
+    const boundaryGuardFixtures = redactDaemonLogText(
+      [
+        String.raw`note="x[ " Cookie: sid=m05SecretB" status=200`,
+        String.raw`msg="obj{ " Cookie: sid=m05SecretE" status=200`,
+      ].join('\n'),
+    );
+    expect(boundaryGuardFixtures).not.toContain('m05SecretB');
+    expect(boundaryGuardFixtures).not.toContain('m05SecretE');
+    expect(boundaryGuardFixtures).toContain('status=200');
+    expect(boundaryGuardFixtures.match(/status=200/g)).toHaveLength(2);
     const m02Fixture = redactDaemonLogText(
       String.raw`password="probeM02"foo=bar`,
     );
