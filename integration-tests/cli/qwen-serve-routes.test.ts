@@ -1933,15 +1933,21 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
     expect(existsSync(archivedPath)).toBe(false);
   });
 
+  // Serve defers the first sweep by 30s. A focused test can reach this
+  // prerequisite immediately after boot, before any other route ran.
+  async function waitForInitialRetentionSweep() {
+    await expect
+      .poll(() => daemonStderr, { timeout: 45_000 })
+      .toMatch(
+        /retention candidates|worktree retention (?:preserved state|paused)/,
+      );
+  }
+
   it('warns and unlinks a dangling sidecar symlink on real HTTP delete', async () => {
     // Wait for the boot-time retention sweep to finish before planting the
     // dangling symlink so the preserve warning below can only come from
     // POST /sessions/delete, not from the background startup sweep.
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [
@@ -1968,11 +1974,7 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
   });
 
   it('logs worktree sidecar unlink failures to daemon stderr on real HTTP delete', async () => {
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [
