@@ -4,7 +4,28 @@ import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag'
 import { selectionMessages } from './messages';
 import { selectionTag, type TableSelection } from './selection';
 import { markdownSelection } from './markdown';
-import { matchesTableOwner } from './spreadsheet';
+import { delimitedSelection, matchesTableOwner } from './spreadsheet';
+
+describe('delimited selection', () => {
+  it('rejects stale row or column anchors after a preview shrinks', () => {
+    const rows = [
+      { sourceRowIndex: 1, cells: ['East', '8', 'ok'] },
+      { sourceRowIndex: 2, cells: ['West', '3', 'ok'] },
+    ];
+    const headers = ['City', 'Sales', 'Flag'];
+    const focus = { row: 1, col: 2, anchor: { row: 0, col: 1 } };
+    expect(
+      delimitedSelection(focus, rows.slice(0, 1), headers, ''),
+    ).toBeUndefined();
+    expect(
+      delimitedSelection(focus, rows, headers.slice(0, 2), ''),
+    ).toBeUndefined();
+    const inBounds = delimitedSelection(focus, rows, headers, '')!;
+    expect(inBounds.sample.columns).toEqual([1, 2]);
+    expect(inBounds.sample.sourceRow(1)).toBe(3);
+    expect(inBounds.sample.value(0, 1)).toBe('8');
+  });
+});
 
 describe('table target', () => {
   it('requires both workspace identity and source session, never just a matching path', () => {

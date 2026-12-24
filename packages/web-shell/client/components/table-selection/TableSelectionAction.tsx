@@ -91,8 +91,7 @@ export function TableSelectionAction({
     const messageRow =
       inlineMessageRow ??
       button.closest<HTMLElement>('[data-message-row-key]')?.dataset
-        .messageRowKey ??
-      selection.messageRow;
+        .messageRowKey;
     return { ...selection, ...file, messageRow };
   };
   const add = (event: React.MouseEvent<HTMLButtonElement>) => {
