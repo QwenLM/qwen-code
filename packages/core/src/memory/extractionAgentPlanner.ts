@@ -334,7 +334,7 @@ function touchedTopicsFromFilePaths(
  * When neither proof holds (curation dropped an invalid model turn inside the
  * slice), the slice passes through whole — a duplicate, never a loss.
  */
-function uncoveredParkedPrefix(
+export function uncoveredParkedPrefix(
   skippedHistory: Content[],
   capturedTail: Content[],
 ): Content[] {

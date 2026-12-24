@@ -2,7 +2,7 @@
 
 [English](2026-12-24-acp-protocol-package.md) | [简体中文](2026-12-24-acp-protocol-package.zh-CN.md)
 
-状态：提案，由 [#21209](https://github.com/QwenLM/qwen-code/issues/21209) 跟踪，尚未实现。
+状态：实施中，由 [#21209](https://github.com/QwenLM/qwen-code/issues/21209) 跟踪。
 
 基线：upstream `main` 的 `ab9567c5da5`（2026-12-24）。文中的行号、数量都以这个提交为准。
 
@@ -80,7 +80,7 @@ packages/acp-protocol/
 - **包里放什么。** `as const` 的名字表、类型、出现在线上的版本号和上下限常量。两端必须算出同一个结果的纯函数（例如心跳间隔的钳制）可以放，其他函数不放：解析、默认值、错误类都是某一端自己的行为，留在原处。
 - **怎么保证依赖不越界。** 仓库根的 `node_modules/@qwen-code/` 下有旧 core 等包【核实】，所以没声明的 import 也能解析成功，只靠 manifest 拦不住。加两道检查：`eslint.config.js` 里给 `packages/acp-protocol/src/**` 加一段 `no-restricted-imports`，禁止 `@qwen-code/*` 和 `node:*`（这个文件里已有多段同类规则）；`scripts/tests/` 里加一个测试，断言 manifest 的 `dependencies` 为空、`peerDependencies` 只有 ACP SDK（同目录的 `cross-package-contracts.test.js` 是先例）。
 - **构建和测试的接入。** 包用 `scripts/build_package.js` 构建，`pnpm -r run build` 按依赖关系自动排在引用方之前。引用方（`acp-bridge`、`cli`、`serve`）和它们读 `acp-bridge` 一样从源码读它：各自 `tsconfig.json` 的 `paths`、`vitest.config.ts` 的别名、`scripts/dev.js` 生成的 loader、`integration-tests/tsconfig.json`。esbuild 读 CLI 的 `tsconfig.json`，bundle 里只有一份。包自己的 `test` 脚本只跑类型层测试、依赖检查和下文的元测试，不需要任何构建产物。
-- **需要在第一个 PR 里验证的接线。**【假设】仓库里 `src` 之外提到 `acp-bridge` 的配置、脚本和 workflow 文件约 40 个，第一个 PR 逐个过一遍。其中两处已知要改：SDK 的类型打包（`packages/sdk-typescript/scripts/build.js` 用 `dts-bundle-generator` 内联 workspace 私有包，并在第 588 行断言产物里不残留 `@qwen-code/(sdk-protocol|acp-bridge|qwen-code-core)`，新包要加进内联名单和这条断言）；`check:serve-fast-path-bundle` 比对 bundle 输入，名字表搬出 `status.ts` 后输入会多一个文件。
+- **需要在第一个 PR 里验证的接线。**【假设】仓库里 `src` 之外提到 `acp-bridge` 的配置、脚本和 workflow 文件约 40 个，第一个 PR 逐个过一遍。其中两处已知要改：SDK 的类型打包（`packages/sdk-typescript/scripts/build.js` 在第 588 行断言产物里不残留 `@qwen-code/(sdk-protocol|acp-bridge|qwen-code-core)`，新包要加进这条断言；`dts-bundle-generator` 的内联名单里没有 `acp-bridge`，新包也不用加）；`check:serve-fast-path-bundle` 比对 bundle 输入，名字表搬出 `status.ts` 后输入会多一个文件。
 
 ### 清单与归属
 
@@ -259,14 +259,14 @@ conformance.daemonToChildRequest(
 
 // cases/turn.conformance.ts
 conformance.childToDaemonNotification(
-  CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+  CHILD_NOTIFICATIONS.lastUserPrompt,
   async ({ daemon, model }) => {
     model.script([reply('ok')]);
     const { sessionId } = await daemon.newSession();
     await daemon.prompt(sessionId, 'hello');
 
     const params = await daemon.nextNotification(
-      CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+      CHILD_NOTIFICATIONS.lastUserPrompt,
     );
     // 和 bridge 接收时的检查一样严格：不满足的通知 bridge 会丢弃。
     expect(params).toMatchObject({ v: 1, sessionId });

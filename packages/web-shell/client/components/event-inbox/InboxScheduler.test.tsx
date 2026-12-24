@@ -223,6 +223,52 @@ describe('InboxScheduler', () => {
     expect(snapshot.revalidate).toHaveBeenCalled();
   });
 
+  it('routes the snapshot Retry through onRetryDecisions when provided', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client } = makeClient([awaiting], {});
+    const snapshot = {
+      cases: [awaiting],
+      available: true,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    const onRetryDecisions = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+          onRetryDecisions={onRetryDecisions}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', { name: /Awaiting case/ });
+    await waitFor(() =>
+      expect(button('Needs my decision').disabled).toBe(false),
+    );
+    rerender(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={{ ...snapshot, available: false, reason: 'failed' }}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+          onRetryDecisions={onRetryDecisions}
+        />
+      </I18nProvider>,
+    );
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    fireEvent.click(button('Retry'));
+    expect(onRetryDecisions).toHaveBeenCalledTimes(1);
+    expect(snapshot.revalidate).not.toHaveBeenCalled();
+  });
+
   it('shows load failure and retry over an empty snapshot with a failed refresh', async () => {
     const { client } = makeClient([], {});
     const snapshot = {
