@@ -7,6 +7,7 @@
 
 import type { ModelStreamMessage } from '../provider/modelStreamRequest.js';
 import type { Message, UserMessage } from '../protocol/transcript/message.js';
+import type { ProjectInstructionBytes } from '../utils/projectInstructionBudget.js';
 import {
   createAutoCompactTrackingState,
   type AutoCompactTrackingState,
@@ -17,7 +18,6 @@ export type QueryTransition =
   | { reason: 'after_hook_continuation' }
   | { reason: 'stop_hook_blocking' }
   | { reason: 'max_output_tokens_escalate'; nextMaxOutputTokens: number }
-  | { reason: 'max_output_tokens_recovery'; attempt: number }
   | { reason: 'prompt_too_long_recovery'; attempt: number }
   | { reason: 'reactive_compact_retry' }
   | { reason: 'token_budget_continuation' }
@@ -31,14 +31,21 @@ export interface QueryRuntimeState {
   turnCount: number;
   transition?: QueryTransition;
   stopHookActive: boolean;
-  maxOutputTokensRecoveryCount: number;
   malformedToolUseRetryCount: 0 | 1;
   maxOutputTokensOverride?: number;
+  /** 本条用户消息仅提额一次；工具轮次不会重置，切换模型不携带额度。 */
+  outputTokenEscalation?: {
+    scene?: import('./query-recovery.js').OutputLimitScene;
+    modelKey: string;
+    previousLimit: number;
+    limit: number;
+  };
   hasAttemptedReactiveCompact: boolean;
   pendingToolUseSummary?: Promise<null>;
   pendingUserMessageUuid?: string;
   preProjectedMessages?: readonly ModelStreamMessage[];
   preProjectedMessageCount?: number;
+  preProjectedProjectInstructionRemainingBytes?: ProjectInstructionBytes;
   compressionState?: {
     promptTooLongRetryCount: number;
   };
@@ -53,6 +60,7 @@ export function createInitialQueryRuntimeState(options: {
   maxOutputTokensOverride?: number;
   preProjectedMessages?: readonly ModelStreamMessage[];
   preProjectedMessageCount?: number;
+  preProjectedProjectInstructionRemainingBytes?: ProjectInstructionBytes;
   stopHookActive?: boolean;
 }): QueryRuntimeState {
   const {
@@ -62,13 +70,13 @@ export function createInitialQueryRuntimeState(options: {
     maxOutputTokensOverride,
     preProjectedMessages,
     preProjectedMessageCount,
+    preProjectedProjectInstructionRemainingBytes,
   } = options;
 
   return {
     messages: [...(history ?? []), userMessage, ...(messagesAfterUser ?? [])],
     turnCount: 0,
     stopHookActive: options.stopHookActive ?? false,
-    maxOutputTokensRecoveryCount: 0,
     malformedToolUseRetryCount: 0,
     maxOutputTokensOverride,
     hasAttemptedReactiveCompact: false,
@@ -76,6 +84,7 @@ export function createInitialQueryRuntimeState(options: {
     pendingUserMessageUuid: userMessage.uuid,
     preProjectedMessages,
     preProjectedMessageCount,
+    preProjectedProjectInstructionRemainingBytes,
     compressionState: {
       promptTooLongRetryCount: 0,
     },
@@ -88,6 +97,7 @@ export function createHistoryOnlyRuntimeState(options: {
   maxOutputTokensOverride?: number;
   preProjectedMessages?: readonly ModelStreamMessage[];
   preProjectedMessageCount?: number;
+  preProjectedProjectInstructionRemainingBytes?: ProjectInstructionBytes;
   stopHookActive?: boolean;
 }): QueryRuntimeState {
   const {
@@ -95,13 +105,13 @@ export function createHistoryOnlyRuntimeState(options: {
     maxOutputTokensOverride,
     preProjectedMessages,
     preProjectedMessageCount,
+    preProjectedProjectInstructionRemainingBytes,
   } = options;
 
   return {
     messages: [...(history ?? [])],
     turnCount: 0,
     stopHookActive: options.stopHookActive ?? false,
-    maxOutputTokensRecoveryCount: 0,
     malformedToolUseRetryCount: 0,
     maxOutputTokensOverride,
     hasAttemptedReactiveCompact: false,
@@ -109,6 +119,7 @@ export function createHistoryOnlyRuntimeState(options: {
     pendingUserMessageUuid: undefined,
     preProjectedMessages,
     preProjectedMessageCount,
+    preProjectedProjectInstructionRemainingBytes,
     compressionState: {
       promptTooLongRetryCount: 0,
     },

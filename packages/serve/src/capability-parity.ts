@@ -332,6 +332,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_DELETE',
   },
+  session_delete_include_children: NO_MANAGED_EQUIVALENT(
+    'Managed lifecycle deletion coordinates hosted child runs automatically rather than via a client includeChildren switch',
+  ),
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),
@@ -481,6 +484,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',
+  ),
+  workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR viewed-files sync route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -683,6 +689,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
+  workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_archived_session_export: {

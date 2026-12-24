@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
@@ -49,6 +50,7 @@ import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 
 type MessageValue =
@@ -1258,6 +1260,45 @@ export const ZH_TW: Record<string, MessageValue> = {
   'assistant.copyPlainText': '複製純文字',
   'assistant.copyMarkdown': '複製 Markdown',
   'assistant.copyMarkdownSource': '複製 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '針對選中內容向 Qwen 提問…',
+  'artifact.selectionPromptLabel': '對選中文字的指令',
+  'artifact.selectionMenuLabel': '選區操作',
+  'artifact.selectionAddToChat': '新增到對話',
+  'artifact.selectionAddNote': '儲存批註',
+  'artifact.selectionAddNoteHint': '請先輸入批註內容，再儲存以便批次提交',
+  'artifact.selectionNotesCountOne': '1 則批註',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} 則批註`,
+  'artifact.selectionNotesShow': '展開批註',
+  'artifact.selectionNotesHide': '收合批註',
+  'artifact.selectionNotesInsertAll': '全部插入對話',
+  'artifact.selectionNotesClearAll': '清除全部',
+  'artifact.selectionNoteOutdated': '已變更',
+  'artifact.selectionNoteOutdatedTitle': '該段落在文件中已變更',
+  'artifact.selectionNoteLocate': '定位到段落',
+  'artifact.selectionNoteInsert': '插入對話',
+  'artifact.selectionNoteEdit': '編輯批註',
+  'artifact.selectionNoteSave': '儲存',
+  'artifact.selectionNoteCancel': '取消',
+  'artifact.selectionNoteDelete': '刪除批註',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除這段內容：',
+  'artifact.selectionActionGoDeeper': '展開說明',
+  'artifact.selectionActionGoDeeperPrefix': '進一步展開說明：',
+  'artifact.selectionActionRephrase': '換種說法',
+  'artifact.selectionActionRephrasePrefix': '重新表述這段內容：',
+  'settings.markdownSelectionActions.title': 'Markdown 選取快捷動作',
+  'settings.markdownSelectionActions.description':
+    '自訂在 Markdown 預覽中選取文字時顯示的快捷按鈕。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按鈕名稱（如：精簡）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前綴（如：精簡這段內容：）',
+  'settings.markdownSelectionActions.add': '新增動作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除動作',
+  'settings.markdownSelectionActions.reset': '重設為預設值',
+  'settings.markdownSelectionActions.empty':
+    '未設定快捷動作，仍可直接使用選取輸入框。',
   'assistant.dissatisfied': '不滿意',
   'assistant.satisfied': '滿意',
   'agentMessage.status.failed': '失敗',
@@ -3070,6 +3111,19 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.deleteConfirmWorktreeHint':
     '乾淨的託管 worktree 會自動刪除；有未提交改動的 worktree 會保留在磁碟上。',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `同時刪除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個未選取的子會話`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown': '同時刪除子會話（探索未完成）',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個子會話仍在執行或等待輸入；刪除此會話後它們會繼續執行，但結果將無法回傳。`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 個活躍或受保護的子會話將被略過，不會被刪除。`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    '包含目前正在檢視的子會話，刪除後將關閉該會話。',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `已刪除父會話，略過 ${v?.count ?? 0} 個活躍或受保護的子會話。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
@@ -4772,6 +4826,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     `預算剩餘 ${v?.remaining ?? 0}，預留 ${v?.reserve ?? 0}`,
   'channelEvents.openTarget': (v) => `在 GitHub 上開啟 ${v?.target ?? ''}`,
   'channelEvents.openSession': '開啟會話',
+  'channelEvents.copySenderId': '複製發信人 ID',
+  'channelEvents.senderIdCopied': '已複製發信人 ID',
   'trajectory.title': '軌跡',
   'trajectory.description': '檢視時間和 token',
   'trajectory.empty': '這個會話還沒有記錄。',
@@ -6294,6 +6350,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `來自卡片：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
   'mcpApp.loading': '正在載入 MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': '互動檢視',
@@ -7246,6 +7303,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 計劃並審閱',
   'settings.description.experimental.sessionWorkflow':
     '顯示 Session Workflow DAG，並將 Plan 模式展示為計劃並審閱。',
+  'settings.label.experimental.goalStages': 'Goal 階段化工作流',
+  'settings.description.experimental.goalStages':
+    '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
@@ -7762,6 +7822,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     : BACKGROUND_STATUS_MESSAGES_ZH_TW),
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
@@ -7821,6 +7882,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,

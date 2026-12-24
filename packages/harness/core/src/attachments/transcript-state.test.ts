@@ -20,6 +20,7 @@ import { DateChangeAttachment } from './models/system-attachments.js';
 import { TeamContextAttachment } from './models/agent-attachments.js';
 import { HookOutputAttachment } from './models/hook-attachments.js';
 import { AlreadyReadFileAttachment } from './models/file-attachments.js';
+import { LanguageAttachment } from './models/language-attachment.js';
 import { BackgroundTaskStatusAttachment } from './models/task-attachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
@@ -32,8 +33,10 @@ import { createAttachmentMessage } from './factory.js';
 import { createAttachmentContext } from './get-attachments.js';
 import { getChangedFiles } from './generators/file-generators.js';
 import { drainPendingPostCompactDeltaAttachments } from './generators/restore-generators.js';
+import { drainPendingBackgroundTaskStatusAttachments } from './generators/task-generators.js';
 import { getSkillListingAttachments } from './generators/skill-generators.js';
 import type { Config } from '../config/config.js';
+import { SkillManager } from '../skills/skillManager.js';
 import { TaskRegistry } from '../tasks/task-registry.js';
 import {
   readFileStateFromResult,
@@ -45,6 +48,65 @@ import {
 import { isFullFileRead } from '../utils/fileStateCache.js';
 
 describe('Invoked Skill restoration', () => {
+  const storedNames = ['apps/web:deploy', 'deploy'];
+  it.each(storedNames)('restores %s by path', (storedName) => {
+    const skillRoot = '/repo/apps/web/.qwen/skills/deploy';
+    const name = 'apps/web:deploy';
+    const location = `${skillRoot}/SKILL.md`;
+    const message = createAttachmentMessage(
+      new InvokedSkillsAttachment({
+        type: 'invoked_skills',
+        skills: [
+          { name: storedName, path: location, content: 'Deploy staging' },
+        ],
+      }),
+    );
+    const manager = new SkillManager();
+    const skill = {
+      name: 'deploy',
+      directoryScope: 'apps/web',
+      location,
+      skillRoot,
+      description: 'Deploy',
+      body: 'Deploy $0',
+    };
+    manager.addSkills(
+      [
+        {
+          ...skill,
+          directoryScope: undefined,
+          location: '/repo/.qwen/skills/deploy/SKILL.md',
+        },
+      ],
+      'project',
+    );
+    restoreInvokedSkillsFromTranscript(manager, [message], 'child');
+    expect(manager.getRenderedBody('deploy', 'child')).toBeUndefined();
+    expect(manager.isSkillActive('deploy', 'child')).toBe(false);
+    manager.addDynamicSkills(skillRoot, [skill]);
+    expect(manager.getRenderedBody(name, 'child')).toBe('Deploy staging');
+    expect(manager.isSkillActive(name, 'child')).toBe(true);
+    expect(manager.getActiveSkillsWithTimestamp('child')).toHaveLength(1);
+    expect(manager.isSkillActive(name, 'main')).toBe(false);
+
+    manager.addSkills(
+      [
+        {
+          ...skill,
+          name,
+          directoryScope: undefined,
+          location: '/plugin/deploy/SKILL.md',
+        },
+      ],
+      'plugin',
+    );
+    expect(manager.getRenderedBody(name, 'child')).toBeUndefined();
+    expect(manager.isSkillActive(name, 'child')).toBe(false);
+    restoreInvokedSkillsFromTranscript(manager, [message], 'child');
+    expect(manager.getRenderedBody(name, 'child')).toBeUndefined();
+    expect(manager.isSkillActive(name, 'child')).toBe(false);
+  });
+
   it('replaces active state with Skill bodies persisted by compaction', () => {
     const skillManager = {
       activateSkill: vi.fn(),
@@ -93,12 +155,14 @@ describe('Invoked Skill restoration', () => {
       'review',
       'Rendered review body',
       'main',
+      '/skills/review/SKILL.md',
     );
     expect(skillManager.activateSkill).toHaveBeenNthCalledWith(
       2,
       'explain',
       'Rendered explain body',
       'main',
+      '/skills/explain/SKILL.md',
     );
   });
 });
@@ -707,6 +771,26 @@ describe('restoreAttachmentTranscriptState', () => {
 });
 
 describe('snapshotAttachmentDeltaState', () => {
+  it('restores the deferred reply language only until its replacement is delivered', () => {
+    const ctx = createAttachmentContext('/workspace', 'session');
+    const deferred = new LanguageAttachment({
+      type: 'language',
+      language: 'Chinese',
+    });
+    const replacement = createAttachmentMessage(
+      new LanguageAttachment({ type: 'language' }),
+    );
+    ctx.pendingPostCompactDeltaAttachments = [deferred];
+    const restore = snapshotAttachmentDeltaState(ctx);
+    ctx.pendingPostCompactDeltaAttachments = null;
+
+    restore();
+    expect(ctx.pendingPostCompactDeltaAttachments).toEqual([deferred]);
+
+    restore([replacement]);
+    expect(ctx.pendingPostCompactDeltaAttachments).toBeNull();
+  });
+
   it('restores every delta baseline, including in-place mutations', () => {
     const ctx = createAttachmentContext('/workspace', 'session');
     ctx.announcedLazyMcpTools.add('mcp__files__read');
@@ -1040,5 +1124,50 @@ describe('tool file baseline history', () => {
       listing,
     ]);
     expect(ctx.pendingPostCompactDeltaAttachments).toBeNull();
+  });
+
+  it('restores undelivered pendingBackgroundTaskStatusAttachments while keeping newly queued items without duplicating', () => {
+    const ctx = createAttachmentContext('/workspace', 'session', { isMainAgent: true });
+    const make = (kind: 'agent' | 'shell' | 'monitor', taskId: string) =>
+      new BackgroundTaskStatusAttachment({
+        type: 'background_task_status',
+        kind,
+        taskId,
+        description: taskId,
+        status: 'killed',
+      });
+    const [stoppedA, stoppedB, stoppedC] = [
+      make('agent', 'worker-a'),
+      make('shell', 'bshell-1'),
+      make('monitor', 'bmon-1'),
+    ];
+    ctx.pendingBackgroundTaskStatusAttachments = [stoppedA, stoppedB];
+
+    const rollbackInterTurn = snapshotAttachmentDeltaState(ctx);
+    expect(drainPendingBackgroundTaskStatusAttachments(ctx)).toEqual([stoppedA, stoppedB]);
+    ctx.pendingBackgroundTaskStatusAttachments.push(stoppedC);
+    rollbackInterTurn([createAttachmentMessage(stoppedA)]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([stoppedB, stoppedC]);
+
+    const rollbackUndrained = snapshotAttachmentDeltaState(ctx);
+    rollbackUndrained([]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([stoppedB, stoppedC]);
+
+    // 经压缩后快照重刷投递的 killed 副本可能携带 outputPath 等附加字段，回滚时仍按 (kind, taskId, status) 识别为已投递。
+    const rollbackWithMetadata = snapshotAttachmentDeltaState(ctx);
+    expect(drainPendingBackgroundTaskStatusAttachments(ctx)).toEqual([stoppedB, stoppedC]);
+    rollbackWithMetadata([
+      createAttachmentMessage(
+        new BackgroundTaskStatusAttachment({
+          type: 'background_task_status',
+          kind: 'shell',
+          taskId: 'bshell-1',
+          description: 'bshell-1',
+          status: 'killed',
+          outputPath: '/tmp/tasks/bshell-1.output',
+        }),
+      ),
+    ]);
+    expect(ctx.pendingBackgroundTaskStatusAttachments).toEqual([stoppedC]);
   });
 });
